@@ -172,4 +172,4 @@ Onze questions étaient restées ouvertes à la fin de la relecture. Elles ont �
 | Zone de notification | Popover dessiné par l'app ; menu natif seulement là où le système l'impose |
 | Format des durées | « 2 h 05 », même s'il diffère de celui d'autres apps du même développeur |
 
-Deux questions restent posées depuis le 6 décembre 2026, nées des ajouts de ce jour. « Tout effacer » garde-t-il les réglages ? Les maquettes disent oui (« Les réglages sont conservés »), alors que le scénario 3 de la user story 7 dit qu'il ne reste aucune donnée. Après « Tout effacer », le temps connu des launchers est-il réimporté ? Les maquettes supposent que non.
+Deux questions nées des ajouts du 6 décembre 2026 ont été tranchées le même jour. « Tout effacer » garde les réglages : les maquettes le disent déjà (« Les réglages sont conservés »), et le scénario 3 de la user story 7 comme FR-026, qui parlent d'« aucune donnée », sont à préciser en ce sens. Après « Tout effacer », le temps connu des launchers n'est pas réimporté : l'import de FR-032 reste celui du premier lancement.
