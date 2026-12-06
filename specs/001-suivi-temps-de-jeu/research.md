@@ -1,0 +1,221 @@
+# Recherche (phase 0) : Suivi automatique du temps de jeu
+
+**Plan** : [plan.md](plan.md) · **Spec** : [spec.md](spec.md) · **Date** : 2026-12-07
+
+Chaque section tranche une inconnue du contexte technique ou un risque listé en fin de spec. Format : décision, raisons, alternatives écartées. Les points marqués **À vérifier sur matériel** ne peuvent pas être prouvés en CI : la tâche qui les implémente les confirme sur une vraie machine et corrige ce document si besoin.
+
+Versions relevées sur crates.io le 2026-12-07.
+
+---
+
+## R1. Interface : quelle distribution de GPUI
+
+**Décision** : `gpui-pre` 0.3.x (instantané de GPUI publié depuis le dépôt de Zed) avec `gpui-component` 0.12.x, versions épinglées exactement (`=`) dans le workspace. On n'utilise de `gpui-component` que les briques que GPUI ne fournit pas : champ de saisie (recherche dans Jeux), barre de défilement, liste virtualisée, infobulle. Tout le reste est dessiné avec les primitives GPUI et le thème Cadran.
+
+**Raisons** :
+- Le crate officiel `gpui` sur crates.io est resté en 0.2.2 (octobre 2025). Le design system a été dessiné sous ses contraintes, mais il manque un champ de saisie et une barre de défilement, que la spec demande (FR-013, recherche) et que le design dessine.
+- `gpui-component` fournit justement ces briques, il est très utilisé (plus d'un million de téléchargements) et suit `gpui-pre`, donc un GPUI récent (Windows, macOS, Linux X11 et Wayland).
+- Des versions épinglées gardent la construction reproductible ; Dependabot proposera les montées de version une par une.
+
+**Alternatives écartées** :
+- `gpui` 0.2.2 de crates.io : vieux d'un an, sans champ de saisie ; il faudrait l'écrire (gestion de l'IME, sélection, presse-papiers), ce qui ne sert pas le produit (principe VI).
+- Dépendance git sur `zed-industries/zed` à une révision fixe : officiel et récent, mais clone de plusieurs centaines de Mo en CI, pas de champ de saisie non plus.
+
+**Risque et repli** : si `gpui-component` ou `gpui-pre` cesse d'être publié, le crate d'interface est le seul touché ; repli sur la dépendance git officielle et sur nos propres champ et barre. Le squelette (#5) vérifie que la fenêtre s'ouvre sur les trois OS avec cette pile.
+
+**À vérifier au squelette** : chiffres tabulaires d'Instrument Sans via les `FontFeatures` de GPUI (sinon les chiffres passent en Azeret Mono, comme prévu par le design system) ; fonte de repli pour les écritures non latines ; annonces aux lecteurs d'écran (si GPUI n'expose rien, écart documenté dans le plan).
+
+---
+
+## R2. Un ou deux processus
+
+**Décision** : un seul exécutable, deux processus.
+- **L'agent** (`temps-de-jeu --agent`) démarre à l'ouverture de session. Il observe, classe, mesure, écrit en base et tient l'icône de zone de notification. Il ne charge jamais GPUI.
+- **L'interface** (`temps-de-jeu`) est lancée à la demande. Elle lit la base en lecture seule, reçoit l'état en direct de l'agent et lui envoie les corrections. Quand la fenêtre se ferme, le processus se termine.
+
+Ouvrir l'interface démarre l'agent s'il ne tourne pas : le suivi reprend dès que l'app est ouverte (cas limite « démarrage automatique désactivé », FR-016).
+
+**Raisons** :
+- Principe IV : « Il tourne fenêtre fermée, sans garder l'interface en mémoire. » Un processus GPUI sans fenêtre garde son contexte graphique et ses fontes ; le budget SC-006 (50 Mo résidents) serait difficile à tenir et impossible à garantir dans le temps.
+- Le cœur reste testable sans fenêtre (contrainte technique de la constitution) : l'agent est exactement ce cœur plus les adaptateurs OS.
+- Un seul exécutable simplifie l'installation, le démarrage automatique et les mises à jour.
+
+**Alternatives écartées** : un processus unique GPUI qui ferme ses fenêtres (budget mémoire non garanti) ; deux exécutables distincts (deux choses à installer et à garder synchrones, sans gain).
+
+**Conséquence sur la zone de notification** : le popover dessiné par l'app (décision Q11) est une fenêtre GPUI. Un clic sur l'icône lance l'interface en mode popover, placée près de l'icône. **À vérifier sur matériel** : le délai d'apparition du popover à froid. S'il dépasse ce qui est acceptable (cible : 300 ms), l'agent affiche le menu natif avec les mêmes lignes, ce que le design system autorise « là où le système l'impose ».
+
+---
+
+## R3. Stockage local
+
+**Décision** : SQLite embarqué via `rusqlite` (fonction `bundled`), mode WAL, `synchronous=NORMAL`, migrations versionnées avec `rusqlite_migration`. Un seul écrivain : l'agent. L'interface ouvre la base en lecture seule.
+
+- La session en cours est réécrite toutes les 60 secondes (point de contrôle) : un arrêt brutal perd au plus une minute (FR-007). Au démarrage, toute session restée ouverte est close à son dernier point de contrôle.
+- Les effacements annulables (FR-020, FR-021, FR-023, FR-026) marquent les lignes d'une échéance `purge_after` (au moins 8 secondes). Les statistiques ignorent aussitôt ces lignes ; l'agent purge à l'échéance. Une annulation efface l'échéance. L'état survit à un crash.
+- Migrations jamais destructives (principe VII) : on ajoute, on copie, on ne supprime une colonne qu'après une version qui ne la lit plus. Chaque migration a un test qui part d'une base de la version précédente.
+
+**Raisons** : stockage sans serveur (contrainte de la constitution), transactions sûres en cas de coupure, requêtes d'agrégats simples pour l'accueil et l'historique, outil d'inspection universel pour l'utilisateur qui veut ses données.
+
+**Alternatives écartées** : fichiers JSON ou journal ajouté au fil de l'eau (agrégats à recoder, corruption partielle à gérer) ; `redb` ou `sled` (pas de requêtes, moins d'outillage) ; `sqlx` (asynchrone, inutile ici).
+
+Emplacement : répertoire de données de l'utilisateur (`%LOCALAPPDATA%\Temps de Jeu`, `~/Library/Application Support/Temps de Jeu`, `$XDG_DATA_HOME/temps-de-jeu`), via `dirs`.
+
+---
+
+## R4. Observer les processus
+
+**Décision** : sondage périodique de la liste des processus du compte courant, derrière le trait `ProcessSource` (voir [contracts/platform.md](contracts/platform.md)). Première implémentation avec `sysinfo` en ne rafraîchissant que l'exécutable, le parent et l'utilisateur. Intervalle : 5 secondes quand un jeu ou un programme non reconnu tourne, 10 secondes sinon.
+
+- FR-005 (30 secondes au plus) est tenu avec de la marge.
+- FR-055 : seuls les processus dont l'utilisateur est celui de l'agent sont retenus.
+- FR-041 et principe IV : on ne demande au système que ce qu'affiche un gestionnaire de tâches (chemin de l'exécutable, parent, ligne de commande sous Linux). Aucun accès à la mémoire d'un processus, aucune énumération de ses modules chargés (sous Windows, cela demanderait un droit de lecture mémoire qu'un anti-triche peut remarquer).
+
+**Alternatives écartées** : événements de création de processus (ETW ou WMI sous Windows demandent souvent des droits élevés ; le connecteur netlink de Linux demande `CAP_NET_ADMIN`) ; notifications `NSWorkspace` seules sous macOS (ne voient que les apps graphiques empaquetées).
+
+Le sondage est le premier secteur des passages performance. Si `sysinfo` coûte trop, l'implémentation passe aux API natives (`NtQuerySystemInformation`, `/proc`, `proc_listpids`) sans toucher au cœur.
+
+---
+
+## R5. Premier plan
+
+**Décision** : un `ForegroundSource` par environnement, qui ne renvoie que l'identifiant du processus au premier plan, jamais un titre (FR-042).
+
+| Environnement | Moyen | Remarque |
+| --- | --- | --- |
+| Windows | `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` puis `GetWindowThreadProcessId` | Par événement, sans sondage |
+| macOS | `NSWorkspace.frontmostApplication` et la notification `didActivateApplication` | Sans autorisation particulière |
+| Linux X11 | propriété `_NET_ACTIVE_WINDOW` de la racine, puis `_NET_WM_PID` (`x11rb`) | Par événement `PropertyNotify` |
+| Linux Wayland | aucun moyen commun aux bureaux | Mode dégradé de FR-056 |
+
+Sous Wayland, il n'existe pas de protocole standard qui donne le processus au premier plan à une app ordinaire ; GNOME n'en expose aucun sans extension. La v1 applique donc FR-056 : temps actif = temps lancé hors périodes d'inactivité, FR-052 ne s'applique pas, et l'app affiche « Mesure moins fine sur ce système ».
+
+**À vérifier sur matériel** : sous une session Wayland, la valeur de `_NET_ACTIVE_WINDOW` côté XWayland quand un jeu XWayland (cas de la plupart des jeux, Proton compris) est au premier plan. Si elle est fiable pour les fenêtres XWayland, l'agent l'utilise pour elles et ne dégrade que les jeux Wayland natifs.
+
+**Alternatives écartées** : scripts KWin ou extension GNOME (spécifiques à un bureau, installation à faire par l'utilisateur, contraire au principe I) ; protocole wlroots `foreign-toplevel` (sway et Hyprland seulement, sans identifiant de processus).
+
+**Plein écran** : sous Windows et X11, comparer le rectangle de la fenêtre au premier plan avec celui de son écran (géométrie, pas contenu) sert d'indice pour classer un programme inconnu (R8). Pas d'indice de ce type sous macOS (il faudrait l'autorisation d'accessibilité).
+
+---
+
+## R6. Activité de l'utilisateur
+
+**Décision** : un `ActivitySource` qui donne l'instant de la dernière action, sans jamais lire ce qui a été tapé (FR-042). Le seuil de 5 minutes et l'arrêt à la dernière action (FR-050) sont calculés dans le cœur.
+
+| Environnement | Clavier et souris | Manette (FR-051) |
+| --- | --- | --- |
+| Windows | `GetLastInputInfo` | `gilrs` avec XInput |
+| macOS | `CGEventSourceSecondsSinceLastEventType` (état combiné du système) | `gilrs` (IOKit) |
+| Linux X11 | extension XScreenSaver (`x11rb`) | `gilrs` (evdev) |
+| Linux Wayland, GNOME | D-Bus `org.gnome.Mutter.IdleMonitor.GetIdletime` (`zbus`) | `gilrs` (evdev) |
+| Linux Wayland, KDE | D-Bus `org.freedesktop.ScreenSaver.GetSessionIdleTime` | `gilrs` (evdev) |
+| Linux Wayland, autres | protocole `ext-idle-notify-v1` | `gilrs` (evdev) |
+
+L'agent n'ouvre les manettes que pendant qu'un jeu tourne, pour ne pas réveiller le processus le reste du temps.
+
+**À vérifier sur matériel** : que XInput voit bien la manette quand l'agent est en arrière-plan ; que macOS ne demande pas l'autorisation « Surveillance de l'entrée » pour lire une manette (si oui, refus géré par FR-056) ; que `/dev/input/event*` est lisible pour une manette sur les distributions courantes (règles `uaccess` de systemd).
+
+---
+
+## R7. Reconnaître les jeux des launchers
+
+**Décision** : un `LauncherCatalog` par launcher, qui lit des fichiers locaux et renvoie la liste des jeux installés : identifiant chez le launcher, nom, dossiers d'installation, exécutables connus. Un processus dont l'exécutable est sous un dossier d'installation connu est un jeu (FR-002). Un même titre vu par deux launchers est regroupé par son identifiant de magasin quand il existe, sinon par nom normalisé (FR-003).
+
+| Launcher | Source locale |
+| --- | --- |
+| Steam (Windows, Linux, macOS) | `steamapps/libraryfolders.vdf` puis `appmanifest_*.acf` de chaque bibliothèque (nom, `installdir`) ; sous Linux, la variable `SteamAppId` et le processus parent `reaper SteamLaunch AppId=…` donnent l'identifiant, Proton compris (FR-057) |
+| Epic | manifestes JSON `*.item` de `%ProgramData%\Epic\EpicGamesLauncher\Data\Manifests` (`DisplayName`, `InstallLocation`, `LaunchExecutable`) |
+| GOG | registre `HKLM\SOFTWARE\WOW6432Node\GOG.com\Games\<id>` (nom, exécutable, dossier) |
+| Battle.net, EA, Ubisoft | entrées de désinstallation du registre filtrées par éditeur, et, pour Ubisoft, `HKLM\SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs\<id>` |
+| Lutris | base SQLite `~/.local/share/lutris/pga.db` (table `games`) |
+| Heroic | `~/.config/heroic/` : `legendaryConfig/legendary/installed.json`, `gog_store/installed.json`, `sideload_apps/library.json` |
+| App Store (macOS) | applications avec un reçu `_MASReceipt` et la catégorie `public.app-category.*-games` ou `public.app-category.games` dans `Info.plist` |
+
+Formats VDF lus avec `keyvalues-parser`. Chaque catalogue est testé avec des fichiers réels anonymisés versionnés dans `tests/fixtures/<launcher>/` (flux de travail de la constitution).
+
+**À vérifier sur matériel** : l'emplacement exact des données des launchers EA et Battle.net, qui changent souvent ; à défaut, ils tombent dans les règles générales (R8) et le panel de SC-001 le mesurera.
+
+**Hors liste minimale** : l'app Xbox et le Game Pass (choix par défaut de la PR #2, à confirmer par le mainteneur). Leurs jeux sont des paquets protégés dans `WindowsApps` ; ils restent détectables par les règles générales si l'exécutable est visible.
+
+---
+
+## R8. Classer un programme
+
+**Décision** : une fonction pure du cœur, testée par tableau, qui prend ce qu'on sait d'un processus et rend « jeu », « non reconnu » ou « ignoré ». Ordre des règles :
+
+1. Correction de l'utilisateur pour ce programme (c'est un jeu, pas un jeu) : elle l'emporte toujours (principe II).
+2. Exécutable sous un dossier d'installation d'un launcher (R7) : jeu.
+3. Exécutable présent dans le catalogue embarqué de jeux connus (construit à partir du panel de SC-001, issue #6) : jeu.
+4. Émulateur connu (RetroArch, Dolphin, PCSX2, RPCS3, Ryujinx, Cemu, DuckStation, PPSSPP, etc.) : jeu, sous le nom de l'émulateur (FR-057).
+5. Liste d'exclusion embarquée (navigateurs, outils de développement, bureautique, lecteurs vidéo, launchers eux-mêmes, OBS, Discord…) : ignoré, rien n'est conservé (FR-004, FR-042).
+6. Indices de jeu (fichiers d'un moteur à côté de l'exécutable : `UnityPlayer.dll` ou dossier `*_Data`, `Engine/Binaries` d'Unreal, paquet Godot ; `steam_api64.dll` ; exécutable Windows lancé par Wine ; plein écran au premier plan pendant au moins 2 minutes) : non reconnu (FR-008).
+7. Sinon : ignoré.
+
+Les indices ne regardent que le système de fichiers autour de l'exécutable et la géométrie de la fenêtre, jamais le processus lui-même (principe IV). Le temps d'un programme non reconnu est mesuré comme celui d'un jeu mais n'entre dans aucune stat tant que l'utilisateur n'a pas tranché.
+
+**Alternative écartée** : un modèle statistique de classification (opaque, contraire au principe II « honnête », et inutile tant que les règles tiennent SC-001 et SC-002).
+
+---
+
+## R9. Veille, hibernation et heure
+
+**Décision** :
+- Veille (FR-053) : détection par saut d'horloge entre deux sondages (plus de trois intervalles sans tick), complétée par les signaux du système quand ils sont disponibles (`RegisterSuspendResumeNotification` sous Windows, `NSWorkspace.willSleepNotification` sous macOS, signal `PrepareForSleep` de logind sous Linux). La session est close au dernier tick avant la veille ; si le jeu tourne encore au réveil, une nouvelle commence.
+- Heure locale (FR-054) : `jiff` pour les fuseaux et les changements d'heure. Chaque session stocke son début en UTC et la date locale de son début, calculée au moment où elle commence. Une session à cheval sur minuit appartient en entier à cette date ; un changement de fuseau ne réattribue pas le passé.
+- Premier jour de la semaine : `GetLocaleInfoEx(LOCALE_IFIRSTDAYOFWEEK)` sous Windows, `NSCalendar.currentCalendar.firstWeekday` sous macOS, `nl_langinfo(_NL_TIME_FIRST_WEEKDAY)` sous Linux (glibc), lundi par défaut.
+
+---
+
+## R10. Zone de notification et démarrage automatique
+
+**Icône** : `tray-icon` sous Windows et macOS (barre des menus), avec la boucle d'événements de `tao` dans l'agent ; `ksni` sous Linux (protocole StatusNotifierItem par D-Bus, sans GTK). Sans zone de notification (GNOME sans extension), l'agent tourne sans icône et l'app s'ouvre comme une autre (FR-014).
+
+**Démarrage automatique** (FR-001) et sa désactivation par l'utilisateur (FR-016) :
+
+| OS | Inscription | Détection d'une désactivation |
+| --- | --- | --- |
+| Windows | valeur `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` | `HKCU\…\Explorer\StartupApproved\Run` marque l'entrée désactivée depuis le Gestionnaire des tâches |
+| macOS 13+ | `SMAppService.mainApp.register()` | `SMAppService.mainApp.status` vaut `notRegistered` ou `requiresApproval` |
+| Linux | fichier `~/.config/autostart/temps-de-jeu.desktop` ; portail `Background` sous Flatpak | fichier absent, `Hidden=true` ou `X-GNOME-Autostart-enabled=false` |
+
+L'inscription a lieu au premier lancement. Si l'utilisateur la désactive ensuite, l'app ne la réactive jamais d'elle-même (FR-016) : elle le signale dans sa fenêtre.
+
+---
+
+## R11. Réseau : jaquettes, noms officiels, mise à jour
+
+**Décision** : client HTTP `ureq` (bloquant, léger, `rustls`), appelé seulement par l'agent, seulement si le réglage « Accès à Internet » est actif (FR-036).
+
+- **Noms officiels** : ceux des launchers, déjà lus localement (R7), suffisent dans la plupart des cas, sans réseau.
+- **Jaquettes** : pour un jeu Steam, image publique du CDN de Steam par identifiant d'application ; pour GOG, API publique des produits par identifiant ; pour Lutris et Heroic, les images déjà en cache sur la machine. Aucune clé d'API, aucun compte. Les autres jeux gardent le visuel de remplacement du design system.
+- Requêtes limitées à l'identifiant du jeu (FR-034) ; une fois récupérées, les métadonnées ne sont plus redemandées (FR-035, SC-008) ; un échec est retenté au plus une fois par jour.
+- **Mise à jour** (FR-038) : `GET https://api.github.com/repos/Thanaen/temps-de-jeu/releases/latest`, au plus une fois par jour, avec `If-None-Match` ; résultat affiché dans la fenêtre seulement.
+
+**Alternatives écartées** : IGDB (identifiants d'application Twitch à embarquer dans un logiciel libre) ; SteamGridDB (clé par utilisateur, contraire au principe I).
+
+---
+
+## R12. Communication entre l'agent et l'interface
+
+**Décision** : socket local (`interprocess` : tube nommé sous Windows, socket Unix ailleurs), messages JSON délimités par des sauts de ligne, version de protocole échangée à la connexion. Le socket sert aussi de verrou d'instance unique : un second agent qui ne peut pas s'y lier s'arrête. Détail dans [contracts/ipc.md](contracts/ipc.md).
+
+**Raisons** : un seul écrivain en base (R3), donc les corrections passent par l'agent ; l'interface reçoit l'état en direct (jeu en cours, durée) sans relire la base chaque seconde.
+
+---
+
+## R13. Langue, textes et accessibilité
+
+- Traductions : `fluent-bundle`, fichiers `locales/{fr,en}/*.ftl` ; les règles de pluriel de Fluent pour le français traitent 0 et 1 au singulier, comme le veut le design system.
+- Langue de l'OS : `sys-locale` ; français si la langue commence par `fr`, anglais sinon (FR-015).
+- Durées et nombres formatés par le cœur selon `DESIGN.md` (« 2 h 05 », « 41 min », espaces insécables, U+00A0 pour les milliers).
+- Réduction des animations : `SPI_GETCLIENTAREAANIMATION` sous Windows, `accessibilityDisplayShouldReduceMotion` sous macOS, clé `org.gnome.desktop.interface enable-animations` ou réglage GTK `gtk-enable-animations` sous Linux.
+
+---
+
+## R14. Tests
+
+- **Cœur** : horloge et sources injectables ; scénarios rejoués comme une suite d'observations datées (processus présents, premier plan, dernière action, veille). Chaque cas limite de la spec a son scénario (FR-050 à FR-057).
+- **Catalogues** : fichiers réels anonymisés dans `tests/fixtures/`.
+- **Stockage** : base temporaire par test ; tests de migration depuis chaque version publiée.
+- **Interface** : `TestAppContext` de GPUI pour les états (vide, premier lancement, pire cas du design system) ; captures relues hors CI.
+- **Performance** : bancs versionnés dans `benches/` et garde-fous par comptage (écritures en base par heure de jeu simulée, réveils par minute), conformément à `docs/perf/README.md`.
+- **Panel** : SC-001 et SC-002 mesurés à partir des listes de l'issue #6, avant chaque version.

@@ -1,0 +1,55 @@
+# Contrat : échanges entre l'agent et l'interface
+
+Socket local : tube nommé `\\.\pipe\temps-de-jeu-<utilisateur>` sous Windows, socket Unix `temps-de-jeu.sock` dans le répertoire d'exécution de l'utilisateur (`$XDG_RUNTIME_DIR`, ou le dossier de données de l'app sous macOS). Un message JSON par ligne. Le socket est aussi le verrou d'instance unique de l'agent (voir [research.md](../research.md), R12).
+
+## Connexion
+
+1. L'interface se connecte ; si personne n'écoute, elle lance `temps-de-jeu --agent` et réessaie pendant 2 secondes.
+2. Premier message de chaque côté : `{"type":"hello","protocol":1,"app_version":"x.y.z"}`. Versions de protocole différentes : l'interface affiche qu'il faut redémarrer l'app, et l'agent continue de suivre.
+
+## Agent → interface
+
+```json
+{"type":"live","now":1733500000000,
+ "current":{"game_id":12,"name":"Hades II","session_started_at":1733496400000,"active_ms":3540000}|null,
+ "today_active_ms":7260000,
+ "unrecognized_pending":2,
+ "precision":"full"|"degraded",
+ "autostart":"enabled"|"disabled_by_user"|"not_registered",
+ "update_available":"1.2.0"|null}
+```
+
+Envoyé à la connexion, à chaque changement, et toutes les 10 secondes pendant une session (l'interface interpole entre deux messages pour l'affichage à la seconde).
+
+```json
+{"type":"data_changed"}
+```
+
+Après toute écriture qui touche les stats : l'interface relit ce qu'elle affiche.
+
+```json
+{"type":"result","request_id":7,"ok":true,"undo_token":"u-81","undo_until":1733500008000}
+{"type":"result","request_id":7,"ok":false,"error":"not_found"}
+```
+
+## Interface → agent
+
+Chaque commande porte un `request_id`. Les commandes annulables renvoient un `undo_token` valable jusqu'à `undo_until`.
+
+| Commande | Champs | Exigence | Annulable |
+| --- | --- | --- | --- |
+| `mark_not_game` | `game_id` ou `program_id` | FR-020, FR-021 | oui |
+| `mark_game` | `program_id`, `game_id` facultatif (rattacher à un jeu existant) | FR-021 | non |
+| `rename_game` | `game_id`, `name` (vide = revenir au nom détecté) | FR-022 | non |
+| `merge_games` | `source_id`, `target_id` | FR-025 | non (on sépare) |
+| `split_game` | `game_id` | FR-025 | non |
+| `delete_session` | `session_id` | FR-023 | oui |
+| `delete_game` | `game_id` | FR-026 | oui |
+| `undo` | `undo_token` | | |
+| `restore_dismissed` | `program_id` | FR-024 | non |
+| `wipe_all` | `confirmed: true` | FR-026 | non, confirmation dans l'interface |
+| `set_setting` | `key`, `value` | FR-036 | non |
+| `refresh_metadata` | `game_id` | FR-035 | non |
+| `quit` | | « Quitter et arrêter le suivi » | non |
+
+L'export (FR-031) ne passe pas par l'agent : l'interface lit la base en lecture seule et écrit le fichier choisi.
