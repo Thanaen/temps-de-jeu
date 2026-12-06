@@ -2,7 +2,7 @@
 
 **Fonctionnalité** : `001-suivi-temps-de-jeu`
 **Créée** : 2026-12-05
-**Statut** : Clarifiée (session du 2026-12-05), prête pour `/speckit-plan`
+**Statut** : Clarifiée (sessions du 2026-12-05 et du 2026-12-06), prête pour `/speckit-plan`
 **Entrée** : demande du porteur du projet, résumée : une application qui suit le temps de jeu d'un utilisateur sur sa machine et lui permet de consulter ses statistiques ; zéro configuration, détection propre du jeu lancé, expérience plus simple que les outils existants ; Windows, macOS et Linux.
 
 Ce document décrit toute la v1 du produit. Les user stories sont classées par priorité : les stories P1 forment à elles seules un produit utilisable. Le plan pourra découper la suite en plusieurs livraisons.
@@ -31,6 +31,18 @@ Ces termes ont un seul sens dans tout le document. Ce sont des termes de spécif
 - Q : Au premier lancement, reprend-on le temps déjà connu des launchers ? → R : Oui, dans la mesure du possible, affiché à part (FR-032).
 - Q : L'app peut-elle aller sur Internet pour les jaquettes et les noms officiels ? → R : Oui, sans compte et sans envoyer l'historique, avec une option pour couper, et avec un cache agressif pour limiter les échanges (FR-034 à FR-036).
 - Q : Faut-il des limites ou des objectifs de temps de jeu ? → R : Non. Outils d'analyse uniquement : pas de restrictions, pas d'actions (FR-040).
+
+### Session 2026-12-06
+
+Questions soulevées par la conception du design system.
+
+- Q : À quoi compare-t-on une période en cours ? → R : À la période précédente arrêtée au même jour et à la même heure (FR-012).
+- Q : Que deviennent les sessions d'un jeu déclaré « pas un jeu » ? → R : Elles sont effacées, une fois passé le délai d'annulation (FR-020).
+- Q : Que garde-t-on d'un programme écarté ? → R : Son nom seul, pour ne plus le proposer et pour le lister parmi les programmes écartés (FR-024, FR-042).
+- Q : Un ou plusieurs réglages pour le réseau ? → R : Un seul, qui couvre les jaquettes, les noms officiels et la vérification de mise à jour (FR-036, FR-038).
+- Q : Les sessions de moins d'une minute sont-elles gardées ? → R : Oui, enregistrées, comptées et affichées (FR-006).
+- Q : À quel jour appartient une session qui passe minuit ? → R : En entier au jour où elle commence (FR-054).
+- Q : Peut-on chercher dans la liste des jeux, et écarter plusieurs programmes d'un coup ? → R : Recherche oui ; les programmes non reconnus se traitent un par un (FR-013, FR-021).
 
 ## Scénarios utilisateur et tests *(obligatoire)*
 
@@ -82,7 +94,7 @@ Le joueur parcourt la liste de tous ses jeux, en choisit un et voit son temps de
 
 **Scénarios d'acceptation** :
 
-1. **Étant donné** plusieurs jeux suivis, **quand** l'utilisateur ouvre la bibliothèque, **alors** il voit tous ses jeux et peut les trier par temps de jeu ou par date de dernière session.
+1. **Étant donné** plusieurs jeux suivis, **quand** l'utilisateur ouvre la bibliothèque, **alors** il voit tous ses jeux, peut les trier par temps de jeu ou par date de dernière session, et peut en chercher un par son nom.
 2. **Étant donné** un jeu joué plusieurs fois, **quand** l'utilisateur ouvre sa fiche, **alors** il voit temps de jeu, nombre de sessions, session moyenne, première et dernière date de jeu, et temps lancé à titre secondaire.
 3. **Étant donné** la fiche d'un jeu, **quand** l'utilisateur la consulte, **alors** une visualisation montre le temps joué par jour ou par semaine sur la période.
 4. **Étant donné** un jeu dont les métadonnées ont été récupérées, **quand** il s'affiche, **alors** sa jaquette et son nom officiel sont utilisés.
@@ -102,8 +114,8 @@ Le joueur veut voir son activité sur une période plus longue : un calendrier d
 
 1. **Étant donné** un historique de plusieurs mois, **quand** l'utilisateur ouvre l'historique, **alors** il voit un calendrier où l'intensité de chaque jour reflète le temps joué.
 2. **Étant donné** un jour du calendrier, **quand** l'utilisateur le sélectionne, **alors** il voit les jeux et les sessions de ce jour.
-3. **Étant donné** une période choisie (semaine, mois, année), **quand** elle s'affiche, **alors** l'écart avec la période précédente est indiqué.
-4. **Étant donné** une session commencée avant minuit et finie après, **quand** le calendrier s'affiche, **alors** son temps est réparti entre les deux jours.
+3. **Étant donné** une période choisie (semaine, mois, année), **quand** elle s'affiche, **alors** l'écart avec la période précédente est indiqué ; pour une période en cours, la période précédente est arrêtée au même jour et à la même heure.
+4. **Étant donné** une session commencée avant minuit et finie après, **quand** le calendrier s'affiche, **alors** tout son temps est compté le jour où elle a commencé.
 
 ---
 
@@ -113,15 +125,15 @@ L'app a compté un logiciel qui n'est pas un jeu, hésite sur un programme, ou a
 
 **Pourquoi cette priorité** : la détection ne sera jamais parfaite ; pouvoir corriger sans passer par les réglages protège la confiance (principe II de la constitution).
 
-**Test indépendant** : écarter un programme compté à tort et vérifier que ses sessions sortent des stats et qu'il n'est plus compté ; le rétablir et vérifier que ses sessions reviennent ; renommer un jeu et vérifier que le nom est repris partout.
+**Test indépendant** : écarter un programme compté à tort, vérifier que ses sessions sortent des stats, qu'il n'est plus compté et qu'il figure parmi les programmes écartés ; renommer un jeu et vérifier que le nom est repris partout.
 
 **Scénarios d'acceptation** :
 
-1. **Étant donné** un programme compté à tort, **quand** l'utilisateur choisit « Ce n'est pas un jeu », **alors** ses sessions sortent des stats et il n'est plus suivi.
+1. **Étant donné** un programme compté à tort, **quand** l'utilisateur choisit « Ce n'est pas un jeu », **alors** ses sessions sortent des stats et il n'est plus suivi ; l'utilisateur peut annuler pendant un court délai, après quoi les sessions sont effacées.
 2. **Étant donné** un programme non reconnu, **quand** l'utilisateur indique « C'est un jeu », **alors** il devient un jeu suivi et le temps déjà observé entre dans ses stats.
 3. **Étant donné** un programme non reconnu, **quand** l'utilisateur indique « Ce n'est pas un jeu », **alors** il devient un programme écarté, n'est plus proposé, et le temps observé est effacé.
 4. **Étant donné** des programmes non reconnus en attente, **alors** l'app le signale discrètement dans sa fenêtre, sans notification système ni question pendant le jeu.
-5. **Étant donné** un programme écarté par erreur, **quand** l'utilisateur le rétablit depuis la liste des programmes écartés, **alors** il est de nouveau suivi et ses anciennes sessions, s'il en avait, reviennent dans les stats.
+5. **Étant donné** un programme écarté par erreur, **quand** l'utilisateur le retire de la liste des programmes écartés, **alors** il est de nouveau proposé parmi les programmes non reconnus la prochaine fois qu'il tourne.
 6. **Étant donné** un jeu au nom technique (par exemple un nom d'exécutable), **quand** l'utilisateur le renomme, **alors** le nouveau nom s'affiche partout.
 7. **Étant donné** deux entrées qui désignent le même jeu, **quand** l'utilisateur les fusionne, **alors** il ne reste qu'un jeu qui cumule leurs sessions.
 8. **Étant donné** une session erronée, **quand** l'utilisateur la supprime, **alors** elle disparaît des stats.
@@ -189,7 +201,7 @@ Chaque cas renvoie à l'exigence qui le tranche.
 - **FR-003** : Le système DOIT associer chaque session au nom lisible du jeu, et regrouper sous un même jeu ses différents exécutables et ses différentes sources.
 - **FR-004** : Le système NE DOIT PAS compter comme jeu un logiciel qui n'en est pas un (navigateur, outil de développement, bureautique, lecteur vidéo, launcher sans jeu en cours), même en plein écran.
 - **FR-005** : Le début d'une session DOIT correspondre au lancement réel du jeu et sa fin à sa fermeture réelle. La session DOIT apparaître dans l'app au plus 30 secondes après le lancement, et se clore au plus 30 secondes après la fermeture.
-- **FR-006** : Le système DOIT enregistrer pour chaque session les champs de l'entité Session.
+- **FR-006** : Le système DOIT enregistrer pour chaque session les champs de l'entité Session. Une session de moins d'une minute DOIT être enregistrée, comptée et affichée comme les autres.
 - **FR-007** : Le système DOIT enregistrer les sessions au fil de l'eau ; un arrêt brutal de l'app ou de la machine NE DOIT PAS faire perdre plus d'une minute de la session en cours, ni aucune session terminée.
 - **FR-008** : En cas de doute sur un programme, le système NE DOIT PAS le compter dans les stats. Il DOIT le ranger parmi les programmes non reconnus, avec le temps observé, jusqu'à ce que l'utilisateur tranche.
 - **FR-009** : Le système NE DOIT PAS interrompre l'utilisateur au sujet d'un programme non reconnu.
@@ -197,17 +209,17 @@ Chaque cas renvoie à l'exigence qui le tranche.
 **Consultation**
 - **FR-010** : L'écran d'accueil DOIT afficher sans interaction : temps du jour, temps de la semaine, jeux les plus joués de la semaine, jeu en cours.
 - **FR-011** : Le système DOIT proposer une fiche par jeu : temps de jeu, nombre de sessions, session moyenne, première et dernière date, évolution dans le temps, liste des sessions, temps lancé et temps antérieur à titre secondaire.
-- **FR-012** : Le système DOIT proposer un historique en calendrier et une vue par période (semaine, mois, année) avec comparaison à la période précédente.
-- **FR-013** : Le système DOIT proposer une bibliothèque listant tous les jeux suivis, triable par temps de jeu et par date de dernière session.
+- **FR-012** : Le système DOIT proposer un historique en calendrier et une vue par période (semaine, mois, année) avec comparaison à la période précédente. Une période en cours DOIT être comparée à la période précédente arrêtée au même jour et à la même heure.
+- **FR-013** : Le système DOIT proposer une bibliothèque listant tous les jeux suivis, triable par temps de jeu et par date de dernière session, avec une recherche par nom.
 - **FR-014** : Là où l'environnement fournit une zone de notification (Windows, Linux) ou une barre des menus (macOS), l'app DOIT y rester accessible, avec le jeu en cours et le temps du jour.
 - **FR-015** : L'app DOIT être disponible en français et en anglais, et suivre par défaut la langue de l'OS.
 
 **Corrections**
-- **FR-020** : L'utilisateur DOIT pouvoir déclarer « pas un jeu » un programme suivi. Ses sessions DOIVENT alors sortir de toutes les stats, et le programme NE DOIT PLUS être suivi.
-- **FR-021** : Pour chaque programme non reconnu, l'utilisateur DOIT pouvoir indiquer « c'est un jeu » (le temps observé entre alors dans les stats) ou « pas un jeu » (le temps observé est effacé et le programme n'est plus proposé).
+- **FR-020** : L'utilisateur DOIT pouvoir déclarer « pas un jeu » un programme suivi. Ses sessions DOIVENT alors sortir aussitôt de toutes les stats, et le programme NE DOIT PLUS être suivi. L'utilisateur DOIT pouvoir annuler pendant un court délai ; passé ce délai, les sessions DOIVENT être effacées.
+- **FR-021** : Pour chaque programme non reconnu, un par un, l'utilisateur DOIT pouvoir indiquer « c'est un jeu » (le temps observé entre alors dans les stats) ou « pas un jeu » (le temps observé est effacé et le programme n'est plus proposé).
 - **FR-022** : L'utilisateur DOIT pouvoir renommer un jeu.
 - **FR-023** : L'utilisateur DOIT pouvoir supprimer une session.
-- **FR-024** : L'utilisateur DOIT pouvoir consulter la liste des programmes écartés, en rétablir un (ses anciennes sessions, s'il en avait, reviennent dans les stats) ou l'en effacer définitivement avec ses sessions.
+- **FR-024** : L'utilisateur DOIT pouvoir consulter la liste des programmes écartés et en retirer un programme, qui DOIT alors être de nouveau proposé parmi les programmes non reconnus la prochaine fois qu'il tourne.
 - **FR-025** : L'utilisateur DOIT pouvoir fusionner deux entrées qui désignent le même jeu.
 - **FR-026** : L'utilisateur DOIT pouvoir supprimer un jeu avec tout son historique, et effacer l'ensemble de ses données, après confirmation.
 
@@ -217,13 +229,14 @@ Chaque cas renvoie à l'exigence qui le tranche.
 - **FR-032** : Au premier lancement, le système DOIT importer comme temps antérieur le temps de jeu connu des launchers, lorsqu'il est lisible sur la machine. Un launcher dont le temps n'est pas lisible DOIT être ignoré sans erreur.
 - **FR-034** : Le système PEUT récupérer sur Internet la jaquette et le nom officiel des jeux reconnus. Ces requêtes NE DOIVENT contenir que ce qui identifie le jeu demandé, jamais de temps de jeu ni d'identifiant de l'utilisateur. Le service interrogé voit nécessairement l'adresse IP de la machine et le jeu demandé ; l'app DOIT le dire à l'endroit où l'accès réseau se règle.
 - **FR-035** : Une fois les métadonnées d'un jeu récupérées, le système NE DOIT PAS les redemander, sauf si l'utilisateur le demande. Une récupération échouée PEUT être retentée plus tard.
-- **FR-036** : L'utilisateur DOIT pouvoir couper tout accès réseau de l'app par un seul réglage ; l'app DOIT alors rester entièrement fonctionnelle.
+- **FR-036** : L'utilisateur DOIT pouvoir couper tout accès réseau de l'app (FR-034 et FR-038) par un seul réglage ; l'app DOIT alors rester entièrement fonctionnelle.
 - **FR-037** : La détection des jeux DOIT fonctionner sans réseau, et la liste des programmes qui tournent NE DOIT jamais quitter la machine.
+- **FR-038** : Le système PEUT vérifier sur Internet s'il existe une nouvelle version de l'app. Cette requête NE DOIT contenir aucune donnée d'usage ni identifiant de l'utilisateur.
 
 **Posture du produit**
 - **FR-040** : Le système NE DOIT PAS restreindre, bloquer, alerter ni agir sur les jeux ou sur l'utilisateur. Il DOIT présenter les chiffres sans jugement de valeur.
 - **FR-041** : Le système DOIT fonctionner sans droits administrateur. Il NE DOIT PAS s'injecter dans un jeu, lire sa mémoire, afficher quoi que ce soit par-dessus, ni installer de pilote.
-- **FR-042** : Le système NE DOIT rien conserver sur les programmes que la détection écarte d'elle-même. D'un programme écarté par l'utilisateur, il NE DOIT conserver que de quoi le reconnaître, et ses sessions passées tant que l'utilisateur ne les efface pas (FR-024). Il NE DOIT lire ni le titre ni le contenu des fenêtres, ni les frappes au clavier ; de l'activité de l'utilisateur, il NE DOIT retenir que « actif » ou « inactif ».
+- **FR-042** : Le système NE DOIT rien conserver sur les programmes que la détection écarte d'elle-même. D'un programme écarté par l'utilisateur, il NE DOIT conserver que le nom et de quoi le reconnaître, pour ne plus le proposer. Il NE DOIT lire ni le titre ni le contenu des fenêtres, ni les frappes au clavier ; de l'activité de l'utilisateur, il NE DOIT retenir que « actif » ou « inactif ».
 - **FR-043** : Le système NE DOIT PAS envoyer de notification système.
 
 **Mesure du temps**
@@ -231,7 +244,7 @@ Chaque cas renvoie à l'exigence qui le tranche.
 - **FR-051** : Une action à la manette DOIT compter comme une action de l'utilisateur, au même titre que le clavier et la souris.
 - **FR-052** : Quand plusieurs jeux tournent en même temps, seul celui qui est au premier plan DOIT accumuler du temps actif.
 - **FR-053** : À la mise en veille de la machine, la session en cours DOIT être close. Si le jeu tourne encore au réveil, une nouvelle session DOIT commencer.
-- **FR-054** : Les totaux par jour DOIVENT suivre l'heure locale de la machine. Le temps d'une session à cheval sur minuit DOIT être réparti entre les deux jours. Le premier jour de la semaine DOIT suivre les réglages régionaux de l'OS.
+- **FR-054** : Les totaux par jour DOIVENT suivre l'heure locale de la machine. Une session à cheval sur minuit DOIT être comptée en entier le jour où elle commence. Le premier jour de la semaine DOIT suivre les réglages régionaux de l'OS.
 - **FR-055** : Le système NE DOIT suivre que les programmes du compte utilisateur dans lequel il tourne.
 - **FR-056** : Quand une mesure n'est pas possible (consentement refusé à l'OS, ou environnement qui ne dit pas quelle fenêtre est au premier plan), le système DOIT continuer avec ce qui reste mesurable et DOIT indiquer dans l'app ce qui est moins précis. Sans information de premier plan, le temps actif DOIT être le temps lancé hors périodes d'inactivité, et FR-052 ne s'applique pas.
 - **FR-057** : Un jeu lancé par Proton ou par Wine DOIT être suivi comme un jeu. Un jeu lancé dans un émulateur DOIT être compté sous le nom de l'émulateur.
@@ -248,7 +261,7 @@ Exclu de la v1 :
 - Cloud gaming dans un navigateur, jeux mobiles.
 - Identification du jeu joué à l'intérieur d'un émulateur.
 - Lancer un jeu depuis l'app.
-- Mise à jour automatique de l'app : le mode de distribution et de mise à jour reste à décider.
+- Installation automatique des mises à jour : la v1 se limite à vérifier qu'une nouvelle version existe (FR-038) ; le mode de distribution reste à décider.
 
 ### Entités clés
 
@@ -277,8 +290,6 @@ Exclu de la v1 :
 - Utilisateur cible : un joueur PC sur sa propre machine, qui veut savoir à quoi il joue.
 - Windows 10+, macOS 13+ et Linux (X11 et Wayland) sont visés dès la v1.
 - L'app s'installe sans droits administrateur là où le format de distribution le permet ; le choix des formats relève du plan.
-- Une session de moins d'une minute de temps lancé est considérée comme un lancement raté et n'est pas conservée.
-- La comparaison d'une période en cours se fait avec la même portion de la période précédente (un mercredi, la semaine en cours est comparée du lundi au mercredi de la semaine d'avant).
 - L'app Xbox et le Game Pass ne font pas partie de la liste minimale de FR-002 ; leur prise en charge est à évaluer au plan.
 
 Risques connus, à traiter au plan, OS par OS :

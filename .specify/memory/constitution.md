@@ -26,7 +26,7 @@ L'app n'affiche jamais un chiffre qu'elle ne sait pas mesurer. Si un OS ou un en
 ### III. Local et privé par défaut
 Les données de jeu restent sur la machine. Aucune télémétrie, aucun compte.
 
-Pour reconnaître les jeux, l'app doit regarder quels programmes tournent. Elle n'en garde que le strict nécessaire : rien sur les programmes que la détection écarte d'elle-même, jamais le contenu des fenêtres, jamais ce qui est tapé au clavier. De l'activité de l'utilisateur, elle ne retient qu'une chose : actif ou inactif. Ce que l'utilisateur a lui-même écarté reste visible dans une liste qu'il peut corriger ou effacer.
+Pour reconnaître les jeux, l'app doit regarder quels programmes tournent. Elle n'en garde que le strict nécessaire : rien sur les programmes que la détection écarte d'elle-même, jamais le contenu des fenêtres, jamais ce qui est tapé au clavier. De l'activité de l'utilisateur, elle ne retient qu'une chose : actif ou inactif. D'un programme que l'utilisateur a lui-même écarté, elle ne garde que le nom, pour ne plus le proposer, dans une liste qu'il peut corriger.
 
 Le suivi ne dépend jamais du réseau, et la liste des programmes qui tournent ne quitte jamais la machine. Le réseau ne sert qu'à des usages accessoires, que la spec énumère un par un. Aucun de ces usages ne transmet de données d'usage ni d'identifiant de l'utilisateur, tous réduisent leurs échanges au strict minimum, et l'utilisateur peut couper tout accès réseau sans rien perdre du suivi.
 
@@ -44,7 +44,7 @@ Windows, macOS et Linux sont des plateformes de premier rang : une fonctionnalit
 Moins d'écrans, mieux finis. L'information la plus utile (« combien j'ai joué, à quoi ») se lit en un coup d'œil dès l'ouverture. Chaque nouvel écran, chaque nouveau réglage doit justifier sa présence : dans le doute, on ne l'ajoute pas.
 
 ### VII. Les données de l'utilisateur sont sacrées
-L'historique enregistré survit à un crash, à une coupure de courant et à une mise à jour ; seule une perte minime et bornée de la session en cours est tolérée, et la spec fixe cette borne. Une migration de données n'est jamais destructive et elle est testée sur des données réelles avant d'être livrée. L'utilisateur peut exporter tout son historique dans un format ouvert, et effacer ce qu'il veut. Aucune session de jeu n'est effacée sans qu'il l'ait demandé.
+L'historique enregistré survit à un crash, à une coupure de courant et à une mise à jour ; seule une perte minime et bornée de la session en cours est tolérée, et la spec fixe cette borne. Une migration de données n'est jamais destructive et elle est testée sur des données réelles avant d'être livrée. L'utilisateur peut exporter tout son historique dans un format ouvert, et effacer ce qu'il veut. Aucune session de jeu n'est effacée sans que l'utilisateur l'ait décidé, et il peut annuler juste après.
 
 ### VIII. Observer, jamais restreindre
 L'app est un outil de mesure de soi : elle constate et analyse. Elle ne limite pas, ne bloque pas, n'alerte pas et n'agit jamais sur les jeux ni sur l'utilisateur. Elle présente les chiffres sans jugement de valeur. Limites de temps, objectifs et contrôle parental sont hors du produit.
