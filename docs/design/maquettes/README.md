@@ -2,12 +2,13 @@
 
 Générateur des maquettes HTML du design system. Il sert à redessiner un écran ou à régénérer les tokens ; l'app elle-même n'en dépend pas.
 
-Prérequis : Node 22. Les captures (`shoot*.sh`, `film.sh`, `measure.mjs`) demandent en plus `google-chrome`.
+Prérequis : Node 22. La mesure des hauteurs et les captures (`measure.mjs`, `shoot*.sh`, `film.sh`) demandent en plus `google-chrome` ; `film.sh` et `collect.sh` appellent aussi ImageMagick (`convert`, `identify`, `montage`).
 
 ```sh
 cd src
 for d in worst one lundi vide; do TDJ_DATA=$d node build.mjs; done   # jeux de données extrêmes
 node build.mjs                                                       # écrans et planches dans ../out/
+node measure.mjs && node build.mjs                                   # mesure les hauteurs des planches (../out/heights.json), puis reconstruit avec
 node export-tokens.mjs ../..                                         # régénère docs/design/tokens.json et theme.rs
 ```
 

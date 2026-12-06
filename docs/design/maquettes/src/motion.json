@@ -131,6 +131,14 @@
   {
    "what": "Dépliage et repli d’une liste.",
    "why": "D’un coup. Au repli, la page revient pour que le bouton reste visible."
+  },
+  {
+   "what": "Filtrage de la liste des jeux par la recherche.",
+   "why": "Déclenché au clavier, à chaque frappe : les lignes changent d’un coup, sans fondu ni glissement."
+  },
+  {
+   "what": "Fenêtre de confirmation et son voile.",
+   "why": "Elle interrompt pour une décision définitive, « Tout effacer… » : elle apparaît et disparaît d’un coup."
   }
  ]
 }

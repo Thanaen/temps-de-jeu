@@ -15,7 +15,7 @@
 - Sombre par défaut, thème clair fourni, mêmes noms de tokens dans les deux.
 - Deux fontes embarquées (licence OFL) : Instrument Sans pour les textes, Azeret Mono pour les chiffres d'une durée, dont la chasse fixe garde les compteurs immobiles.
 - Un seul accent, orange, réservé au présent : jeu en cours, aujourd'hui, semaine ou mois en cours. Les contrôles activés (bascule, segment actif, jour affiché) n'utilisent pas l'accent. Les écarts entre périodes s'écrivent en mots, jamais en vert ou en rouge.
-- Tout est plat. Le relief (ombre portée) est réservé à ce qui flotte : menus, infobulles, message d'annulation, popover de la zone de notification.
+- Tout est plat. Le relief (ombre portée) est réservé à ce qui flotte : menus, infobulles, message d'annulation, fenêtre de confirmation, popover de la zone de notification.
 - Presque rien n'est animé (section 6).
 
 Écartées par le développeur le 5 décembre 2026 : B « Relevé » (éditorial clair) et C « Jaquette » (couleur tirée des jaquettes). Elles restent visibles sur la première rangée du canvas.
@@ -38,13 +38,14 @@ Valeurs exactes dans `tokens.json`.
 | `text_secondary` | #A9B1B9 | #4A535D | Libellés, légendes |
 | `text_tertiary` | #868F99 | #626B75 | En-têtes de colonnes, jours |
 | `accent` | #FF7A1A | #C74A07 | Le présent : point « En cours », barre et trait d'aujourd'hui |
+| `accent_hover` | #FF8F3D | #B04105 | Survol du bouton plein en accent, gardé en réserve |
 | `accent_text` | #FF8A33 | #B4430A | Texte « En cours » |
 | `on_accent` | #140A02 | #FFFFFF | Texte posé sur l'accent |
 | `data_bar` | #66717D | #7F8892 | Barres des périodes passées, barres de part, pouce de défilement |
 | `data_bar_muted` | #3A424A | #C3C9D0 | Jour à 0 min dans un graphique |
 | `data_track` | #23282E | #E1E4E8 | Piste des barres de part |
 | `heat_0` à `heat_4` | voir tokens | voir tokens | Calendrier ; `heat_0` est la couleur du fond (case creuse) |
-| `danger` | #FF7B6E | #C6281C | Suppression d'une session, rien d'autre |
+| `danger` | #FF7B6E | #C6281C | Suppression seulement : une session, un jeu, toutes les données |
 | `focus_ring` | #F3F5F6 | #101316 | Anneau de focus clavier |
 
 Contrastes contrôlés à chaque génération (WCAG AA) : texte 4,5:1 au moins sur les quatre fonds, éléments graphiques 3:1. Dernier contrôle : 0 défaut.
@@ -77,11 +78,11 @@ Trois onglets, Accueil, Historique et Jeux, plus Réglages en icône. La barre d
 | Accueil | Temps du jour, graphique de la semaine, temps de la semaine avec l'écart en mots, jeux les plus joués (5, puis « et N autres jeux cette semaine » qui déplie sur place) | FR-010, SC-005 |
 | Accueil sans session | Même structure à zéro et bloc « Tout est prêt » à la place de la liste | Zéro configuration |
 | Historique | Semaine (7 barres), Mois (calendrier à teintes), Année (12 barres) ; le jour choisi et ses sessions à droite | FR-012 |
-| Jeux | Liste triable par temps de jeu ou dernière session ; temps importé écrit à part (« 118 h avant le suivi ») | FR-013 |
-| Fiche d'un jeu | Temps de jeu, sessions, session moyenne, jeu ouvert, temps d'avant le suivi, graphique par semaine, sessions | FR-013 |
-| Programmes non reconnus | Une ligne par programme, « C'est un jeu » ou « Ce n'est pas un jeu », sans confirmation | SC-007, FR-020 à 023 |
-| Programmes écartés | Liste des noms, « Proposer de nouveau » | FR-023 |
-| Réglages | Thème, langue, démarrage, accès à Internet, export CSV et JSON, programmes écartés | FR-031 |
+| Jeux | Liste triable par temps de jeu ou dernière session, avec un champ de recherche ; temps importé écrit à part (« 118 h avant le suivi ») | FR-013 |
+| Fiche d'un jeu | Temps de jeu, sessions, session moyenne, jeu ouvert, temps d'avant le suivi, graphique par semaine, sessions ; menu Corriger : renommer, fusionner, séparer un jeu fusionné, « Ce n'est pas un jeu », « Supprimer le jeu » | FR-013, FR-020, FR-022, FR-023, FR-025, FR-026 |
+| Programmes non reconnus | Une ligne par programme, « C'est un jeu » ou « Ce n'est pas un jeu », sans confirmation | SC-007, FR-021 |
+| Programmes écartés | Liste des noms, « Proposer de nouveau » | FR-024 |
+| Réglages | Thème, langue, démarrage, accès à Internet (avec ce que voient les services interrogés), export CSV et JSON, programmes écartés, « Effacer toutes les données » | FR-016, FR-026, FR-031, FR-034, FR-036 |
 | Zone de notification | Jeu en cours et sa durée, temps du jour, Ouvrir, Quitter et arrêter le suivi | |
 
 ## 4. Composants et états
@@ -92,16 +93,20 @@ Dessinés sur la planche « Composants » du canvas.
 - **Focus clavier** : deux ombres étalées, 2 px de la couleur du fond puis 2 px de `focus_ring`. Onglet : anneau de 2 px autour du libellé, dans une boîte de 32 px. Segment : anneau de 2 px collé au segment.
 - **Onglets** : l'actif se distingue par la couleur et un trait de 2 px, sans changer de graisse.
 - **Sélecteur segmenté** : segment actif en fond `border_strong` et contour `data_bar`. Sert aussi à la langue.
-- **Bascule** : 40 × 24 dans une cible de 44 × 32 ; activée, piste claire et pastille sombre.
+- **Bascule** : 40 × 24 dans une cible de 44 × 32 ; activée, piste claire et pastille sombre. Inactive : à l'arrêt, piste vide, contour gardé, pastille en `text_primary` à 45 %, comme le texte d'un bouton désactivé ; elle reste atteignable au clavier pour que sa description soit lue, mais ne change pas d'état ; un seul cas, le lancement au démarrage coupé depuis les réglages du système (FR-016). La description d'un réglage est lue comme la description de son contrôle.
+- **Réglages** : une description tient en paragraphes de 560 px de large au plus, séparés de 8 px ; dès qu'un réglage a une description, son contrôle s'aligne sur la ligne du titre. « CSV » et « JSON » sont désactivés tant qu'il n'y a aucun jeu (« Rien à exporter pour l'instant. ») ; « Tout effacer… » l'est tant qu'il n'y a rien à effacer (« Rien à effacer pour l'instant. »). Désactivé, un bouton danger prend la couleur de texte du bouton secondaire désactivé. Lancement au démarrage coupé depuis le système : l'app ne le réactive pas d'elle-même, la description devient « Lancement désactivé dans les réglages du système : c'est là qu'il peut être réactivé. En attendant, le suivi ne démarre qu'à l'ouverture de Temps de Jeu. » et le bandeau au repos porte le lien « Lancement au démarrage désactivé », qui ouvre les Réglages ; ce lien disparaît une fois les Réglages ouverts, ou dès que le système le réautorise.
 - **Ligne de jeu** : clic pour ouvrir la fiche ; clic droit, ou « … » au survol et au focus à une place réservée, pour le menu Corriger. Le fond du survol déborde de 12 px de chaque côté, le contenu ne bouge pas.
 - **Barres** : valeur écrite au-dessus de chaque barre, hauteur fixe de 140 px, échelle donnée par la plus haute barre avec un plancher d'une heure. Colonnes réparties sur toute la largeur, barre plafonnée à 64 px (72 dans l'historique et la fiche). Emplacements vides gardés : 7 jours, 8 semaines remplies par la droite, 12 mois. Douze mois, ou semaines dès 100 h : heures arrondies sans unité sous « …, en heures », valeur exacte en infobulle.
 - **Calendrier** : jour à 0 min en case creuse, quatre teintes relatives à la plus grosse journée du mois (échelle d'au moins 2 h), jour à venir ou d'avant le suivi réduit à son numéro. Jour affiché : 2 px de `text_primary`, 1 px de fond, puis la teinte. Aujourd'hui : numéro gras et trait d'accent sous la case. Au clavier, la sélection suit le focus.
 - **Flèches de période** : désactivées quand il n'y a rien avant le début du suivi ou après la période en cours.
-- **Message d'annulation** : pas de fenêtre de confirmation ; l'action s'applique et un message, en bas à gauche du contenu, propose de l'annuler pendant 8 secondes (480 px au plus, deux lignes au plus). Ctrl+Z ou Cmd+Z fait de même. Plusieurs actions dans le délai : un seul message qui les compte, et le bouton devient « Tout annuler ».
+- **Message d'annulation** : pas de fenêtre de confirmation, sauf pour « Tout effacer… » ; l'action s'applique et un message, en bas à gauche du contenu, propose de l'annuler pendant 8 secondes (480 px au plus, deux lignes au plus). Ctrl+Z ou Cmd+Z fait de même. Plusieurs actions dans le délai : un seul message qui les compte, et le bouton devient « Tout annuler ». « Supprimer le jeu » (menu Corriger, sous un séparateur, en `danger`) passe par ce message : « Astérie supprimé avec son historique. Il sera de nouveau suivi s'il est relancé. » ; si le jeu tourne à ce moment-là, « Astérie supprimé avec son historique. Sa session en cours repart de zéro. » Dans le menu, deux infobulles disent la différence : « Ce n'est pas un jeu », « Erreur de détection : efface ses sessions ; ce programme ne sera plus suivi. » ; « Supprimer le jeu », « Efface son historique ; il sera de nouveau suivi s'il est relancé. » Ctrl+Z annule l'action tant que le message est affiché, même si le focus est dans un champ de saisie.
+- **Défaire une fusion** (FR-025) : le menu Corriger d'un jeu issu d'une fusion gagne une entrée par jeu absorbé, « Séparer Prototype Lumen » ; au-delà de trois, une seule entrée « Séparer… » ouvre leur liste, titrée « Jeux fusionnés avec Astérie ». Un nom long est coupé par la fin, nom complet en infobulle ; le menu ne dépasse pas 320 px. Le jeu séparé retrouve son nom, sa jaquette et ses sessions d'origine ; message « Prototype Lumen et Astérie sont de nouveau séparés. » La recherche de Jeux trouve aussi un jeu par le nom d'un jeu qu'il a absorbé.
+- **Fenêtre de confirmation** : une seule dans l'app, pour « Tout effacer… » dans les Réglages, parce que l'effacement est définitif (FR-026). 420 px de large au plus, centrée, à 24 px au moins des bords ; fond `bg_raised`, contour `border_strong`, rayon lg, ombre ; le reste de l'app est voilé (noir à 60 %, 40 % en thème clair), sans flou ; elle apparaît et disparaît d'un coup. Titre « Effacer toutes les données ? », ce qui part, ce qui reste (les réglages, le suivi), puis « Cet effacement est définitif. » sur sa propre ligne en `text_primary` ; boutons « Annuler » (focus à l'ouverture) et « Tout effacer » en `danger`. Tab tourne entre les deux boutons, Échap et un clic sur le voile annulent ; après « Annuler », le focus revient au bouton « Tout effacer… ». Après l'effacement, l'écran reste sur Réglages, un message sans bouton dit « Toutes les données ont été effacées. » pendant 8 secondes et le focus va au titre « Réglages », sans anneau. Si un jeu tourne, il reste suivi : sa session repart de zéro et « Tout effacer… » reste actif ; sinon le bouton est désactivé et l'accueil revient à son état de premier lancement.
+- **Champ de recherche** (Jeux, dès deux jeux) : 220 × 32, fond `bg_surface`, contour `border_strong`, loupe de 16 px, croix dans une cible de 32 px ; à gauche du tri, dans le bloc d'en-tête fixe ; même champ que dans « Fusionner avec… ». La liste se filtre à chaque frappe, d'un coup, sur le nom du jeu, sans tenir compte des majuscules, des accents ni des ligatures (« coeur » trouve « Cœur ») ; le compteur devient « 2 sur 9 jeux ». Ctrl+F ou Cmd+F y place le focus, flèche Bas passe à la première ligne, Entrée ouvre le premier résultat, Échap vide le champ, un second Échap rend le focus à la liste. La croix (« Vider la recherche ») n'existe que si le champ contient du texte et reste hors de l'ordre de tabulation ; après elle, le focus revient dans le champ. La recherche survit à un aller-retour vers la fiche d'un jeu et s'efface quand on change d'onglet. Sans résultat, les en-têtes de colonnes restent : « Aucun jeu ne correspond à « donjon ». » (saisie coupée à 24 caractères) et un bouton « Afficher tous les jeux ». Curseur de saisie : trait de 1 px en `text_primary`, 16 px de haut, fixe ; sélection sur fond `data_bar`. Dans « Fusionner avec… », Échap vide le champ s'il contient du texte, sinon ferme le menu.
 - **Défilement** : onglets et bandeau fixes, le reste défile d'un bloc ; sur Jeux et Programmes écartés, le bloc d'en-tête reste fixe et seules les lignes défilent. Barre dessinée par l'app : pouce de 8 px, `data_bar`, `text_secondary` au survol.
 - **Infobulle** : apparaît d'un coup après 400 ms, sans délai d'un élément à son voisin ; ne répète jamais un texte visible.
 - **Bloc « Tout est prêt »** : tant qu'aucune session n'est mesurée. Si un programme non reconnu attend, sa deuxième ligne devient un lien vers l'écran des programmes.
-- **Zone de notification** : popover sur Windows et macOS, menu natif là où le bureau n'accepte que cela. Le menu natif est aussi le repli accepté partout si le popover coûte trop cher.
+- **Zone de notification** : popover dessiné par l'app ; menu natif seulement là où le bureau n'accepte que cela, avec les mêmes lignes.
 
 ## 5. Écriture
 
@@ -127,7 +132,7 @@ Tout ce qui se voit plusieurs fois par jour s'affiche d'un coup. Cinq animations
 
 Tokens : 120 ms et 200 ms ; `ease_out` = 1 − (1 − t)^5, `ease_out_soft` = 1 − (1 − t)^3, `ease_in_out` en quart. Les formules font foi, les courbes de Bézier des maquettes n'en sont que des approximations.
 
-Onze candidats rejetés, avec leur raison, sur la même planche : ouverture de la fenêtre, changement d'onglet, croissance des barres, compteurs, survols, menus, sélection d'un jour, premier lancement, flèches de période, bandeau, dépliage d'une liste.
+Treize candidats rejetés, avec leur raison, sur la même planche : ouverture de la fenêtre, changement d'onglet, croissance des barres, compteurs, survols, menus, sélection d'un jour, premier lancement, flèches de période, bandeau, dépliage d'une liste, filtrage par la recherche, fenêtre de confirmation et son voile.
 
 ## 7. Réalisation en GPUI
 
@@ -137,6 +142,7 @@ Rien dans les maquettes ne demande ce que GPUI n'a pas : ni espacement des lettr
 
 - **Lignes de base.** GPUI aligne les bas des boîtes de texte. Même interligne pour tous les textes d'une rangée ; quand deux corps se suivent, marge basse sur le plus petit, calculée avec les métriques des fontes (`font_metrics` dans les tokens). Avec un interligne de 1 : 8 px pour l'unité du hero, 3 px pour celle du display, 2 px entre une valeur de 24 et une de 40.
 - **Barre de défilement** : GPUI fait défiler mais ne dessine pas de barre.
+- **Champ de saisie** : le champ de recherche est à construire ou à prendre dans une bibliothèque, point à vérifier au plan technique.
 - **Interruption d'une animation** : elle s'écrit à la main, la valeur courante devient le nouveau départ.
 - **Déplacements** : marge animée pour la montée du message, position animée pour la pastille, hauteur animée et contenu rogné pour le repli d'une ligne.
 - **Icône de zone de notification** : hors GPUI.
@@ -147,18 +153,23 @@ Rien dans les maquettes ne demande ce que GPUI n'a pas : ni espacement des lettr
 
 Les écrans ont été rendus avec quatre jeux de données en plus de la démonstration, à 820, 1120 et 1600 px : pire cas (noms très longs, 20 000 h, 240 jeux, 137 programmes écartés, journée de 14 h, session de moins d'une minute), tout à exactement 1, lundi matin (rien joué, jeu importé jamais relancé), premier lancement. Les règles qui en sortent sont dans `DESIGN.md`.
 
-## 9. Questions de produit ouvertes
+## 9. Décisions de produit
 
-Le dessin a pris une option par défaut pour chacune ; aucune n'est tranchée.
+Onze questions étaient restées ouvertes à la fin de la relecture. Elles ont été tranchées le 6 décembre 2026.
 
-1. Sur quoi porte « à ce stade » dans les comparaisons de la période en cours (même jour de la semaine, même heure).
-2. Sessions d'un jeu écarté : effacées (texte actuel « Sessions effacées », FR-020) ou seulement sorties des statistiques.
-3. Garder le nom des programmes écartés, alors que le principe III dit de ne rien garder à leur sujet.
-4. « Jeux » ou « Bibliothèque » pour l'onglet (FR-013 dit bibliothèque).
-5. « Jeu ouvert » remplace « temps lancé » de la spec ; « au démarrage de l'ordinateur » remplace « ouverture de session » (FR-001).
-6. Un seul interrupteur Internet pour les jaquettes et la vérification de mise à jour.
-7. Sessions de moins d'une minute : enregistrées ou non.
-8. Jour auquel compte une session qui passe minuit (les maquettes la comptent le jour où elle commence).
-9. Recherche dans Jeux pour les grandes bibliothèques ; « tout écarter » quand beaucoup de programmes attendent.
-10. Popover ou menu natif dans la zone de notification.
-11. Le format des durées diffère de celui d'autres apps du même développeur : voulu ou à aligner.
+| Sujet | Décision |
+| --- | --- |
+| Comparaison « à ce stade » | La période en cours est comparée à la précédente arrêtée au même jour et à la même heure |
+| Sessions d'un jeu écarté | Effacées après les 8 secondes d'annulation, pas seulement sorties des statistiques (FR-020) |
+| Programmes écartés | Seul leur nom est gardé, pour ne plus les proposer et pour les lister ; le principe III est à préciser en ce sens |
+| Nom de l'onglet | « Jeux » ; « bibliothèque » reste le terme de la spec (FR-013) |
+| Temps où le jeu tourne | « Jeu ouvert » à l'écran ; « temps lancé » reste le terme de la spec |
+| Lancement automatique | « au démarrage de l'ordinateur » à l'écran ; l'app se lance à l'ouverture de session (FR-001) |
+| Accès à Internet | Un seul interrupteur pour les jaquettes, les noms officiels et la vérification de mise à jour |
+| Sessions de moins d'une minute | Enregistrées, comptées dans les totaux et affichées (« moins d'une minute ») |
+| Session qui passe minuit | Comptée en entier le jour où elle commence |
+| Grandes bibliothèques | Recherche dans Jeux ; pas de « tout écarter », les programmes se traitent un par un |
+| Zone de notification | Popover dessiné par l'app ; menu natif seulement là où le système l'impose |
+| Format des durées | « 2 h 05 », même s'il diffère de celui d'autres apps du même développeur |
+
+Deux questions restent posées depuis le 6 décembre 2026, nées des ajouts de ce jour. « Tout effacer » garde-t-il les réglages ? Les maquettes disent oui (« Les réglages sont conservés »), alors que le scénario 3 de la user story 7 dit qu'il ne reste aucune donnée. Après « Tout effacer », le temps connu des launchers est-il réimporté ? Les maquettes supposent que non.

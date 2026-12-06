@@ -154,13 +154,24 @@ pub mod size {
     pub const TAB_BAR_HEIGHT: Pixels = px(52.);
     pub const LIVE_STRIP_HEIGHT: Pixels = px(60.);
     pub const PAGE_MARGIN: Pixels = px(32.);
+    pub const COLUMN_GUTTER: Pixels = px(48.);
     pub const CONTENT_MAX_WIDTH: Pixels = px(1200.);
+    pub const WINDOW_MIN_WIDTH: Pixels = px(820.);
+    pub const WINDOW_MIN_HEIGHT: Pixels = px(660.);
+    pub const HOME_FIVE_GAMES_MIN_HEIGHT: Pixels = px(740.);
     pub const ROW_PROGRAM: Pixels = px(72.);
     pub const ROW_SESSION_SHEET: Pixels = px(52.);
     pub const ROW_SESSION_HISTORY: Pixels = px(80.);
     pub const CHART_HEIGHT: Pixels = px(140.);
+    pub const CHART_BAR_MAX_WIDTH: Pixels = px(64.);
+    pub const CHART_BAR_MAX_WIDTH_HISTORY: Pixels = px(72.);
+    pub const CHART_SCALE_FLOOR_MINUTES: f32 = 60.;
     pub const SCROLLBAR_THUMB: Pixels = px(8.);
+    pub const SCROLLBAR_HIT: Pixels = px(16.);
     pub const TOAST_MAX_WIDTH: Pixels = px(480.);
+    pub const SEARCH_FIELD_WIDTH: Pixels = px(220.);
+    pub const FOCUS_RING: Pixels = px(2.);
+    pub const FOCUS_GAP: Pixels = px(2.);
 }
 
 pub mod motion {

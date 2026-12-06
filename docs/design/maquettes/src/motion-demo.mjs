@@ -46,7 +46,7 @@ export const motionCss = (T, M = T.motion) => `
 .m .seg{background:transparent;color:${T.color.textSecondary};border:1px solid transparent}
 .m:not(.is-slow) .seg-real,.m.is-slow .seg-slow,.m:not(.is-reduce) .seg-full,.m.is-reduce .seg-less{background:${T.color.borderStrong};border-color:${T.color.dataBar};color:${T.color.textPrimary}}
 .m button:focus-visible{outline:none;box-shadow:0 0 0 2px ${T.color.bgApp},0 0 0 4px ${T.color.focusRing}}
-/* Mouvement réduit : moins et plus doux, pas zéro. Plus aucun déplacement ni repli animé ; les fondus restent. */
+/* Mouvement réduit : moins et plus doux, pas zéro. Plus aucun déplacement ni repli animé ; la ligne part d’un coup et le point reste fixe. Restent les fondus d’arrivée : message d’annulation et jaquette. */
 .m.is-reduce .row-x,.m.is-reduce .row-c,.m.is-reduce .empty{transition:none !important}
 .m.is-reduce .toast,.m.is-reduce.is-removed .toast{transform:none;transition:opacity var(--fast) var(--soft)}
 .m.is-reduce .tg-knob{transition:none}

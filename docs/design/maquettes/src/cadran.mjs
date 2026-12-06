@@ -54,7 +54,7 @@ export const focusRing = (T, bg = T.color.bgApp) => `0 0 0 2px ${bg}, 0 0 0 4px 
 
 export const label = (T, s, extra = {}, title) => h('div', { ...(title ? { $: { title } } : {}), ...text(T, 'body', { fontWeight: 500, color: T.color.textSecondary, ...extra }) }, t(s));
 
-export function button(T, kind, content, { ic, href, aria, tip, pressed, state } = {}) {
+export function button(T, kind, content, { ic, href, aria, tip, pressed, state, on, describedBy } = {}) {
   const C = T.color;
   const kinds = {
     primary: { background: state === 'hover' ? C.accentHover : C.accent, color: C.onAccent, border: `1px solid ${state === 'hover' ? C.accentHover : C.accent}` },
@@ -63,8 +63,8 @@ export function button(T, kind, content, { ic, href, aria, tip, pressed, state }
     danger: { background: state === 'hover' ? C.bgHover : 'transparent', color: C.danger, border: `1px solid ${C.borderStrong}` },
   };
   const iconOnly = !content;
-  const style = { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: T.space[2], height: 32, minWidth: 32, boxSizing: 'border-box', padding: iconOnly ? 0 : `0 ${T.space[3]}px`, borderRadius: T.radius.md, cursor: 'pointer', textDecoration: 'none', whiteSpace: 'nowrap', flex: 'none', ...text(T, 'small', { fontWeight: 500, lineHeight: 1 }), ...kinds[kind], ...(state === 'focus' ? { boxShadow: focusRing(T) } : {}), ...(state === 'disabled' ? { opacity: 0.45, cursor: 'default' } : {}) };
-  const attrs = { ...(aria ? { 'aria-label': aria } : {}), ...(tip || (aria && iconOnly) ? { title: tip || aria } : {}), ...(pressed !== undefined ? { 'aria-pressed': String(pressed) } : {}) };
+  const style = { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: T.space[2], height: 32, minWidth: 32, boxSizing: 'border-box', padding: iconOnly ? 0 : `0 ${T.space[3]}px`, borderRadius: T.radius.md, cursor: 'pointer', textDecoration: 'none', whiteSpace: 'nowrap', flex: 'none', ...text(T, 'small', { fontWeight: 500, lineHeight: 1 }), ...kinds[kind], ...(state === 'focus' ? { boxShadow: focusRing(T, on) } : {}), ...(state === 'disabled' ? { opacity: 0.45, cursor: 'default', ...(kind === 'danger' ? { color: C.textPrimary } : {}) } : {}) }; // désactivé, le rouge à 45 % serait le texte le plus pâle de l'écran
+  const attrs = { ...(aria ? { 'aria-label': aria } : {}), ...(tip || (aria && iconOnly) ? { title: tip || aria } : {}), ...(pressed !== undefined ? { 'aria-pressed': String(pressed) } : {}), ...(describedBy ? { 'aria-describedby': describedBy } : {}) };
   const kids = [ic && icon(ic, 16), content && t(content)];
   return href ? h('a', { $: { href, ...attrs }, ...style }, ...kids) : h('button', { $: { type: 'button', ...attrs, ...(state === 'disabled' ? { disabled: '' } : {}) }, ...style }, ...kids);
 }
@@ -77,11 +77,13 @@ export function segmented(T, options, active, ariaLabel, focusIndex = -1) {
 }
 
 // Bascule : pas d'accent (réservé au présent). Activée = piste claire, pastille sombre. Cible de 44 × 32.
-export function toggle(T, on, ariaLabel, focus = false) {
+export function toggle(T, on, ariaLabel, opts = false) {
+  const { focus = false, disabled = false, describedBy } = typeof opts === 'object' ? opts : { focus: opts };
   const C = T.color;
-  return h('button', { $: { type: 'button', role: 'switch', 'aria-checked': String(on), 'aria-label': ariaLabel }, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 44, height: 32, marginRight: -2, padding: 0, border: 'none', background: 'transparent', cursor: 'pointer', flex: 'none' },
-    h('span', { position: 'relative', display: 'block', width: 40, height: 24, boxSizing: 'border-box', borderRadius: T.radius.full, border: `1px solid ${on ? C.textPrimary : C.borderStrong}`, background: on ? C.textPrimary : C.bgRaised, ...(focus ? { boxShadow: focusRing(T) } : {}) },
-      h('span', { position: 'absolute', top: 3, left: on ? 19 : 3, width: 16, height: 16, borderRadius: '50%', background: on ? C.bgApp : C.textSecondary })));
+  // Inactive (le réglage ne dépend plus de l'app) : piste vide, contour gardé, pastille au niveau du texte des boutons désactivés (text_primary à 45 %). Elle reste atteignable au clavier, pour que sa description soit lue, mais ne change pas d'état.
+  return h('button', { $: { type: 'button', role: 'switch', 'aria-checked': String(on), 'aria-label': ariaLabel, ...(describedBy ? { 'aria-describedby': describedBy } : {}), ...(disabled ? { 'aria-disabled': 'true' } : {}) }, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 44, height: 32, marginRight: -2, padding: 0, border: 'none', background: 'transparent', cursor: disabled ? 'default' : 'pointer', flex: 'none' },
+    h('span', { position: 'relative', display: 'block', width: 40, height: 24, boxSizing: 'border-box', borderRadius: T.radius.full, border: `1px solid ${on ? C.textPrimary : C.borderStrong}`, background: on ? C.textPrimary : disabled ? 'transparent' : C.bgRaised, ...(focus ? { boxShadow: focusRing(T) } : {}) },
+      h('span', { position: 'absolute', top: 3, left: on ? 19 : 3, width: 16, height: 16, borderRadius: '50%', background: on ? C.bgApp : disabled ? C.textPrimary : C.textSecondary, ...(disabled ? { opacity: 0.45 } : {}) })));
 }
 
 const gameCover = (T, id, w) => (games[id].noCover ? monogram(T, games[id].name, w) : cover(id, w, T.radius.cover, T.color.borderSubtle));
@@ -126,9 +128,10 @@ export function shell(T, active, playing, ...content) {
 }
 
 // Message d'annulation, ancré en bas de la fenêtre.
-export const toast = (T, message) => h('div', { position: 'absolute', left: 0, right: 0, bottom: T.space[6], pointerEvents: 'none' }, h('div', { display: 'flex', justifyContent: 'flex-start', ...container(`0 ${T.space[8]}px`) },
-  h('div', { $: { role: 'status' }, display: 'inline-flex', alignItems: 'center', gap: T.space[4], maxWidth: 480, boxSizing: 'border-box', padding: `${T.space[2]}px ${T.space[2]}px ${T.space[2]}px ${T.space[4]}px`, background: T.color.bgRaised, border: `1px solid ${T.color.borderStrong}`, borderRadius: T.radius.md, boxShadow: `0 8px 24px ${T.mode === 'dark' ? 'rgba(0,0,0,0.45)' : 'rgba(16,19,22,0.14)'}`, pointerEvents: 'auto' },
-    h('span', text(T, 'small', { color: T.color.textPrimary, lineHeight: 1.4 }), t(message)), button(T, 'secondary', 'Annuler'))));
+// Sans action (« Toutes les données ont été effacées. »), le message n'a pas de bouton et ses marges sont égales.
+export const toast = (T, message, { action = 'Annuler' } = {}) => h('div', { position: 'absolute', left: 0, right: 0, bottom: T.space[6], pointerEvents: 'none' }, h('div', { display: 'flex', justifyContent: 'flex-start', ...container(`0 ${T.space[8]}px`) },
+  h('div', { $: { role: 'status' }, display: 'inline-flex', alignItems: 'center', gap: T.space[4], maxWidth: 480, minHeight: 50, boxSizing: 'border-box', padding: action ? `${T.space[2]}px ${T.space[2]}px ${T.space[2]}px ${T.space[4]}px` : `${T.space[2]}px ${T.space[4]}px`, background: T.color.bgRaised, border: `1px solid ${T.color.borderStrong}`, borderRadius: T.radius.md, boxShadow: `0 8px 24px ${T.mode === 'dark' ? 'rgba(0,0,0,0.45)' : 'rgba(16,19,22,0.14)'}`, pointerEvents: 'auto' },
+    h('span', text(T, 'small', { color: T.color.textPrimary, lineHeight: 1.4 }), t(message)), action && button(T, 'secondary', action))));
 
 // ── Graphique en barres (jours, semaines ou mois) ─────────────────────────
 // La valeur est écrite au-dessus de chaque barre. L'échelle est donnée par la plus haute barre, avec un plancher d'une heure :
@@ -412,11 +415,27 @@ export function historyYear(T) {
 }
 
 // ── Jeux ──────────────────────────────────────────────────────────────────
-export function gamesList(T, { limit = Infinity } = {}) {
+// Champ de recherche : même champ que dans « Fusionner avec… ». La croix n'existe que si le champ contient du texte.
+// Sans majuscules, sans accents, ligatures ouvertes : « coeur » trouve « Cœur ».
+const norm = (s) => s.toLowerCase().replace(/œ/g, 'oe').replace(/æ/g, 'ae').normalize('NFD').replace(/\p{Diacritic}/gu, '');
+export function searchField(T, { value = '', state, width = 220, on } = {}) { // on : fond sur lequel le champ est posé, pour l'écart de l'anneau de focus
   const C = T.color;
+  return h('div', { display: 'flex', alignItems: 'center', gap: T.space[2], width, height: 32, flex: 'none', boxSizing: 'border-box', paddingLeft: 10, borderRadius: T.radius.md, border: `1px solid ${C.borderStrong}`, background: state === 'hover' ? C.bgHover : C.bgSurface, ...(state === 'focus' ? { boxShadow: focusRing(T, on) } : {}) },
+    h('span', { $: { 'aria-hidden': 'true' }, display: 'flex', flex: 'none', color: C.textTertiary }, icon('search', 16)),
+    // Avec le focus, le curseur de saisie est dessiné : trait de 1 px en text_primary, fixe.
+    state === 'focus'
+      ? h('span', { $: { role: 'textbox', 'aria-label': 'Rechercher un jeu' }, display: 'flex', alignItems: 'center', flex: 1, minWidth: 0, height: 30, whiteSpace: 'nowrap', overflow: 'hidden', ...text(T, 'small', { color: value ? C.textPrimary : C.textTertiary }) }, value && t(value), h('span', { $: { 'aria-hidden': 'true' }, display: 'block', flex: 'none', width: 1, height: 16, margin: value ? '0 0 0 1px' : '0 1px 0 0', background: C.textPrimary }), !value && t('Rechercher un jeu'))
+      : h('input', { $: { type: 'text', placeholder: 'Rechercher un jeu', 'aria-label': 'Rechercher un jeu', ...(value ? { value } : {}) }, flex: 1, minWidth: 0, height: 30, padding: 0, border: 'none', outline: 'none', background: 'transparent', ...text(T, 'small', { color: value ? C.textPrimary : C.textTertiary }) }),
+    value ? h('button', { $: { type: 'button', tabindex: '-1', 'aria-label': 'Vider la recherche', title: 'Vider la recherche' }, display: 'flex', alignItems: 'center', justifyContent: 'center', width: 32, height: 32, margin: '-1px -1px -1px 0', flex: 'none', padding: 0, border: 'none', borderRadius: T.radius.md, background: 'transparent', color: C.textSecondary, cursor: 'pointer' }, icon('x', 16)) : h('span', { width: T.space[2], flex: 'none' }));
+}
+
+export function gamesList(T, { limit = Infinity, query = '', focus = false } = {}) {
+  const C = T.color;
+  const q = norm(query.trim());
+  const found = q ? library.filter((it) => norm(games[it.game].name).includes(q)) : library;
   const colLast = { width: 140, flex: 'none' };
   const colTime = { minWidth: 96, flex: 'none', display: 'flex', justifyContent: 'flex-end' };
-  const rows = library.slice(0, limit).map((it) => h('li', { borderTop: `1px solid ${C.borderSubtle}` },
+  const rows = found.slice(0, limit).map((it) => h('li', { borderTop: `1px solid ${C.borderSubtle}` },
     h('a', { $: { href: F.game }, display: 'flex', alignItems: 'center', gap: T.space[4], padding: `${T.space[2]}px 0`, textDecoration: 'none' },
       h('span', { $: { 'aria-hidden': 'true' }, display: 'flex' }, gameCover(T, it.game, 32)),
       col({ flex: 1, minWidth: 0, gap: 2 },
@@ -430,11 +449,17 @@ export function gamesList(T, { limit = Infinity } = {}) {
     h('main', { display: 'flex', flexDirection: 'column', gap: T.space[5], ...container(`${T.space[6]}px ${T.space[8]}px ${T.space[8]}px`) },
       titleRow(
         row({ gap: T.space[3], alignItems: 'baseline' }, pageTitle(T, 'Jeux'),
-          library.length > 0 && h('span', text(T, 'small', { color: C.textSecondary }), t(plural(library.length, 'jeu', 'jeux')))),
-        library.length > 1 && row({ gap: T.space[3] }, h('span', text(T, 'small', { color: C.textSecondary }), t('Trier par')), segmented(T, ['Temps de jeu', 'Dernière session'], 0, 'Tri'))),
-      library.length === 0 ? emptyNote(T, 'Aucun jeu pour l’instant. Le premier jeu reconnu apparaîtra ici. Aucun réglage nécessaire.') : col({},
+          library.length > 0 && h('span', { $: { 'aria-live': 'polite' }, ...text(T, 'small', { color: C.textSecondary }) }, t(q ? `${found.length} sur ${plural(library.length, 'jeu', 'jeux')}` : plural(library.length, 'jeu', 'jeux')))),
+        library.length > 1 && row({ gap: T.space[4] },
+          searchField(T, { value: query, state: focus ? 'focus' : undefined }),
+          row({ gap: T.space[3] }, h('span', text(T, 'small', { color: C.textSecondary }), t('Trier par')), segmented(T, ['Temps de jeu', 'Dernière session'], 0, 'Tri')))),
+      library.length === 0 ? emptyNote(T, 'Aucun jeu pour l’instant. Le premier jeu reconnu apparaîtra ici. Aucun réglage nécessaire.')
+      : col({},
         row({ gap: T.space[4], paddingBottom: T.space[2] }, th('Jeu', { flex: 1, paddingLeft: 32 + T.space[4] }), moreSlot(T), th('Dernière session', colLast), th('Temps de jeu', { minWidth: 96, flex: 'none', textAlign: 'right' })),
-        h('ul', { listStyle: 'none', margin: 0, padding: 0 }, ...rows))));
+        found.length === 0
+          // Aucun résultat : les en-têtes et leur filet restent, le message prend la place des lignes, dans la colonne des noms.
+          ? col({ gap: T.space[4], alignItems: 'flex-start', borderTop: `1px solid ${C.borderSubtle}`, padding: `${T.space[4]}px 0 0 ${32 + T.space[4]}px` }, emptyNote(T, `Aucun jeu ne correspond à « ${query.length > 24 ? `${query.slice(0, 24)}…` : query} ».`), button(T, 'secondary', 'Afficher tous les jeux'))
+          : h('ul', { listStyle: 'none', margin: 0, padding: 0 }, ...rows))));
 }
 
 // ── Programmes non reconnus ───────────────────────────────────────────────
@@ -478,24 +503,57 @@ export function dismissedScreen(T) {
 }
 
 // ── Réglages ──────────────────────────────────────────────────────────────
-export function settings(T) {
+// autostartOff : le démarrage automatique a été coupé depuis les réglages du système (FR-016). erased : l'écran juste après « Tout effacer ».
+export function settings(T, { autostartOff = false, erased = false, idle = false } = {}) {
   const C = T.color;
-  const item = (title, desc, control) => h('li', { display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: `${T.space[3]}px ${T.space[6]}px`, padding: `${T.space[4]}px 0`, borderTop: `1px solid ${C.borderSubtle}` },
+  const nothingToErase = erased || (library.length === 0 && unknown.length === 0 && !settingsData.dismissedCount);
+  const noSession = erased || library.length === 0;
+  const dismissedCount = erased ? 0 : settingsData.dismissedCount;
+  const id = (s) => `regl-${s}`;
+  // Dès qu'il y a une description, le contrôle s'aligne sur la ligne du titre : il ne flotte pas au milieu du texte et tous les contrôles sont à la même hauteur dans leur ligne.
+  const item = (title, desc, control, key) => h('li', { display: 'flex', flexWrap: 'wrap', alignItems: desc ? 'flex-start' : 'center', justifyContent: 'space-between', gap: `${T.space[3]}px ${T.space[6]}px`, padding: `${T.space[4]}px 0`, borderTop: `1px solid ${C.borderSubtle}` },
     col({ flex: '1 1 320px', minWidth: 0, gap: 2 },
       h('span', text(T, 'body', { fontWeight: 500, color: C.textPrimary }), t(title)),
-      desc && h('span', text(T, 'small', { color: C.textSecondary, lineHeight: 1.45 }), t(desc))),
-    control);
-  return shell(T, 'Réglages', now.playing,
+      // Une description longue se lit en paragraphes de 560 px au plus (environ 90 signes par ligne).
+      desc && h('span', { $: key ? { id: id(key) } : {}, display: 'flex', flexDirection: 'column', gap: T.space[2], maxWidth: 560 }, ...[].concat(desc).map((d) => h('span', text(T, 'small', { color: C.textSecondary, lineHeight: 1.45 }), t(d))))),
+    desc ? h('span', { display: 'flex', alignItems: 'center', flex: 'none', height: 32, marginTop: -5 }, control) : control);
+  return shell(T, 'Réglages', erased || idle ? null : now.playing, { topBar: erased ? { unknownCount: 0 } : undefined },
     h('main', container(`${T.space[6]}px ${T.space[8]}px ${T.space[8]}px`), col({ gap: T.space[4], maxWidth: 756 }, // 756 = fenêtre minimale de 820 moins les marges : la colonne s'aligne sur l'icône Réglages
       titleRow(pageTitle(T, 'Réglages')),
       h('ul', { listStyle: 'none', margin: 0, padding: 0, borderBottom: `1px solid ${C.borderSubtle}` },
         item('Thème', null, segmented(T, ['Système', 'Clair', 'Sombre'], 0, 'Thème')),
         item('Langue', null, segmented(T, ['Français', 'English'], 0, 'Langue')),
-        item('Lancer Temps de Jeu au démarrage de l’ordinateur', 'Le suivi démarre tout seul, sans ouvrir de fenêtre.', toggle(T, true, 'Lancer Temps de Jeu au démarrage de l’ordinateur')),
-        item('Accès à Internet', 'Sert à récupérer les jaquettes et les noms officiels, une seule fois par jeu, et à vérifier s’il existe une mise à jour. Les requêtes ne contiennent que de quoi identifier le jeu : jamais de temps de jeu, jamais d’identifiant personnel. Sans Internet, tout fonctionne, sans jaquettes.', toggle(T, true, 'Accès à Internet')),
-        item('Exporter l’historique', 'Toutes les sessions : jeu, début, fin, durée.', row({ gap: T.space[2] }, button(T, 'secondary', 'CSV', { ic: 'download', aria: 'Exporter en CSV' }), button(T, 'secondary', 'JSON', { ic: 'download', aria: 'Exporter en JSON' }))),
-        item('Programmes écartés', 'Les programmes marqués « Ce n’est pas un jeu ».', settingsData.dismissedCount ? link(T, F.dismissed, plural(settingsData.dismissedCount, 'programme', 'programmes')) : h('span', text(T, 'small', { color: C.textSecondary }), t('Aucun')))),
-      dots(T, ['Temps de Jeu 0.1.0', 'Les temps de jeu restent sur cet ordinateur.'], { fontSize: T.type.caption, color: C.textTertiary, fontVariantNumeric: 'tabular-nums' }))));
+        item('Lancer Temps de Jeu au démarrage de l’ordinateur', autostartOff ? 'Lancement désactivé dans les réglages du système : c’est là qu’il peut être réactivé. En attendant, le suivi ne démarre qu’à l’ouverture de Temps de Jeu.' : 'Le suivi démarre tout seul, sans ouvrir de fenêtre.', toggle(T, !autostartOff, 'Lancer Temps de Jeu au démarrage de l’ordinateur', { disabled: autostartOff, describedBy: id('demarrage') }), 'demarrage'),
+        item('Accès à Internet', ['Sert à récupérer les jaquettes et les noms officiels, sans les redemander une fois reçus, et à vérifier s’il existe une mise à jour. Accès coupé, suivi et statistiques fonctionnent comme avant ; les jaquettes et noms déjà reçus restent, les nouveaux jeux n’en reçoivent pas et aucune mise à jour n’est signalée.', 'Aucune requête ne contient de temps de jeu ni d’identifiant personnel ; les demandes de jaquettes et de noms ne contiennent que de quoi identifier le jeu. Chaque service interrogé voit l’adresse IP de cet ordinateur et, pour une jaquette ou un nom, le jeu demandé.'], toggle(T, true, 'Accès à Internet', { describedBy: id('internet') }), 'internet'),
+        item('Exporter l’historique', noSession ? 'Rien à exporter pour l’instant.' : 'Toutes les sessions (jeu, début, fin, temps de jeu, jeu ouvert) et les temps d’avant le suivi.', row({ gap: T.space[2] }, button(T, 'secondary', 'CSV', { ic: 'download', aria: 'Exporter en CSV', state: noSession ? 'disabled' : undefined, describedBy: id('export') }), button(T, 'secondary', 'JSON', { ic: 'download', aria: 'Exporter en JSON', state: noSession ? 'disabled' : undefined, describedBy: id('export') })), 'export'),
+        item('Programmes écartés', 'Les programmes marqués « Ce n’est pas un jeu ».', dismissedCount ? h('span', { display: 'flex' }, link(T, F.dismissed, plural(dismissedCount, 'programme', 'programmes'))) : h('span', text(T, 'small', { color: C.textSecondary }), t('Aucun'))),
+        item('Effacer toutes les données', nothingToErase ? 'Rien à effacer pour l’instant.' : ['Jeux et historique, temps d’avant le suivi, corrections, programmes non reconnus et écartés.', 'Les réglages sont conservés.'], button(T, 'danger', 'Tout effacer…', { state: nothingToErase ? 'disabled' : undefined, describedBy: id('effacer') }), 'effacer')),
+      dots(T, ['Temps de Jeu 0.1.0', 'Les temps de jeu restent sur cet ordinateur.'], { fontSize: T.type.caption, color: C.textTertiary, fontVariantNumeric: 'tabular-nums' }))),
+      erased && toast(T, 'Toutes les données ont été effacées.', { action: null }));
+}
+
+// ── Fenêtre de confirmation (FR-026) ──────────────────────────────────────
+// Une seule action en ouvre une, parce qu'elle est définitive : effacer toutes les données. Tout le reste se défait par le message d'annulation.
+export function confirmDialog(T, { title, body, final, confirm }) {
+  const C = T.color;
+  return col({ $: { role: 'alertdialog', 'aria-modal': 'true', 'aria-labelledby': 'dlg-titre', 'aria-describedby': 'dlg-texte' }, width: 420, maxWidth: '100%', boxSizing: 'border-box', padding: T.space[6], gap: T.space[5], background: C.bgRaised, border: `1px solid ${C.borderStrong}`, borderRadius: T.radius.lg, boxShadow: `0 12px 32px ${T.mode === 'dark' ? 'rgba(0,0,0,0.5)' : 'rgba(16,19,22,0.16)'}` },
+    col({ gap: T.space[2] },
+      h('h2', { $: { id: 'dlg-titre' }, margin: '-4px 0 0', overflowWrap: 'anywhere', ...text(T, 'lead', { fontWeight: 600, lineHeight: 1.3, color: C.textPrimary }) }, t(title)),
+      // La phrase qui dit que c'est définitif a sa propre ligne, en text_primary : sa coupe ne dépend d'aucun nom ni d'aucun nombre.
+      h('div', { $: { id: 'dlg-texte' }, display: 'flex', flexDirection: 'column', gap: T.space[2] },
+        ...[].concat(body).map((b) => h('p', { margin: 0, ...text(T, 'small', { lineHeight: 1.5, color: C.textSecondary }) }, t(b))),
+        h('p', { margin: 0, ...text(T, 'small', { lineHeight: 1.5, fontWeight: 500, color: C.textPrimary }) }, t(final)))),
+    row({ gap: T.space[2], justifyContent: 'flex-end' }, button(T, 'secondary', 'Annuler', { state: 'focus', on: C.bgRaised }), button(T, 'danger', confirm)));
+}
+export const eraseAllDialog = (T) => confirmDialog(T, {
+  title: 'Effacer toutes les données ?',
+  body: ['Seront effacés : tous les jeux avec leur historique (temps d’avant le suivi compris) et leurs corrections, les programmes non reconnus et la liste des programmes écartés.', 'Les réglages sont conservés. Le suivi continue ; la session d’un jeu en cours repart de zéro.'],
+  final: 'Cet effacement est définitif.',
+  confirm: 'Tout effacer' });
+// Le reste de l'app est voilé, sans flou ; la fenêtre est centrée, à 24 px au moins des bords.
+export function withDialog(T, screen, dialog) {
+  return h('div', { position: 'relative' }, screen,
+    h('div', { position: 'absolute', inset: 0, boxSizing: 'border-box', padding: T.space[6], display: 'flex', alignItems: 'center', justifyContent: 'center', background: T.mode === 'dark' ? 'rgba(0,0,0,0.6)' : 'rgba(16,19,22,0.4)' }, dialog));
 }
 
 // ── Zone de notification / barre des menus ────────────────────────────────

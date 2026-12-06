@@ -1,6 +1,6 @@
 # DESIGN.md : règles apprises en dessinant « Cadran »
 
-Ce fichier rassemble ce que cinq tours de relecture ont appris, sous forme de règles à appliquer à tout nouvel écran de Temps de Jeu. Chaque règle vient d'un défaut réellement trouvé. Le système lui-même est décrit dans [`docs/design/design-system.md`](docs/design/design-system.md).
+Ce fichier rassemble ce que cinq tours de relecture, puis quatre tours sur les ajouts du 6 décembre 2026, ont appris, sous forme de règles à appliquer à tout nouvel écran de Temps de Jeu. Chaque règle vient d'un défaut réellement trouvé. Le système lui-même est décrit dans [`docs/design/design-system.md`](docs/design/design-system.md).
 
 ## Rien ne saute
 
@@ -43,7 +43,7 @@ Ce fichier rassemble ce que cinq tours de relecture ont appris, sous forme de r�
 25. Ne pas interpoler deux couleurs qui se croisent : la pastille de la bascule disparaissait à mi-course. Seule sa position est animée.
 26. Quand une ligne part, la suivante arrive sous le curseur avec les mêmes boutons : les clics sont ignorés pendant 200 ms, même si le retrait est instantané.
 27. Une image clé se vérifie : chaque image intermédiaire doit se trouver entre son départ et son arrivée. Une démonstration ne joue rien au chargement.
-28. Mouvement réduit veut dire moins et plus doux, pas zéro : les fondus restent, les déplacements partent.
+28. Mouvement réduit veut dire moins et plus doux, pas zéro. Plus aucun déplacement ni repli : la ligne retirée part d'un coup. Une pulsation répétée s'arrête : le point reste fixe. Seul reste le fondu d'une chose qui arrive : message d'annulation, jaquette.
 
 ## GPUI
 
@@ -55,3 +55,12 @@ Ce fichier rassemble ce que cinq tours de relecture ont appris, sous forme de r�
 
 32. Chaque écran se regarde avec cinq jeux de données (démonstration, pire cas, tout à 1, lundi matin, premier lancement) et à 820, 1120 et 1600 px.
 33. Les captures d'un tour de relecture viennent d'un dossier neuf. Une vieille image relue a coûté un faux constat.
+
+## Confirmer, effacer, promettre
+
+34. Une fenêtre de confirmation seulement pour ce qui ne se défait pas. Tout ce qui se défait passe par le message d'annulation : une fenêtre dessinée pour une suppression annulable a été retirée.
+35. Avant d'écrire un texte qui promet (« Les réglages sont conservés », « une seule fois par jeu »), relire l'exigence. La spec avait changé entre deux tours, et deux promesses allaient plus loin qu'elle.
+36. Deux planches qui se suivent montrent le même cas. L'écran « juste après » montrait un bandeau au repos alors qu'un jeu tournait sur l'écran « juste avant ».
+37. « Effacer » est réservé aux données ; un champ se « vide ». Deux entrées voisines qui effacent toutes deux disent chacune ce qu'elles effacent.
+38. Un état désactivé reste lisible : un bouton danger désactivé prend la couleur du bouton secondaire désactivé, une bascule inactive garde son contour.
+39. Dès qu'un réglage a une description, son contrôle s'aligne sur la ligne du titre. Centré sur sept lignes, il flottait loin de ce qu'il règle.

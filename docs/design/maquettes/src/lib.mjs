@@ -60,6 +60,7 @@ const ICONS = {
   chevronUp: '<path d="m6 15 6-6 6 6"/>',
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
   x: '<path d="M6 6l12 12M18 6 6 18"/>',
+  search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/>',
   pencil: '<path d="M4 20h4L19 9l-4-4L4 16v4Z"/><path d="m13.5 6.5 4 4"/>',
   download: '<path d="M12 4v11M7.5 11 12 15.5 16.5 11M5 20h14"/>',
   play: '<path d="M6 3.5v17l14-8.5z"/>',
@@ -69,6 +70,7 @@ const ICONS = {
   arrowUpRight: '<path d="M7 17 17 7M9 7h8v8"/>',
   help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.6 2.2c-.7.4-1.1.9-1.1 1.8M12 17h0"/>',
   merge: '<path d="M6 4v5a6 6 0 0 0 6 6h6M6 20v-5M15 12l3 3-3 3"/>',
+  split: '<path d="M4 12h6M10 12a6 6 0 0 1 6-6h4M10 12a6 6 0 0 0 6 6h4"/>',
   trash: '<path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13M10 11v5M14 11v5"/>',
   wifiOff: '<path d="M3 3l18 18M8.5 16.5a5 5 0 0 1 7 0M5 13a10 10 0 0 1 4-2.5M19 13a10 10 0 0 0-5-2.8M2 9.5a15 15 0 0 1 4.5-3M22 9.5A15 15 0 0 0 10.5 5.6M12 20h0"/>',
   back: '<path d="M19 12H5M11 6l-6 6 6 6"/>',
@@ -133,6 +135,7 @@ export function previewPage({ title, body, bg, fontCss, extraCss = '', script = 
 <link rel="stylesheet" href="${fontCss}">
 <style>
 body{margin:0;background:${bg}}
+input::placeholder{color:inherit;opacity:1}
 ${extraCss}
 </style>
 </head>
@@ -159,6 +162,7 @@ export function dcPage({ title, body, bg, fontsHref, w, h: hh, extraCss = '', lo
 <link href="${fontsHref}" rel="stylesheet">
 <style>
 body{margin:0;background:${bg}}
+input::placeholder{color:inherit;opacity:1}
 ${extraCss}
 </style>
 </helmet>

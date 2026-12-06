@@ -18,7 +18,7 @@ const tokens = {
   type: { ...D.type, line_height_text: 1.35, line_height_numeric: 1, unit_ratio_from_32px: 0.42, unit_min: 13 },
   space: D.space,
   radius: D.radius,
-  size: { control_height: 32, tab_bar_height: 52, live_strip_height: 60, page_margin: 32, column_gutter: 48, content_max_width: 1200, window_min: [820, 660], home_five_games_min_height: 740, row_program: 72, row_session_sheet: 52, row_session_history: 80, chart_height: 140, chart_bar_max_width: 64, chart_bar_max_width_history: 72, chart_scale_floor_min: 60, scrollbar_thumb: 8, scrollbar_hit: 16, toast_max_width: 480, focus_ring: 2, focus_gap: 2 },
+  size: { control_height: 32, tab_bar_height: 52, live_strip_height: 60, page_margin: 32, column_gutter: 48, content_max_width: 1200, window_min: [820, 660], home_five_games_min_height: 740, row_program: 72, row_session_sheet: 52, row_session_history: 80, chart_height: 140, chart_bar_max_width: 64, chart_bar_max_width_history: 72, chart_scale_floor_min: 60, scrollbar_thumb: 8, scrollbar_hit: 16, toast_max_width: 480, search_field_width: 220, focus_ring: 2, focus_gap: 2 },
   motion: {
     fast_ms: D.motion.fast, base_ms: D.motion.base, pulse_cycle_ms: D.motion.pulse, pulse_cycles: 3, undo_delay_ms: 8000, click_lock_ms: 200, tooltip_delay_ms: 400,
     ease_out: '1 - (1 - t)^5', ease_out_soft: '1 - (1 - t)^3', ease_in_out: 't < 0.5 ? 8 t^4 : 1 - (2 - 2t)^4 / 2', pulse_opacity: '1 - 0.325 * (1 - cos(6 * PI * t)), t de 0 à 1 sur 6 s',
@@ -29,6 +29,14 @@ const tokens = {
   motion_rejected: M.rejected.map((r) => `${r.what} ${r.why}`),
 };
 fs.writeFileSync(path.join(out, 'tokens.json'), JSON.stringify(tokens, null, 2) + '\n');
+
+// Les tailles du thème Rust viennent toutes de tokens.size : une valeur qui change là change ici.
+// Deux entrées ne sont pas de simples longueurs : la fenêtre minimale (largeur, hauteur) et le plancher d'échelle des graphiques (en minutes).
+const sizeConsts = Object.entries(tokens.size).flatMap(([k, v]) => {
+  if (k === 'window_min') return [`    pub const WINDOW_MIN_WIDTH: Pixels = px(${v[0]}.);`, `    pub const WINDOW_MIN_HEIGHT: Pixels = px(${v[1]}.);`];
+  if (k === 'chart_scale_floor_min') return [`    pub const CHART_SCALE_FLOOR_MINUTES: f32 = ${v}.;`];
+  return [`    pub const ${k.toUpperCase()}: Pixels = px(${v}.);`];
+}).join('\n');
 
 // Esquisse Rust. Elle n'a pas été compilée : elle fixe les noms et les valeurs, pas l'API exacte de la version de GPUI retenue au plan.
 const hex = (c) => `rgb(0x${c.slice(1).toUpperCase()})`;
@@ -100,17 +108,7 @@ ${Object.entries(D.radius).map(([k, v]) => `    pub const ${k.toUpperCase()}: Pi
 
 pub mod size {
     use super::*;
-    pub const CONTROL_HEIGHT: Pixels = px(32.);
-    pub const TAB_BAR_HEIGHT: Pixels = px(52.);
-    pub const LIVE_STRIP_HEIGHT: Pixels = px(60.);
-    pub const PAGE_MARGIN: Pixels = px(32.);
-    pub const CONTENT_MAX_WIDTH: Pixels = px(1200.);
-    pub const ROW_PROGRAM: Pixels = px(72.);
-    pub const ROW_SESSION_SHEET: Pixels = px(52.);
-    pub const ROW_SESSION_HISTORY: Pixels = px(80.);
-    pub const CHART_HEIGHT: Pixels = px(140.);
-    pub const SCROLLBAR_THUMB: Pixels = px(8.);
-    pub const TOAST_MAX_WIDTH: Pixels = px(480.);
+${sizeConsts}
 }
 
 pub mod motion {
@@ -118,10 +116,10 @@ pub mod motion {
 
     pub const FAST: Duration = Duration::from_millis(${D.motion.fast});
     pub const BASE: Duration = Duration::from_millis(${D.motion.base});
-    pub const PULSE_TOTAL: Duration = Duration::from_millis(${D.motion.pulse * 3});
-    pub const UNDO_DELAY: Duration = Duration::from_millis(8000);
-    pub const CLICK_LOCK: Duration = Duration::from_millis(200);
-    pub const TOOLTIP_DELAY: Duration = Duration::from_millis(400);
+    pub const PULSE_TOTAL: Duration = Duration::from_millis(${tokens.motion.pulse_cycle_ms * tokens.motion.pulse_cycles});
+    pub const UNDO_DELAY: Duration = Duration::from_millis(${tokens.motion.undo_delay_ms});
+    pub const CLICK_LOCK: Duration = Duration::from_millis(${tokens.motion.click_lock_ms});
+    pub const TOOLTIP_DELAY: Duration = Duration::from_millis(${tokens.motion.tooltip_delay_ms});
 
     /// Entrées et ouvertures de 200 ms.
     pub fn ease_out(t: f32) -> f32 {
