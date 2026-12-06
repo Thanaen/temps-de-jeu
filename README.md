@@ -1,0 +1,25 @@
+# Temps de Jeu
+
+Une application de bureau qui suit automatiquement le temps de jeu sur la machine et permet de consulter ses statistiques. Zéro configuration : on l'installe, on joue, elle s'occupe du reste.
+
+- **Automatique** : reconnaît les jeux quel que soit le launcher, sans rien régler.
+- **Locale et privée** : les données restent sur la machine, sans compte ni télémétrie.
+- **Native et multi-OS** : Windows, macOS et Linux, en Rust avec GPUI.
+- **Un outil de mesure, rien d'autre** : elle observe et analyse, elle ne limite ni ne bloque rien.
+
+## État du projet
+
+Le projet en est à la conception. Il n'y a pas encore de code.
+
+Le développement suit [spec-kit](https://github.com/github/spec-kit) :
+
+- [Constitution](.specify/memory/constitution.md) : les principes du projet.
+- [Spécification fonctionnelle](specs/001-suivi-temps-de-jeu/spec.md) : ce que fait l'app en v1.
+
+### Reprendre le travail de spécification
+
+L'état « fonctionnalité en cours » de spec-kit est local à chaque machine. Après un clone, indiquez-le une fois avant de lancer `/speckit-plan` :
+
+```sh
+export SPECIFY_FEATURE_DIRECTORY=specs/001-suivi-temps-de-jeu
+```
