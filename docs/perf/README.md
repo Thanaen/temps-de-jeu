@@ -1,0 +1,11 @@
+# Passages performance
+
+Chaque chantier de performance porte sur un seul secteur et se documente dans `docs/perf/<secteur>.md`, référencé ci-dessous.
+
+Méthode : mesurer d'abord avec un banc reproductible versionné dans le dépôt (plusieurs exécutions, médiane et dispersion : CPU, mémoire, disque, réveils) ; trouver ce qui limite avant de toucher au code ; ne changer le code que pour un gain d'au moins 20 % hors du bruit ; garder les mêmes sorties avant et après, avec un garde-fou par comptage (allocations, requêtes, écritures) plutôt qu'un chronomètre en CI.
+
+Budget de référence : le suivi en arrière-plan, fenêtre fermée, consomme en moyenne moins de 1 % d'un cœur et moins de 50 Mo de mémoire résidente sur une heure de jeu (SC-006).
+
+| Secteur | Document | Résultat |
+| --- | --- | --- |
+| *(aucun chantier pour l'instant)* | | |
