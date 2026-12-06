@@ -44,7 +44,7 @@ Windows, macOS et Linux sont des plateformes de premier rang : une fonctionnalit
 Moins d'écrans, mieux finis. L'information la plus utile (« combien j'ai joué, à quoi ») se lit en un coup d'œil dès l'ouverture. Chaque nouvel écran, chaque nouveau réglage doit justifier sa présence : dans le doute, on ne l'ajoute pas.
 
 ### VII. Les données de l'utilisateur sont sacrées
-L'historique enregistré survit à un crash, à une coupure de courant et à une mise à jour ; seule une perte minime et bornée de la session en cours est tolérée, et la spec fixe cette borne. Une migration de données n'est jamais destructive et elle est testée sur des données réelles avant d'être livrée. L'utilisateur peut exporter tout son historique dans un format ouvert, et effacer ce qu'il veut. Aucune session de jeu n'est effacée sans que l'utilisateur l'ait décidé, et il peut annuler juste après.
+L'historique enregistré survit à un crash, à une coupure de courant et à une mise à jour ; seule une perte minime et bornée de la session en cours est tolérée, et la spec fixe cette borne. Une migration de données n'est jamais destructive et elle est testée sur des données réelles avant d'être livrée. L'utilisateur peut exporter tout son historique dans un format ouvert, et effacer ce qu'il veut. Aucune session de jeu n'est effacée sans que l'utilisateur l'ait décidé ; il peut annuler juste après, ou bien l'effacement lui a demandé une confirmation explicite.
 
 ### VIII. Observer, jamais restreindre
 L'app est un outil de mesure de soi : elle constate et analyse. Elle ne limite pas, ne bloque pas, n'alerte pas et n'agit jamais sur les jeux ni sur l'utilisateur. Elle présente les chiffres sans jugement de valeur. Limites de temps, objectifs et contrôle parental sont hors du produit.

@@ -20,6 +20,7 @@ Ces termes ont un seul sens dans tout le document. Ce sont des termes de spécif
 - **Temps antérieur** : temps de jeu total qu'un launcher connaissait avant l'installation de l'app, importé sans détail de session.
 - **Programme non reconnu** : programme dont l'app n'est pas sûre qu'il soit un jeu, en attente de la décision de l'utilisateur.
 - **Programme écarté** : programme que l'utilisateur a déclaré « pas un jeu ».
+- **Délai d'annulation** : temps pendant lequel l'utilisateur peut annuler un effacement qu'il vient de demander, avant que celui-ci ne devienne définitif. Il dure au moins 8 secondes.
 - **Faux positif** : programme qui n'est pas un jeu et dont le temps entre dans les statistiques. Un programme rangé parmi les non reconnus n'est pas un faux positif.
 
 ## Clarifications
@@ -81,6 +82,7 @@ Le joueur ouvre l'app. L'écran d'accueil lui dit combien il a joué aujourd'hui
 3. **Étant donné** aucune session encore, **quand** l'utilisateur ouvre l'app, **alors** un état vide explique que le suivi est actif et qu'il n'y a rien à faire.
 4. **Étant donné** un environnement qui fournit une zone de notification ou une barre des menus, **quand** l'utilisateur y ouvre le menu de l'app, **alors** il voit le jeu en cours et le temps du jour, et peut ouvrir la fenêtre.
 5. **Étant donné** un OS réglé en français, **quand** l'app s'ouvre, **alors** elle est en français ; dans une langue non prise en charge, elle est en anglais.
+6. **Étant donné** qu'une nouvelle version de l'app existe et que l'accès réseau n'est pas coupé, **quand** l'utilisateur ouvre l'app, **alors** elle le lui signale dans sa fenêtre, sans notification système.
 
 ---
 
@@ -129,14 +131,14 @@ L'app a compté un logiciel qui n'est pas un jeu, hésite sur un programme, ou a
 
 **Scénarios d'acceptation** :
 
-1. **Étant donné** un programme compté à tort, **quand** l'utilisateur choisit « Ce n'est pas un jeu », **alors** ses sessions sortent des stats et il n'est plus suivi ; l'utilisateur peut annuler pendant un court délai, après quoi les sessions sont effacées.
+1. **Étant donné** un programme compté à tort, **quand** l'utilisateur choisit « Ce n'est pas un jeu », **alors** ses sessions sortent des stats et il n'est plus suivi ; l'utilisateur peut annuler pendant le délai d'annulation, après quoi les sessions sont effacées.
 2. **Étant donné** un programme non reconnu, **quand** l'utilisateur indique « C'est un jeu », **alors** il devient un jeu suivi et le temps déjà observé entre dans ses stats.
-3. **Étant donné** un programme non reconnu, **quand** l'utilisateur indique « Ce n'est pas un jeu », **alors** il devient un programme écarté, n'est plus proposé, et le temps observé est effacé.
+3. **Étant donné** un programme non reconnu, **quand** l'utilisateur indique « Ce n'est pas un jeu », **alors** il devient un programme écarté et n'est plus proposé ; l'utilisateur peut annuler pendant le délai d'annulation, après quoi le temps observé est effacé.
 4. **Étant donné** des programmes non reconnus en attente, **alors** l'app le signale discrètement dans sa fenêtre, sans notification système ni question pendant le jeu.
 5. **Étant donné** un programme écarté par erreur, **quand** l'utilisateur le retire de la liste des programmes écartés, **alors** il est de nouveau proposé parmi les programmes non reconnus la prochaine fois qu'il tourne.
 6. **Étant donné** un jeu au nom technique (par exemple un nom d'exécutable), **quand** l'utilisateur le renomme, **alors** le nouveau nom s'affiche partout.
-7. **Étant donné** deux entrées qui désignent le même jeu, **quand** l'utilisateur les fusionne, **alors** il ne reste qu'un jeu qui cumule leurs sessions.
-8. **Étant donné** une session erronée, **quand** l'utilisateur la supprime, **alors** elle disparaît des stats.
+7. **Étant donné** deux entrées qui désignent le même jeu, **quand** l'utilisateur les fusionne, **alors** il ne reste qu'un jeu qui cumule leurs sessions ; s'il défait la fusion, chaque session retrouve son entrée d'origine.
+8. **Étant donné** une session erronée, **quand** l'utilisateur la supprime, **alors** elle disparaît des stats, et il peut annuler pendant le délai d'annulation.
 
 ---
 
@@ -167,8 +169,8 @@ Le joueur exporte tout son historique dans un fichier ouvert pour le garder ou l
 **Scénarios d'acceptation** :
 
 1. **Étant donné** un historique, **quand** l'utilisateur exporte, **alors** il obtient au choix un fichier CSV ou un fichier JSON qui contient toutes les sessions, avec les champs de l'entité Session, et les temps antérieurs.
-2. **Étant donné** un jeu suivi, **quand** l'utilisateur le supprime et confirme, **alors** le jeu et toutes ses sessions sont effacés.
-3. **Étant donné** un historique, **quand** l'utilisateur demande à tout effacer et confirme, **alors** il ne reste aucune donnée de jeu sur la machine.
+2. **Étant donné** un jeu suivi, **quand** l'utilisateur le supprime, **alors** le jeu et toutes ses sessions disparaissent, et sont effacés une fois passé le délai d'annulation.
+3. **Étant donné** un historique, **quand** l'utilisateur demande à tout effacer et confirme, **alors** il ne reste sur la machine aucune donnée enregistrée par l'app, liste des programmes écartés comprise.
 
 ---
 
@@ -189,7 +191,7 @@ Chaque cas renvoie à l'exigence qui le tranche.
 - Même jeu installé par deux launchers : FR-003.
 - Pas de connexion Internet : FR-036 et FR-037 ; les métadonnées manquantes sont demandées plus tard (FR-035).
 - Environnement sans zone de notification (par exemple GNOME sans extension) : FR-014 ; le suivi n'est pas affecté et l'app s'ouvre comme n'importe quelle autre.
-- L'utilisateur désactive le démarrage automatique depuis les réglages de l'OS : le suivi ne reprend qu'à l'ouverture de l'app, et l'app le signale dans sa fenêtre.
+- L'utilisateur désactive le démarrage automatique depuis les réglages de l'OS : le suivi ne reprend qu'à l'ouverture de l'app (FR-016).
 
 ## Exigences *(obligatoire)*
 
@@ -209,19 +211,20 @@ Chaque cas renvoie à l'exigence qui le tranche.
 **Consultation**
 - **FR-010** : L'écran d'accueil DOIT afficher sans interaction : temps du jour, temps de la semaine, jeux les plus joués de la semaine, jeu en cours.
 - **FR-011** : Le système DOIT proposer une fiche par jeu : temps de jeu, nombre de sessions, session moyenne, première et dernière date, évolution dans le temps, liste des sessions, temps lancé et temps antérieur à titre secondaire.
-- **FR-012** : Le système DOIT proposer un historique en calendrier et une vue par période (semaine, mois, année) avec comparaison à la période précédente. Une période en cours DOIT être comparée à la période précédente arrêtée au même jour et à la même heure.
+- **FR-012** : Le système DOIT proposer un historique en calendrier et une vue par période (semaine, mois, année) avec comparaison à la période précédente. Une période en cours DOIT être comparée à la période précédente arrêtée au même jour et à la même heure : des deux côtés, seul le temps joué avant cet instant est compté, et une session en cours à cet instant n'est comptée que jusqu'à lui.
 - **FR-013** : Le système DOIT proposer une bibliothèque listant tous les jeux suivis, triable par temps de jeu et par date de dernière session, avec une recherche par nom.
 - **FR-014** : Là où l'environnement fournit une zone de notification (Windows, Linux) ou une barre des menus (macOS), l'app DOIT y rester accessible, avec le jeu en cours et le temps du jour.
 - **FR-015** : L'app DOIT être disponible en français et en anglais, et suivre par défaut la langue de l'OS.
+- **FR-016** : Quand le démarrage automatique de FR-001 a été désactivé depuis l'OS, l'app DOIT le signaler dans sa fenêtre, sans le réactiver d'elle-même.
 
 **Corrections**
-- **FR-020** : L'utilisateur DOIT pouvoir déclarer « pas un jeu » un programme suivi. Ses sessions DOIVENT alors sortir aussitôt de toutes les stats, et le programme NE DOIT PLUS être suivi. L'utilisateur DOIT pouvoir annuler pendant un court délai ; passé ce délai, les sessions DOIVENT être effacées.
-- **FR-021** : Pour chaque programme non reconnu, un par un, l'utilisateur DOIT pouvoir indiquer « c'est un jeu » (le temps observé entre alors dans les stats) ou « pas un jeu » (le temps observé est effacé et le programme n'est plus proposé).
+- **FR-020** : L'utilisateur DOIT pouvoir déclarer « pas un jeu » un programme suivi. Ses sessions DOIVENT alors sortir aussitôt de toutes les stats, et le programme NE DOIT PLUS être suivi. L'utilisateur DOIT pouvoir annuler pendant le délai d'annulation ; passé ce délai, les sessions DOIVENT être effacées.
+- **FR-021** : Pour chaque programme non reconnu, un par un, l'utilisateur DOIT pouvoir indiquer « c'est un jeu » (le temps observé entre alors dans les stats) ou « pas un jeu » (le programme n'est plus proposé ; le temps observé est effacé une fois passé le délai d'annulation).
 - **FR-022** : L'utilisateur DOIT pouvoir renommer un jeu.
-- **FR-023** : L'utilisateur DOIT pouvoir supprimer une session.
+- **FR-023** : L'utilisateur DOIT pouvoir supprimer une session, et annuler cette suppression pendant le délai d'annulation.
 - **FR-024** : L'utilisateur DOIT pouvoir consulter la liste des programmes écartés et en retirer un programme, qui DOIT alors être de nouveau proposé parmi les programmes non reconnus la prochaine fois qu'il tourne.
-- **FR-025** : L'utilisateur DOIT pouvoir fusionner deux entrées qui désignent le même jeu.
-- **FR-026** : L'utilisateur DOIT pouvoir supprimer un jeu avec tout son historique, et effacer l'ensemble de ses données, après confirmation.
+- **FR-025** : L'utilisateur DOIT pouvoir fusionner deux entrées qui désignent le même jeu, et DOIT pouvoir défaire cette fusion plus tard : chaque session retrouve alors son entrée d'origine.
+- **FR-026** : L'utilisateur DOIT pouvoir supprimer un jeu avec tout son historique, et annuler cette suppression pendant le délai d'annulation. Il DOIT aussi pouvoir effacer l'ensemble de ses données ; cet effacement est définitif et DOIT demander une confirmation explicite. « L'ensemble » couvre les jeux, les sessions, les temps antérieurs, les corrections, les programmes non reconnus et la liste des programmes écartés.
 
 **Données et réseau**
 - **FR-030** : Toutes les données de jeu DOIVENT rester sur la machine. Le système NE DOIT envoyer aucune donnée d'usage ni d'historique, et NE DOIT demander aucun compte.
@@ -231,7 +234,7 @@ Chaque cas renvoie à l'exigence qui le tranche.
 - **FR-035** : Une fois les métadonnées d'un jeu récupérées, le système NE DOIT PAS les redemander, sauf si l'utilisateur le demande. Une récupération échouée PEUT être retentée plus tard.
 - **FR-036** : L'utilisateur DOIT pouvoir couper tout accès réseau de l'app (FR-034 et FR-038) par un seul réglage ; l'app DOIT alors rester entièrement fonctionnelle.
 - **FR-037** : La détection des jeux DOIT fonctionner sans réseau, et la liste des programmes qui tournent NE DOIT jamais quitter la machine.
-- **FR-038** : Le système PEUT vérifier sur Internet s'il existe une nouvelle version de l'app. Cette requête NE DOIT contenir aucune donnée d'usage ni identifiant de l'utilisateur.
+- **FR-038** : Le système PEUT vérifier sur Internet s'il existe une nouvelle version de l'app. Cette requête NE DOIT contenir aucune donnée d'usage ni identifiant de l'utilisateur, et NE DOIT PAS avoir lieu plus d'une fois par jour. L'existence d'une nouvelle version DOIT être signalée dans la fenêtre de l'app, jamais par une notification.
 
 **Posture du produit**
 - **FR-040** : Le système NE DOIT PAS restreindre, bloquer, alerter ni agir sur les jeux ou sur l'utilisateur. Il DOIT présenter les chiffres sans jugement de valeur.
@@ -243,7 +246,7 @@ Chaque cas renvoie à l'exigence qui le tranche.
 - **FR-050** : Le temps actif d'une session DOIT compter les moments où le jeu est au premier plan et où l'utilisateur a agi dans les 5 dernières minutes. Quand une inactivité de plus de 5 minutes est constatée, le temps actif DOIT s'arrêter à la dernière action, pas 5 minutes après. Tous les chiffres affichés par défaut DOIVENT être en temps actif.
 - **FR-051** : Une action à la manette DOIT compter comme une action de l'utilisateur, au même titre que le clavier et la souris.
 - **FR-052** : Quand plusieurs jeux tournent en même temps, seul celui qui est au premier plan DOIT accumuler du temps actif.
-- **FR-053** : À la mise en veille de la machine, la session en cours DOIT être close. Si le jeu tourne encore au réveil, une nouvelle session DOIT commencer.
+- **FR-053** : À la mise en veille ou en hibernation de la machine, la session en cours DOIT être close. Si le jeu tourne encore au réveil, une nouvelle session DOIT commencer.
 - **FR-054** : Les totaux par jour DOIVENT suivre l'heure locale de la machine. Une session à cheval sur minuit DOIT être comptée en entier le jour où elle commence. Le premier jour de la semaine DOIT suivre les réglages régionaux de l'OS.
 - **FR-055** : Le système NE DOIT suivre que les programmes du compte utilisateur dans lequel il tourne.
 - **FR-056** : Quand une mesure n'est pas possible (consentement refusé à l'OS, ou environnement qui ne dit pas quelle fenêtre est au premier plan), le système DOIT continuer avec ce qui reste mesurable et DOIT indiquer dans l'app ce qui est moins précis. Sans information de premier plan, le temps actif DOIT être le temps lancé hors périodes d'inactivité, et FR-052 ne s'applique pas.
