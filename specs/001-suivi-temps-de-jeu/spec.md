@@ -43,6 +43,7 @@ Questions soulevées par la conception du design system.
 - Q : Un ou plusieurs réglages pour le réseau ? → R : Un seul, qui couvre les jaquettes, les noms officiels et la vérification de mise à jour (FR-036, FR-038).
 - Q : Les sessions de moins d'une minute sont-elles gardées ? → R : Oui, enregistrées, comptées et affichées (FR-006).
 - Q : À quel jour appartient une session qui passe minuit ? → R : En entier au jour où elle commence (FR-054).
+- Q : « Tout effacer » efface-t-il aussi les réglages, et le temps des launchers est-il réimporté ensuite ? → R : Les réglages sont gardés, et rien n'est réimporté (FR-026, FR-032).
 - Q : Peut-on chercher dans la liste des jeux, et écarter plusieurs programmes d'un coup ? → R : Recherche oui ; les programmes non reconnus se traitent un par un (FR-013, FR-021).
 
 ## Scénarios utilisateur et tests *(obligatoire)*
@@ -170,7 +171,7 @@ Le joueur exporte tout son historique dans un fichier ouvert pour le garder ou l
 
 1. **Étant donné** un historique, **quand** l'utilisateur exporte, **alors** il obtient au choix un fichier CSV ou un fichier JSON qui contient toutes les sessions, avec les champs de l'entité Session, et les temps antérieurs.
 2. **Étant donné** un jeu suivi, **quand** l'utilisateur le supprime, **alors** le jeu et toutes ses sessions disparaissent, et sont effacés une fois passé le délai d'annulation.
-3. **Étant donné** un historique, **quand** l'utilisateur demande à tout effacer et confirme, **alors** il ne reste sur la machine aucune donnée enregistrée par l'app, liste des programmes écartés comprise.
+3. **Étant donné** un historique, **quand** l'utilisateur demande à tout effacer et confirme, **alors** il ne reste sur la machine aucune donnée enregistrée par l'app, liste des programmes écartés comprise, à l'exception de ses réglages ; le temps connu des launchers n'est pas réimporté.
 
 ---
 
@@ -224,12 +225,12 @@ Chaque cas renvoie à l'exigence qui le tranche.
 - **FR-023** : L'utilisateur DOIT pouvoir supprimer une session, et annuler cette suppression pendant le délai d'annulation.
 - **FR-024** : L'utilisateur DOIT pouvoir consulter la liste des programmes écartés et en retirer un programme, qui DOIT alors être de nouveau proposé parmi les programmes non reconnus la prochaine fois qu'il tourne.
 - **FR-025** : L'utilisateur DOIT pouvoir fusionner deux entrées qui désignent le même jeu, et DOIT pouvoir défaire cette fusion plus tard : chaque session retrouve alors son entrée d'origine.
-- **FR-026** : L'utilisateur DOIT pouvoir supprimer un jeu avec tout son historique, et annuler cette suppression pendant le délai d'annulation. Il DOIT aussi pouvoir effacer l'ensemble de ses données ; cet effacement est définitif et DOIT demander une confirmation explicite. « L'ensemble » couvre les jeux, les sessions, les temps antérieurs, les corrections, les programmes non reconnus et la liste des programmes écartés.
+- **FR-026** : L'utilisateur DOIT pouvoir supprimer un jeu avec tout son historique, et annuler cette suppression pendant le délai d'annulation. Il DOIT aussi pouvoir effacer l'ensemble de ses données ; cet effacement est définitif et DOIT demander une confirmation explicite. « L'ensemble » couvre les jeux, les sessions, les temps antérieurs, les corrections, les programmes non reconnus et la liste des programmes écartés. Les réglages de l'app DOIVENT être conservés.
 
 **Données et réseau**
 - **FR-030** : Toutes les données de jeu DOIVENT rester sur la machine. Le système NE DOIT envoyer aucune donnée d'usage ni d'historique, et NE DOIT demander aucun compte.
 - **FR-031** : Le système DOIT permettre l'export complet de l'historique, en CSV et en JSON : toutes les sessions avec les champs de l'entité Session, et les temps antérieurs.
-- **FR-032** : Au premier lancement, le système DOIT importer comme temps antérieur le temps de jeu connu des launchers, lorsqu'il est lisible sur la machine. Un launcher dont le temps n'est pas lisible DOIT être ignoré sans erreur.
+- **FR-032** : Au premier lancement, le système DOIT importer comme temps antérieur le temps de jeu connu des launchers, lorsqu'il est lisible sur la machine. Un launcher dont le temps n'est pas lisible DOIT être ignoré sans erreur. Cet import NE DOIT avoir lieu qu'une fois : il NE DOIT PAS être refait après un effacement de l'ensemble des données (FR-026).
 - **FR-034** : Le système PEUT récupérer sur Internet la jaquette et le nom officiel des jeux reconnus. Ces requêtes NE DOIVENT contenir que ce qui identifie le jeu demandé, jamais de temps de jeu ni d'identifiant de l'utilisateur. Le service interrogé voit nécessairement l'adresse IP de la machine et le jeu demandé ; l'app DOIT le dire à l'endroit où l'accès réseau se règle.
 - **FR-035** : Une fois les métadonnées d'un jeu récupérées, le système NE DOIT PAS les redemander, sauf si l'utilisateur le demande. Une récupération échouée PEUT être retentée plus tard.
 - **FR-036** : L'utilisateur DOIT pouvoir couper tout accès réseau de l'app (FR-034 et FR-038) par un seul réglage ; l'app DOIT alors rester entièrement fonctionnelle.
