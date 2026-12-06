@@ -25,7 +25,7 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       # Garde-fou temporaire : tant que le dépôt n'a pas de Cargo.toml,
       # les étapes Rust sont sautées. À retirer avec le squelette du workspace.
