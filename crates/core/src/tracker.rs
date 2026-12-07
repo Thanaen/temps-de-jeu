@@ -131,8 +131,12 @@ pub struct Tracker {
     tz: TimeZone,
     sessions: BTreeMap<ProgramKey, Session>,
     last_tick: Option<(Timestamp, Monotonic)>,
-    /// Dernière action connue (heure murale).
-    last_action: Option<Timestamp>,
+    /// Dernière heure d'action rendue par le système : une autre heure est
+    /// une nouvelle action.
+    last_input: Option<Timestamp>,
+    /// Dernière action, sur l'horloge monotone : une heure murale remise en
+    /// arrière ne la rend pas récente pour autant.
+    last_action: Option<Monotonic>,
 }
 
 impl Tracker {
@@ -143,6 +147,7 @@ impl Tracker {
             tz,
             sessions: BTreeMap::new(),
             last_tick: None,
+            last_input: None,
             last_action: None,
         }
     }
@@ -165,14 +170,15 @@ impl Tracker {
         let mut events = Vec::new();
 
         // 1. Temps écoulé depuis le sondage d'avant, ou veille.
+        let mut suspending = obs.power.contains(&PowerEvent::Suspending);
         let elapsed = match self.last_tick {
             None => Duration::ZERO,
             Some((wall, mono)) => {
                 let expected = self.poll_interval() * SLEEP_FACTOR;
-                let slept = obs.power.contains(&PowerEvent::Suspending)
-                    || obs.mono.since(mono) > expected
-                    || wall_gap(obs.wall, wall) > expected;
+                let slept = obs.mono.since(mono) > expected || wall_gap(obs.wall, wall) > expected;
                 if slept {
+                    // La veille est passée : rien à clore de plus après.
+                    suspending = false;
                     // FR-053 : tout se clôt au dernier sondage d'avant la veille.
                     for (key, session) in std::mem::take(&mut self.sessions) {
                         events.push(TrackerEvent::Closed {
@@ -187,17 +193,19 @@ impl Tracker {
             }
         };
 
-        // 2. Activité de l'utilisateur.
+        // 2. Activité de l'utilisateur, ramenée sur l'horloge monotone.
         let (new_action, input_known) = match obs.last_input {
-            // Une heure différente est une nouvelle action, même plus tôt (horloge
-            // remise en arrière).
-            LastInput::At(at) if self.last_action != Some(at) => (Some(at), true),
+            LastInput::At(at) if self.last_input != Some(at) => {
+                self.last_input = Some(at);
+                let ago = wall_gap(obs.wall, at);
+                (Some(Monotonic(obs.mono.0.saturating_sub(ago))), true)
+            }
             LastInput::At(_) => (None, true),
             LastInput::Unavailable => (None, false),
         };
         let previous_action = self.last_action;
-        if let Some(at) = new_action {
-            self.last_action = Some(at);
+        if new_action.is_some() {
+            self.last_action = new_action;
         }
         let foreground_known = obs.foreground != Foreground::Unknown;
 
@@ -208,14 +216,10 @@ impl Tracker {
                 let mut session = self.sessions.remove(&key).expect("clé lue plus haut");
                 // Fermé moins de 5 minutes après la dernière action : le
                 // joueur jouait jusqu'à la fermeture.
-                if self.recent_action(obs.wall) {
-                    session.active += std::mem::take(&mut session.pending);
-                }
                 session.launched += elapsed;
-                session.pending = Duration::ZERO;
                 events.push(TrackerEvent::Closed {
                     key,
-                    measure: session.measure(obs.wall),
+                    measure: self.close(session, obs),
                 });
                 continue;
             };
@@ -224,7 +228,7 @@ impl Tracker {
             } else {
                 Duration::ZERO
             };
-            let recent = self.recent_action(obs.wall);
+            let recent = self.recent_action(obs.mono);
             let session = self.sessions.get_mut(&key).expect("clé lue plus haut");
             session.launched += elapsed;
             if !foreground_known || !input_known {
@@ -234,13 +238,13 @@ impl Tracker {
                 session.active += front;
                 session.active += std::mem::take(&mut session.pending);
             } else if let Some(at) = new_action {
-                let gap = previous_action.map_or(Duration::MAX, |p| wall_gap(at, p));
+                let gap = previous_action.map_or(Duration::MAX, |p| at.since(p));
                 if gap <= INACTIVITY {
                     session.active += std::mem::take(&mut session.pending) + front;
                 } else {
                     // Après une longue pause, seul compte ce qui suit l'action.
                     session.pending = Duration::ZERO;
-                    session.active += front.min(wall_gap(obs.wall, at));
+                    session.active += front.min(obs.mono.since(at));
                 }
             } else if recent {
                 session.pending += front;
@@ -249,6 +253,17 @@ impl Tracker {
                 // la dernière action, l'attente est perdue.
                 session.pending = Duration::ZERO;
             }
+        }
+
+        // Le système s'endort : tout se clôt maintenant, et rien ne s'ouvre
+        // avant le réveil, pour ne pas écrire de session vide (FR-053).
+        if suspending {
+            for (key, session) in std::mem::take(&mut self.sessions) {
+                let measure = self.close(session, obs);
+                events.push(TrackerEvent::Closed { key, measure });
+            }
+            self.last_tick = Some((obs.wall, obs.mono));
+            return events;
         }
 
         // 4. Programmes qui viennent d'apparaître.
@@ -282,7 +297,7 @@ impl Tracker {
                 (Duration::ZERO, Duration::ZERO)
             } else if !input_known {
                 (launched_before, Duration::ZERO)
-            } else if self.recent_action(obs.wall) {
+            } else if self.recent_action(obs.mono) {
                 (Duration::ZERO, launched_before)
             } else {
                 (Duration::ZERO, Duration::ZERO)
@@ -314,9 +329,19 @@ impl Tracker {
         events
     }
 
-    fn recent_action(&self, now: Timestamp) -> bool {
+    fn recent_action(&self, now: Monotonic) -> bool {
         self.last_action
-            .is_some_and(|at| wall_gap(now, at) <= INACTIVITY)
+            .is_some_and(|at| now.since(at) <= INACTIVITY)
+    }
+
+    /// Clôt une session à ce sondage. Fermée moins de 5 minutes après la
+    /// dernière action, le joueur jouait jusqu'au bout : l'attente compte.
+    fn close(&self, mut session: Session, obs: &Observation) -> Measure {
+        if self.recent_action(obs.mono) {
+            session.active += std::mem::take(&mut session.pending);
+        }
+        session.pending = Duration::ZERO;
+        session.measure(obs.wall)
     }
 
     /// Début réel d'une session : la création du plus ancien de ses processus

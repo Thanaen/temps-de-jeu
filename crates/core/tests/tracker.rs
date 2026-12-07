@@ -590,3 +590,46 @@ fn clock_set_back_keeps_the_session_going() {
     assert_eq!(session.launched(), secs(1200));
     assert_near(session.active(), secs(1200), POLL_ACTIVE);
 }
+
+/// Une horloge remise en arrière ne rend pas récente une action d'avant :
+/// sans nouvelle action, le temps actif s'arrête toujours à la dernière.
+#[test]
+fn clock_set_back_without_input_still_stops_at_last_action() {
+    let mut run = Run::new(T0);
+    run.game(0, 7, "Hades")
+        .on(0, Event::Foreground(Foreground::Process(7)))
+        .inputs(0, 300, 30)
+        .on(302, Event::WallJump(-3_600_000))
+        .on(1200, Event::Stop(7))
+        .until(1300);
+
+    let session = run.only("Hades");
+    assert_eq!(session.launched(), secs(1200));
+    assert_near(session.active(), secs(300), POLL_ACTIVE);
+}
+
+/// FR-053 : un sondage qui lit l'annonce de veille avant l'endormissement
+/// clôt la session à cet instant et n'en rouvre pas une vide.
+#[test]
+fn sleep_announced_before_the_machine_sleeps() {
+    let mut run = Run::new(T0);
+    run.game(0, 7, "Hades")
+        .on(0, Event::Foreground(Foreground::Process(7)))
+        .inputs(0, 600, 30)
+        .on(602, Event::Power(PowerEvent::Suspending))
+        // Le sondage de 605 passe, puis la machine s'endort une heure.
+        .on(607, Event::WallJump(3_600_000))
+        .on(607, Event::Power(PowerEvent::Resumed))
+        .inputs(610, 900, 30)
+        .until(900);
+
+    let sessions = run.sessions();
+    assert_eq!(sessions.len(), 2, "{sessions:?}");
+    let (before, after) = (&sessions[0], &sessions[1]);
+    assert_eq!(before.measure().ended_at, at(T0, 605));
+    assert_eq!(before.launched(), secs(605));
+    assert_near(before.active(), secs(605), POLL_ACTIVE);
+    // Sans session ouverte, le sondage repasse à 10 s : 605, puis 615.
+    assert_eq!(after.started_at, at(T0, 615 + 3600));
+    assert!(after.launched() > Duration::ZERO);
+}
