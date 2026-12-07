@@ -55,9 +55,9 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 ### L03 · Frontières OS, sources factices et protocole (issue #13)
 
-- [ ] T012 Définir les traits de contracts/platform.md dans `crates/core/src/platform.rs` (`ProcessSource`, `ForegroundSource`, `ActivitySource`, `PowerEvents`, `Autostart`, `Regional`) et `crates/core/src/clock.rs` (horloge injectable)
-- [ ] T013 [P] Sources factices pilotées par un scénario daté dans `crates/core/src/testing.rs` (derrière une fonction `testing`) : processus qui apparaissent et disparaissent, premier plan, dernière action, veille
-- [ ] T014 [P] Messages de contracts/ipc.md dans `crates/core/src/protocol.rs` (`serde`), avec test d'aller-retour JSON de chaque message
+- [x] T012 Définir les traits de contracts/platform.md dans `crates/core/src/platform.rs` (`ProcessSource`, `ForegroundSource`, `ActivitySource`, `PowerEvents`, `Autostart`, `Regional`) et `crates/core/src/clock.rs` (horloge injectable)
+- [x] T013 [P] Sources factices pilotées par un scénario daté dans `crates/core/src/testing.rs` (derrière une fonction `testing`) : processus qui apparaissent et disparaissent, premier plan, dernière action, veille
+- [x] T014 [P] Messages de contracts/ipc.md dans `crates/core/src/protocol.rs` (`serde`), avec test d'aller-retour JSON de chaque message
 - [ ] T015 Transport IPC dans `crates/agent/src/ipc.rs` et `crates/ui/src/agent_client.rs` (`interprocess`) : socket local, `hello` avec version de protocole, verrou d'instance unique ; test d'intégration : un second agent s'arrête
 - [ ] T016 Lancement de l'agent par l'interface quand le socket ne répond pas, dans `crates/app/src/main.rs` (research.md R2)
 

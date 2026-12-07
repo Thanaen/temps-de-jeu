@@ -4,9 +4,11 @@ Le cœur (`tdj-core`) ne connaît que ces traits. Chaque OS les implémente dans
 
 Les signatures ci-dessous fixent la forme ; les noms exacts peuvent bouger à l'implémentation tant que le partage des responsabilités reste celui-ci.
 
+Implémenté dans `crates/core/src/platform.rs` ; l'instant s'y appelle `Timestamp` (`crates/core/src/clock.rs`) pour ne pas se confondre avec `std::time::Instant`. L'horloge injectable y ajoute une lecture monotone, qui mesure les durées quand l'heure murale recule.
+
 ```rust
 /// Instant en millisecondes UTC.
-pub struct Instant(pub i64);
+pub struct Timestamp(pub i64);
 
 /// Ce qu'on sait d'un processus du compte courant. Rien de plus que ce
 /// qu'affiche un gestionnaire de tâches (FR-041, principe IV).
@@ -40,7 +42,7 @@ pub trait ForegroundSource {
 }
 
 pub enum LastInput {
-    At(Instant),
+    At(Timestamp),
     /// Mesure refusée ou impossible : FR-056.
     Unavailable,
 }

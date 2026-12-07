@@ -32,6 +32,8 @@ Après toute écriture qui touche les stats : l'interface relit ce qu'elle affic
 {"type":"result","request_id":7,"ok":false,"error":"not_found"}
 ```
 
+Codes d'erreur : `not_found` (l'objet n'existe pas ou plus), `invalid` (commande mal formée ou contraire à l'état, par exemple un jeton d'annulation expiré), `internal` (échec de l'agent : base, disque). Un résultat dont `ok` ne s'accorde pas avec les autres champs est refusé.
+
 ## Interface → agent
 
 Chaque commande porte un `request_id`. Les commandes annulables renvoient un `undo_token` valable jusqu'à `undo_until`.

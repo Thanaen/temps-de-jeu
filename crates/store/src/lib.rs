@@ -14,7 +14,8 @@ mod purge;
 mod write;
 
 pub use purge::PurgeReport;
-pub use write::{GameId, NewSession, Program, ProgramId, SessionId, SessionProgress};
+pub use tdj_core::model::{GameId, ProgramId, SessionId};
+pub use write::{NewSession, Program, SessionProgress};
 
 /// Nom du fichier de base dans le dossier de données.
 pub const DATABASE_FILE: &str = "temps-de-jeu.db";
