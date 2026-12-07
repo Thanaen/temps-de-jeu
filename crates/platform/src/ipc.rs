@@ -100,37 +100,79 @@ impl std::error::Error for BindError {}
 /// Côté agent : le socket lié, qui accepte les connexions de l'interface.
 pub struct Server {
     listener: Listener,
+    /// Unix : fichier de socket, retiré par [`Server::release`].
+    socket_file: Option<PathBuf>,
+    /// Unix : verrou tenu toute la vie de l'agent. Le système le relâche à
+    /// la fin du processus, même brutale.
+    _lock: Option<std::fs::File>,
 }
 
 impl Server {
-    /// Se lie au socket, ou rend [`BindError::AlreadyRunning`] si un agent y
-    /// répond. Un fichier de socket laissé par un agent arrêté brutalement
-    /// est remplacé.
+    /// Se lie au socket, ou rend [`BindError::AlreadyRunning`] si un autre
+    /// agent tient la place.
+    ///
+    /// Sous Windows, le tube nommé est créé en première instance : un second
+    /// agent échoue, et une connexion d'essai confirme qu'un agent répond.
+    /// Sous Unix, un fichier de socket survit à un arrêt brutal ; c'est donc
+    /// un verrou exclusif sur `<socket>.lock` qui désigne l'agent en place.
+    /// Qui obtient le verrou remplace sans risque un fichier de socket laissé
+    /// derrière, et deux agents lancés ensemble ne peuvent pas se déloger.
     pub fn bind(endpoint: &Endpoint) -> Result<Server, BindError> {
         if let Some(dir) = endpoint.parent_dir() {
             std::fs::create_dir_all(dir).map_err(BindError::Io)?;
         }
-        let create = |overwrite: bool| {
-            ListenerOptions::new()
-                .name(endpoint.name()?)
-                .try_overwrite(overwrite)
-                .max_spin_time(Duration::from_secs(1))
-                .create_sync()
-        };
-        match create(false) {
-            Ok(listener) => Ok(Server { listener }),
-            Err(first) => {
+        if cfg!(unix) {
+            Self::bind_unix(endpoint)
+        } else {
+            Self::bind_windows(endpoint)
+        }
+    }
+
+    fn bind_unix(endpoint: &Endpoint) -> Result<Server, BindError> {
+        let socket_file = PathBuf::from(endpoint.as_os_str());
+        let mut lock_path = socket_file.clone().into_os_string();
+        lock_path.push(".lock");
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock_path)
+            .map_err(BindError::Io)?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => return Err(BindError::AlreadyRunning),
+            Err(std::fs::TryLockError::Error(e)) => return Err(BindError::Io(e)),
+        }
+        // Le verrou est à nous : un fichier de socket présent est orphelin.
+        let listener = ListenerOptions::new()
+            .name(endpoint.name().map_err(BindError::Io)?)
+            .try_overwrite(true)
+            .max_spin_time(Duration::from_secs(1))
+            .create_sync()
+            .map_err(BindError::Io)?;
+        Ok(Server {
+            listener,
+            socket_file: Some(socket_file),
+            _lock: Some(lock),
+        })
+    }
+
+    fn bind_windows(endpoint: &Endpoint) -> Result<Server, BindError> {
+        let created = ListenerOptions::new()
+            .name(endpoint.name().map_err(BindError::Io)?)
+            .create_sync();
+        match created {
+            Ok(listener) => Ok(Server {
+                listener,
+                socket_file: None,
+                _lock: None,
+            }),
+            Err(e) => {
                 if Stream::connect(endpoint.name().map_err(BindError::Io)?).is_ok() {
-                    return Err(BindError::AlreadyRunning);
+                    Err(BindError::AlreadyRunning)
+                } else {
+                    Err(BindError::Io(e))
                 }
-                // Personne ne répond : fichier orphelin (Unix). Sous Windows,
-                // un tube nommé disparaît avec son processus, l'erreur est réelle.
-                if cfg!(unix) && first.kind() == io::ErrorKind::AddrInUse {
-                    return create(true)
-                        .map(|listener| Server { listener })
-                        .map_err(BindError::Io);
-                }
-                Err(BindError::Io(first))
             }
         }
     }
@@ -138,6 +180,14 @@ impl Server {
     /// Attend la prochaine connexion.
     pub fn accept(&self) -> io::Result<Connection> {
         Ok(Connection::new(self.listener.accept()?))
+    }
+
+    /// Retire le fichier de socket avant un arrêt qui ne passe pas par la
+    /// libération normale (`std::process::exit`). Sans effet sous Windows.
+    pub fn release(&self) {
+        if let Some(file) = &self.socket_file {
+            let _ = std::fs::remove_file(file);
+        }
     }
 }
 
@@ -279,16 +329,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let endpoint = endpoint(&dir, "single");
         let first = Server::bind(&endpoint).unwrap();
-        let accepting = thread::spawn(move || {
-            // Le second agent se connecte pour vérifier : on l'accepte.
-            let _ = first.accept();
-            first
-        });
         assert!(matches!(
             Server::bind(&endpoint),
             Err(BindError::AlreadyRunning)
         ));
-        let first = accepting.join().unwrap();
         drop(first);
         // Le premier parti, la place est libre.
         Server::bind(&endpoint).unwrap();
@@ -310,6 +354,54 @@ mod tests {
         assert!(Path::new(endpoint.as_os_str()).exists());
         let server = Server::bind(&endpoint).unwrap();
         drop(server);
+    }
+
+    /// Deux agents lancés ensemble alors qu'un fichier orphelin traîne :
+    /// un seul garde la place, et c'est bien lui qui répond.
+    #[cfg(unix)]
+    #[test]
+    fn simultaneous_starts_over_a_stale_file_keep_one_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = endpoint(&dir, "race");
+        std::fs::create_dir_all(endpoint.parent_dir().unwrap()).unwrap();
+        drop(
+            ListenerOptions::new()
+                .name(endpoint.name().unwrap())
+                .reclaim_name(false)
+                .create_sync()
+                .unwrap(),
+        );
+        for _ in 0..20 {
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let starts: Vec<_> = (0..2)
+                .map(|_| {
+                    let (endpoint, barrier) = (endpoint.clone(), barrier.clone());
+                    thread::spawn(move || {
+                        barrier.wait();
+                        Server::bind(&endpoint)
+                    })
+                })
+                .collect();
+            let results: Vec<_> = starts.into_iter().map(|t| t.join().unwrap()).collect();
+            let mut winners: Vec<_> = results.into_iter().filter_map(Result::ok).collect();
+            assert_eq!(winners.len(), 1);
+            let winner = winners.pop().unwrap();
+            let serving = thread::spawn(move || winner.accept().map(drop));
+            Connection::connect(&endpoint).unwrap();
+            serving.join().unwrap().unwrap();
+            // Le gagnant parti sans nettoyer, le fichier redevient orphelin.
+        }
+    }
+
+    #[test]
+    fn released_server_leaves_no_socket_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = endpoint(&dir, "release");
+        let server = Server::bind(&endpoint).unwrap();
+        server.release();
+        if cfg!(unix) {
+            assert!(!Path::new(endpoint.as_os_str()).exists());
+        }
     }
 
     #[test]

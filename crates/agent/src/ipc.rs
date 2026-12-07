@@ -26,6 +26,7 @@ pub fn serve(server: &Server, app_version: &'static str) {
         // `accept` bloque : à la demande d'arrêt, on quitte le processus
         // sans attendre la boucle.
         if quit_rx.recv().is_ok() {
+            server.release();
             std::process::exit(0);
         }
     });
