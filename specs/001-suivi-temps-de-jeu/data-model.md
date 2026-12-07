@@ -55,7 +55,7 @@ Un exécutable, dans l'un de trois états.
 | `identity` | TEXT NOT NULL UNIQUE | clé de reconnaissance : chemin normalisé de l'exécutable, ou `steam:<appid>` quand l'identifiant du launcher est connu |
 | `display_name` | TEXT NOT NULL | nom de fichier lisible |
 | `state` | TEXT NOT NULL | `game`, `unrecognized`, `dismissed` |
-| `game_id` | INTEGER NULL → game.id | obligatoire si `state = game`, NULL sinon |
+| `game_id` | INTEGER NULL → game.id | obligatoire si `state = game` ; NULL si `unrecognized` ; un programme `dismissed` le garde pendant le délai d'annulation, puis la purge le vide |
 | `decided_by_user` | INTEGER NOT NULL | 1 si l'état vient d'une correction (principe II : la détection ne la contredit jamais) |
 | `purge_after` | INTEGER NULL | passage à « pas un jeu » annulable en cours (FR-020, FR-021) |
 
@@ -97,7 +97,7 @@ Une période continue pendant laquelle un programme suivi (jeu ou non reconnu) t
 | `purge_after` | INTEGER NULL | suppression annulable en cours (FR-023) |
 
 Règles :
-- `0 <= active_ms <= launched_ms <= ended_at - started_at`.
+- `0 <= active_ms <= launched_ms` et `started_at <= ended_at`. Les durées viennent d'une horloge monotone et les instants de l'horloge murale : si celle-ci recule pendant la session, `launched_ms` peut dépasser `ended_at - started_at`, et la fin n'est jamais placée avant le début.
 - Une session de moins d'une minute est gardée (FR-006).
 - Au démarrage de l'agent, toute session `is_open = 1` est close à son `ended_at` (FR-007).
 - Jeu d'une session pour les stats : `COALESCE(game.merged_into, game.id)` du jeu d'origine.
@@ -136,7 +136,7 @@ Réglages de l'utilisateur (clé, valeur) : accès à Internet, langue forcée, 
 
 | Opération | Effet immédiat | À l'échéance | Annulation |
 | --- | --- | --- | --- |
-| « Ce n'est pas un jeu » sur un jeu (FR-020) | programmes du jeu `dismissed`, `purge_after` sur eux et sur leurs sessions ; le jeu disparaît des stats | sessions et jeu supprimés ; programmes réduits au nom | remettre l'état précédent, effacer `purge_after` |
+| « Ce n'est pas un jeu » sur un jeu (FR-020) | programmes du jeu `dismissed`, `purge_after` sur eux et sur leurs sessions ; le jeu disparaît des stats | sessions supprimées ; programmes réduits au nom ; le jeu, resté sans programme ni session, supprimé | remettre l'état précédent, effacer `purge_after` |
 | « C'est un jeu » (FR-021) | création ou rattachement d'un jeu ; les sessions du programme prennent ce jeu comme `origin_game_id` | | non concernée |
 | « Pas un jeu » sur un non reconnu (FR-021) | `dismissed` + `purge_after` | sessions supprimées | comme ci-dessus |
 | Renommer (FR-022) | `custom_name` | | |
