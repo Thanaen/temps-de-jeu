@@ -9,4 +9,5 @@ pub mod platform;
 pub mod protocol;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod tracker;
 pub mod undo;
