@@ -1,6 +1,6 @@
 # Contrat : formats d'export
 
-FR-031, US 7 scénario 1 : toutes les sessions avec les champs de l'entité Session, et les temps antérieurs. Les sessions en attente d'effacement et celles des programmes non reconnus ou écartés ne sont pas exportées. Instants en ISO 8601 avec décalage local ; durées en secondes entières.
+FR-031, US 7 scénario 1 : toutes les sessions avec les champs de l'entité Session, et les temps antérieurs. Les sessions en attente d'effacement et celles des programmes non reconnus ou écartés ne sont pas exportées. Instants en ISO 8601 avec décalage local ; durées en secondes entières. Chaque session est rattachée au jeu résolu (`COALESCE(merged_into, id)`, voir [data-model.md](../data-model.md)) : les sessions d'un jeu fusionné restent sous un seul jeu visible, et l'export ne cite jamais un jeu masqué par une fusion.
 
 ## CSV
 

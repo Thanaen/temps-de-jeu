@@ -145,7 +145,7 @@ Réglages de l'utilisateur (clé, valeur) : accès à Internet, langue forcée, 
 | Supprimer un jeu (FR-026) | `purge_after` sur le jeu, ses programmes et ses sessions | tout supprimé, programmes compris (ils seront de nouveau détectés s'ils tournent) | effacer `purge_after` |
 | Tout effacer (FR-026) | après confirmation : suppression de toutes les tables sauf `setting` et `app_state`, fichiers du cache de jaquettes compris | | aucune (définitif, confirmé) |
 
-Le délai d'annulation vaut 8 secondes (au moins 8 selon le glossaire de la spec) et se règle à un seul endroit du cœur.
+Les échéances passées pendant que l'agent était arrêté sont purgées à son démarrage. Le délai d'annulation vaut 8 secondes (au moins 8 selon le glossaire de la spec) et se règle à un seul endroit du cœur.
 
 ## Agrégats
 

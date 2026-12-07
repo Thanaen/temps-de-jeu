@@ -51,7 +51,7 @@ Ouvrir l'interface démarre l'agent s'il ne tourne pas : le suivi reprend dès q
 **Décision** : SQLite embarqué via `rusqlite` (fonction `bundled`), mode WAL, `synchronous=NORMAL`, migrations versionnées avec `rusqlite_migration`. Un seul écrivain : l'agent. L'interface ouvre la base en lecture seule.
 
 - La session en cours est réécrite toutes les 60 secondes (point de contrôle) : un arrêt brutal perd au plus une minute (FR-007). Au démarrage, toute session restée ouverte est close à son dernier point de contrôle.
-- Les effacements annulables (FR-020, FR-021, FR-023, FR-026) marquent les lignes d'une échéance `purge_after` (au moins 8 secondes). Les statistiques ignorent aussitôt ces lignes ; l'agent purge à l'échéance. Une annulation efface l'échéance. L'état survit à un crash.
+- Les effacements annulables (FR-020, FR-021, FR-023, FR-026) marquent les lignes d'une échéance `purge_after` (au moins 8 secondes). Les statistiques ignorent aussitôt ces lignes ; l'agent purge à l'échéance, et aussi à son démarrage pour les échéances passées pendant qu'il était arrêté. Une annulation efface l'échéance. L'état survit à un crash.
 - Migrations jamais destructives (principe VII) : on ajoute, on copie, on ne supprime une colonne qu'après une version qui ne la lit plus. Chaque migration a un test qui part d'une base de la version précédente.
 
 **Raisons** : stockage sans serveur (contrainte de la constitution), transactions sûres en cas de coupure, requêtes d'agrégats simples pour l'accueil et l'historique, outil d'inspection universel pour l'utilisateur qui veut ses données.
