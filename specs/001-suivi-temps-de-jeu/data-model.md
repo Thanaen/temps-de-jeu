@@ -1,0 +1,158 @@
+# Modèle de données : Suivi automatique du temps de jeu
+
+**Plan** : [plan.md](plan.md) · **Spec** : [spec.md](spec.md) (section « Entités clés »)
+
+Base SQLite locale (voir [research.md](research.md), R3). Instants en millisecondes UTC (`INTEGER`), durées en millisecondes. Les noms de tables et de colonnes sont en anglais, comme le code.
+
+## Vue d'ensemble
+
+```text
+game ──< game_source            (un jeu, plusieurs sources : FR-003)
+  │
+  ├──< program                  (plusieurs exécutables par jeu)
+  │       │
+  │       └──< session          (chaque session garde son jeu d'origine : FR-025)
+  │
+  ├──< prior_time               (temps antérieur par launcher : FR-032)
+  └──1 game_metadata            (nom officiel, jaquette : FR-034, FR-035)
+
+setting, app_state              (conservés par « Tout effacer » : FR-026, FR-032)
+```
+
+## Entités
+
+### game
+
+Un titre, quels que soient le launcher et l'exécutable.
+
+| Colonne | Type | Règle |
+| --- | --- | --- |
+| `id` | INTEGER PK | |
+| `detected_name` | TEXT NOT NULL | nom trouvé par la détection (launcher, catalogue, ou nom de fichier) |
+| `custom_name` | TEXT NULL | renommage de l'utilisateur (FR-022) ; prioritaire à l'affichage |
+| `merged_into` | INTEGER NULL → game.id | fusion (FR-025) ; NULL sinon. Une seule profondeur : on fusionne toujours vers un jeu non fusionné |
+| `created_at` | INTEGER NOT NULL | |
+| `purge_after` | INTEGER NULL | suppression annulable en cours (FR-026) |
+
+Nom affiché : `custom_name`, sinon `game_metadata.official_name`, sinon `detected_name`.
+
+### game_source
+
+| Colonne | Type | Règle |
+| --- | --- | --- |
+| `game_id` | INTEGER → game.id | |
+| `launcher` | TEXT NOT NULL | `steam`, `epic`, `gog`, `battlenet`, `ea`, `ubisoft`, `lutris`, `heroic`, `mac_app_store`, `catalog`, `emulator`, `manual` |
+| `external_id` | TEXT NOT NULL | identifiant chez le launcher (AppID Steam, etc.) |
+| | | UNIQUE (`launcher`, `external_id`) |
+
+### program
+
+Un exécutable, dans l'un de trois états.
+
+| Colonne | Type | Règle |
+| --- | --- | --- |
+| `id` | INTEGER PK | |
+| `identity` | TEXT NOT NULL UNIQUE | clé de reconnaissance : chemin normalisé de l'exécutable, ou `steam:<appid>` quand l'identifiant du launcher est connu |
+| `display_name` | TEXT NOT NULL | nom de fichier lisible |
+| `state` | TEXT NOT NULL | `game`, `unrecognized`, `dismissed` |
+| `game_id` | INTEGER NULL → game.id | obligatoire si `state = game`, NULL sinon |
+| `decided_by_user` | INTEGER NOT NULL | 1 si l'état vient d'une correction (principe II : la détection ne la contredit jamais) |
+| `purge_after` | INTEGER NULL | passage à « pas un jeu » annulable en cours (FR-020, FR-021) |
+
+Transitions :
+
+```text
+            détection                 « C'est un jeu »
+(inconnu) ───────────▶ unrecognized ─────────────────▶ game
+    │                      │                            │
+    │ détection            │ « Pas un jeu »             │ « Ce n'est pas un jeu »
+    ▼                      ▼                            ▼
+  game                 dismissed ◀──────────────────────┘
+                           │
+                           │ retiré de la liste des programmes écartés (FR-024)
+                           ▼
+                     (ligne supprimée : de nouveau proposé la prochaine fois qu'il tourne)
+```
+
+Un programme `dismissed` ne garde que `identity` et `display_name` (FR-042) : ses sessions sont purgées à l'échéance du délai d'annulation.
+
+### session
+
+Une période continue pendant laquelle un programme suivi (jeu ou non reconnu) tourne.
+
+| Colonne | Type | Règle |
+| --- | --- | --- |
+| `id` | INTEGER PK | |
+| `program_id` | INTEGER NOT NULL → program.id | |
+| `origin_game_id` | INTEGER NULL → game.id | jeu au moment de l'enregistrement ; NULL pour un programme non reconnu. Ne change pas lors d'une fusion, ce qui permet de la défaire (FR-025) |
+| `started_at` | INTEGER NOT NULL | lancement réel (FR-005) |
+| `ended_at` | INTEGER NOT NULL | fermeture, ou dernier point de contrôle tant que la session est ouverte |
+| `local_date` | TEXT NOT NULL | date locale du début, `AAAA-MM-JJ` (FR-054) |
+| `utc_offset_min` | INTEGER NOT NULL | décalage local au début |
+| `active_ms` | INTEGER NOT NULL | temps actif (FR-050 à FR-052, FR-056) |
+| `launched_ms` | INTEGER NOT NULL | temps lancé |
+| `detection` | TEXT NOT NULL | origine de la détection : `launcher:<nom>`, `catalog`, `emulator`, `heuristic`, `user` |
+| `precision` | TEXT NOT NULL | `full` ou `degraded` (FR-056 : sans premier plan ou sans activité) |
+| `is_open` | INTEGER NOT NULL | 1 tant que le jeu tourne |
+| `purge_after` | INTEGER NULL | suppression annulable en cours (FR-023) |
+
+Règles :
+- `0 <= active_ms <= launched_ms <= ended_at - started_at`.
+- Une session de moins d'une minute est gardée (FR-006).
+- Au démarrage de l'agent, toute session `is_open = 1` est close à son `ended_at` (FR-007).
+- Jeu d'une session pour les stats : `COALESCE(game.merged_into, game.id)` du jeu d'origine.
+
+### prior_time
+
+| Colonne | Type | Règle |
+| --- | --- | --- |
+| `game_id` | INTEGER → game.id | |
+| `launcher` | TEXT NOT NULL | |
+| `total_ms` | INTEGER NOT NULL | |
+| `imported_at` | INTEGER NOT NULL | |
+| | | PK (`game_id`, `launcher`) |
+
+Jamais compté dans le calendrier ni dans les totaux par période (US 6, scénario 2) ; affiché à part dans la fiche du jeu.
+
+### game_metadata
+
+| Colonne | Type | Règle |
+| --- | --- | --- |
+| `game_id` | INTEGER PK → game.id | |
+| `official_name` | TEXT NULL | |
+| `cover_file` | TEXT NULL | chemin relatif dans le cache de jaquettes |
+| `status` | TEXT NOT NULL | `fetched`, `failed`, `unavailable` |
+| `last_attempt_at` | INTEGER NOT NULL | un échec est retenté au plus une fois par jour (FR-035) |
+
+### setting
+
+Réglages de l'utilisateur (clé, valeur) : accès à Internet, langue forcée, démarrage automatique. **Conservés** par « Tout effacer » (FR-026).
+
+### app_state
+
+État interne (clé, valeur) : version du schéma, `prior_time_imported_at` (l'import de FR-032 n'a lieu qu'une fois, et pas après « Tout effacer »), dernière vérification de mise à jour, ETag. **Conservé** par « Tout effacer ».
+
+## Opérations et leurs effets
+
+| Opération | Effet immédiat | À l'échéance | Annulation |
+| --- | --- | --- | --- |
+| « Ce n'est pas un jeu » sur un jeu (FR-020) | programmes du jeu `dismissed`, `purge_after` sur eux et sur leurs sessions ; le jeu disparaît des stats | sessions et jeu supprimés ; programmes réduits au nom | remettre l'état précédent, effacer `purge_after` |
+| « C'est un jeu » (FR-021) | création ou rattachement d'un jeu ; les sessions du programme prennent ce jeu comme `origin_game_id` | | non concernée |
+| « Pas un jeu » sur un non reconnu (FR-021) | `dismissed` + `purge_after` | sessions supprimées | comme ci-dessus |
+| Renommer (FR-022) | `custom_name` | | |
+| Fusionner A dans B (FR-025) | `A.merged_into = B` | | « Séparer » : `A.merged_into = NULL` |
+| Supprimer une session (FR-023) | `purge_after` | ligne supprimée | effacer `purge_after` |
+| Supprimer un jeu (FR-026) | `purge_after` sur le jeu, ses programmes et ses sessions | tout supprimé, programmes compris (ils seront de nouveau détectés s'ils tournent) | effacer `purge_after` |
+| Tout effacer (FR-026) | après confirmation : suppression de toutes les tables sauf `setting` et `app_state`, fichiers du cache de jaquettes compris | | aucune (définitif, confirmé) |
+
+Les échéances passées pendant que l'agent était arrêté sont purgées à son démarrage. Le délai d'annulation vaut 8 secondes (au moins 8 selon le glossaire de la spec) et se règle à un seul endroit du cœur.
+
+## Agrégats
+
+Calculés par requêtes sur `session`, en excluant `purge_after IS NOT NULL` et les programmes qui ne sont pas `game` :
+
+- Temps du jour et de la semaine (FR-010) : somme de `active_ms` par `local_date` ; la semaine commence au premier jour de l'OS (R9).
+- Jeux les plus joués de la semaine : groupement par jeu résolu.
+- Fiche (FR-011) : temps, nombre de sessions, moyenne, première et dernière `local_date`, série par jour ou par semaine.
+- Comparaison de périodes (FR-012) : pour une période en cours, coupure à l'instant présent décalé d'une période ; une session qui chevauche la coupure n'est comptée que jusqu'à elle, des deux côtés. Pour cela, le temps actif d'une session est réparti linéairement sur sa durée à défaut de mieux ; si ce calcul s'avère trop grossier, la session gardera ses intervalles actifs (choix laissé à la tâche, sans changer le contrat).
+- La session en cours est ajoutée par l'interface à partir de l'état en direct de l'agent, pour que les chiffres bougent sans relire la base.

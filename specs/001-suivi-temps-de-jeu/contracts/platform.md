@@ -1,0 +1,122 @@
+# Contrat : interface commune des modules propres à chaque OS
+
+Le cœur (`tdj-core`) ne connaît que ces traits. Chaque OS les implémente dans `tdj-platform`, derrière `cfg(target_os)`. Les tests du cœur utilisent des implémentations factices pilotées par un scénario (voir [research.md](../research.md), R14).
+
+Les signatures ci-dessous fixent la forme ; les noms exacts peuvent bouger à l'implémentation tant que le partage des responsabilités reste celui-ci.
+
+```rust
+/// Instant en millisecondes UTC.
+pub struct Instant(pub i64);
+
+/// Ce qu'on sait d'un processus du compte courant. Rien de plus que ce
+/// qu'affiche un gestionnaire de tâches (FR-041, principe IV).
+pub struct ProcessInfo {
+    pub pid: u32,
+    pub parent_pid: Option<u32>,
+    pub exe_path: PathBuf,
+    /// Linux seulement : ligne de commande et variable SteamAppId, pour Proton (FR-057).
+    pub steam_app_id: Option<u32>,
+    pub runs_under_wine: bool,
+}
+
+pub trait ProcessSource {
+    /// Processus du compte courant uniquement (FR-055).
+    fn snapshot(&mut self) -> Vec<ProcessInfo>;
+}
+
+pub enum Foreground {
+    Process(u32),
+    /// Le premier plan n'est pas un processus du compte, ou rien n'a le focus.
+    Other,
+    /// L'environnement ne permet pas de le savoir (Wayland sans protocole) : FR-056.
+    Unknown,
+}
+
+pub trait ForegroundSource {
+    fn current(&mut self) -> Foreground;
+    /// Indice de classement (R8) : la fenêtre au premier plan couvre son écran.
+    /// `None` quand on ne peut pas le savoir sans autorisation.
+    fn is_fullscreen(&mut self, pid: u32) -> Option<bool>;
+}
+
+pub enum LastInput {
+    At(Instant),
+    /// Mesure refusée ou impossible : FR-056.
+    Unavailable,
+}
+
+pub trait ActivitySource {
+    /// Dernière action clavier, souris ou manette (FR-050, FR-051).
+    /// Ne lit jamais ce qui a été tapé (FR-042).
+    fn last_input(&mut self) -> LastInput;
+    /// Ouvre ou ferme l'écoute des manettes (seulement pendant qu'un jeu tourne).
+    fn set_gamepads_enabled(&mut self, enabled: bool);
+}
+
+pub enum PowerEvent { Suspending, Resumed }
+
+pub trait PowerEvents {
+    /// Événements reçus depuis le dernier appel. Le cœur détecte aussi les sauts d'horloge (R9).
+    fn drain(&mut self) -> Vec<PowerEvent>;
+}
+
+pub enum AutostartState { Enabled, DisabledByUser, NotRegistered }
+
+pub trait Autostart {
+    fn register(&self) -> io::Result<()>;
+    /// FR-016 : l'app signale une désactivation, elle ne la défait jamais.
+    fn state(&self) -> AutostartState;
+}
+
+pub struct RegionalSettings {
+    pub language: String,          // code BCP 47 de l'OS
+    pub first_weekday: Weekday,    // FR-054
+    pub reduce_motion: bool,
+}
+
+pub trait Regional {
+    fn current(&self) -> RegionalSettings;
+}
+```
+
+## Catalogues de launchers (`tdj-launchers`)
+
+Indépendants de l'OS en dehors des chemins par défaut : ils ne lisent que des fichiers (et le registre sous Windows, par une petite abstraction pour les tests).
+
+```rust
+pub struct InstalledGame {
+    pub launcher: Launcher,
+    pub external_id: String,
+    pub name: String,
+    pub install_dirs: Vec<PathBuf>,
+    pub executables: Vec<PathBuf>,   // quand le launcher les connaît
+}
+
+pub struct PriorPlaytime {
+    pub launcher: Launcher,
+    pub external_id: String,
+    pub total: Duration,
+}
+
+pub trait LauncherCatalog {
+    fn launcher(&self) -> Launcher;
+    /// Erreur de lecture = launcher absent ou illisible : ignoré sans message (FR-032).
+    fn installed_games(&self) -> Result<Vec<InstalledGame>, CatalogError>;
+    /// Temps connu du launcher, pour l'import unique du premier lancement (FR-032).
+    fn prior_playtime(&self) -> Result<Vec<PriorPlaytime>, CatalogError>;
+}
+```
+
+## Zone de notification
+
+L'icône vit dans l'agent (`tray-icon` + `tao` sous Windows et macOS, `ksni` sous Linux). Le contrat se limite à :
+
+```rust
+pub enum TrayAction { OpenWindow, OpenPopover { anchor: Option<(i32, i32)> }, Quit }
+
+pub trait TrayHost {
+    /// `None` quand l'environnement n'a pas de zone de notification (FR-014).
+    fn start(events: Sender<TrayAction>) -> Option<Self> where Self: Sized;
+    fn set_tooltip(&mut self, text: &str);
+}
+```
