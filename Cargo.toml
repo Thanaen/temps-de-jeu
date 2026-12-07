@@ -10,7 +10,12 @@ publish = false
 repository = "https://github.com/Thanaen/temps-de-jeu"
 
 [workspace.dependencies]
+tdj-core = { path = "crates/core" }
 tdj-ui = { path = "crates/ui" }
+dirs = "7.0"
+rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite_migration = "2.9"
+tempfile = "3.27"
 serde = { version = "1.0", features = ["derive"] }
 toml = "1.2"
 
