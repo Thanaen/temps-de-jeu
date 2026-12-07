@@ -32,12 +32,12 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 ### L01 · Squelette du workspace et fenêtre GPUI (issue #5)
 
-- [ ] T001 Créer le workspace Cargo (`Cargo.toml`, édition 2024, dépendances épinglées dans `[workspace.dependencies]`) et `rust-toolchain.toml` à la version minimale qu'exige `gpui-pre` (research.md R1)
-- [ ] T002 [P] Créer `crates/core` (lib sans dépendance d'interface ni d'OS) avec un premier test
-- [ ] T003 [P] Créer `crates/ui` avec `gpui-pre` et `gpui-component` épinglés, et `crates/ui/src/theme.rs` adapté de `docs/design/theme.rs` (couleurs, tailles, rayons de `docs/design/tokens.json`)
-- [ ] T004 [P] Embarquer Instrument Sans et Azeret Mono (licence OFL jointe) dans `crates/ui/assets/fonts/` ; vérifier les chiffres tabulaires d'Instrument Sans via `FontFeatures`, sinon basculer les chiffres en Azeret Mono comme prévu par le design system
-- [ ] T005 Créer `crates/app` (binaire `temps-de-jeu`) qui ouvre une fenêtre vide au fond `bg_app`, 820 × 660 au minimum ; argument `--agent` reconnu mais encore sans effet
-- [ ] T006 Retirer le garde-fou « pas de Cargo.toml » de `.github/workflows/ci.yml`, ajuster les paquets Linux nécessaires à GPUI ; CI verte sur les trois OS
+- [x] T001 Créer le workspace Cargo (`Cargo.toml`, édition 2024, dépendances épinglées dans `[workspace.dependencies]`) et `rust-toolchain.toml` à la version minimale qu'exige `gpui-pre` (research.md R1)
+- [x] T002 [P] Créer `crates/core` (lib sans dépendance d'interface ni d'OS) avec un premier test
+- [x] T003 [P] Créer `crates/ui` avec `gpui-pre` et `gpui-component` épinglés, et `crates/ui/src/theme.rs` adapté de `docs/design/theme.rs` (couleurs, tailles, rayons de `docs/design/tokens.json`)
+- [x] T004 [P] Embarquer Instrument Sans et Azeret Mono (licence OFL jointe) dans `crates/ui/assets/fonts/` ; vérifier les chiffres tabulaires d'Instrument Sans via `FontFeatures`, sinon basculer les chiffres en Azeret Mono comme prévu par le design system
+- [x] T005 Créer `crates/app` (binaire `temps-de-jeu`) qui ouvre une fenêtre vide au fond `bg_app`, 820 × 660 au minimum ; argument `--agent` reconnu mais encore sans effet
+- [x] T006 Retirer le garde-fou « pas de Cargo.toml » de `.github/workflows/ci.yml`, ajuster les paquets Linux nécessaires à GPUI ; CI verte sur les trois OS
 
 ---
 
@@ -148,7 +148,7 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 ### L16 · Vérification de mise à jour (issue #26)
 
-- [ ] T050 [US2] Dans `crates/net/src/update.rs` : requête GitHub Releases au plus une fois par jour, `If-None-Match`, aucun identifiant envoyé, sauf si « Accès à Internet » est coupé (FR-036, FR-038) ; test avec un serveur local
+- [ ] T050 [US2] Dans `crates/net/src/update.rs` : requête GitHub Releases au plus une fois par jour, `If-None-Match`, aucun identifiant envoyé, sauf si « Accès à Internet » est coupé (FR-036, FR-038), lu directement dans la table `setting` (actif quand la ligne manque) puisque l'interrupteur arrive avec L19 ; test avec un serveur local
 
 ---
 

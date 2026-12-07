@@ -1,8 +1,8 @@
 //! Thème « Cadran » de Temps de Jeu.
 //! Généré par export-tokens.mjs depuis les tokens des maquettes : ne pas modifier à la main.
-//! ESQUISSE NON COMPILÉE : les noms et les valeurs font foi, l'API GPUI exacte est à ajuster au plan technique.
+//! Compilé tel quel par le crate `tdj-ui` (module `theme`) : les deux restent un seul fichier.
 
-use gpui::{px, rgb, Pixels, Rgba};
+use gpui::{Pixels, Rgba, px, rgb};
 
 pub struct Colors {
     pub bg_app: Rgba,
@@ -33,64 +33,70 @@ pub struct Colors {
 impl Colors {
     pub fn dark() -> Self {
         Self {
-        bg_app: rgb(0x0D0F11),
-        bg_surface: rgb(0x14171A),
-        bg_raised: rgb(0x1B1F23),
-        bg_hover: rgb(0x20252A),
-        border_subtle: rgb(0x23282E),
-        border_strong: rgb(0x39414A),
-        text_primary: rgb(0xF3F5F6),
-        text_secondary: rgb(0xA9B1B9),
-        text_tertiary: rgb(0x868F99),
-        accent: rgb(0xFF7A1A),
-        accent_hover: rgb(0xFF8F3D),
-        accent_text: rgb(0xFF8A33),
-        on_accent: rgb(0x140A02),
-        data_bar: rgb(0x66717D),
-        data_bar_muted: rgb(0x3A424A),
-        data_track: rgb(0x23282E),
-        heat_0: rgb(0x0D0F11),
-        heat_1: rgb(0x333B43),
-        heat_2: rgb(0x4F5A65),
-        heat_3: rgb(0x7B8793),
-        heat_4: rgb(0xB4BDC6),
-        danger: rgb(0xFF7B6E),
-        focus_ring: rgb(0xF3F5F6),
+            bg_app: rgb(0x0D0F11),
+            bg_surface: rgb(0x14171A),
+            bg_raised: rgb(0x1B1F23),
+            bg_hover: rgb(0x20252A),
+            border_subtle: rgb(0x23282E),
+            border_strong: rgb(0x39414A),
+            text_primary: rgb(0xF3F5F6),
+            text_secondary: rgb(0xA9B1B9),
+            text_tertiary: rgb(0x868F99),
+            accent: rgb(0xFF7A1A),
+            accent_hover: rgb(0xFF8F3D),
+            accent_text: rgb(0xFF8A33),
+            on_accent: rgb(0x140A02),
+            data_bar: rgb(0x66717D),
+            data_bar_muted: rgb(0x3A424A),
+            data_track: rgb(0x23282E),
+            heat_0: rgb(0x0D0F11),
+            heat_1: rgb(0x333B43),
+            heat_2: rgb(0x4F5A65),
+            heat_3: rgb(0x7B8793),
+            heat_4: rgb(0xB4BDC6),
+            danger: rgb(0xFF7B6E),
+            focus_ring: rgb(0xF3F5F6),
         }
     }
 
     pub fn light() -> Self {
         Self {
-        bg_app: rgb(0xF5F6F7),
-        bg_surface: rgb(0xFFFFFF),
-        bg_raised: rgb(0xFFFFFF),
-        bg_hover: rgb(0xECEEF0),
-        border_subtle: rgb(0xE1E4E8),
-        border_strong: rgb(0xC3C9D0),
-        text_primary: rgb(0x101316),
-        text_secondary: rgb(0x4A535D),
-        text_tertiary: rgb(0x626B75),
-        accent: rgb(0xC74A07),
-        accent_hover: rgb(0xB04105),
-        accent_text: rgb(0xB4430A),
-        on_accent: rgb(0xFFFFFF),
-        data_bar: rgb(0x7F8892),
-        data_bar_muted: rgb(0xC3C9D0),
-        data_track: rgb(0xE1E4E8),
-        heat_0: rgb(0xF5F6F7),
-        heat_1: rgb(0xC9CFD6),
-        heat_2: rgb(0xA3ACB6),
-        heat_3: rgb(0x76818D),
-        heat_4: rgb(0x48525D),
-        danger: rgb(0xC6281C),
-        focus_ring: rgb(0x101316),
+            bg_app: rgb(0xF5F6F7),
+            bg_surface: rgb(0xFFFFFF),
+            bg_raised: rgb(0xFFFFFF),
+            bg_hover: rgb(0xECEEF0),
+            border_subtle: rgb(0xE1E4E8),
+            border_strong: rgb(0xC3C9D0),
+            text_primary: rgb(0x101316),
+            text_secondary: rgb(0x4A535D),
+            text_tertiary: rgb(0x626B75),
+            accent: rgb(0xC74A07),
+            accent_hover: rgb(0xB04105),
+            accent_text: rgb(0xB4430A),
+            on_accent: rgb(0xFFFFFF),
+            data_bar: rgb(0x7F8892),
+            data_bar_muted: rgb(0xC3C9D0),
+            data_track: rgb(0xE1E4E8),
+            heat_0: rgb(0xF5F6F7),
+            heat_1: rgb(0xC9CFD6),
+            heat_2: rgb(0xA3ACB6),
+            heat_3: rgb(0x76818D),
+            heat_4: rgb(0x48525D),
+            danger: rgb(0xC6281C),
+            focus_ring: rgb(0x101316),
         }
     }
 
     /// Teinte du calendrier : 0 = aucun temps de jeu (case creuse), 1 à 4 = quatre paliers égaux
     /// jusqu'à la plus grosse journée de la période, avec une échelle d'au moins 2 h.
     pub fn heat(&self, level: usize) -> Rgba {
-        [self.heat_0, self.heat_1, self.heat_2, self.heat_3, self.heat_4][level.min(4)]
+        [
+            self.heat_0,
+            self.heat_1,
+            self.heat_2,
+            self.heat_3,
+            self.heat_4,
+        ][level.min(4)]
     }
 }
 

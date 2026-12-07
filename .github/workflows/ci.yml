@@ -27,16 +27,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # Garde-fou temporaire : tant que le dépôt n'a pas de Cargo.toml,
-      # les étapes Rust sont sautées. À retirer avec le squelette du workspace.
-      - id: cargo
-        shell: bash
-        run: |
-          if [ -f Cargo.toml ]; then echo "present=true" >> "$GITHUB_OUTPUT"
-          else echo "present=false" >> "$GITHUB_OUTPUT"; echo "::notice::Pas encore de Cargo.toml : étapes Rust sautées."; fi
-
       - name: Dépendances système de GPUI (Linux)
-        if: steps.cargo.outputs.present == 'true' && runner.os == 'Linux'
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -45,21 +37,16 @@ jobs:
             libasound2-dev libssl-dev pkg-config
 
       - uses: dtolnay/rust-toolchain@stable
-        if: steps.cargo.outputs.present == 'true'
         with:
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
-        if: steps.cargo.outputs.present == 'true'
 
       - name: cargo fmt
-        if: steps.cargo.outputs.present == 'true'
         run: cargo fmt --all --check
 
       - name: cargo clippy
-        if: steps.cargo.outputs.present == 'true'
         run: cargo clippy --workspace --all-targets --locked
 
       - name: cargo test
-        if: steps.cargo.outputs.present == 'true'
         run: cargo test --workspace --locked
