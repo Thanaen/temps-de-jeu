@@ -1,0 +1,15 @@
+[package]
+name = "tdj-ui"
+description = "Interface GPUI de Temps de Jeu, au thème Cadran."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+gpui.workspace = true
+gpui_platform.workspace = true
+
+[lints]
+workspace = true
