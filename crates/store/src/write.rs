@@ -1,18 +1,11 @@
 //! Écritures de l'agent (T010) : jeux, programmes et sessions.
 
 use rusqlite::{OptionalExtension, params};
-use tdj_core::model::{Detection, Precision, ProgramState, SourceKind};
+use tdj_core::model::{
+    Detection, GameId, Precision, ProgramId, ProgramState, SessionId, SourceKind,
+};
 
 use crate::{Error, Result, Store};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct GameId(pub i64);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ProgramId(pub i64);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct SessionId(pub i64);
 
 /// Un programme tel que la base le connaît.
 #[derive(Debug, Clone, PartialEq, Eq)]

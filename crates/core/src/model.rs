@@ -1,6 +1,24 @@
 //! Vocabulaire partagé par la détection, le stockage et l'interface
 //! (data-model.md). Chaque valeur a une forme texte stable : c'est elle que
-//! la base enregistre.
+//! la base enregistre, et celle que porte le protocole entre l'agent et
+//! l'interface (contracts/ipc.md).
+
+use serde::{Deserialize, Serialize};
+
+/// Identifiant d'un jeu en base (`game.id`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct GameId(pub i64);
+
+/// Identifiant d'un programme en base (`program.id`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ProgramId(pub i64);
+
+/// Identifiant d'une session en base (`session.id`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SessionId(pub i64);
 
 /// Launcher qui fournit un catalogue de jeux installés (FR-002, research.md R7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -144,7 +162,8 @@ impl ProgramState {
 
 /// Précision d'une mesure (FR-056) : `Degraded` quand le premier plan ou
 /// l'activité n'ont pas pu être observés.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Precision {
     Full,
     Degraded,

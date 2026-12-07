@@ -1,0 +1,16 @@
+[package]
+name = "tdj-agent"
+description = "Agent de Temps de Jeu : tourne en arrière-plan, suit les jeux et répond à l'interface. Ne charge jamais GPUI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+tdj-core.workspace = true
+tdj-platform.workspace = true
+tdj-store.workspace = true
+
+[lints]
+workspace = true

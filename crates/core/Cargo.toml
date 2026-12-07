@@ -7,8 +7,17 @@ rust-version.workspace = true
 publish.workspace = true
 repository.workspace = true
 
-[dev-dependencies]
+[dependencies]
 serde.workspace = true
+serde_json.workspace = true
+
+[features]
+# Sources factices pilotées par scénario, pour les tests des autres crates.
+testing = []
+
+[dev-dependencies]
+# Active `testing` pour les tests et les exemples de la documentation.
+tdj-core = { path = ".", features = ["testing"] }
 toml.workspace = true
 
 [lints]

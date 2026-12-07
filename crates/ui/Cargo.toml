@@ -8,8 +8,14 @@ publish.workspace = true
 repository.workspace = true
 
 [dependencies]
+tdj-core.workspace = true
+tdj-platform.workspace = true
+tdj-store.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

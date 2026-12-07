@@ -10,13 +10,18 @@ publish = false
 repository = "https://github.com/Thanaen/temps-de-jeu"
 
 [workspace.dependencies]
+tdj-agent = { path = "crates/agent" }
 tdj-core = { path = "crates/core" }
+tdj-platform = { path = "crates/platform" }
+tdj-store = { path = "crates/store" }
 tdj-ui = { path = "crates/ui" }
 dirs = "7.0"
+interprocess = "2.4"
 rusqlite = { version = "0.43", features = ["bundled"] }
 rusqlite_migration = "2.9"
 tempfile = "3.27"
 serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
 toml = "1.2"
 
 # GPUI : instantané publié depuis le dépôt de Zed, à la version qu'exige

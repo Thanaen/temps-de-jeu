@@ -1,0 +1,38 @@
+//! Lancement d'un processus détaché (T016, research.md R2) : l'agent lancé
+//! par l'interface doit lui survivre.
+
+use std::ffi::OsStr;
+use std::io;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+/// Lance `exe` avec `args`, sans console ni entrées-sorties partagées, dans
+/// son propre groupe de processus : fermer l'interface ou son terminal ne
+/// l'arrête pas.
+pub fn spawn_detached<I, S>(exe: &Path, args: I) -> io::Result<()>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut command = Command::new(exe);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    // Le processus vit sa vie : on ne l'attend pas.
+    command.spawn().map(drop)
+}
