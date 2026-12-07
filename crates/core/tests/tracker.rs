@@ -633,3 +633,22 @@ fn sleep_announced_before_the_machine_sleeps() {
     assert_eq!(after.started_at, at(T0, 615 + 3600));
     assert!(after.launched() > Duration::ZERO);
 }
+
+/// FR-050 : au démarrage de l'agent, une action d'avant son lancement garde
+/// son âge réel : un joueur absent depuis une heure n'est pas actif.
+#[test]
+fn input_from_before_the_agent_started_keeps_its_age() {
+    let mut run = Run::new(T0);
+    let mut earlier = process(7, "C:/Jeux/Hades.exe");
+    earlier.started_at = Some(at(T0, -7200));
+    run.on(0, Event::Start(earlier))
+        .on(0, Event::Foreground(Foreground::Process(7)))
+        // Dernière action une heure avant le démarrage de l'agent.
+        .on(0, Event::WallJump(3_600_000))
+        .on(240, Event::Stop(7))
+        .until(300);
+
+    let session = run.only("Hades");
+    assert_eq!(session.launched(), secs(240));
+    assert_eq!(session.active(), Duration::ZERO);
+}

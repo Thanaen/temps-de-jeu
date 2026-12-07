@@ -136,7 +136,24 @@ pub struct Tracker {
     last_input: Option<Timestamp>,
     /// Dernière action, sur l'horloge monotone : une heure murale remise en
     /// arrière ne la rend pas récente pour autant.
-    last_action: Option<Monotonic>,
+    last_action: Option<ActionAt>,
+}
+
+/// Instant d'une action en millisecondes sur l'échelle de l'horloge
+/// monotone. Il peut précéder son origine (action d'avant le démarrage de
+/// l'agent), d'où un entier signé.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct ActionAt(i64);
+
+impl ActionAt {
+    fn of(mono: Monotonic) -> ActionAt {
+        ActionAt(millis(mono.0))
+    }
+
+    /// Durée de `self` à `later`, nulle si `later` est avant.
+    fn until(self, later: ActionAt) -> Duration {
+        Duration::from_millis(u64::try_from(later.0.saturating_sub(self.0)).unwrap_or(0))
+    }
 }
 
 impl Tracker {
@@ -197,8 +214,9 @@ impl Tracker {
         let (new_action, input_known) = match obs.last_input {
             LastInput::At(at) if self.last_input != Some(at) => {
                 self.last_input = Some(at);
-                let ago = wall_gap(obs.wall, at);
-                (Some(Monotonic(obs.mono.0.saturating_sub(ago))), true)
+                let ago = obs.wall.0.saturating_sub(at.0).max(0);
+                let mono = ActionAt::of(obs.mono);
+                (Some(ActionAt(mono.0.saturating_sub(ago))), true)
             }
             LastInput::At(_) => (None, true),
             LastInput::Unavailable => (None, false),
@@ -238,13 +256,13 @@ impl Tracker {
                 session.active += front;
                 session.active += std::mem::take(&mut session.pending);
             } else if let Some(at) = new_action {
-                let gap = previous_action.map_or(Duration::MAX, |p| at.since(p));
+                let gap = previous_action.map_or(Duration::MAX, |p| p.until(at));
                 if gap <= INACTIVITY {
                     session.active += std::mem::take(&mut session.pending) + front;
                 } else {
                     // Après une longue pause, seul compte ce qui suit l'action.
                     session.pending = Duration::ZERO;
-                    session.active += front.min(obs.mono.since(at));
+                    session.active += front.min(at.until(ActionAt::of(obs.mono)));
                 }
             } else if recent {
                 session.pending += front;
@@ -331,7 +349,7 @@ impl Tracker {
 
     fn recent_action(&self, now: Monotonic) -> bool {
         self.last_action
-            .is_some_and(|at| now.since(at) <= INACTIVITY)
+            .is_some_and(|at| at.until(ActionAt::of(now)) <= INACTIVITY)
     }
 
     /// Clôt une session à ce sondage. Fermée moins de 5 minutes après la
