@@ -38,7 +38,10 @@ impl Store {
     ///   avec ses sessions ; il sera de nouveau détecté s'il tourne ;
     /// - un jeu échu est supprimé avec ses sources, son temps antérieur, ses
     ///   métadonnées et les sessions qui le prenaient pour origine ; un jeu
-    ///   fusionné dans celui-ci redevient indépendant.
+    ///   fusionné dans celui-ci redevient indépendant ;
+    /// - un jeu dont les programmes viennent tous d'être écartés (« Ce n'est
+    ///   pas un jeu », FR-020) est supprimé de la même façon, sans échéance
+    ///   propre.
     pub fn purge_expired(&mut self, now_ms: i64) -> Result<PurgeReport> {
         let tx = self.conn.transaction()?;
         let sessions = tx.execute(
@@ -53,6 +56,16 @@ impl Store {
             ),
             params![now_ms],
         )?;
+        // Jeux dont tous les programmes vont être écartés (FR-020) : ils
+        // n'ont pas d'échéance propre et disparaissent s'ils restent vides.
+        let emptied: Vec<i64> = tx
+            .prepare(&format!(
+                "SELECT DISTINCT game_id FROM program
+                 WHERE state = 'dismissed' AND game_id IS NOT NULL
+                   AND (purge_after <= ?1 OR game_id IN ({EXPIRED_GAMES}))"
+            ))?
+            .query_map(params![now_ms], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
         let programs_reduced = tx.execute(
             &format!(
                 "UPDATE program SET game_id = NULL, purge_after = NULL
@@ -69,7 +82,15 @@ impl Store {
             ),
             params![now_ms],
         )?;
-        let games = tx.execute("DELETE FROM game WHERE purge_after <= ?1", params![now_ms])?;
+        let mut games = tx.execute("DELETE FROM game WHERE purge_after <= ?1", params![now_ms])?;
+        for game in emptied {
+            games += tx.execute(
+                "DELETE FROM game WHERE id = ?1
+                   AND NOT EXISTS (SELECT 1 FROM program WHERE game_id = ?1)
+                   AND NOT EXISTS (SELECT 1 FROM session WHERE origin_game_id = ?1)",
+                params![game],
+            )?;
+        }
         tx.commit()?;
         Ok(PurgeReport {
             sessions,
@@ -224,8 +245,7 @@ mod tests {
         f.sql(&format!(
             "UPDATE program SET state = 'dismissed', decided_by_user = 1, purge_after = 10
                WHERE id = {p};
-             UPDATE session SET purge_after = 10;
-             UPDATE game SET purge_after = 10;",
+             UPDATE session SET purge_after = 10;",
             p = program.0,
         ));
 
@@ -250,6 +270,22 @@ mod tests {
             (state.as_str(), game_id, purge_after),
             ("dismissed", None, None)
         );
+    }
+
+    #[test]
+    fn game_with_a_remaining_program_survives_a_dismissal() {
+        let mut f = Fixture::new();
+        let game = f.game("hades");
+        let dismissed = f.program("hades-launcher.exe", Some(game));
+        f.program("hades.exe", Some(game));
+        f.sql(&format!(
+            "UPDATE program SET state = 'dismissed', purge_after = 10 WHERE id = {}",
+            dismissed.0
+        ));
+        let report = f.store.purge_expired(10).unwrap();
+        assert_eq!(report.games, 0);
+        assert_eq!(report.programs_reduced, 1);
+        assert_eq!(f.count("SELECT COUNT(*) FROM game"), 1);
     }
 
     #[test]

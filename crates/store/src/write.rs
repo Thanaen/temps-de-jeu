@@ -181,8 +181,9 @@ impl Store {
         still_open: bool,
     ) -> Result<()> {
         let updated = self.conn.execute(
-            "UPDATE session SET ended_at = ?2, active_ms = ?3, launched_ms = ?4, precision = ?5,
-                                is_open = ?6
+            // Une horloge murale qui recule ne place pas la fin avant le début.
+            "UPDATE session SET ended_at = MAX(?2, started_at), active_ms = ?3, launched_ms = ?4,
+                                precision = ?5, is_open = ?6
              WHERE id = ?1 AND is_open = 1",
             params![
                 id.0,
@@ -308,6 +309,30 @@ mod tests {
             .checkpoint_session(id, &progress(120_000, 0, 0))
             .unwrap_err();
         assert!(matches!(err, Error::SessionNotOpen(s) if s == id));
+    }
+
+    #[test]
+    fn wall_clock_stepping_back_keeps_measured_durations() {
+        let (_dir, store) = store();
+        let program = store
+            .find_or_create_program("/opt/x/x.bin", "x.bin", None)
+            .unwrap();
+        let id = store
+            .open_session(&new_session(program.id, 3_600_000))
+            .unwrap();
+        // L'horloge murale a reculé d'une heure ; les durées, monotones, non.
+        store
+            .checkpoint_session(id, &progress(60_000, 90_000, 120_000))
+            .unwrap();
+        let row: (i64, i64, i64) = store
+            .connection()
+            .query_row(
+                "SELECT ended_at, active_ms, launched_ms FROM session WHERE id = ?1",
+                [id.0],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (3_600_000, 90_000, 120_000));
     }
 
     #[test]

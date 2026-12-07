@@ -63,7 +63,10 @@ CREATE TABLE session (
     precision      TEXT    NOT NULL CHECK (precision IN ('full', 'degraded')),
     is_open        INTEGER NOT NULL CHECK (is_open IN (0, 1)),
     purge_after    INTEGER,
-    CHECK (0 <= active_ms AND active_ms <= launched_ms AND launched_ms <= ended_at - started_at)
+    -- Les durées viennent d'une horloge monotone, les instants de l'horloge
+    -- murale : si celle-ci recule pendant une session, launched_ms peut
+    -- dépasser ended_at - started_at. On ne l'interdit donc pas.
+    CHECK (0 <= active_ms AND active_ms <= launched_ms AND started_at <= ended_at)
 ) STRICT;
 
 CREATE INDEX session_local_date ON session (local_date);

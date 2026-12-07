@@ -157,10 +157,13 @@ fn session_durations_are_ordered() {
     assert!(is_constraint(
         insert_session(conn, program, 0, 100, 60, 50).unwrap_err()
     ));
-    // launched_ms <= ended_at - started_at
+    // started_at <= ended_at
     assert!(is_constraint(
-        insert_session(conn, program, 0, 100, 50, 101).unwrap_err()
+        insert_session(conn, program, 100, 0, 0, 0).unwrap_err()
     ));
+    // Durées monotones plus longues que l'écart des instants : horloge murale
+    // qui a reculé, accepté.
+    insert_session(conn, program, 0, 100, 50, 101).unwrap();
     // 0 <= active_ms
     assert!(is_constraint(
         insert_session(conn, program, 0, 100, -1, 50).unwrap_err()
