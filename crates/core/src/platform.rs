@@ -7,6 +7,8 @@
 use std::io;
 use std::path::PathBuf;
 
+use serde::{Deserialize, Serialize};
+
 use crate::clock::Timestamp;
 
 /// Ce qu'on sait d'un processus du compte courant : rien de plus que ce
@@ -72,7 +74,10 @@ pub trait PowerEvents {
     fn drain(&mut self) -> Vec<PowerEvent>;
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// État du démarrage automatique. Sa forme texte (`enabled`,
+/// `disabled_by_user`, `not_registered`) est celle du protocole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AutostartState {
     Enabled,
     DisabledByUser,

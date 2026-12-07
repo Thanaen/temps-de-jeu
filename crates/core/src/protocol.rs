@@ -7,6 +7,7 @@ use serde::de::{self, DeserializeOwned};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::model::{GameId, Precision, ProgramId, SessionId};
+use crate::platform::AutostartState;
 
 /// Version du protocole, échangée dans `hello`. Elle change quand un message
 /// change de forme de façon incompatible.
@@ -49,7 +50,8 @@ pub struct Live {
     pub today_active_ms: i64,
     pub unrecognized_pending: u32,
     pub precision: Precision,
-    pub autostart: AutostartStatus,
+    /// État du démarrage automatique, que l'interface affiche (FR-016).
+    pub autostart: AutostartState,
     pub update_available: Option<String>,
 }
 
@@ -59,15 +61,6 @@ pub struct CurrentSession {
     pub name: String,
     pub session_started_at: i64,
     pub active_ms: i64,
-}
-
-/// État du démarrage automatique tel que l'interface l'affiche (FR-016).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AutostartStatus {
-    Enabled,
-    DisabledByUser,
-    NotRegistered,
 }
 
 /// Réponse à une commande.
@@ -233,12 +226,49 @@ pub enum UiMessage {
     },
 }
 
-/// Cible de « Ce n'est pas un jeu » : un jeu entier ou un programme.
+/// Cible de « Ce n'est pas un jeu » : un jeu entier ou un programme, jamais
+/// les deux ni aucun.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(into = "RawTarget", try_from = "RawTarget")]
 pub enum NotGameTarget {
     Game { game_id: GameId },
     Program { program_id: ProgramId },
+}
+
+/// Forme sur le fil de [`NotGameTarget`].
+#[derive(Serialize, Deserialize)]
+struct RawTarget {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    game_id: Option<GameId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    program_id: Option<ProgramId>,
+}
+
+impl From<NotGameTarget> for RawTarget {
+    fn from(target: NotGameTarget) -> RawTarget {
+        match target {
+            NotGameTarget::Game { game_id } => RawTarget {
+                game_id: Some(game_id),
+                program_id: None,
+            },
+            NotGameTarget::Program { program_id } => RawTarget {
+                game_id: None,
+                program_id: Some(program_id),
+            },
+        }
+    }
+}
+
+impl TryFrom<RawTarget> for NotGameTarget {
+    type Error = &'static str;
+
+    fn try_from(raw: RawTarget) -> Result<NotGameTarget, &'static str> {
+        match (raw.game_id, raw.program_id) {
+            (Some(game_id), None) => Ok(NotGameTarget::Game { game_id }),
+            (None, Some(program_id)) => Ok(NotGameTarget::Program { program_id }),
+            _ => Err("mark_not_game vise soit game_id, soit program_id"),
+        }
+    }
 }
 
 /// `confirmed: true`, la seule valeur acceptée : une demande d'effacement
@@ -436,6 +466,16 @@ mod tests {
                 }
             }
         );
+    }
+
+    #[test]
+    fn not_game_target_is_exactly_one() {
+        for wire in [
+            r#"{"type":"mark_not_game","request_id":1,"game_id":12,"program_id":30}"#,
+            r#"{"type":"mark_not_game","request_id":1}"#,
+        ] {
+            assert!(decode::<UiMessage>(wire).is_err(), "{wire}");
+        }
     }
 
     #[test]
