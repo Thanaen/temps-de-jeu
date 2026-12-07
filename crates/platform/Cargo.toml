@@ -1,0 +1,19 @@
+[package]
+name = "tdj-platform"
+description = "Ce qui touche au système pour Temps de Jeu : socket local entre l'agent et l'interface, lancement de l'agent, puis les traits de contracts/platform.md."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+tdj-core.workspace = true
+interprocess.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

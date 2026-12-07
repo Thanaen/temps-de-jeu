@@ -12,7 +12,13 @@ name = "temps-de-jeu"
 path = "src/main.rs"
 
 [dependencies]
+tdj-agent.workspace = true
+tdj-platform.workspace = true
 tdj-ui.workspace = true
+
+[dev-dependencies]
+tdj-core.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

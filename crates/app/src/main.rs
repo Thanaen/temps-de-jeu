@@ -1,12 +1,19 @@
 //! Point d'entrée de Temps de Jeu.
 //!
 //! Un seul exécutable, deux processus (plan, research.md R2) : sans argument,
-//! l'interface ; avec `--agent`, le suivi en arrière-plan (lot L12).
+//! l'interface ; avec `--agent`, le suivi en arrière-plan, qui ne charge
+//! jamais GPUI.
 
-fn main() {
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
     if std::env::args().skip(1).any(|arg| arg == "--agent") {
-        eprintln!("temps-de-jeu : l'agent de suivi n'existe pas encore (lot L12).");
-        return;
+        return tdj_agent::run(env!("CARGO_PKG_VERSION"));
     }
-    tdj_ui::run();
+    // L'interface lance l'agent s'il ne répond pas, depuis ce même exécutable.
+    tdj_ui::run(|| {
+        let exe = std::env::current_exe()?;
+        tdj_platform::spawn::spawn_detached(&exe, ["--agent"])
+    });
+    ExitCode::SUCCESS
 }
