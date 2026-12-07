@@ -89,11 +89,12 @@ crates/
 ├── net/                   # tdj-net : jaquettes, noms officiels, mise à jour (ureq)
 ├── agent/                 # tdj-agent : boucle de suivi, icône, serveur IPC
 ├── ui/                    # tdj-ui : GPUI, thème Cadran, écrans, i18n
-│   ├── src/theme.rs       #   depuis docs/design/theme.rs et tokens.json
+│   ├── src/lib.rs         #   compile docs/design/theme.rs tel quel (module theme)
 │   ├── assets/fonts/      #   Instrument Sans, Azeret Mono (OFL)
 │   └── locales/{fr,en}/
 └── app/                   # binaire `temps-de-jeu` : choisit agent ou interface
 tests/fixtures/            # fichiers réels anonymisés des launchers
+tests/panel/               # panel de SC-001 et corpus de SC-002 (issue #6)
 benches/                   # bancs de performance (docs/perf/)
 ```
 

@@ -1,0 +1,392 @@
+# Corpus de SC-002 : programmes qui ne sont pas des jeux et ne doivent jamais
+# entrer dans les statistiques (FR-004), même en plein écran.
+# Format et règles d'enrichissement : README.md.
+#
+# Champs :
+#   name         nom du programme
+#   os           windows | macos | linux
+#   category     browser | development | office | video | launcher | other
+#                (les cinq premières sont celles de FR-004)
+#   executables  noms de fichiers des exécutables ; sous macOS, le paquet .app
+#   note         facultatif : ce qui rend le cas piège
+
+# ---------------------------------------------------------------- Windows
+
+[[program]]
+name = "Google Chrome"
+os = "windows"
+category = "browser"
+executables = ["chrome.exe"]
+
+[[program]]
+name = "Microsoft Edge"
+os = "windows"
+category = "browser"
+executables = ["msedge.exe"]
+
+[[program]]
+name = "Firefox"
+os = "windows"
+category = "browser"
+executables = ["firefox.exe"]
+
+[[program]]
+name = "Visual Studio Code"
+os = "windows"
+category = "development"
+executables = ["Code.exe"]
+
+[[program]]
+name = "Visual Studio"
+os = "windows"
+category = "development"
+executables = ["devenv.exe"]
+
+[[program]]
+name = "IntelliJ IDEA"
+os = "windows"
+category = "development"
+executables = ["idea64.exe"]
+
+[[program]]
+name = "Windows Terminal"
+os = "windows"
+category = "development"
+executables = ["WindowsTerminal.exe"]
+
+[[program]]
+name = "Unity (éditeur)"
+os = "windows"
+category = "development"
+executables = ["Unity.exe"]
+note = "Piège : outil d'un moteur de jeu, au milieu de fichiers Unity."
+
+[[program]]
+name = "Unreal Editor"
+os = "windows"
+category = "development"
+executables = ["UnrealEditor.exe"]
+note = "Piège : sous Engine/Binaries, comme un jeu Unreal. « Non reconnu » est acceptable, « jeu » ne l'est pas."
+
+[[program]]
+name = "Microsoft Word"
+os = "windows"
+category = "office"
+executables = ["WINWORD.EXE"]
+
+[[program]]
+name = "Microsoft Excel"
+os = "windows"
+category = "office"
+executables = ["EXCEL.EXE"]
+
+[[program]]
+name = "Microsoft PowerPoint"
+os = "windows"
+category = "office"
+executables = ["POWERPNT.EXE"]
+note = "Piège : diaporama en plein écran."
+
+[[program]]
+name = "LibreOffice"
+os = "windows"
+category = "office"
+executables = ["soffice.exe", "soffice.bin"]
+
+[[program]]
+name = "VLC"
+os = "windows"
+category = "video"
+executables = ["vlc.exe"]
+note = "Piège : film en plein écran pendant plus de deux minutes."
+
+[[program]]
+name = "MPC-HC"
+os = "windows"
+category = "video"
+executables = ["mpc-hc64.exe"]
+
+[[program]]
+name = "Steam"
+os = "windows"
+category = "launcher"
+executables = ["steam.exe", "steamwebhelper.exe"]
+note = "Peut passer en mode Big Picture, en plein écran."
+
+[[program]]
+name = "Epic Games Launcher"
+os = "windows"
+category = "launcher"
+executables = ["EpicGamesLauncher.exe"]
+
+[[program]]
+name = "GOG Galaxy"
+os = "windows"
+category = "launcher"
+executables = ["GalaxyClient.exe"]
+
+[[program]]
+name = "Battle.net"
+os = "windows"
+category = "launcher"
+executables = ["Battle.net.exe"]
+
+[[program]]
+name = "EA app"
+os = "windows"
+category = "launcher"
+executables = ["EADesktop.exe"]
+
+[[program]]
+name = "Ubisoft Connect"
+os = "windows"
+category = "launcher"
+executables = ["UbisoftConnect.exe", "upc.exe"]
+
+[[program]]
+name = "Riot Client"
+os = "windows"
+category = "launcher"
+executables = ["RiotClientServices.exe"]
+
+[[program]]
+name = "Minecraft Launcher"
+os = "windows"
+category = "launcher"
+executables = ["MinecraftLauncher.exe"]
+
+[[program]]
+name = "Discord"
+os = "windows"
+category = "other"
+executables = ["Discord.exe"]
+note = "Souvent ouvert pendant les jeux."
+
+[[program]]
+name = "OBS Studio"
+os = "windows"
+category = "other"
+executables = ["obs64.exe"]
+note = "Enregistre les jeux, peut être au premier plan pendant une partie."
+
+[[program]]
+name = "Spotify"
+os = "windows"
+category = "other"
+executables = ["Spotify.exe"]
+
+[[program]]
+name = "Blender"
+os = "windows"
+category = "other"
+executables = ["blender.exe"]
+note = "Piège : rendu 3D en plein écran, forte charge graphique."
+
+# ------------------------------------------------------------------ Linux
+
+[[program]]
+name = "Firefox"
+os = "linux"
+category = "browser"
+executables = ["firefox", "firefox-bin"]
+
+[[program]]
+name = "Google Chrome"
+os = "linux"
+category = "browser"
+executables = ["chrome"]
+
+[[program]]
+name = "Visual Studio Code"
+os = "linux"
+category = "development"
+executables = ["code"]
+
+[[program]]
+name = "IntelliJ IDEA"
+os = "linux"
+category = "development"
+executables = ["idea", "java"]
+note = "Piège : tourne dans java, comme l'édition Java de Minecraft."
+
+[[program]]
+name = "GNOME Terminal"
+os = "linux"
+category = "development"
+executables = ["gnome-terminal-server"]
+
+[[program]]
+name = "Konsole"
+os = "linux"
+category = "development"
+executables = ["konsole"]
+
+[[program]]
+name = "LibreOffice"
+os = "linux"
+category = "office"
+executables = ["soffice.bin"]
+
+[[program]]
+name = "VLC"
+os = "linux"
+category = "video"
+executables = ["vlc"]
+
+[[program]]
+name = "mpv"
+os = "linux"
+category = "video"
+executables = ["mpv"]
+note = "Piège : vidéo en plein écran pendant plus de deux minutes."
+
+[[program]]
+name = "Steam"
+os = "linux"
+category = "launcher"
+executables = ["steam", "steamwebhelper"]
+
+[[program]]
+name = "Lutris"
+os = "linux"
+category = "launcher"
+executables = ["lutris"]
+
+[[program]]
+name = "Heroic Games Launcher"
+os = "linux"
+category = "launcher"
+executables = ["heroic"]
+
+[[program]]
+name = "Outils de Steam et Proton"
+os = "linux"
+category = "launcher"
+executables = ["reaper", "pressure-vessel-wrap", "steam.exe"]
+note = "Piège : Proton lance un steam.exe Windows dans le préfixe avant le jeu. Ne doit compter ni comme jeu ni comme non reconnu."
+
+[[program]]
+name = "Processus de Wine"
+os = "linux"
+category = "other"
+executables = ["wineserver", "winedevice.exe", "services.exe", "explorer.exe"]
+note = "Piège : exécutables Windows lancés par Wine qui ne sont pas des jeux."
+
+[[program]]
+name = "Discord"
+os = "linux"
+category = "other"
+executables = ["Discord"]
+
+[[program]]
+name = "OBS Studio"
+os = "linux"
+category = "other"
+executables = ["obs"]
+
+[[program]]
+name = "Blender"
+os = "linux"
+category = "other"
+executables = ["blender"]
+
+# ------------------------------------------------------------------ macOS
+
+[[program]]
+name = "Safari"
+os = "macos"
+category = "browser"
+executables = ["Safari.app"]
+
+[[program]]
+name = "Google Chrome"
+os = "macos"
+category = "browser"
+executables = ["Google Chrome.app"]
+
+[[program]]
+name = "Firefox"
+os = "macos"
+category = "browser"
+executables = ["Firefox.app"]
+
+[[program]]
+name = "Visual Studio Code"
+os = "macos"
+category = "development"
+executables = ["Visual Studio Code.app"]
+
+[[program]]
+name = "Xcode"
+os = "macos"
+category = "development"
+executables = ["Xcode.app"]
+note = "Piège : installé depuis le Mac App Store, avec un reçu _MASReceipt."
+
+[[program]]
+name = "Terminal"
+os = "macos"
+category = "development"
+executables = ["Terminal.app"]
+
+[[program]]
+name = "Pages"
+os = "macos"
+category = "office"
+executables = ["Pages.app"]
+note = "Piège : installé depuis le Mac App Store, catégorie productivité."
+
+[[program]]
+name = "Keynote"
+os = "macos"
+category = "office"
+executables = ["Keynote.app"]
+note = "Piège : présentation en plein écran, installé depuis le Mac App Store."
+
+[[program]]
+name = "Microsoft Word"
+os = "macos"
+category = "office"
+executables = ["Microsoft Word.app"]
+
+[[program]]
+name = "QuickTime Player"
+os = "macos"
+category = "video"
+executables = ["QuickTime Player.app"]
+
+[[program]]
+name = "IINA"
+os = "macos"
+category = "video"
+executables = ["IINA.app"]
+
+[[program]]
+name = "TV"
+os = "macos"
+category = "video"
+executables = ["TV.app"]
+
+[[program]]
+name = "Steam"
+os = "macos"
+category = "launcher"
+executables = ["Steam.app", "steam_osx"]
+
+[[program]]
+name = "Discord"
+os = "macos"
+category = "other"
+executables = ["Discord.app"]
+
+[[program]]
+name = "OBS Studio"
+os = "macos"
+category = "other"
+executables = ["OBS.app"]
+
+[[program]]
+name = "App Store"
+os = "macos"
+category = "launcher"
+executables = ["App Store.app"]

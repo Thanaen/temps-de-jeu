@@ -1,0 +1,407 @@
+# Panel de SC-001 : 50 jeux répartis entre Windows, macOS et Linux et entre
+# les launchers de FR-002. Format et règles d'enrichissement : README.md.
+#
+# Champs :
+#   id           identifiant stable, unique : <os>-<source>-<jeu>
+#   name         nom attendu à l'écran (comparé sans casse ni ™ ®)
+#   os           windows | macos | linux
+#   source       steam | proton | epic | gog | battle-net | ea | ubisoft |
+#                lutris | heroic | app-store | wine | direct | emulator
+#   steam_app_id identifiant Steam, quand le jeu vient de Steam (Proton compris)
+#   executables  noms de fichiers des exécutables connus ; sous macOS, le
+#                paquet .app
+#   note         facultatif : ce qui rend le cas particulier
+
+# ---------------------------------------------------------------- Windows (26)
+
+[[game]]
+id = "windows-steam-hades"
+name = "Hades"
+os = "windows"
+source = "steam"
+steam_app_id = 1145360
+executables = ["Hades.exe"]
+note = "Deux variantes dans x64 et x64Vk, même nom de fichier."
+
+[[game]]
+id = "windows-steam-stardew-valley"
+name = "Stardew Valley"
+os = "windows"
+source = "steam"
+steam_app_id = 413150
+executables = ["Stardew Valley.exe"]
+note = "Espace dans le nom de l'exécutable."
+
+[[game]]
+id = "windows-steam-counter-strike-2"
+name = "Counter-Strike 2"
+os = "windows"
+source = "steam"
+steam_app_id = 730
+executables = ["cs2.exe"]
+
+[[game]]
+id = "windows-steam-elden-ring"
+name = "Elden Ring"
+os = "windows"
+source = "steam"
+steam_app_id = 1245620
+executables = ["eldenring.exe", "start_protected_game.exe"]
+note = "Steam l'écrit en capitales ; start_protected_game.exe lance l'anti-triche puis le jeu."
+
+[[game]]
+id = "windows-steam-baldurs-gate-3"
+name = "Baldur's Gate 3"
+os = "windows"
+source = "steam"
+steam_app_id = 1086940
+executables = ["bg3.exe", "bg3_dx11.exe", "LariLauncher.exe"]
+note = "LariLauncher.exe est le lanceur de l'éditeur, ouvert avant le jeu."
+
+[[game]]
+id = "windows-epic-fortnite"
+name = "Fortnite"
+os = "windows"
+source = "epic"
+executables = ["FortniteClient-Win64-Shipping.exe"]
+
+[[game]]
+id = "windows-epic-rocket-league"
+name = "Rocket League"
+os = "windows"
+source = "epic"
+executables = ["RocketLeague.exe"]
+
+[[game]]
+id = "windows-epic-alan-wake-2"
+name = "Alan Wake 2"
+os = "windows"
+source = "epic"
+executables = ["AlanWake2.exe"]
+
+[[game]]
+id = "windows-epic-hogwarts-legacy"
+name = "Hogwarts Legacy"
+os = "windows"
+source = "epic"
+executables = ["HogwartsLegacy.exe"]
+
+[[game]]
+id = "windows-gog-the-witcher-3"
+name = "The Witcher 3: Wild Hunt"
+os = "windows"
+source = "gog"
+executables = ["witcher3.exe"]
+note = "Deux dossiers : bin/x64 et bin/x64_dx12."
+
+[[game]]
+id = "windows-gog-cyberpunk-2077"
+name = "Cyberpunk 2077"
+os = "windows"
+source = "gog"
+executables = ["Cyberpunk2077.exe", "REDprelauncher.exe"]
+note = "REDprelauncher.exe est le lanceur de l'éditeur."
+
+[[game]]
+id = "windows-gog-disco-elysium"
+name = "Disco Elysium"
+os = "windows"
+source = "gog"
+executables = ["Disco Elysium.exe"]
+
+[[game]]
+id = "windows-gog-heroes-3"
+name = "Heroes of Might and Magic 3: Complete"
+os = "windows"
+source = "gog"
+executables = ["Heroes3.exe", "HD_Launcher.exe"]
+note = "Jeu de 1999 : pas de moteur moderne à côté de l'exécutable."
+
+[[game]]
+id = "windows-battle-net-overwatch-2"
+name = "Overwatch 2"
+os = "windows"
+source = "battle-net"
+executables = ["Overwatch.exe"]
+
+[[game]]
+id = "windows-battle-net-diablo-iv"
+name = "Diablo IV"
+os = "windows"
+source = "battle-net"
+executables = ["Diablo IV.exe"]
+
+[[game]]
+id = "windows-battle-net-world-of-warcraft"
+name = "World of Warcraft"
+os = "windows"
+source = "battle-net"
+executables = ["Wow.exe"]
+
+[[game]]
+id = "windows-ea-the-sims-4"
+name = "The Sims 4"
+os = "windows"
+source = "ea"
+executables = ["TS4_x64.exe"]
+
+[[game]]
+id = "windows-ea-apex-legends"
+name = "Apex Legends"
+os = "windows"
+source = "ea"
+executables = ["r5apex.exe", "r5apex_dx12.exe"]
+
+[[game]]
+id = "windows-ea-it-takes-two"
+name = "It Takes Two"
+os = "windows"
+source = "ea"
+executables = ["ItTakesTwo.exe"]
+
+[[game]]
+id = "windows-ubisoft-assassins-creed-valhalla"
+name = "Assassin's Creed Valhalla"
+os = "windows"
+source = "ubisoft"
+executables = ["ACValhalla.exe"]
+
+[[game]]
+id = "windows-ubisoft-far-cry-6"
+name = "Far Cry 6"
+os = "windows"
+source = "ubisoft"
+executables = ["FarCry6.exe"]
+
+[[game]]
+id = "windows-ubisoft-anno-1800"
+name = "Anno 1800"
+os = "windows"
+source = "ubisoft"
+executables = ["Anno1800.exe"]
+
+[[game]]
+id = "windows-direct-osu"
+name = "osu!"
+os = "windows"
+source = "direct"
+executables = ["osu!.exe"]
+note = "Installé dans le dossier de l'utilisateur, sans launcher."
+
+[[game]]
+id = "windows-direct-league-of-legends"
+name = "League of Legends"
+os = "windows"
+source = "direct"
+executables = ["League of Legends.exe"]
+note = "Lancé par le Riot Client, qui n'est pas dans FR-002 : reconnu par le catalogue de jeux connus."
+
+[[game]]
+id = "windows-direct-minecraft"
+name = "Minecraft"
+os = "windows"
+source = "direct"
+executables = ["javaw.exe"]
+note = "Cas difficile : l'édition Java tourne dans javaw.exe, comme beaucoup d'outils. Échec attendu tant qu'aucune règle ne le traite."
+
+[[game]]
+id = "windows-emulator-dolphin"
+name = "Dolphin"
+os = "windows"
+source = "emulator"
+executables = ["Dolphin.exe"]
+note = "Compté sous le nom de l'émulateur, quel que soit le jeu chargé (FR-057)."
+
+# ------------------------------------------------------------------ Linux (15)
+
+[[game]]
+id = "linux-steam-counter-strike-2"
+name = "Counter-Strike 2"
+os = "linux"
+source = "steam"
+steam_app_id = 730
+executables = ["cs2"]
+note = "Version native, lancée par le script cs2.sh."
+
+[[game]]
+id = "linux-steam-terraria"
+name = "Terraria"
+os = "linux"
+source = "steam"
+steam_app_id = 105600
+executables = ["Terraria.bin.x86_64"]
+note = "Version native ; le script Terraria lance Terraria.bin.x86_64."
+
+[[game]]
+id = "linux-steam-hollow-knight"
+name = "Hollow Knight"
+os = "linux"
+source = "steam"
+steam_app_id = 367520
+executables = ["hollow_knight.x86_64"]
+
+[[game]]
+id = "linux-steam-factorio"
+name = "Factorio"
+os = "linux"
+source = "steam"
+steam_app_id = 427520
+executables = ["factorio"]
+
+[[game]]
+id = "linux-proton-elden-ring"
+name = "Elden Ring"
+os = "linux"
+source = "proton"
+steam_app_id = 1245620
+executables = ["eldenring.exe", "start_protected_game.exe"]
+
+[[game]]
+id = "linux-proton-baldurs-gate-3"
+name = "Baldur's Gate 3"
+os = "linux"
+source = "proton"
+steam_app_id = 1086940
+executables = ["bg3.exe", "bg3_dx11.exe", "LariLauncher.exe"]
+
+[[game]]
+id = "linux-proton-hades"
+name = "Hades"
+os = "linux"
+source = "proton"
+steam_app_id = 1145360
+executables = ["Hades.exe"]
+
+[[game]]
+id = "linux-proton-cyberpunk-2077"
+name = "Cyberpunk 2077"
+os = "linux"
+source = "proton"
+steam_app_id = 1091500
+executables = ["Cyberpunk2077.exe", "REDprelauncher.exe"]
+
+[[game]]
+id = "linux-lutris-world-of-warcraft"
+name = "World of Warcraft"
+os = "linux"
+source = "lutris"
+executables = ["Wow.exe"]
+note = "Battle.net et le jeu tournent dans le même préfixe Wine géré par Lutris."
+
+[[game]]
+id = "linux-lutris-diablo-iv"
+name = "Diablo IV"
+os = "linux"
+source = "lutris"
+executables = ["Diablo IV.exe"]
+
+[[game]]
+id = "linux-heroic-hogwarts-legacy"
+name = "Hogwarts Legacy"
+os = "linux"
+source = "heroic"
+executables = ["HogwartsLegacy.exe"]
+note = "Version Epic installée par Heroic."
+
+[[game]]
+id = "linux-heroic-the-witcher-3"
+name = "The Witcher 3: Wild Hunt"
+os = "linux"
+source = "heroic"
+executables = ["witcher3.exe"]
+note = "Version GOG installée par Heroic."
+
+[[game]]
+id = "linux-wine-heroes-3"
+name = "Heroes of Might and Magic 3: Complete"
+os = "linux"
+source = "wine"
+executables = ["Heroes3.exe"]
+note = "Installateur GOG lancé avec wine, sans launcher : seul l'indice « exécutable Windows lancé par Wine » le signale."
+
+[[game]]
+id = "linux-direct-osu"
+name = "osu!"
+os = "linux"
+source = "direct"
+executables = ["osu!"]
+note = "osu!lazer distribué en AppImage."
+
+[[game]]
+id = "linux-emulator-retroarch"
+name = "RetroArch"
+os = "linux"
+source = "emulator"
+executables = ["retroarch"]
+note = "Compté sous le nom de l'émulateur (FR-057) ; aussi distribué en Flatpak."
+
+# ------------------------------------------------------------------ macOS (9)
+
+[[game]]
+id = "macos-steam-baldurs-gate-3"
+name = "Baldur's Gate 3"
+os = "macos"
+source = "steam"
+steam_app_id = 1086940
+executables = ["Baldur's Gate 3.app"]
+
+[[game]]
+id = "macos-steam-hades"
+name = "Hades"
+os = "macos"
+source = "steam"
+steam_app_id = 1145360
+executables = ["Hades.app"]
+
+[[game]]
+id = "macos-steam-factorio"
+name = "Factorio"
+os = "macos"
+source = "steam"
+steam_app_id = 427520
+executables = ["factorio.app"]
+
+[[game]]
+id = "macos-app-store-cyberpunk-2077"
+name = "Cyberpunk 2077"
+os = "macos"
+source = "app-store"
+executables = ["Cyberpunk 2077.app"]
+note = "Vendu sur le Mac App Store comme « Ultimate Edition » : le nom attendu reste celui du jeu."
+
+[[game]]
+id = "macos-app-store-death-stranding"
+name = "Death Stranding Director's Cut"
+os = "macos"
+source = "app-store"
+executables = ["Death Stranding Director's Cut.app"]
+
+[[game]]
+id = "macos-app-store-resident-evil-village"
+name = "Resident Evil Village"
+os = "macos"
+source = "app-store"
+executables = ["Resident Evil Village.app"]
+
+[[game]]
+id = "macos-app-store-lies-of-p"
+name = "Lies of P"
+os = "macos"
+source = "app-store"
+executables = ["Lies of P.app"]
+
+[[game]]
+id = "macos-direct-league-of-legends"
+name = "League of Legends"
+os = "macos"
+source = "direct"
+executables = ["League of Legends.app"]
+note = "Lancé par le Riot Client, qui n'est pas dans FR-002."
+
+[[game]]
+id = "macos-emulator-openemu"
+name = "OpenEmu"
+os = "macos"
+source = "emulator"
+executables = ["OpenEmu.app"]
+note = "Compté sous le nom de l'émulateur (FR-057)."
