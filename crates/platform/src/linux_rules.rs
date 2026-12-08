@@ -1,0 +1,525 @@
+//! Règles des adaptateurs Linux qui ne dépendent pas du système : elles se
+//! testent sur les trois OS.
+
+use std::path::{Path, PathBuf};
+
+use tdj_core::clock::Timestamp;
+use tdj_core::platform::{AutostartState, Weekday};
+
+/// Type de session graphique, d'après l'environnement de l'agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Session {
+    X11,
+    Wayland,
+    /// Ni l'un ni l'autre : session texte, ou agent lancé hors session.
+    Unknown,
+}
+
+/// `XDG_SESSION_TYPE` d'abord ; à défaut, la présence d'un affichage.
+/// `DISPLAY` existe aussi sous Wayland (XWayland) : Wayland l'emporte.
+pub(crate) fn session(
+    session_type: Option<&str>,
+    wayland_display: Option<&str>,
+    display: Option<&str>,
+) -> Session {
+    let set = |value: Option<&str>| value.is_some_and(|v| !v.is_empty());
+    match session_type {
+        Some("wayland") => Session::Wayland,
+        Some("x11") => Session::X11,
+        _ if set(wayland_display) => Session::Wayland,
+        _ if set(display) => Session::X11,
+        _ => Session::Unknown,
+    }
+}
+
+/// L'exécutable d'un processus Wine ou Proton est le chargeur de Wine ; le
+/// jeu est dans sa ligne de commande.
+pub(crate) fn is_wine_loader(exe: &Path) -> bool {
+    matches!(
+        exe.file_name().and_then(|name| name.to_str()),
+        Some("wine" | "wine64" | "wine-preloader" | "wine64-preloader")
+    )
+}
+
+/// `reaper`, le processus par lequel Steam lance chaque jeu.
+pub(crate) fn is_steam_reaper(exe: &Path) -> bool {
+    exe.file_name().and_then(|name| name.to_str()) == Some("reaper")
+}
+
+/// Programme d'un processus Wine, d'après sa ligne de commande, où Wine
+/// ne laisse que celle du programme (le chargeur retiré, parfois pas) :
+/// - un chemin Windows (`Z:\…\Jeu.exe -arg`) pour un programme lancé par
+///   Wine lui-même, Proton compris ;
+/// - le chemin de l'hôte pour `wine /chemin/jeu.exe`, la façon de Lutris.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum WineProgram {
+    Windows(String),
+    Host(PathBuf),
+}
+
+pub(crate) fn wine_program(argv: &[String]) -> Option<WineProgram> {
+    let arg = argv
+        .iter()
+        .map(|arg| arg.trim().trim_matches('"'))
+        .find(|arg| !is_wine_loader(Path::new(arg)))?;
+    // Une ligne de commande entière dans un seul argument : on coupe après
+    // `.exe`.
+    let lower = arg.to_ascii_lowercase();
+    let end = lower
+        .match_indices(".exe")
+        .map(|(at, _)| at + 4)
+        .find(|end| matches!(lower.as_bytes().get(*end), None | Some(b' ')))
+        .unwrap_or(arg.len());
+    let program = &arg[..end];
+    let bytes = program.as_bytes();
+    if bytes.len() > 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+    {
+        Some(WineProgram::Windows(program.to_owned()))
+    } else if program.starts_with('/') && lower[..end].ends_with(".exe") {
+        Some(WineProgram::Host(PathBuf::from(program)))
+    } else {
+        None
+    }
+}
+
+/// Où chercher sur le système hôte le fichier d'un chemin Windows, dans le
+/// préfixe Wine donné : d'abord par le lien `dosdevices/x:` du préfixe, que
+/// l'appelant résout ; sinon par les correspondances habituelles (`C:` vers
+/// `drive_c`, `Z:` vers la racine).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct WinePath {
+    pub via_device: PathBuf,
+    pub usual: PathBuf,
+}
+
+pub(crate) fn wine_path(windows: &str, prefix: &Path) -> Option<WinePath> {
+    let drive = windows.chars().next()?.to_ascii_lowercase();
+    let rest: PathBuf = windows
+        .get(3..)?
+        .split(['\\', '/'])
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect();
+    let device = prefix.join("dosdevices").join(format!("{drive}:"));
+    let usual = match drive {
+        'c' => prefix.join("drive_c"),
+        'z' => PathBuf::from("/"),
+        _ => device.clone(),
+    };
+    Some(WinePath {
+        via_device: device.join(&rest),
+        usual: usual.join(&rest),
+    })
+}
+
+/// Langue de l'interface, en BCP 47, d'après les variables de locale :
+/// `LANGUAGE` (liste GNU), `LC_ALL`, `LC_MESSAGES`, `LANG`. `fr_FR.UTF-8`
+/// devient `fr-FR` ; la locale `C` ne dit rien.
+pub(crate) fn language(var: impl Fn(&str) -> Option<String>) -> Option<String> {
+    ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"]
+        .iter()
+        .filter_map(|name| var(name))
+        .flat_map(|value| {
+            value
+                .split(':')
+                .map(|item| locale_name(item).replace('_', "-"))
+                .collect::<Vec<_>>()
+        })
+        .find(|tag| !tag.is_empty() && !is_c_locale(tag))
+}
+
+/// `fr_FR.UTF-8@euro` → `fr_FR`.
+fn locale_name(value: &str) -> &str {
+    &value[..value.find(['.', '@']).unwrap_or(value.len())]
+}
+
+fn is_c_locale(name: &str) -> bool {
+    matches!(locale_name(name), "C" | "POSIX")
+}
+
+/// Locale des dates choisie par la personne (`LC_ALL`, puis `LC_TIME`, puis
+/// `LANG`) ; `None` pour aucune, ou pour la locale `C`, qui dirait dimanche
+/// sans que personne l'ait choisi.
+pub(crate) fn time_locale(var: impl Fn(&str) -> Option<String>) -> Option<String> {
+    ["LC_ALL", "LC_TIME", "LANG"]
+        .iter()
+        .find_map(|name| var(name).filter(|value| !value.is_empty()))
+        .filter(|value| !is_c_locale(value))
+}
+
+/// Premier jour de la semaine d'après la locale glibc :
+/// `_NL_TIME_WEEK_1STDAY` est une date (`19971130`, un dimanche, ou
+/// `19971201`, un lundi) et `_NL_TIME_FIRST_WEEKDAY` le rang du premier jour
+/// à partir d'elle (1 pour cette date même). Lundi pour une valeur absurde.
+pub(crate) fn first_weekday(week_1stday: u32, first_weekday: u8) -> Weekday {
+    const DAYS: [Weekday; 7] = [
+        Weekday::Sunday,
+        Weekday::Monday,
+        Weekday::Tuesday,
+        Weekday::Wednesday,
+        Weekday::Thursday,
+        Weekday::Friday,
+        Weekday::Saturday,
+    ];
+    let (year, month, day) = (
+        week_1stday / 10_000,
+        week_1stday / 100 % 100,
+        week_1stday % 100,
+    );
+    if !(1..=7).contains(&first_weekday) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return Weekday::Monday;
+    }
+    // Jour de la semaine d'une date grégorienne (Sakamoto), 0 pour dimanche.
+    const OFFSETS: [u32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    let y = if month < 3 { year - 1 } else { year };
+    let base = (y + y / 4 - y / 100 + y / 400 + OFFSETS[month as usize - 1] + day) % 7;
+    DAYS[(base as usize + usize::from(first_weekday) - 1) % 7]
+}
+
+/// État du démarrage automatique d'après le fichier `.desktop` de
+/// `~/.config/autostart` : absent, désactivé (`Hidden=true`, ou
+/// `X-GNOME-Autostart-enabled=false` des réglages de GNOME, et de même pour
+/// MATE), ou actif.
+pub(crate) fn autostart_state(entry: Option<&str>) -> AutostartState {
+    let Some(entry) = entry else {
+        return AutostartState::NotRegistered;
+    };
+    let mut in_entry = false;
+    for line in entry.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_entry = line == "[Desktop Entry]";
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let (key, value) = (key.trim(), value.trim());
+        let yes = matches!(value, "true" | "1");
+        let no = matches!(value, "false" | "0");
+        // `X-GNOME-Autostart-enabled`, `X-MATE-Autostart-enabled`…
+        let enabled_key = key.starts_with("X-") && key.ends_with("-Autostart-enabled");
+        if in_entry && ((key == "Hidden" && yes) || (enabled_key && no)) {
+            return AutostartState::DisabledByUser;
+        }
+    }
+    AutostartState::Enabled
+}
+
+/// Fichier `.desktop` qui lance l'agent à l'ouverture de session.
+pub(crate) fn autostart_entry(name: &str, exe: &Path, args: &[&str]) -> String {
+    let exe = exe.to_string_lossy();
+    let exec: Vec<String> = std::iter::once(exe.as_ref())
+        .chain(args.iter().copied())
+        .map(exec_arg)
+        .collect();
+    format!(
+        "[Desktop Entry]\nType=Application\nName={name}\nExec={}\nNoDisplay=true\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+        exec.join(" ")
+    )
+}
+
+/// Un argument de la clé `Exec` (spécification Desktop Entry) : entre
+/// guillemets s'il contient un caractère réservé, avec `"`, `` ` ``, `$` et
+/// `\` échappés ; puis `\` doublé (échappement des chaînes du fichier) et
+/// `%` doublé (codes de champ).
+fn exec_arg(arg: &str) -> String {
+    const RESERVED: &str = " \t\n\"'\\><~|&;$*?#()`";
+    let quoted = if arg.is_empty() || arg.contains(|c| RESERVED.contains(c)) {
+        let mut out = String::from("\"");
+        for c in arg.chars() {
+            if matches!(c, '"' | '`' | '$' | '\\') {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+        out.push('"');
+        out
+    } else {
+        arg.to_owned()
+    };
+    quoted
+        .replace('\\', "\\\\")
+        .replace('\n', "\\n")
+        .replace('%', "%%")
+}
+
+/// Nom du fichier `.desktop` : `Temps de Jeu` → `temps-de-jeu.desktop`.
+pub(crate) fn desktop_file_name(name: &str) -> String {
+    let stem: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    format!("{stem}.desktop")
+}
+
+/// `AnimationDurationFactor` de la section `[KDE]` de `kdeglobals` : `0`
+/// coupe les animations.
+pub(crate) fn kde_animations_off(kdeglobals: &str) -> Option<bool> {
+    let mut in_kde = false;
+    for line in kdeglobals.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_kde = line == "[KDE]";
+        } else if in_kde && let Some(factor) = line.strip_prefix("AnimationDurationFactor=") {
+            return factor
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .map(|factor| factor == 0.0);
+        }
+    }
+    None
+}
+
+/// Inactivité par `ext-idle-notify-v1` : le compositeur dit seulement « plus
+/// d'action depuis `timeout` » puis « de nouveau une action ». Tant que la
+/// personne agit, la dernière action est maintenant ; après l'annonce, elle
+/// date d'un `timeout` avant, et ne bouge plus jusqu'à la reprise.
+#[derive(Debug)]
+pub(crate) struct IdleNotice {
+    timeout_ms: i64,
+    idle_since: Option<Timestamp>,
+}
+
+impl IdleNotice {
+    pub(crate) fn new(timeout_ms: u32) -> IdleNotice {
+        IdleNotice {
+            timeout_ms: i64::from(timeout_ms),
+            idle_since: None,
+        }
+    }
+
+    pub(crate) fn idled(&mut self, now: Timestamp) {
+        if self.idle_since.is_none() {
+            self.idle_since = Some(Timestamp(now.0 - self.timeout_ms));
+        }
+    }
+
+    pub(crate) fn resumed(&mut self) {
+        self.idle_since = None;
+    }
+
+    pub(crate) fn last_input(&self, now: Timestamp) -> Timestamp {
+        self.idle_since.unwrap_or(now)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_type() {
+        assert_eq!(session(Some("wayland"), None, Some(":0")), Session::Wayland);
+        assert_eq!(session(Some("x11"), None, Some(":0")), Session::X11);
+        assert_eq!(
+            session(Some("tty"), Some("wayland-0"), Some(":0")),
+            Session::Wayland
+        );
+        assert_eq!(session(None, Some(""), Some(":1")), Session::X11);
+        assert_eq!(session(None, None, None), Session::Unknown);
+    }
+
+    #[test]
+    fn wine_and_steam_processes() {
+        assert!(is_wine_loader(Path::new(
+            "/home/a/.steam/steam/steamapps/common/Proton 9.0 (Beta)/files/bin/wine64-preloader"
+        )));
+        assert!(is_wine_loader(Path::new("/usr/bin/wine")));
+        assert!(!is_wine_loader(Path::new("/usr/bin/wineserver")));
+        assert!(is_steam_reaper(Path::new(
+            "/home/a/.local/share/Steam/ubuntu12_32/reaper"
+        )));
+    }
+
+    #[test]
+    fn program_in_a_wine_command_line() {
+        let argv = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let windows = |path: &str| Some(WineProgram::Windows(path.into()));
+        assert_eq!(
+            wine_program(&argv(&[
+                r"Z:\home\a\.steam\steam\steamapps\common\Elden Ring\Game\eldenring.exe",
+                "-eac-nop-loaded"
+            ])),
+            windows(r"Z:\home\a\.steam\steam\steamapps\common\Elden Ring\Game\eldenring.exe")
+        );
+        assert_eq!(
+            wine_program(&argv(&[
+                "/opt/wine/bin/wine64-preloader",
+                "/opt/wine/bin/wine64",
+                r"C:\Program Files\Jeu\Jeu.EXE -windowed"
+            ])),
+            windows(r"C:\Program Files\Jeu\Jeu.EXE")
+        );
+        assert_eq!(
+            wine_program(&argv(&[r"c:/windows/system32/services.exe"])),
+            windows("c:/windows/system32/services.exe")
+        );
+        // Lutris : `wine /chemin/jeu.exe`.
+        assert_eq!(
+            wine_program(&argv(&[
+                "/usr/lib/wine/wine64-preloader",
+                "/home/a/Games/jeu/Jeu.exe",
+                "-arg"
+            ])),
+            Some(WineProgram::Host("/home/a/Games/jeu/Jeu.exe".into()))
+        );
+        assert_eq!(wine_program(&argv(&["jeu.exe"])), None);
+        assert_eq!(wine_program(&argv(&["/usr/bin/wineserver"])), None);
+        assert_eq!(wine_program(&argv(&[])), None);
+    }
+
+    #[test]
+    fn windows_path_on_the_host() {
+        let prefix = Path::new("/home/a/.wine");
+        assert_eq!(
+            wine_path(r"C:\Program Files\Jeu\Jeu.exe", prefix),
+            Some(WinePath {
+                via_device: "/home/a/.wine/dosdevices/c:/Program Files/Jeu/Jeu.exe".into(),
+                usual: "/home/a/.wine/drive_c/Program Files/Jeu/Jeu.exe".into(),
+            })
+        );
+        assert_eq!(
+            wine_path(r"Z:\home\a\Jeux\Jeu.exe", prefix).unwrap().usual,
+            PathBuf::from("/home/a/Jeux/Jeu.exe")
+        );
+        assert_eq!(
+            wine_path(r"D:\Jeu.exe", prefix).unwrap().usual,
+            PathBuf::from("/home/a/.wine/dosdevices/d:/Jeu.exe")
+        );
+        assert_eq!(wine_path("C:", prefix), None);
+    }
+
+    #[test]
+    fn language_from_the_locale() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| value.to_string())
+            }
+        };
+        assert_eq!(
+            language(env(&[("LANG", "fr_FR.UTF-8")])),
+            Some("fr-FR".into())
+        );
+        assert_eq!(
+            language(env(&[("LANGUAGE", "de_CH:de"), ("LANG", "fr_FR.UTF-8")])),
+            Some("de-CH".into())
+        );
+        assert_eq!(
+            language(env(&[("LC_ALL", "C.UTF-8"), ("LANG", "pt_BR@latin")])),
+            Some("pt-BR".into())
+        );
+        assert_eq!(language(env(&[("LANG", "C")])), None);
+        assert_eq!(language(env(&[])), None);
+
+        assert_eq!(
+            time_locale(env(&[("LC_TIME", "fr_FR.UTF-8"), ("LANG", "en_US.UTF-8")])),
+            Some("fr_FR.UTF-8".into())
+        );
+        assert_eq!(
+            time_locale(env(&[("LC_ALL", ""), ("LANG", "de_DE.UTF-8")])),
+            Some("de_DE.UTF-8".into())
+        );
+        assert_eq!(time_locale(env(&[("LANG", "C.UTF-8")])), None);
+        assert_eq!(time_locale(env(&[("LC_ALL", "POSIX")])), None);
+        assert_eq!(time_locale(env(&[])), None);
+    }
+
+    #[test]
+    fn first_day_of_the_week() {
+        // en_US, fr_FR (1997-11-30 est un dimanche), et les locales qui
+        // partent d'un lundi.
+        assert_eq!(first_weekday(19_971_130, 1), Weekday::Sunday);
+        assert_eq!(first_weekday(19_971_130, 2), Weekday::Monday);
+        assert_eq!(first_weekday(19_971_201, 1), Weekday::Monday);
+        assert_eq!(first_weekday(19_971_130, 7), Weekday::Saturday);
+        assert_eq!(first_weekday(0, 1), Weekday::Monday);
+        assert_eq!(first_weekday(19_971_130, 0), Weekday::Monday);
+    }
+
+    #[test]
+    fn autostart_file() {
+        assert_eq!(autostart_state(None), AutostartState::NotRegistered);
+        let entry = autostart_entry(
+            "Temps de Jeu",
+            Path::new("/opt/Temps de Jeu/temps-de-jeu"),
+            &["--agent"],
+        );
+        assert!(entry.contains("Exec=\"/opt/Temps de Jeu/temps-de-jeu\" --agent\n"));
+        assert_eq!(autostart_state(Some(&entry)), AutostartState::Enabled);
+        let gnome = entry.replace(
+            "X-GNOME-Autostart-enabled=true",
+            "X-GNOME-Autostart-enabled=false",
+        );
+        assert_eq!(
+            autostart_state(Some(&gnome)),
+            AutostartState::DisabledByUser
+        );
+        let hidden = format!("{entry}Hidden=true\n");
+        assert_eq!(
+            autostart_state(Some(&hidden)),
+            AutostartState::DisabledByUser
+        );
+        let mate = format!("{entry}X-MATE-Autostart-enabled=false\n");
+        assert_eq!(autostart_state(Some(&mate)), AutostartState::DisabledByUser);
+        assert_eq!(
+            autostart_state(Some(&format!("{entry}Hidden=1\n"))),
+            AutostartState::DisabledByUser
+        );
+        // Une clé d'une autre section ne compte pas.
+        let other = format!("{entry}[Desktop Action x]\nHidden=true\n");
+        assert_eq!(autostart_state(Some(&other)), AutostartState::Enabled);
+    }
+
+    #[test]
+    fn exec_arguments() {
+        assert_eq!(exec_arg("--agent"), "--agent");
+        assert_eq!(exec_arg("/a b/c"), "\"/a b/c\"");
+        assert_eq!(exec_arg(r#"/a"b$"#), r#""/a\\"b\\$""#);
+        assert_eq!(exec_arg("/100%"), "/100%%");
+        assert_eq!(exec_arg(""), "\"\"");
+        assert_eq!(exec_arg("a\nb"), "\"a\\nb\"");
+        assert_eq!(desktop_file_name("Temps de Jeu"), "temps-de-jeu.desktop");
+    }
+
+    #[test]
+    fn kde_animation_factor() {
+        assert_eq!(
+            kde_animations_off(
+                "[General]\nAnimationDurationFactor=1\n[KDE]\nAnimationDurationFactor=0\n"
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            kde_animations_off("[KDE]\nAnimationDurationFactor=0.5\n"),
+            Some(false)
+        );
+        assert_eq!(
+            kde_animations_off("[General]\nAnimationDurationFactor=0\n"),
+            None
+        );
+    }
+
+    #[test]
+    fn idle_notice() {
+        let mut notice = IdleNotice::new(10_000);
+        assert_eq!(notice.last_input(Timestamp(50_000)), Timestamp(50_000));
+        notice.idled(Timestamp(60_000));
+        assert_eq!(notice.last_input(Timestamp(65_000)), Timestamp(50_000));
+        // L'annonce ne se répète pas ; une répétition ne la décale pas.
+        notice.idled(Timestamp(70_000));
+        assert_eq!(notice.last_input(Timestamp(400_000)), Timestamp(50_000));
+        notice.resumed();
+        assert_eq!(notice.last_input(Timestamp(401_000)), Timestamp(401_000));
+    }
+}

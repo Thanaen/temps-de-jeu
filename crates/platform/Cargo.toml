@@ -31,8 +31,10 @@ windows-sys = { workspace = true, features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 gilrs.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
 block2.workspace = true
 objc2.workspace = true
 objc2-foundation = { workspace = true, features = [
@@ -62,8 +64,20 @@ objc2-service-management = { workspace = true, features = [
     "SMAppService",
 ] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+dirs.workspace = true
+libc.workspace = true
+x11rb = { workspace = true, features = ["screensaver"] }
+zbus.workspace = true
+futures-lite.workspace = true
+wayland-client.workspace = true
+wayland-protocols.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { workspace = true, features = ["service"] }
 
 [lints]
 workspace = true

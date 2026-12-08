@@ -29,12 +29,13 @@ use objc2_foundation::{
     NSCalendar, NSLocale, NSNotification, NSNotificationCenter, NSObjectProtocol, NSString,
 };
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
-use tdj_core::clock::{Clock, SystemClock, Timestamp};
+use tdj_core::clock::{Clock, SystemClock};
 use tdj_core::platform::{
-    ActivitySource, Autostart, AutostartState, Foreground, ForegroundSource, LastInput, PowerEvent,
-    PowerEvents, Regional, RegionalSettings,
+    ActivitySource, Autostart, AutostartState, DEFAULT_LANGUAGE, Foreground, ForegroundSource,
+    LastInput, PowerEvent, PowerEvents, Regional, RegionalSettings,
 };
 
+use crate::gamepads::Gamepads;
 use crate::macos_rules::{first_weekday, last_input_at};
 
 /// Processus visibles (`sysinfo`), sous le même nom que les autres
@@ -78,11 +79,7 @@ const ANY_INPUT: CGEventType = CGEventType(u32::MAX);
 #[derive(Debug, Default)]
 pub struct MacActivity {
     clock: SystemClock,
-    /// Créé à la première écoute et gardé ensuite : `gilrs` ne sait pas
-    /// arrêter le fil qui reçoit les événements des manettes.
-    gamepads: Option<gilrs::Gilrs>,
-    listening: bool,
-    last_gamepad: Option<Timestamp>,
+    gamepads: Gamepads,
 }
 
 impl ActivitySource for MacActivity {
@@ -95,43 +92,13 @@ impl ActivitySource for MacActivity {
         let Some(keyboard) = last_input_at(now, idle) else {
             return LastInput::Unavailable;
         };
-        if let Some(gamepads) = &mut self.gamepads {
-            // Lus même sans écoute, pour ne pas les laisser s'accumuler.
-            let mut acted = false;
-            while let Some(event) = gamepads.next_event() {
-                acted |= is_action(&event.event);
-            }
-            if acted && self.listening {
-                self.last_gamepad = Some(now);
-            }
-        }
-        LastInput::At(self.last_gamepad.map_or(keyboard, |pad| pad.max(keyboard)))
+        let pad = self.gamepads.last_action(now);
+        LastInput::At(pad.map_or(keyboard, |pad| pad.max(keyboard)))
     }
 
     fn set_gamepads_enabled(&mut self, enabled: bool) {
-        if enabled && self.gamepads.is_none() {
-            // Sans retour de force : `gilrs` le servirait par un fil qui se
-            // réveille toutes les 50 ms, pour toujours (research.md R6).
-            self.gamepads = gilrs::GilrsBuilder::new()
-                .with_force_feedback(false)
-                .build()
-                .ok();
-        }
-        self.listening = enabled;
+        self.gamepads.set_enabled(enabled);
     }
-}
-
-/// Un bouton ou un stick qui bouge, ou une manette qui se branche ; jamais
-/// lequel ni de combien (FR-042). Les manettes déjà branchées arrivent comme
-/// `Connected` juste après la création de `gilrs` : une action au lancement
-/// du premier jeu, que la personne vient de faire. Les filtres par
-/// défaut de `gilrs` ignorent les petits mouvements d'un stick qui dérive.
-fn is_action(event: &gilrs::EventType) -> bool {
-    use gilrs::EventType::*;
-    matches!(
-        event,
-        ButtonPressed(..) | ButtonReleased(..) | ButtonChanged(..) | AxisChanged(..) | Connected
-    )
 }
 
 /// Mise en veille et réveil par les notifications de `NSWorkspace`
@@ -291,7 +258,7 @@ impl Regional for MacRegional {
             let language = NSLocale::preferredLanguages()
                 .firstObject()
                 .map(|language| language.to_string())
-                .unwrap_or_else(|| "en-US".to_owned());
+                .unwrap_or_else(|| DEFAULT_LANGUAGE.to_owned());
             RegionalSettings {
                 language,
                 first_weekday: first_weekday(NSCalendar::currentCalendar().firstWeekday()),
@@ -321,16 +288,6 @@ mod tests {
         }
         activity.set_gamepads_enabled(false);
         let _ = activity.last_input();
-    }
-
-    /// Les boutons et les sticks portent un code que seul `gilrs` sait
-    /// fabriquer : ils se vérifient sur le matériel (T033).
-    #[test]
-    fn gamepad_actions() {
-        use gilrs::EventType;
-        assert!(is_action(&EventType::Connected));
-        assert!(!is_action(&EventType::Disconnected));
-        assert!(!is_action(&EventType::Dropped));
     }
 
     /// Sans file d'attente, le centre appelle les observateurs pendant

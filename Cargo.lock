@@ -5258,8 +5258,11 @@ name = "tdj-platform"
 version = "0.1.0"
 dependencies = [
  "block2 0.6.2",
+ "dirs 7.0.0",
+ "futures-lite",
  "gilrs",
  "interprocess",
+ "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-core-graphics",
@@ -5269,8 +5272,12 @@ dependencies = [
  "sysinfo 0.40.5",
  "tdj-core",
  "tempfile",
+ "wayland-client",
+ "wayland-protocols",
  "windows-sys 0.101.0",
  "winreg",
+ "x11rb",
+ "zbus 6.6.0",
 ]
 
 [[package]]

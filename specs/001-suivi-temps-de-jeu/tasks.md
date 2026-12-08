@@ -109,8 +109,8 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 ### L11 · Adaptateurs Linux (X11 et Wayland) (issue #21)
 
-- [ ] T034 [US1] `crates/platform/src/linux/` : processus via `/proc` (`sysinfo`), `SteamAppId` et Wine (FR-057) ; X11 : `_NET_ACTIVE_WINDOW`, `_NET_WM_PID`, `_NET_WM_STATE_FULLSCREEN`, XScreenSaver (`x11rb`) ; Wayland : premier plan `Unknown`, inactivité par Mutter, `org.freedesktop.ScreenSaver` ou `ext-idle-notify-v1` (`zbus`, `wayland-client`) ; manettes evdev ; `PrepareForSleep` de logind ; fichier XDG autostart et sa désactivation ; `nl_langinfo` pour le premier jour
-- [ ] T035 [US1] Vérifier sur une session Wayland la fiabilité de `_NET_ACTIVE_WINDOW` pour les jeux XWayland (research.md R5) ; s'il est fiable, l'utiliser pour eux et ne dégrader que les jeux Wayland natifs
+- [x] T034 [US1] `crates/platform/src/linux/` : processus via `sysinfo`, Wine et Proton par la ligne de commande du chargeur, `SteamAppId` par celle de `reaper` (FR-057) ; X11 : `_NET_ACTIVE_WINDOW`, `_NET_WM_PID`, `_NET_WM_STATE_FULLSCREEN`, XScreenSaver (`x11rb`) ; Wayland : premier plan `Unknown`, inactivité par `ext-idle-notify-v1` version 2, Mutter ou `org.freedesktop.ScreenSaver` (`wayland-client`, `zbus`) ; manettes `gilrs` (evdev) ; `PrepareForSleep` de logind ; fichier XDG autostart et sa désactivation ; `nl_langinfo_l` pour le premier jour ; notes Linux de research.md R4, R5, R6, R9 et R10
+- [ ] T035 [US1] Vérifier sur une session Wayland la fiabilité de `_NET_ACTIVE_WINDOW` pour les jeux XWayland (research.md R5) ; s'il est fiable, l'utiliser pour eux et ne dégrader que les jeux Wayland natifs. Vérifier aussi sur matériel : inactivité sous GNOME et KDE avec un jeu SDL ouvert ; sous X11, effet de `XResetScreenSaver` des jeux SDL (research.md R6, limite sous X11) et repli à décider ; jeu Proton reconnu par son exécutable Windows et son identifiant Steam ; manette vue en arrière-plan ; désactivation du démarrage depuis les réglages du bureau
 
 ### L12 · Agent en arrière-plan (issue #22)
 

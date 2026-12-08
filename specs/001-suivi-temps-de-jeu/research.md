@@ -72,6 +72,8 @@ Emplacement : répertoire de données de l'utilisateur (`%LOCALAPPDATA%\Temps de
 
 **Alternatives écartées** : événements de création de processus (ETW ou WMI sous Windows demandent souvent des droits élevés ; le connecteur netlink de Linux demande `CAP_NET_ADMIN`) ; notifications `NSWorkspace` seules sous macOS (ne voient que les apps graphiques empaquetées).
 
+**Note Linux (L11)** : `sysinfo` donne la liste, et l'agent ne lit la ligne de commande (`/proc/<pid>/cmdline`) que de deux sortes de processus, une fois chacun. Un processus Wine ou Proton a pour exécutable le chargeur de Wine (`wine64-preloader`, `wine`) ; Wine écrit dans sa ligne de commande le chemin du programme : un chemin Windows (`Z:\…\Jeu.exe`), que l'agent convertit en chemin de l'hôte par le lien `dosdevices` du préfixe (variable `WINEPREFIX` de ce processus, seule variable lue, `~/.wine` à défaut), ou déjà un chemin de l'hôte (`/home/…/Jeu.exe`, jeux lancés par Lutris). Le chemin est relu au sondage suivant tant que Wine n'a pas encore réécrit la ligne de commande. Limite connue : `sysinfo` ne relit pas l'exécutable d'un processus qui fait un second `exec` sans changer de pid. Le processus `reaper` de Steam porte `AppId=…` dans sa ligne de commande ; ses descendants, jeu natif ou Proton, reçoivent cet identifiant. La variable `SteamAppId` n'est pas lue : il faudrait l'environnement de tous les processus.
+
 **Note Windows (L09)** : `sysinfo` n'est pas utilisé sous Windows. Il ouvre chaque processus avec `PROCESS_VM_READ` et lit le chemin de l'exécutable dans sa mémoire (`GetModuleFileNameExW`), ce que le paragraphe précédent exclut ; un jeu lancé en administrateur ou protégé par un anti-triche n'a alors pas de chemin. L'adaptateur Windows liste les processus par Toolhelp et n'ouvre chacun qu'avec `PROCESS_QUERY_LIMITED_INFORMATION` (chemin par `QueryFullProcessImageNameW`, création par `GetProcessTimes`, compte par le jeton) ; un processus n'est ouvert qu'une fois, à sa première apparition. Un jeu lancé en administrateur protège son jeton : son compte est illisible. Il est adopté si son parent est à nous et a été créé avant lui (le launcher qui l'a lancé), et le reste jusqu'à sa fin, même si ce parent s'arrête. La condition d'âge écarte les pid réutilisés : Windows garde le pid d'un parent mort (celui de `winlogon` est un `smss` disparu au démarrage), et un de nos processus peut le reprendre plus tard. Limite : un jeu élevé dont le lanceur s'arrête avant le sondage suivant (5 s) n'est pas relié ; à vérifier sur matériel (T031). `sysinfo` reste la source sous macOS et Linux, sans les threads, que Linux liste comme des processus.
 
 Le sondage est le premier secteur des passages performance. Si `sysinfo` coûte trop, l'implémentation passe aux API natives (`NtQuerySystemInformation`, `/proc`, `proc_listpids`) sans toucher au cœur.
@@ -86,7 +88,7 @@ Le sondage est le premier secteur des passages performance. Si `sysinfo` coûte 
 | --- | --- | --- |
 | Windows | `GetForegroundWindow` puis `GetWindowThreadProcessId` | Lu à chaque tick (voir la note Windows ci-dessous) |
 | macOS | `NSWorkspace.frontmostApplication` et la notification `didActivateApplication` | Sans autorisation particulière |
-| Linux X11 | propriété `_NET_ACTIVE_WINDOW` de la racine, puis `_NET_WM_PID` (`x11rb`) | Par événement `PropertyNotify` |
+| Linux X11 | propriété `_NET_ACTIVE_WINDOW` de la racine, puis `_NET_WM_PID` (`x11rb`) | Lu à chaque tick (voir la note Linux ci-dessous) |
 | Linux Wayland | aucun moyen commun aux bureaux | Mode dégradé de FR-056 |
 
 Sous Wayland, il n'existe pas de protocole standard qui donne le processus au premier plan à une app ordinaire ; GNOME n'en expose aucun sans extension. La v1 applique donc FR-056 : temps actif = temps lancé hors périodes d'inactivité, FR-052 ne s'applique pas, et l'app affiche « Mesure moins fine sur ce système ».
@@ -99,7 +101,9 @@ Sous Wayland, il n'existe pas de protocole standard qui donne le processus au pr
 
 **Note macOS (L10)** : `NSWorkspace` met `frontmostApplication` à jour et envoie ses notifications (veille, réveil) par la boucle d'événements du fil principal. L'agent doit la faire tourner ; c'est déjà le cas avec `tao` pour l'icône de la barre des menus (R10). À câbler au lot L12.
 
-**Plein écran** : sous Windows et X11, comparer le rectangle de la fenêtre au premier plan avec celui de son écran (géométrie, pas contenu) sert d'indice pour classer un programme inconnu (R8). Pas d'indice de ce type sous macOS (il faudrait l'autorisation d'accessibilité).
+**Note Linux (L11)** : comme sous Windows, la fenêtre active est lue à chaque tick (deux allers-retours avec le serveur X) plutôt que suivie par `PropertyNotify`, qui demanderait un fil de plus. Une fenêtre fermée entre les deux lectures compte comme « rien au premier plan » ; un serveur X perdu, comme « inconnu », et la connexion est rouverte au tick suivant. Wine donne à ses fenêtres le `_NET_WM_PID` du processus du jeu, celui dont R4 remplace le chemin par l'exécutable Windows. Sous Wayland, le premier plan reste inconnu, y compris pour les jeux XWayland, tant que T035 n'a pas vérifié `_NET_ACTIVE_WINDOW` sur matériel.
+
+**Plein écran** : sous Windows, comparer le rectangle de la fenêtre au premier plan avec celui de son écran (géométrie, pas contenu) sert d'indice pour classer un programme inconnu (R8). Sous X11, l'indice est l'état `_NET_WM_STATE_FULLSCREEN` de la fenêtre, que posent SDL, Wine et la plupart des moteurs ; une fenêtre sans bordure à la taille de l'écran qui ne le pose pas n'est pas vue comme plein écran. Pas d'indice de ce type sous macOS (il faudrait l'autorisation d'accessibilité).
 
 ---
 
@@ -112,13 +116,17 @@ Sous Wayland, il n'existe pas de protocole standard qui donne le processus au pr
 | Windows | `GetLastInputInfo` | XInput : `XInputGetState`, numéro d'état lu à chaque tick |
 | macOS | `CGEventSourceSecondsSinceLastEventType` (état combiné du système) | `gilrs` (IOKit) |
 | Linux X11 | extension XScreenSaver (`x11rb`) | `gilrs` (evdev) |
-| Linux Wayland, GNOME | D-Bus `org.gnome.Mutter.IdleMonitor.GetIdletime` (`zbus`) | `gilrs` (evdev) |
-| Linux Wayland, KDE | D-Bus `org.freedesktop.ScreenSaver.GetSessionIdleTime` | `gilrs` (evdev) |
-| Linux Wayland, autres | protocole `ext-idle-notify-v1` | `gilrs` (evdev) |
+| Linux Wayland | protocole `ext-idle-notify-v1` version 2 (KWin, Hyprland, niri…), sinon D-Bus `org.gnome.Mutter.IdleMonitor.GetIdletime` (GNOME, `zbus`), sinon `org.freedesktop.ScreenSaver.GetSessionIdleTime` (KDE plus ancien) | `gilrs` (evdev) |
 
 L'agent n'ouvre les manettes que pendant qu'un jeu tourne, pour ne pas réveiller le processus le reste du temps.
 
 **Note macOS (L10)** : `gilrs` reçoit les événements des manettes sur un fil qui attend sans sonder (boucle `CFRunLoop` d'IOKit), mais ne sait pas l'arrêter : il est créé à la première écoute et gardé, ses événements sont lus et ignorés hors écoute. Son retour de force est désactivé : il tourne sur un autre fil qui se réveille toutes les 50 ms, pour toujours. Une manette qui se branche compte comme une action, comme sous Windows. Si macOS refuse l'accès aux manettes, `gilrs` ne le signale pas : le clavier et la souris restent comptés (à vérifier sur matériel, T033). Ses filtres par défaut ignorent les petits mouvements d'un stick qui dérive.
+
+**Note Linux (L11)** :
+- `ext-idle-notify-v1` : seule la notification « entrée seule » de la version 2 (`get_input_idle_notification`) est utilisée. Celle de la version 1 respecte les inhibitions de mise en veille, que tout jeu pose : elle ne verrait jamais d'inactivité pendant une partie. Un compositeur qui n'a que la version 1 passe aux sources suivantes, ou à FR-056. Le compositeur n'annonce que « inactif depuis 10 s » puis « de nouveau actif » ; l'agent lit ces annonces sans attendre à chaque tick. Quand il lit « inactif », il date la dernière action de 10 s avant ce tick : l'erreur, au plus un intervalle de sondage, va dans le sens du temps actif.
+- KDE rend `GetSessionIdleTime` en millisecondes, contrairement à la spécification ; c'est devenu la norme de fait (bogue KDE 313571, fermé sans correction).
+- **Limite sous X11** : la bibliothèque SDL, qu'utilisent beaucoup de jeux, appelle `XResetScreenSaver` toutes les 30 s pour empêcher la mise en veille de l'écran. Vérifié sous Xvfb : l'appel remet à zéro l'inactivité de l'extension XScreenSaver comme tous les compteurs `IDLETIME` de XSync. Un tel jeu laissé ouvert sans y toucher compte donc comme actif sous X11. Le seul moyen d'y échapper serait d'écouter les événements bruts de XInput 2 ; ceux du clavier sont exclus (ce serait lire les frappes, FR-042), ceux de la souris seuls compteraient comme inactive une partie jouée au clavier. À trancher après mesure sur matériel (T035). Windows, macOS et les compositeurs Wayland ne sont pas touchés : SDL y passe par une inhibition, pas par une fausse action.
+- `gilrs` lit les manettes par evdev (`/dev/input`, ouvert à la personne connectée par la règle `uaccess` de systemd), avec le même réglage que sous macOS : créé à la première écoute, sans retour de force. Il demande `libudev` à la compilation.
 
 **Heure de la dernière action** : la plupart des systèmes donnent une durée d'inactivité, et non l'heure de l'action. Recalculée à chaque lecture, cette heure tremble de quelques millisecondes ; le suivi ne compte une nouvelle action qu'au-delà d'une seconde d'écart (`ACTION_JITTER`). Sous Windows, l'adaptateur garde en plus l'heure calculée tant que `GetLastInputInfo` rend la même action.
 
@@ -134,7 +142,7 @@ L'agent n'ouvre les manettes que pendant qu'un jeu tourne, pour ne pas réveille
 
 | Launcher | Source locale |
 | --- | --- |
-| Steam (Windows, Linux, macOS) | `steamapps/libraryfolders.vdf` puis `appmanifest_*.acf` de chaque bibliothèque (nom, `installdir`) ; sous Linux, la variable `SteamAppId` et le processus parent `reaper SteamLaunch AppId=…` donnent l'identifiant, Proton compris (FR-057) |
+| Steam (Windows, Linux, macOS) | `steamapps/libraryfolders.vdf` puis `appmanifest_*.acf` de chaque bibliothèque (nom, `installdir`) ; sous Linux, le processus parent `reaper SteamLaunch AppId=…` donne l'identifiant, Proton compris (FR-057) |
 | Epic | manifestes JSON `*.item` de `%ProgramData%\Epic\EpicGamesLauncher\Data\Manifests` (`DisplayName`, `InstallLocation`, `LaunchExecutable`) |
 | GOG | registre `HKLM\SOFTWARE\WOW6432Node\GOG.com\Games\<id>` (nom, exécutable, dossier) |
 | Battle.net, EA, Ubisoft | entrées de désinstallation du registre filtrées par éditeur, et, pour Ubisoft, `HKLM\SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs\<id>` |
@@ -164,7 +172,7 @@ Formats VDF lus avec `keyvalues-parser`. Chaque catalogue est testé avec des fi
 
 La liste d'exclusion (règle 5) est vérifiée avant la règle 2, et pas seulement après la règle 4 : un non-jeu installé par un launcher (OBS ou Blender sur Steam, Battle.net dans le préfixe Wine d'un jeu Lutris) ou un outil qui porte l'identifiant Steam d'un jeu (Proton, Steam Linux Runtime) reste un non-jeu (FR-004). Seule exception, les machines virtuelles comme Java : exclues partout (IntelliJ), sauf sous le dossier d'un jeu installé ou avec son identifiant Steam (Slay the Spire). Quand plusieurs dossiers d'installation contiennent l'exécutable, le plus précis l'emporte (un jeu dans le préfixe Wine d'un autre). Le catalogue, les émulateurs et les exclusions ne partagent aucun exécutable, donc cela ne change rien aux règles 3 et 4. Le catalogue et les émulateurs donnent à chaque titre un identifiant stable (`game_source.external_id`), indépendant de son nom affiché.
 
-Les indices ne regardent que le système de fichiers autour de l'exécutable et la géométrie de la fenêtre, jamais le processus lui-même (principe IV). Le temps d'un programme non reconnu est mesuré comme celui d'un jeu mais n'entre dans aucune stat tant que l'utilisateur n'a pas tranché.
+Les indices ne regardent que le système de fichiers autour de l'exécutable et la géométrie ou l'état plein écran de la fenêtre, jamais le processus lui-même (principe IV). Le temps d'un programme non reconnu est mesuré comme celui d'un jeu mais n'entre dans aucune stat tant que l'utilisateur n'a pas tranché.
 
 **Alternative écartée** : un modèle statistique de classification (opaque, contraire au principe II « honnête », et inutile tant que les règles tiennent SC-001 et SC-002).
 
@@ -175,7 +183,7 @@ Les indices ne regardent que le système de fichiers autour de l'exécutable et 
 **Décision** :
 - Veille (FR-053) : détection par saut d'horloge entre deux sondages (plus de trois intervalles sans tick), complétée par les signaux du système quand ils sont disponibles (`RegisterSuspendResumeNotification` sous Windows, `NSWorkspace.willSleepNotification` sous macOS, signal `PrepareForSleep` de logind sous Linux). La session est close au dernier tick avant la veille ; si le jeu tourne encore au réveil, une nouvelle commence.
 - Heure locale (FR-054) : `jiff` pour les fuseaux et les changements d'heure. Chaque session stocke son début en UTC et la date locale de son début, calculée au moment où elle commence. Une session à cheval sur minuit appartient en entier à cette date ; un changement de fuseau ne réattribue pas le passé.
-- Premier jour de la semaine : `GetLocaleInfoEx(LOCALE_IFIRSTDAYOFWEEK)` sous Windows, `NSCalendar.currentCalendar.firstWeekday` sous macOS, `nl_langinfo(_NL_TIME_FIRST_WEEKDAY)` sous Linux (glibc), lundi par défaut.
+- Premier jour de la semaine : `GetLocaleInfoEx(LOCALE_IFIRSTDAYOFWEEK)` sous Windows, `NSCalendar.currentCalendar.firstWeekday` sous macOS, `nl_langinfo(_NL_TIME_FIRST_WEEKDAY)` sous Linux (glibc), lundi par défaut. Sous Linux, l'agent lit la locale de `LC_TIME` par `newlocale` et `nl_langinfo_l`, sans changer celle du processus, et compte le rang à partir de `_NL_TIME_WEEK_1STDAY` (une date, dimanche ou lundi selon la locale) ; la locale `C` vaut lundi. La veille passe par un fil abonné au signal `PrepareForSleep` de logind, qui attend sans sonder.
 
 ---
 
@@ -189,7 +197,9 @@ Les indices ne regardent que le système de fichiers autour de l'exécutable et 
 | --- | --- | --- |
 | Windows | valeur `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` | `HKCU\…\Explorer\StartupApproved\Run` marque l'entrée désactivée depuis le Gestionnaire des tâches |
 | macOS 13+ | agent de lancement `SMAppService.agent(plistName:)`, `.plist` livré dans `Contents/Library/LaunchAgents/` du paquet | `status` vaut `requiresApproval` (désactivé dans Réglages Système → Ouverture) |
-| Linux | fichier `~/.config/autostart/temps-de-jeu.desktop` ; portail `Background` sous Flatpak | fichier absent, `Hidden=true` ou `X-GNOME-Autostart-enabled=false` |
+| Linux | fichier `~/.config/autostart/temps-de-jeu.desktop` ; portail `Background` sous Flatpak | fichier absent, `Hidden=true` ou `X-GNOME-Autostart-enabled=false` (de même pour MATE) |
+
+**Note Linux (L11)** : l'inscription crée le fichier `.desktop` s'il n'existe pas, et le réécrit s'il est actif mais pointe ailleurs (app déplacée ou mise à jour) ; désactivé par la personne (`Hidden`, `X-*-Autostart-enabled`), il n'est jamais touché (FR-016). L'écriture passe par un fichier temporaire, renommé ou lié, pour ne jamais laisser un fichier à moitié écrit. Supprimé, il vaut « non inscrit », et l'app ne l'inscrit de nouveau qu'à un premier lancement. Le portail `Background` de Flatpak reste à faire avec l'empaquetage.
 
 **Note macOS (L10)** : `SMAppService.mainApp` relancerait l'app entière, fenêtre comprise, à chaque ouverture de session ; FR-001 demande l'agent seul, en arrière-plan. L'app inscrit donc un agent de lancement dont le `.plist` lance l'exécutable du paquet avec `--agent` (`BundleProgram`, `ProgramArguments`). Ce fichier est à livrer avec le paquet de l'app (lot d'empaquetage). Le système refuse d'inscrire un agent déjà inscrit ou désactivé par la personne : l'adaptateur n'inscrit que s'il ne l'est pas, pour que l'inscription à chaque lancement ne touche jamais au choix de la personne (FR-016). Après une mise à jour qui change le `.plist` ou l'exécutable, Apple demande de réinscrire l'agent : à faire seulement s'il est actif (`Enabled`), jamais s'il a été désactivé (lot d'empaquetage).
 

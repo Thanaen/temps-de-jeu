@@ -27,14 +27,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Dépendances système de GPUI (Linux)
+      # GPUI, puis les manettes (libudev) ; Xvfb et dbus-daemon, que les tests
+      # lancent pour eux seuls (premier plan, inactivité, signaux D-Bus).
+      - name: Dépendances système (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
             libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev \
-            libasound2-dev libssl-dev pkg-config
+            libasound2-dev libssl-dev pkg-config \
+            libudev-dev xvfb dbus
 
       - uses: dtolnay/rust-toolchain@stable
         with:

@@ -1,0 +1,333 @@
+//! Tests sur de vrais serveurs, privés au test : un Xvfb et un bus D-Bus,
+//! jamais ceux de la session de la personne qui lance les tests. Sans
+//! `Xvfb` ni `dbus-daemon`, un test passe son tour, sauf en CI où il
+//! échoue.
+
+use std::io::BufRead;
+use std::process::{Child, Command, Stdio};
+
+use x11rb::connection::Connection as _;
+use x11rb::protocol::xproto::{
+    AtomEnum, ConnectionExt as _, CreateWindowAux, PropMode, WindowClass,
+};
+use x11rb::wrapper::ConnectionExt as _;
+
+use super::*;
+
+/// Lance `program` et lit la première ligne qu'il écrit (son adresse).
+fn start(program: &str, args: &[&str]) -> Option<(Child, String)> {
+    let spawned = Command::new(program)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn();
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(error) if std::env::var_os("CI").is_some() => panic!("{program} : {error}"),
+        Err(_) => return None,
+    };
+    let mut line = String::new();
+    std::io::BufReader::new(child.stdout.take()?)
+        .read_line(&mut line)
+        .ok()?;
+    Some((child, line.trim().to_owned()))
+}
+
+struct Server(Child);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Un serveur X virtuel, sans gestionnaire de fenêtres.
+struct PrivateX {
+    _server: Server,
+    display: String,
+}
+
+impl PrivateX {
+    fn start() -> Option<PrivateX> {
+        let (child, number) = start(
+            "Xvfb",
+            &[
+                "-displayfd",
+                "1",
+                "-nolisten",
+                "tcp",
+                "-screen",
+                "0",
+                "640x480x24",
+            ],
+        )?;
+        Some(PrivateX {
+            _server: Server(child),
+            display: format!(":{number}"),
+        })
+    }
+
+    fn link(&self) -> X11Link {
+        X11Link::new(Some(self.display.clone()))
+    }
+
+    fn foreground(&self) -> LinuxForeground {
+        LinuxForeground {
+            session: Session::X11,
+            x11: self.link(),
+        }
+    }
+}
+
+/// Un bus D-Bus privé.
+struct PrivateBus {
+    _daemon: Server,
+    address: String,
+}
+
+impl PrivateBus {
+    fn start() -> Option<PrivateBus> {
+        let (child, address) = start(
+            "dbus-daemon",
+            &["--session", "--nofork", "--print-address=1"],
+        )?;
+        Some(PrivateBus {
+            _daemon: Server(child),
+            address,
+        })
+    }
+
+    fn connect(&self) -> zbus::Connection {
+        dbus::build(zbus::conn::Builder::address(self.address.as_str())).unwrap()
+    }
+
+    /// Une connexion qui possède `name` et sert `iface` à `path`.
+    fn serve<I: zbus::object_server::Interface>(
+        &self,
+        name: &'static str,
+        path: &'static str,
+        iface: I,
+    ) -> zbus::Connection {
+        dbus::build(
+            zbus::conn::Builder::address(self.address.as_str())
+                .name(name)
+                .serve_at(path, iface),
+        )
+        .unwrap()
+    }
+}
+
+/// Sans gestionnaire de fenêtres, rien n'est actif ; puis un gestionnaire
+/// simulé désigne une fenêtre de ce processus, en plein écran.
+#[test]
+fn active_window_of_a_process() {
+    let Some(server) = PrivateX::start() else {
+        return;
+    };
+    let mut foreground = server.foreground();
+    let pid = std::process::id();
+    assert_eq!(foreground.current(), Foreground::Other);
+    assert_eq!(foreground.is_fullscreen(pid), Some(false));
+
+    let mut link = server.link();
+    let x11 = link.connected().expect("serveur X");
+    let window = x11.conn.generate_id().unwrap();
+    x11.conn
+        .create_window(
+            0,
+            window,
+            x11.root,
+            0,
+            0,
+            10,
+            10,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &CreateWindowAux::new(),
+        )
+        .unwrap();
+    let set = |target, name, kind: AtomEnum, values: &[u32]| {
+        x11.conn
+            .change_property32(PropMode::REPLACE, target, name, kind, values)
+            .unwrap();
+    };
+    set(window, x11.atoms._NET_WM_PID, AtomEnum::CARDINAL, &[pid]);
+    set(
+        window,
+        x11.atoms._NET_WM_STATE,
+        AtomEnum::ATOM,
+        &[x11.atoms._NET_WM_STATE_FULLSCREEN],
+    );
+    set(
+        x11.root,
+        x11.atoms._NET_ACTIVE_WINDOW,
+        AtomEnum::WINDOW,
+        &[window],
+    );
+    x11.conn.sync().unwrap();
+
+    assert_eq!(foreground.current(), Foreground::Process(pid));
+    assert_eq!(foreground.is_fullscreen(pid), Some(true));
+    assert_eq!(foreground.is_fullscreen(pid + 1), Some(false));
+
+    // La racine désigne une fenêtre détruite : rien au premier plan.
+    x11.conn.destroy_window(window).unwrap();
+    x11.conn.sync().unwrap();
+    assert_eq!(foreground.current(), Foreground::Other);
+
+    // Serveur perdu : inconnu.
+    drop(server);
+    assert_eq!(foreground.current(), Foreground::Unknown);
+    assert_eq!(foreground.is_fullscreen(pid), None);
+}
+
+/// Sous Wayland, le premier plan n'est jamais connu (FR-056).
+#[test]
+fn no_foreground_under_wayland() {
+    let mut foreground = LinuxForeground {
+        session: Session::Wayland,
+        x11: X11Link::default(),
+    };
+    assert_eq!(foreground.current(), Foreground::Unknown);
+    assert_eq!(foreground.is_fullscreen(1), None);
+}
+
+/// Sous X11, l'inactivité vient de MIT-SCREEN-SAVER, et suit les actions
+/// (ici, la remise à zéro que les jeux SDL font toutes les 30 s).
+#[test]
+fn idle_time_from_the_x_server() {
+    let Some(server) = PrivateX::start() else {
+        return;
+    };
+    let now = SystemClock::new().now();
+    let mut idle = idle::Idle::probe(Session::X11, now, server.link(), || {
+        panic!("pas de D-Bus sous X11")
+    });
+    let before = idle.last_input(now).expect("MIT-SCREEN-SAVER");
+    assert!(before <= now);
+
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let mut link = server.link();
+    let x11 = link.connected().unwrap();
+    x11.conn
+        .force_screen_saver(x11rb::protocol::xproto::ScreenSaver::RESET)
+        .unwrap();
+    x11.conn.sync().unwrap();
+    let now = SystemClock::new().now();
+    let after = idle.last_input(now).unwrap();
+    assert!(after > before);
+}
+
+struct FakeMutter;
+
+#[zbus::interface(name = "org.gnome.Mutter.IdleMonitor")]
+impl FakeMutter {
+    fn get_idletime(&self) -> u64 {
+        42_000
+    }
+}
+
+struct FakeKde;
+
+#[zbus::interface(name = "org.freedesktop.ScreenSaver")]
+impl FakeKde {
+    fn get_session_idle_time(&self) -> u32 {
+        7_000
+    }
+}
+
+/// Hors X11 et sans `ext-idle-notify-v1` : Mutter, puis KDE, puis rien.
+#[test]
+fn idle_time_from_gnome_then_kde() {
+    let Some(bus) = PrivateBus::start() else {
+        return;
+    };
+    let now = Timestamp(1_000_000);
+    let probe = || {
+        idle::Idle::probe(Session::Unknown, now, X11Link::default(), || {
+            Some(bus.connect())
+        })
+    };
+    assert!(matches!(probe(), idle::Idle::None));
+
+    let _kde = bus.serve("org.freedesktop.ScreenSaver", "/ScreenSaver", FakeKde);
+    assert_eq!(probe().last_input(now), Some(Timestamp(993_000)));
+
+    let _mutter = bus.serve(
+        "org.gnome.Mutter.IdleMonitor",
+        "/org/gnome/Mutter/IdleMonitor/Core",
+        FakeMutter,
+    );
+    assert_eq!(probe().last_input(now), Some(Timestamp(958_000)));
+}
+
+#[test]
+fn sleep_and_wake_from_logind() {
+    let Some(bus) = PrivateBus::start() else {
+        return;
+    };
+    let logind = dbus::build(
+        zbus::conn::Builder::address(bus.address.as_str()).name("org.freedesktop.login1"),
+    )
+    .unwrap();
+    let mut power = LinuxPower::on(bus.connect()).expect("abonnement");
+    let emit = |conn: &zbus::Connection, start: bool| {
+        zbus::block_on(conn.emit_signal(
+            None::<&str>,
+            "/org/freedesktop/login1",
+            "org.freedesktop.login1.Manager",
+            "PrepareForSleep",
+            &(start,),
+        ))
+        .unwrap();
+    };
+    emit(&logind, true);
+    emit(&logind, false);
+    // Le même signal venu d'un autre que logind ne compte pas.
+    emit(&bus.connect(), true);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut seen = Vec::new();
+    while seen.len() < 2 && std::time::Instant::now() < deadline {
+        seen.extend(power.drain());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    seen.extend(power.drain());
+    assert_eq!(seen, [PowerEvent::Suspending, PowerEvent::Resumed]);
+}
+
+fn autostart_in(dir: &Path, exe: &str) -> LinuxAutostart {
+    LinuxAutostart {
+        path: dir
+            .join("autostart")
+            .join(desktop_file_name("Temps de Jeu")),
+        entry: autostart_entry("Temps de Jeu", Path::new(exe), &["--agent"]),
+    }
+}
+
+#[test]
+fn autostart_follows_the_app_but_never_undoes_a_choice() {
+    let dir = tempfile::tempdir().unwrap();
+    let autostart = autostart_in(dir.path(), "/opt/tdj/temps-de-jeu");
+    assert_eq!(autostart.state(), AutostartState::NotRegistered);
+    autostart.register().unwrap();
+    assert_eq!(autostart.state(), AutostartState::Enabled);
+
+    // L'app a été déplacée : le fichier suit.
+    let moved = autostart_in(dir.path(), "/home/a/Apps/temps-de-jeu");
+    moved.register().unwrap();
+    assert_eq!(std::fs::read_to_string(&moved.path).unwrap(), moved.entry);
+
+    // Désactivé depuis les réglages de GNOME : plus jamais touché.
+    let disabled = moved.entry.replace(
+        "X-GNOME-Autostart-enabled=true",
+        "X-GNOME-Autostart-enabled=false",
+    );
+    std::fs::write(&moved.path, &disabled).unwrap();
+    autostart.register().unwrap();
+    assert_eq!(autostart.state(), AutostartState::DisabledByUser);
+    assert_eq!(std::fs::read_to_string(&moved.path).unwrap(), disabled);
+}

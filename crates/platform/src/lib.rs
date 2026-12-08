@@ -9,11 +9,19 @@ pub mod ipc;
 pub mod processes;
 pub mod spawn;
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod gamepads;
+#[cfg(target_os = "linux")]
+pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
 #[cfg(windows)]
 pub mod windows;
 
+/// Règles des adaptateurs Linux sans appel système : testées sur les trois
+/// OS.
+#[cfg(any(target_os = "linux", test))]
+mod linux_rules;
 /// Règles des adaptateurs macOS sans appel système : testées sur les trois
 /// OS.
 #[cfg(any(target_os = "macos", test))]

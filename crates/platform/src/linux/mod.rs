@@ -1,0 +1,335 @@
+//! Adaptateurs Linux des traits de `tdj_core::platform` (T034, research.md
+//! R4, R5, R6, R9, R10). Les règles sans appel système sont dans
+//! [`crate::linux_rules`].
+//!
+//! Le premier plan n'est connu que sous X11 ; sous Wayland, la mesure est
+//! dégradée (FR-056). L'inactivité vient du serveur X, du compositeur
+//! Wayland (`ext-idle-notify-v1`) ou du bureau par D-Bus (GNOME, KDE).
+//!
+//! `zbus::block_on` suppose que rien dans le programme n'active la
+//! fonction `tokio` de `zbus` : tous ses appels partageraient alors un seul
+//! runtime, que le fil de logind garderait pour lui.
+
+mod dbus;
+mod idle;
+mod locale;
+mod processes;
+mod x11;
+
+pub use processes::LinuxProcesses;
+
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+
+use futures_lite::StreamExt;
+use tdj_core::clock::{Clock, SystemClock, Timestamp};
+use tdj_core::platform::{
+    ActivitySource, Autostart, AutostartState, DEFAULT_LANGUAGE, Foreground, ForegroundSource,
+    LastInput, PowerEvent, PowerEvents, Regional, RegionalSettings,
+};
+
+use crate::gamepads::Gamepads;
+use crate::linux_rules::{
+    Session, autostart_entry, autostart_state, desktop_file_name, kde_animations_off, language,
+    session,
+};
+use x11::{Active, X11Link};
+
+/// Type de la session graphique de l'agent.
+fn current_session() -> Session {
+    let var = |name| std::env::var(name).ok();
+    session(
+        var("XDG_SESSION_TYPE").as_deref(),
+        var("WAYLAND_DISPLAY").as_deref(),
+        var("DISPLAY").as_deref(),
+    )
+}
+
+/// Fenêtre active sous X11, lue à chaque sondage (deux allers-retours avec
+/// le serveur, research.md R5). Sous Wayland, inconnue (FR-056).
+#[derive(Debug)]
+pub struct LinuxForeground {
+    session: Session,
+    x11: X11Link,
+}
+
+impl Default for LinuxForeground {
+    fn default() -> Self {
+        LinuxForeground::new()
+    }
+}
+
+impl LinuxForeground {
+    /// Sans connexion : elle s'ouvre au premier sondage.
+    pub fn new() -> LinuxForeground {
+        LinuxForeground {
+            session: current_session(),
+            x11: X11Link::default(),
+        }
+    }
+
+    fn active(&mut self) -> Active {
+        match self.session {
+            Session::X11 => self.x11.active(),
+            Session::Wayland | Session::Unknown => Active::Unknown,
+        }
+    }
+}
+
+impl ForegroundSource for LinuxForeground {
+    fn current(&mut self) -> Foreground {
+        match self.active() {
+            Active::Window { pid, .. } => Foreground::Process(pid),
+            Active::Nothing => Foreground::Other,
+            Active::Unknown => Foreground::Unknown,
+        }
+    }
+
+    /// `_NET_WM_STATE_FULLSCREEN` sur la fenêtre active de ce processus.
+    fn is_fullscreen(&mut self, pid: u32) -> Option<bool> {
+        match self.active() {
+            Active::Window { id, pid: active } if active == pid => self.x11.fullscreen(id),
+            Active::Window { .. } | Active::Nothing => Some(false),
+            Active::Unknown => None,
+        }
+    }
+}
+
+/// Dernière action au clavier ou à la souris (serveur X, compositeur
+/// Wayland ou bureau, research.md R6), et aux manettes par `gilrs` pendant
+/// qu'un jeu tourne.
+#[derive(Debug, Default)]
+pub struct LinuxActivity {
+    clock: SystemClock,
+    /// Cherchée au premier sondage. Une source muette (bureau pas encore
+    /// prêt à l'ouverture de session, ou relancé) est cherchée de nouveau,
+    /// au plus une fois par minute.
+    idle: Option<idle::Idle>,
+    probed_at: Option<Timestamp>,
+    gamepads: Gamepads,
+}
+
+const PROBE_AGAIN_MS: i64 = 60_000;
+
+impl LinuxActivity {
+    fn keyboard(&mut self, now: Timestamp) -> Option<Timestamp> {
+        if let Some(at) = self.idle.as_mut().and_then(|idle| idle.last_input(now)) {
+            return Some(at);
+        }
+        let due = self
+            .probed_at
+            .is_none_or(|at| (now.0 - at.0).abs() >= PROBE_AGAIN_MS);
+        if !due {
+            return None;
+        }
+        self.probed_at = Some(now);
+        let idle = self.idle.insert(idle::Idle::probe(
+            current_session(),
+            now,
+            X11Link::default(),
+            dbus::session_bus,
+        ));
+        idle.last_input(now)
+    }
+}
+
+impl ActivitySource for LinuxActivity {
+    fn last_input(&mut self) -> LastInput {
+        let now = self.clock.now();
+        let Some(keyboard) = self.keyboard(now) else {
+            return LastInput::Unavailable;
+        };
+        let pad = self.gamepads.last_action(now);
+        LastInput::At(pad.map_or(keyboard, |pad| pad.max(keyboard)))
+    }
+
+    fn set_gamepads_enabled(&mut self, enabled: bool) {
+        self.gamepads.set_enabled(enabled);
+    }
+}
+
+/// Mise en veille et réveil par le signal `PrepareForSleep` de logind
+/// (research.md R9), reçu sur un fil qui attend sans sonder.
+#[derive(Debug)]
+pub struct LinuxPower {
+    events: Arc<Mutex<Vec<PowerEvent>>>,
+    conn: zbus::Connection,
+}
+
+impl LinuxPower {
+    /// `None` sans logind (bus système absent) : le cœur détecte alors la
+    /// veille par les sauts d'horloge seuls.
+    pub fn new() -> Option<LinuxPower> {
+        LinuxPower::on(dbus::system_bus()?)
+    }
+
+    fn on(conn: zbus::Connection) -> Option<LinuxPower> {
+        // Le bus ne transmet que les signaux du détenteur du nom.
+        let rule = zbus::MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .sender("org.freedesktop.login1")
+            .path("/org/freedesktop/login1")
+            .interface("org.freedesktop.login1.Manager")
+            .member("PrepareForSleep")
+            .build()
+            .ok()?;
+        let mut stream =
+            zbus::block_on(zbus::MessageStream::for_match_rule(rule, &conn, None)).ok()?;
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let weak: Weak<Mutex<Vec<PowerEvent>>> = Arc::downgrade(&events);
+        std::thread::Builder::new()
+            .name("tdj-logind".into())
+            .spawn(move || {
+                zbus::block_on(async move {
+                    // Le flux se termine quand `drop` ferme la connexion.
+                    while let Some(Ok(message)) = stream.next().await {
+                        let Ok(start) = message.body().deserialize::<bool>() else {
+                            continue;
+                        };
+                        let Some(events) = weak.upgrade() else {
+                            return;
+                        };
+                        events
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .push(if start {
+                                PowerEvent::Suspending
+                            } else {
+                                PowerEvent::Resumed
+                            });
+                    }
+                });
+            })
+            .ok()?;
+        Some(LinuxPower { events, conn })
+    }
+}
+
+impl Drop for LinuxPower {
+    fn drop(&mut self) {
+        let _ = zbus::block_on(self.conn.clone().close());
+    }
+}
+
+impl PowerEvents for LinuxPower {
+    fn drain(&mut self) -> Vec<PowerEvent> {
+        std::mem::take(
+            &mut *self
+                .events
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        )
+    }
+}
+
+/// Démarrage à l'ouverture de session (FR-001) : un fichier `.desktop` dans
+/// `~/.config/autostart` (spécification XDG Autostart), qui lance
+/// l'exécutable avec ses arguments (`--agent`).
+#[derive(Debug, Clone)]
+pub struct LinuxAutostart {
+    path: PathBuf,
+    entry: String,
+}
+
+impl LinuxAutostart {
+    /// `None` sans dossier de configuration (`$HOME` inconnu).
+    pub fn new(name: &str, exe: PathBuf, args: &[&str]) -> Option<LinuxAutostart> {
+        let dir = dirs::config_dir()?.join("autostart");
+        Some(LinuxAutostart {
+            path: dir.join(desktop_file_name(name)),
+            entry: autostart_entry(name, &exe, args),
+        })
+    }
+
+    /// Écrit le fichier d'un coup, par un fichier temporaire : jamais à
+    /// moitié. `replace` faux : un fichier apparu entre-temps est gardé.
+    fn write(&self, replace: bool) -> io::Result<()> {
+        let dir = self.path.parent().unwrap_or(Path::new("."));
+        std::fs::create_dir_all(dir)?;
+        let temp = dir.join(format!(".tdj-autostart-{}", std::process::id()));
+        let written = std::fs::File::create(&temp)
+            .and_then(|mut file| file.write_all(self.entry.as_bytes()))
+            .and_then(|()| {
+                if replace {
+                    std::fs::rename(&temp, &self.path)
+                } else {
+                    match std::fs::hard_link(&temp, &self.path) {
+                        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+                        other => other,
+                    }
+                }
+            });
+        let _ = std::fs::remove_file(&temp);
+        written
+    }
+}
+
+impl Autostart for LinuxAutostart {
+    /// Crée le fichier, ou le met à jour s'il est actif et ne lance plus
+    /// le bon exécutable (app déplacée, mise à jour). Désactivé par la
+    /// personne, il n'est jamais touché (FR-016).
+    fn register(&self) -> io::Result<()> {
+        match std::fs::read_to_string(&self.path) {
+            Ok(current) => {
+                if autostart_state(Some(&current)) == AutostartState::Enabled
+                    && current != self.entry
+                {
+                    self.write(true)
+                } else {
+                    Ok(())
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => self.write(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Fichier supprimé ou désactivé dans les réglages du bureau.
+    fn state(&self) -> AutostartState {
+        autostart_state(std::fs::read_to_string(&self.path).ok().as_deref())
+    }
+}
+
+/// Langue (variables de locale), premier jour de la semaine (locale glibc,
+/// FR-054) et mouvement réduit (réglage de GNOME par le portail XDG, ou
+/// facteur d'animation de KDE).
+#[derive(Debug, Default)]
+pub struct LinuxRegional {
+    bus: OnceLock<Option<zbus::Connection>>,
+}
+
+impl Regional for LinuxRegional {
+    fn current(&self) -> RegionalSettings {
+        let var = |name: &str| std::env::var(name).ok();
+        RegionalSettings {
+            language: language(var).unwrap_or_else(|| DEFAULT_LANGUAGE.to_owned()),
+            first_weekday: locale::first_day(),
+            reduce_motion: self.gnome_animations_off().or_else(|| {
+                let kdeglobals = dirs::config_dir()?.join("kdeglobals");
+                kde_animations_off(&std::fs::read_to_string(kdeglobals).ok()?)
+            }) == Some(true),
+        }
+    }
+}
+
+impl LinuxRegional {
+    /// `org.gnome.desktop.interface enable-animations`, par le portail des
+    /// réglages.
+    fn gnome_animations_off(&self) -> Option<bool> {
+        let bus = self.bus.get_or_init(dbus::session_bus).as_ref()?;
+        let reply = dbus::call(
+            bus,
+            "org.freedesktop.portal.Desktop",
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.Settings",
+            "ReadOne",
+            &("org.gnome.desktop.interface", "enable-animations"),
+        )?;
+        let value: zbus::OwnedVariant = reply.body().deserialize().ok()?;
+        bool::try_from(value).ok().map(|animations| !animations)
+    }
+}
+
+#[cfg(test)]
+mod tests;

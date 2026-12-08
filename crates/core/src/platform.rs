@@ -23,8 +23,9 @@ pub struct ProcessInfo {
     /// Heure de création du processus, quand le système la donne : elle date
     /// le début réel d'une session (FR-005) mieux que le sondage.
     pub started_at: Option<Timestamp>,
-    /// Linux seulement : variable `SteamAppId` ou ligne de commande de
-    /// `reaper`, pour Proton (FR-057).
+    /// Linux seulement : identifiant porté par la ligne de commande du
+    /// `reaper` de Steam dont descend le processus, jeu natif ou Proton
+    /// (FR-057).
     pub steam_app_id: Option<u32>,
     pub runs_under_wine: bool,
 }
@@ -109,6 +110,9 @@ pub enum Weekday {
     Saturday,
     Sunday,
 }
+
+/// Langue retenue quand le système n'en donne aucune.
+pub const DEFAULT_LANGUAGE: &str = "en-US";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegionalSettings {
