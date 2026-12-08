@@ -14,12 +14,20 @@ use gpui::{
     Div, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, Rgba, ScrollHandle,
     StatefulInteractiveElement as _, Styled as _, div, point, px,
 };
-use gpui_component::scroll::{Scrollbar, ScrollbarMode, ScrollbarThumbStyle};
+use gpui_component::scroll::{Scrollbar, ScrollbarMode, ScrollbarThumbStyle, ScrollbarTrackStyle};
 
 use crate::theme::{Colors, size};
 
 /// Hauteur minimale du pouce : il reste attrapable avec un très long contenu.
 const MIN_THUMB: gpui::Pixels = px(32.);
+
+/// Piste invisible, sans bordure, dans tous les états.
+fn track_style(track: ScrollbarTrackStyle) -> ScrollbarTrackStyle {
+    track
+        .width(size::SCROLLBAR_HIT)
+        .bg(gpui::transparent_black())
+        .border_color(gpui::transparent_black())
+}
 
 #[derive(Clone)]
 pub struct ScrollArea {
@@ -82,7 +90,11 @@ impl ScrollArea {
                         .mode(ScrollbarMode::Always)
                         .styles(|styles| {
                             styles
-                                .track(|track| track.width(size::SCROLLBAR_HIT))
+                                // Piste posée explicitement : le dessin ne doit
+                                // pas dépendre du thème de gpui-component.
+                                .track(track_style)
+                                .track_hover(track_style)
+                                .track_active(track_style)
                                 .thumb(|style| thumb(style, normal))
                                 .thumb_hover(|style| thumb(style, active))
                                 .thumb_active(|style| thumb(style, active))
@@ -91,3 +103,6 @@ impl ScrollArea {
             )
     }
 }
+
+#[cfg(test)]
+mod tests;
