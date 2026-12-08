@@ -149,6 +149,16 @@ pub struct Tracker {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct ActionAt(i64);
 
+/// Ce qui sépare un instant du sondage d'avant.
+#[derive(Clone, Copy)]
+enum Gap {
+    Elapsed(Duration),
+    /// Le système a dormi : rien ne compte après `before`, le dernier sondage.
+    Slept {
+        before: Timestamp,
+    },
+}
+
 impl ActionAt {
     fn of(mono: Monotonic) -> ActionAt {
         ActionAt(millis(mono.0))
@@ -196,17 +206,40 @@ impl Tracker {
     }
 
     /// Clôt toutes les sessions sur leur vraie mesure, sans attendre un
-    /// sondage où plus rien ne tourne : l'arrêt de l'agent (FR-007). Fermées
-    /// moins de 5 minutes après la dernière action, elles gardent le premier
-    /// plan en attente.
+    /// sondage où plus rien ne tourne : l'arrêt de l'agent (FR-007). Le temps
+    /// depuis le dernier sondage compte comme lancé ; après une veille, tout se
+    /// clôt au dernier sondage d'avant (FR-053). Fermées moins de 5 minutes
+    /// après la dernière action, elles gardent le premier plan en attente.
     pub fn close_all(&mut self, wall: Timestamp, mono: Monotonic) -> Vec<TrackerEvent> {
+        let gap = self.gap(wall, mono);
         std::mem::take(&mut self.sessions)
             .into_iter()
-            .map(|(key, session)| TrackerEvent::Closed {
-                key,
-                measure: self.close(session, wall, mono),
+            .map(|(key, mut session)| {
+                let measure = match gap {
+                    Gap::Slept { before } => session.measure(before),
+                    Gap::Elapsed(elapsed) => {
+                        session.launched += elapsed;
+                        self.close(session, wall, mono)
+                    }
+                };
+                TrackerEvent::Closed { key, measure }
             })
             .collect()
+    }
+
+    /// Temps écoulé depuis le sondage d'avant, ou veille entre les deux.
+    fn gap(&self, wall: Timestamp, mono: Monotonic) -> Gap {
+        match self.last_tick {
+            None => Gap::Elapsed(Duration::ZERO),
+            Some((before, before_mono)) => {
+                let expected = self.poll_interval() * SLEEP_FACTOR;
+                if mono.since(before_mono) > expected || wall_gap(wall, before) > expected {
+                    Gap::Slept { before }
+                } else {
+                    Gap::Elapsed(mono.since(before_mono))
+                }
+            }
+        }
     }
 
     /// Une session est ouverte : l'écoute des manettes doit l'être aussi.
@@ -219,25 +252,19 @@ impl Tracker {
 
         // 1. Temps écoulé depuis le sondage d'avant, ou veille.
         let mut suspending = obs.power.contains(&PowerEvent::Suspending);
-        let elapsed = match self.last_tick {
-            None => Duration::ZERO,
-            Some((wall, mono)) => {
-                let expected = self.poll_interval() * SLEEP_FACTOR;
-                let slept = obs.mono.since(mono) > expected || wall_gap(obs.wall, wall) > expected;
-                if slept {
-                    // La veille est passée : rien à clore de plus après.
-                    suspending = false;
-                    // FR-053 : tout se clôt au dernier sondage d'avant la veille.
-                    for (key, session) in std::mem::take(&mut self.sessions) {
-                        events.push(TrackerEvent::Closed {
-                            key,
-                            measure: session.measure(wall),
-                        });
-                    }
-                    Duration::ZERO
-                } else {
-                    obs.mono.since(mono)
+        let elapsed = match self.gap(obs.wall, obs.mono) {
+            Gap::Elapsed(elapsed) => elapsed,
+            Gap::Slept { before } => {
+                // La veille est passée : rien à clore de plus après.
+                suspending = false;
+                // FR-053 : tout se clôt au dernier sondage d'avant la veille.
+                for (key, session) in std::mem::take(&mut self.sessions) {
+                    events.push(TrackerEvent::Closed {
+                        key,
+                        measure: session.measure(before),
+                    });
                 }
+                Duration::ZERO
             }
         };
 

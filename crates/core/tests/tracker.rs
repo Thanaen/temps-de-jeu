@@ -739,3 +739,55 @@ fn close_all_drops_the_pending_time_after_a_long_pause() {
     assert!(measure.active_ms <= 6_000, "{measure:?}");
     assert!(measure.launched_ms >= 390_000);
 }
+
+/// Quitter 4 s après un sondage : ces 4 s comptent, comme au sondage suivant.
+#[test]
+fn close_all_counts_the_time_since_the_last_poll() {
+    let mut world = World::new(T0);
+    world
+        .at(secs(0), Event::Start(process(7, "C:/Jeux/Hades.exe")))
+        .at(secs(0), Event::Foreground(Foreground::Process(7)));
+    let mut probe = world.probe();
+    let mut tracker = Tracker::new(TimeZone::UTC);
+    world.apply(Event::Input);
+    for _ in 0..4 {
+        world.advance(secs(5));
+        probe.step(&mut tracker, classify);
+    }
+    let polled = tracker.measure("Hades", probe.clock.now()).unwrap();
+    world.advance(secs(4));
+
+    let events = tracker.close_all(probe.clock.now(), probe.clock.monotonic());
+    let [TrackerEvent::Closed { measure, .. }] = events.as_slice() else {
+        panic!("une clôture attendue : {events:?}");
+    };
+    assert_eq!(measure.launched_ms, polled.launched_ms + 4_000);
+    assert_eq!(measure.ended_at, probe.clock.now());
+}
+
+/// Quitter au réveil, avant le premier sondage : la session s'arrête au
+/// dernier sondage d'avant la veille (FR-053), pas au réveil.
+#[test]
+fn close_all_after_a_sleep_ends_at_the_last_poll() {
+    let mut world = World::new(T0);
+    world
+        .at(secs(0), Event::Start(process(7, "C:/Jeux/Hades.exe")))
+        .at(secs(0), Event::Foreground(Foreground::Process(7)));
+    let mut probe = world.probe();
+    let mut tracker = Tracker::new(TimeZone::UTC);
+    world.apply(Event::Input);
+    for _ in 0..4 {
+        world.advance(secs(5));
+        probe.step(&mut tracker, classify);
+    }
+    let before = probe.clock.now();
+    let polled = tracker.measure("Hades", before).unwrap();
+    world.apply(Event::WallJump(3_600_000));
+
+    let events = tracker.close_all(probe.clock.now(), probe.clock.monotonic());
+    let [TrackerEvent::Closed { measure, .. }] = events.as_slice() else {
+        panic!("une clôture attendue : {events:?}");
+    };
+    assert_eq!(*measure, polled);
+    assert_eq!(measure.ended_at, before);
+}
