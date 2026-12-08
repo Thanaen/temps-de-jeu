@@ -80,7 +80,7 @@ fn live_goes_out_on_change_not_on_the_passing_of_time() {
     let start = Instant::now();
 
     fx.service.publish(live(0, None), false, start);
-    // Même état une heure plus tard : rien. Le temps ne change pas l'état.
+    // Même état cinq secondes plus tard : rien. Le temps ne change pas l'état.
     let mut later = live(0, None);
     later.now += 5_000;
     fx.service
@@ -172,4 +172,21 @@ fn close_lets_the_last_reply_out() {
     fx.service.reply(command.from, command.answer().unwrap());
     fx.service.close();
     assert!(matches!(next(&mut ui), AgentMessage::Result(r) if r.request_id == 7));
+}
+
+/// Une interface figée ne perd rien : ses messages attendent qu'elle relise,
+/// et elle reste inscrite.
+#[test]
+fn a_stalled_interface_catches_up_when_it_reads_again() {
+    let mut fx = Fixture::new();
+    let mut ui = fx.connect();
+    registered(&fx, &mut ui);
+    let now = Instant::now();
+    for i in 0..300 {
+        fx.service.publish(live(i, None), true, now);
+    }
+    for i in 0..300 {
+        assert_eq!(next(&mut ui), AgentMessage::Live(live(i, None)));
+        assert_eq!(next(&mut ui), AgentMessage::DataChanged);
+    }
 }

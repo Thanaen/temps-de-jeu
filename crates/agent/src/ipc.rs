@@ -4,9 +4,14 @@
 //! ne touche jamais un socket. Elle publie l'état en direct dans un
 //! [`Service`], qui le met dans la file d'écriture de chaque interface
 //! connectée, et lui demande les commandes reçues.
+//!
+//! Ces files ne sont pas bornées : une interface figée rattrape son retard
+//! quand elle relit (un `live` toutes les 10 secondes, quelques Ko par
+//! heure). Une connexion n'est retirée que quand son fil d'écriture n'arrive
+//! plus à écrire (l'autre bout a disparu) ou que son fil de lecture finit.
 
 use std::collections::BTreeMap;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -16,11 +21,10 @@ use tdj_core::protocol::{
 };
 use tdj_platform::ipc::{Connection, Server};
 
+use crate::report;
+
 /// Pendant une session, `live` repart au moins à cette cadence (contracts/ipc.md).
 const LIVE_EVERY: Duration = Duration::from_secs(10);
-/// Messages en attente d'écriture par connexion. Une interface qui n'en lit
-/// plus est déconnectée plutôt que de ralentir le suivi.
-const QUEUE: usize = 64;
 /// Temps laissé aux réponses en attente pour partir avant l'arrêt.
 const FLUSH: Duration = Duration::from_secs(1);
 
@@ -69,18 +73,18 @@ impl Command {
 struct Hub {
     /// Dernier état publié, donné tout de suite à une nouvelle connexion.
     live: Option<Live>,
-    connections: BTreeMap<ConnectionId, SyncSender<AgentMessage>>,
+    connections: BTreeMap<ConnectionId, Sender<AgentMessage>>,
     next_id: ConnectionId,
     /// Fils d'écriture lancés.
     writers: usize,
 }
 
 impl Hub {
-    /// Met `message` dans la file de chaque connexion. Une connexion morte ou
-    /// qui n'écoute plus est retirée.
+    /// Met `message` dans la file de chaque connexion. Une connexion dont le
+    /// fil d'écriture a fini est retirée.
     fn broadcast(&mut self, message: &AgentMessage) {
         self.connections
-            .retain(|_, queue| queue.try_send(message.clone()).is_ok());
+            .retain(|_, queue| queue.send(message.clone()).is_ok());
     }
 }
 
@@ -89,8 +93,8 @@ pub struct Service {
     hub: Arc<Mutex<Hub>>,
     commands: Receiver<Command>,
     writers_done: Receiver<()>,
-    last_sent: Option<Live>,
-    last_sent_at: Option<Instant>,
+    /// Dernier `live` envoyé, et quand.
+    last_sent: Option<(Live, Instant)>,
 }
 
 impl Service {
@@ -106,9 +110,9 @@ impl Service {
                     Ok(conn) => {
                         let (hub, commands, done) =
                             (Arc::clone(&accepting), commands_tx.clone(), done_tx.clone());
-                        thread::spawn(move || serve(conn, app_version, &hub, &commands, &done));
+                        thread::spawn(move || serve(conn, app_version, hub, &commands, &done));
                     }
-                    Err(e) => eprintln!("temps-de-jeu : connexion refusée : {e}"),
+                    Err(e) => report(format!("connexion refusée : {e}")),
                 }
             }
         });
@@ -117,7 +121,6 @@ impl Service {
             commands,
             writers_done,
             last_sent: None,
-            last_sent_at: None,
         }
     }
 
@@ -129,16 +132,16 @@ impl Service {
         let changed = self
             .last_sent
             .as_ref()
-            .is_none_or(|last| shape(last) != shape(&live));
+            .is_none_or(|(last, _)| shape(last) != shape(&live));
         let due = live.current.is_some()
             && self
-                .last_sent_at
-                .is_none_or(|at| now.duration_since(at) >= LIVE_EVERY);
+                .last_sent
+                .as_ref()
+                .is_none_or(|(_, at)| now.duration_since(*at) >= LIVE_EVERY);
         hub.live = Some(live.clone());
         if changed || due {
             hub.broadcast(&AgentMessage::Live(live.clone()));
-            self.last_sent = Some(live);
-            self.last_sent_at = Some(now);
+            self.last_sent = Some((live, now));
         }
         if wrote {
             hub.broadcast(&AgentMessage::DataChanged);
@@ -162,7 +165,7 @@ impl Service {
     pub fn reply(&self, to: ConnectionId, message: AgentMessage) {
         let mut hub = lock(&self.hub);
         if let Some(queue) = hub.connections.get(&to)
-            && queue.try_send(message).is_err()
+            && queue.send(message).is_err()
         {
             hub.connections.remove(&to);
         }
@@ -211,34 +214,34 @@ fn shape(live: &Live) -> Live {
 fn serve(
     mut conn: Connection,
     app_version: &str,
-    hub: &Mutex<Hub>,
+    hub: Arc<Mutex<Hub>>,
     commands: &Sender<Command>,
     done: &Sender<()>,
 ) {
     let theirs = match conn.hello::<UiMessage>(&Hello::current(app_version)) {
         Ok(hello) => hello,
         Err(e) => {
-            eprintln!("temps-de-jeu : échange initial raté : {e}");
+            report(format!("échange initial raté : {e}"));
             return;
         }
     };
     if theirs.protocol != PROTOCOL_VERSION {
         // L'interface affichera qu'il faut redémarrer l'app ; l'agent continue
         // de suivre et ne comprend pas ses commandes.
-        eprintln!(
-            "temps-de-jeu : interface {} au protocole {}, agent au protocole {PROTOCOL_VERSION}",
+        report(format!(
+            "interface {} au protocole {}, agent au protocole {PROTOCOL_VERSION}",
             theirs.app_version, theirs.protocol
-        );
+        ));
         return;
     }
     let (mut inbox, mut outbox) = conn.split();
-    let (queue, outgoing) = mpsc::sync_channel::<AgentMessage>(QUEUE);
+    let (queue, outgoing) = mpsc::channel::<AgentMessage>();
     let id = {
-        let mut hub = lock(hub);
+        let mut hub = lock(&hub);
         // L'état courant d'abord, puis la connexion s'inscrit : sous le même
         // verrou, aucune publication ne passe entre les deux.
         if let Some(live) = &hub.live {
-            let _ = queue.try_send(AgentMessage::Live(live.clone()));
+            let _ = queue.send(AgentMessage::Live(live.clone()));
         }
         let id = hub.next_id;
         hub.next_id += 1;
@@ -246,10 +249,12 @@ fn serve(
         hub.writers += 1;
         id
     };
-    let done = done.clone();
+    let (writer_hub, done) = (Arc::clone(&hub), done.clone());
     thread::spawn(move || {
         for message in outgoing {
             if outbox.send(&message).is_err() {
+                // L'autre bout a disparu : plus rien à lui écrire.
+                lock(&writer_hub).connections.remove(&id);
                 break;
             }
         }
@@ -265,12 +270,12 @@ fn serve(
             }
             Ok(None) => break,
             Err(e) => {
-                eprintln!("temps-de-jeu : message illisible : {e}");
+                report(format!("message illisible : {e}"));
                 break;
             }
         }
     }
-    lock(hub).connections.remove(&id);
+    lock(&hub).connections.remove(&id);
 }
 
 #[cfg(test)]

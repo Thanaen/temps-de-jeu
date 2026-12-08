@@ -1,7 +1,12 @@
 //! Écritures de l'agent (T010) : jeux, programmes et sessions.
 
+use std::collections::BTreeMap;
+
 use rusqlite::{OptionalExtension, params};
-use tdj_core::model::{Detection, GameId, Precision, ProgramId, ProgramState, SessionId};
+use tdj_core::identity::{KnownGame, Title, find_game};
+use tdj_core::model::{
+    Detection, GameId, Precision, ProgramId, ProgramState, SessionId, SourceKind,
+};
 
 use crate::{Error, Result, Store};
 
@@ -69,6 +74,69 @@ impl Store {
             game_id: game,
             decided_by_user: false,
         })
+    }
+
+    /// Le jeu d'un titre reconnu (FR-003). L'identifiant de la source
+    /// d'abord ; sinon un jeu déjà connu de même nom (Steam puis catalogue
+    /// embarqué), auquel on ajoute ce lien ; sinon un nouveau jeu.
+    ///
+    /// Les jeux en cours d'effacement et ceux fusionnés dans un autre ne
+    /// reçoivent pas de nouveau titre par leur nom.
+    pub fn game_for_title(&mut self, title: &Title, now_ms: i64) -> Result<GameId> {
+        let tx = self.conn.transaction()?;
+        let exact: Option<i64> = tx
+            .query_row(
+                "SELECT game_id FROM game_source WHERE launcher = ?1 AND external_id = ?2",
+                params![title.source.as_str(), title.external_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let id = if let Some(id) = exact {
+            GameId(id)
+        } else {
+            let known = known_games(&tx)?;
+            let by_name = find_game(title, &known);
+            let id = match by_name {
+                Some(id) => id,
+                None => {
+                    tx.execute(
+                        "INSERT INTO game (detected_name, created_at) VALUES (?1, ?2)",
+                        params![title.name, now_ms],
+                    )?;
+                    GameId(tx.last_insert_rowid())
+                }
+            };
+            tx.execute(
+                "INSERT INTO game_source (game_id, launcher, external_id) VALUES (?1, ?2, ?3)",
+                params![id.0, title.source.as_str(), title.external_id],
+            )?;
+            id
+        };
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Un programme non reconnu que le catalogue ou un launcher reconnaît
+    /// désormais devient un jeu, et ses sessions déjà écrites prennent ce jeu
+    /// pour origine (data-model.md). Une décision de l'utilisateur n'est
+    /// jamais touchée (principe II), pas plus qu'un programme écarté. Rend
+    /// vrai si le programme a été promu.
+    pub fn promote_to_game(&mut self, program: ProgramId, game: GameId) -> Result<bool> {
+        let tx = self.conn.transaction()?;
+        let promoted = tx.execute(
+            "UPDATE program SET state = 'game', game_id = ?2
+             WHERE id = ?1 AND state = 'unrecognized' AND decided_by_user = 0",
+            params![program.0, game.0],
+        )?;
+        if promoted > 0 {
+            tx.execute(
+                "UPDATE session SET origin_game_id = ?2
+                 WHERE program_id = ?1 AND origin_game_id IS NULL",
+                params![program.0, game.0],
+            )?;
+        }
+        tx.commit()?;
+        Ok(promoted > 0)
     }
 
     /// Le programme enregistré sous cette identité, s'il y en a un.
@@ -165,199 +233,38 @@ impl Store {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use tdj_core::identity::Title;
-    use tdj_core::model::{Launcher, SourceKind};
-
-    use super::*;
-
-    fn store() -> (tempfile::TempDir, Store) {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("t.db")).unwrap();
-        (dir, store)
-    }
-
-    fn title(name: &str, source: SourceKind, external_id: &str) -> Title {
-        Title {
-            name: name.into(),
-            source,
-            external_id: external_id.into(),
+/// Les jeux auxquels un titre peut se rattacher par son nom : ni effacés, ni
+/// fusionnés, avec leurs sources.
+fn known_games(tx: &rusqlite::Transaction<'_>) -> Result<Vec<KnownGame>> {
+    let mut games: BTreeMap<i64, KnownGame> = BTreeMap::new();
+    let mut rows = tx.prepare(
+        "SELECT g.id, g.detected_name, s.launcher, s.external_id
+         FROM game g LEFT JOIN game_source s ON s.game_id = g.id
+         WHERE g.purge_after IS NULL AND g.merged_into IS NULL",
+    )?;
+    let rows = rows.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, Option<String>>(2)?,
+            row.get::<_, Option<String>>(3)?,
+        ))
+    })?;
+    for row in rows {
+        let (id, name, launcher, external_id) = row?;
+        let game = games.entry(id).or_insert_with(|| KnownGame {
+            id: GameId(id),
+            name,
+            sources: Vec::new(),
+        });
+        if let (Some(launcher), Some(external_id)) = (launcher, external_id) {
+            // Le CHECK de la table garantit l'une des formes connues.
+            let kind = SourceKind::parse(&launcher).expect("game_source.launcher contraint");
+            game.sources.push((kind, external_id));
         }
     }
-
-    fn new_session(program_id: ProgramId, started_at_ms: i64) -> NewSession<'static> {
-        NewSession {
-            program_id,
-            started_at_ms,
-            local_date: "2026-12-07",
-            utc_offset_min: 60,
-            detection: Detection::Launcher(Launcher::Steam),
-            precision: Precision::Full,
-        }
-    }
-
-    fn progress(ended_at_ms: i64, active_ms: i64, launched_ms: i64) -> SessionProgress {
-        SessionProgress {
-            ended_at_ms,
-            active_ms,
-            launched_ms,
-            precision: Precision::Full,
-        }
-    }
-
-    #[test]
-    fn same_source_gives_same_game() {
-        let (_dir, mut store) = store();
-        let steam = SourceKind::Launcher(Launcher::Steam);
-        let a = store
-            .game_for_title(&title("Hades", steam, "1145360"), 1)
-            .unwrap();
-        let b = store
-            .game_for_title(&title("Renommé", steam, "1145360"), 2)
-            .unwrap();
-        let other = store
-            .game_for_title(&title("Autre", SourceKind::Catalog, "1145360"), 3)
-            .unwrap();
-        assert_eq!(a, b);
-        assert_ne!(a, other);
-    }
-
-    #[test]
-    fn known_program_is_returned_unchanged() {
-        let (_dir, mut store) = store();
-        let game = store
-            .game_for_title(&title("osu!", SourceKind::Catalog, "osu"), 1)
-            .unwrap();
-        let first = store
-            .find_or_create_program("c:/osu!/osu!.exe", "osu!.exe", None)
-            .unwrap();
-        assert_eq!(first.state, ProgramState::Unrecognized);
-        // Une détection plus tardive ne réécrit pas l'état connu.
-        let again = store
-            .find_or_create_program("c:/osu!/osu!.exe", "osu!.exe", Some(game))
-            .unwrap();
-        assert_eq!(again, first);
-
-        let as_game = store
-            .find_or_create_program("steam:1145360", "Hades.exe", Some(game))
-            .unwrap();
-        assert_eq!(as_game.state, ProgramState::Game);
-        assert_eq!(as_game.game_id, Some(game));
-    }
-
-    #[test]
-    fn session_lifecycle() {
-        let (_dir, mut store) = store();
-        let game = store
-            .game_for_title(&title("Hades", SourceKind::Catalog, "hades"), 0)
-            .unwrap();
-        let program = store
-            .find_or_create_program("steam:1145360", "Hades.exe", Some(game))
-            .unwrap();
-        let id = store.open_session(&new_session(program.id, 1_000)).unwrap();
-
-        store
-            .checkpoint_session(id, &progress(61_000, 50_000, 60_000))
-            .unwrap();
-        store
-            .close_session(id, &progress(91_000, 70_000, 90_000))
-            .unwrap();
-        let row: (i64, i64, i64, bool, Option<i64>) = store
-            .connection()
-            .query_row(
-                "SELECT ended_at, active_ms, launched_ms, is_open, origin_game_id FROM session WHERE id = ?1",
-                [id.0],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-            )
-            .unwrap();
-        assert_eq!(row, (91_000, 70_000, 90_000, false, Some(game.0)));
-
-        // Une session close ne bouge plus.
-        let err = store
-            .checkpoint_session(id, &progress(120_000, 0, 0))
-            .unwrap_err();
-        assert!(matches!(err, Error::SessionNotOpen(s) if s == id));
-    }
-
-    #[test]
-    fn wall_clock_stepping_back_keeps_measured_durations() {
-        let (_dir, store) = store();
-        let program = store
-            .find_or_create_program("/opt/x/x.bin", "x.bin", None)
-            .unwrap();
-        let id = store
-            .open_session(&new_session(program.id, 3_600_000))
-            .unwrap();
-        // L'horloge murale a reculé d'une heure ; les durées, monotones, non.
-        store
-            .checkpoint_session(id, &progress(60_000, 90_000, 120_000))
-            .unwrap();
-        let row: (i64, i64, i64) = store
-            .connection()
-            .query_row(
-                "SELECT ended_at, active_ms, launched_ms FROM session WHERE id = ?1",
-                [id.0],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .unwrap();
-        assert_eq!(row, (3_600_000, 90_000, 120_000));
-    }
-
-    #[test]
-    fn unrecognized_session_has_no_origin_game() {
-        let (_dir, store) = store();
-        let program = store
-            .find_or_create_program("/opt/x/x.bin", "x.bin", None)
-            .unwrap();
-        let id = store.open_session(&new_session(program.id, 0)).unwrap();
-        let origin: Option<i64> = store
-            .connection()
-            .query_row(
-                "SELECT origin_game_id FROM session WHERE id = ?1",
-                [id.0],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(origin, None);
-    }
-
-    #[test]
-    fn session_for_unknown_program_is_refused() {
-        let (_dir, store) = store();
-        let err = store
-            .open_session(&new_session(ProgramId(42), 0))
-            .unwrap_err();
-        assert!(matches!(err, Error::UnknownProgram(ProgramId(42))));
-    }
-
-    #[test]
-    fn open_sessions_are_closed_at_their_last_checkpoint() {
-        let (_dir, store) = store();
-        let program = store
-            .find_or_create_program("/opt/x/x.bin", "x.bin", None)
-            .unwrap();
-        let open = store.open_session(&new_session(program.id, 0)).unwrap();
-        store
-            .checkpoint_session(open, &progress(60_000, 30_000, 60_000))
-            .unwrap();
-        let closed = store
-            .open_session(&new_session(program.id, 100_000))
-            .unwrap();
-        store
-            .close_session(closed, &progress(110_000, 1_000, 10_000))
-            .unwrap();
-
-        assert_eq!(store.close_open_sessions().unwrap(), 1);
-        assert_eq!(store.close_open_sessions().unwrap(), 0);
-        let (ended_at, is_open): (i64, bool) = store
-            .connection()
-            .query_row(
-                "SELECT ended_at, is_open FROM session WHERE id = ?1",
-                [open.0],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!((ended_at, is_open), (60_000, false));
-    }
+    Ok(games.into_values().collect())
 }
+
+#[cfg(test)]
+mod tests;

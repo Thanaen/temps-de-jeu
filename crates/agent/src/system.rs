@@ -3,17 +3,13 @@
 //! Chaque OS rend ses sources et son démarrage automatique, que `Agent::start`
 //! reçoit. Elles sont créées sur le fil principal et n'en sortent pas : sous Windows
 //! et macOS, les sources de veille ne passent pas d'un fil à l'autre.
+//!
+//! Quand le dossier de données est remplacé (`TDJ_DATA_DIR` : tests,
+//! mesures), la base n'est pas celle de l'utilisateur : l'agent ne s'inscrit
+//! pas à son démarrage automatique à sa place.
 
 use tdj_core::clock::SystemClock;
 use tdj_core::tracker::Probe;
-
-/// Le démarrage automatique de la session, sauf quand le dossier de données
-/// est remplacé (`TDJ_DATA_DIR` : tests, mesures) : cette base n'est pas
-/// celle de l'utilisateur, et l'agent ne doit pas s'inscrire à sa place.
-fn session_autostart<S>(make: impl FnOnce() -> Option<S>) -> Option<S> {
-    let overridden = std::env::var_os(tdj_store::DATA_DIR_ENV).is_some_and(|d| !d.is_empty());
-    if overridden { None } else { make() }
-}
 
 /// Nom de l'entrée de démarrage automatique, telle que l'OS l'affiche.
 #[cfg(any(windows, target_os = "linux"))]
@@ -45,7 +41,11 @@ mod os {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         Ok((
             probe,
-            session_autostart(|| LinuxAutostart::new(AUTOSTART_NAME, exe, &[AGENT_ARG])),
+            if tdj_store::data_dir_overridden() {
+                None
+            } else {
+                LinuxAutostart::new(AUTOSTART_NAME, exe, &[AGENT_ARG])
+            },
         ))
     }
 }
@@ -82,7 +82,8 @@ mod os {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         Ok((
             probe,
-            session_autostart(|| Some(WindowsAutostart::new(AUTOSTART_NAME, exe, &[AGENT_ARG]))),
+            (!tdj_store::data_dir_overridden())
+                .then(|| WindowsAutostart::new(AUTOSTART_NAME, exe, &[AGENT_ARG])),
         ))
     }
 }
@@ -110,7 +111,10 @@ mod os {
             activity: MacActivity::default(),
             power: MacPower::new(),
         };
-        Ok((probe, session_autostart(|| Some(MacAutostart::new(PLIST)))))
+        Ok((
+            probe,
+            (!tdj_store::data_dir_overridden()).then(|| MacAutostart::new(PLIST)),
+        ))
     }
 }
 

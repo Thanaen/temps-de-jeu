@@ -6,25 +6,26 @@
 //! est dans `lib.rs`.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fmt::Display;
 use std::time::Duration;
 
 use jiff::tz::TimeZone;
 use tdj_core::clock::{Clock, Monotonic, Timestamp};
 use tdj_core::model::{GameId, Precision, SessionId};
 use tdj_core::platform::{
-    ActivitySource, Autostart, Foreground, ForegroundSource, LastInput, PowerEvents, ProcessSource,
+    ActivitySource, Autostart, AutostartState, Foreground, ForegroundSource, LastInput,
+    PowerEvents, ProcessSource,
 };
 use tdj_core::protocol::{CurrentSession, Live};
 use tdj_core::tracker::{Measure, Observation, Probe, ProgramKey, Tracker, TrackerEvent};
 use tdj_launchers::LauncherCatalog;
-use tdj_store::{NewSession, SessionProgress, Store};
+use tdj_store::{GameName, NewSession, SessionProgress, Store};
 
 use crate::recognize::Recognizer;
+use crate::report;
 
 /// Clé de `app_state` posée quand l'agent a inscrit le démarrage automatique.
-/// Une fois posée, il ne l'inscrit plus : désactivé depuis l'OS, il le reste
-/// (FR-016).
+/// Une fois posée, il ne l'inscrit plus que s'il l'est encore : désactivé ou
+/// supprimé depuis l'OS, il le reste (FR-016).
 const AUTOSTART_KEY: &str = "autostart_registered_at";
 
 /// Ce qu'un sondage a fait.
@@ -50,20 +51,30 @@ struct OpenSession {
     pids: Vec<u32>,
 }
 
+/// Début de session que la base n'a pas pu écrire : rejoué avant l'événement
+/// suivant de ce programme, pour que la session ne soit pas perdue.
+#[derive(Debug)]
+struct PendingOpen {
+    started_at: Timestamp,
+    local_date: String,
+    utc_offset_min: i32,
+    precision: Precision,
+}
+
 pub struct Agent<C, P, F, A, W, S> {
     probe: Probe<C, P, F, A, W>,
     autostart: S,
     tracker: Tracker,
     store: Store,
     recognizer: Recognizer,
-    tz: TimeZone,
     open: BTreeMap<ProgramKey, OpenSession>,
+    unopened: BTreeMap<ProgramKey, PendingOpen>,
     /// Processus au premier plan en plein écran, et depuis quand (R8, règle 6).
     fullscreen: Option<(u32, Monotonic)>,
     foreground: Foreground,
     degraded: bool,
     /// Nom affiché des jeux en cours, par jeu d'origine.
-    names: HashMap<GameId, (GameId, String)>,
+    names: HashMap<GameId, GameName>,
     /// Temps actif écrit du jour, sessions ouvertes comprises.
     today: Option<(String, i64)>,
     unrecognized: u32,
@@ -79,8 +90,9 @@ where
     S: Autostart,
 {
     /// Clôt les sessions restées ouvertes par un arrêt brutal et purge les
-    /// échéances passées (FR-007), puis, au tout premier lancement, inscrit
-    /// le démarrage automatique (FR-001).
+    /// échéances passées (FR-007), puis inscrit le démarrage automatique au
+    /// premier lancement (FR-001) et le réécrit tant qu'il est actif, pour
+    /// qu'il suive l'app déplacée.
     pub fn start(
         probe: Probe<C, P, F, A, W>,
         autostart: S,
@@ -90,17 +102,17 @@ where
     ) -> tdj_store::Result<Agent<C, P, F, A, W, S>> {
         let now = probe.clock.now();
         store.on_agent_start(now.0)?;
-        register_autostart_once(&autostart, &store, now);
+        ensure_autostart(&autostart, &store, now);
         let recognizer = Recognizer::new(catalogs, probe.clock.monotonic());
         let unrecognized = store.unrecognized_pending()?;
         Ok(Agent {
             probe,
             autostart,
-            tracker: Tracker::new(tz.clone()),
+            tracker: Tracker::new(tz),
             store,
             recognizer,
-            tz,
             open: BTreeMap::new(),
+            unopened: BTreeMap::new(),
             fullscreen: None,
             foreground: Foreground::Other,
             degraded: false,
@@ -113,26 +125,21 @@ where
     /// Un sondage : observe le système, fait avancer le suivi et écrit les
     /// sessions. Une erreur d'écriture est dite et n'arrête rien.
     pub fn tick(&mut self) -> Tick {
+        let before = self.store.total_changes();
         let mono = self.probe.clock.monotonic();
         let wall = self.probe.clock.now();
         self.recognizer.refresh_if_due(mono);
         let fullscreen = self.fullscreen;
         let (recognizer, store) = (&mut self.recognizer, &mut self.store);
-        let observation = self.probe.observe(|info| {
+        let (observation, events) = self.probe.step(&mut self.tracker, |info| {
             let fullscreen_for = match fullscreen {
                 Some((pid, since)) if pid == info.pid => mono.since(since),
                 _ => Duration::ZERO,
             };
-            recognizer.key_for(store, info, fullscreen_for, wall)
+            recognizer.key_for(store, info, fullscreen_for, wall, mono)
         });
-        let events = self.tracker.observe(&observation);
-        self.probe
-            .activity
-            .set_gamepads_enabled(self.tracker.is_tracking());
         self.watch(&observation);
-
-        let mut wrote = self.recognizer.take_wrote();
-        wrote |= self.write(events);
+        self.write(events);
         for (key, open) in &mut self.open {
             open.pids = observation
                 .running
@@ -140,7 +147,12 @@ where
                 .map_or_else(Vec::new, |processes| {
                     processes.iter().map(|p| p.pid).collect()
                 });
+            // Un non reconnu que les catalogues connaissent désormais.
+            if open.game.is_none() {
+                open.game = self.recognizer.tracked(key).and_then(|t| t.game);
+            }
         }
+        let wrote = self.store.total_changes() != before;
         self.refresh(wrote, observation.wall);
         Tick {
             wrote,
@@ -165,9 +177,10 @@ where
         };
     }
 
-    /// Écrit les événements du suivi. Rend vrai si la base a changé.
-    fn write(&mut self, events: Vec<TrackerEvent>) -> bool {
-        let mut wrote = false;
+    /// Écrit les événements du suivi. Une erreur d'écriture est dite, et
+    /// l'événement perdu ; un début de session non écrit est rejoué avant
+    /// l'événement suivant du programme.
+    fn write(&mut self, events: Vec<TrackerEvent>) {
         for event in events {
             match event {
                 TrackerEvent::Opened {
@@ -176,61 +189,78 @@ where
                     local_date,
                     utc_offset_min,
                     precision,
-                } => {
-                    let Some(tracked) = self.recognizer.tracked(&key) else {
-                        continue;
-                    };
-                    let game = tracked.game;
-                    let id = self.store.open_session(&NewSession {
-                        program_id: tracked.program,
-                        started_at_ms: started_at.0,
-                        local_date: &local_date,
+                } => self.open_row(
+                    key,
+                    PendingOpen {
+                        started_at,
+                        local_date,
                         utc_offset_min,
-                        detection: tracked.detection,
                         precision,
-                    });
-                    match id {
-                        Ok(id) => {
-                            wrote = true;
-                            self.open.insert(
-                                key,
-                                OpenSession {
-                                    id,
-                                    game,
-                                    started_at,
-                                    local_date,
-                                    written_active_ms: 0,
-                                    pids: Vec::new(),
-                                },
-                            );
-                        }
-                        Err(e) => report(e),
-                    }
-                }
+                    },
+                ),
                 TrackerEvent::Checkpoint { key, measure } => {
+                    self.retry_open(&key);
                     let Some(open) = self.open.get_mut(&key) else {
                         continue;
                     };
                     match self.store.checkpoint_session(open.id, &progress(&measure)) {
-                        Ok(()) => {
-                            open.written_active_ms = measure.active_ms;
-                            wrote = true;
-                        }
+                        Ok(()) => open.written_active_ms = measure.active_ms,
                         Err(e) => report(e),
                     }
                 }
                 TrackerEvent::Closed { key, measure } => {
+                    self.retry_open(&key);
+                    self.unopened.remove(&key);
                     let Some(open) = self.open.remove(&key) else {
                         continue;
                     };
-                    match self.store.close_session(open.id, &progress(&measure)) {
-                        Ok(()) => wrote = true,
-                        Err(e) => report(e),
+                    if let Err(e) = self.store.close_session(open.id, &progress(&measure)) {
+                        report(e);
                     }
                 }
             }
         }
-        wrote
+    }
+
+    /// Ouvre la ligne de la session ; en cas d'échec, le début est gardé.
+    fn open_row(&mut self, key: ProgramKey, start: PendingOpen) {
+        let Some(tracked) = self.recognizer.tracked(&key) else {
+            return;
+        };
+        let game = tracked.game;
+        let opened = self.store.open_session(&NewSession {
+            program_id: tracked.program,
+            started_at_ms: start.started_at.0,
+            local_date: &start.local_date,
+            utc_offset_min: start.utc_offset_min,
+            detection: tracked.detection,
+            precision: start.precision,
+        });
+        match opened {
+            Ok(id) => {
+                self.open.insert(
+                    key,
+                    OpenSession {
+                        id,
+                        game,
+                        started_at: start.started_at,
+                        local_date: start.local_date,
+                        written_active_ms: 0,
+                        pids: Vec::new(),
+                    },
+                );
+            }
+            Err(e) => {
+                report(e);
+                self.unopened.insert(key, start);
+            }
+        }
+    }
+
+    fn retry_open(&mut self, key: &str) {
+        if let Some(start) = self.unopened.remove(key) {
+            self.open_row(key.to_owned(), start);
+        }
     }
 
     /// Remet à jour ce que `live` lit sans interroger la base : après une
@@ -244,7 +274,7 @@ where
                 Err(e) => report(e),
             }
         }
-        let date = self.local_date(now);
+        let date = self.tracker.local_date(now);
         if self.today.as_ref().is_none_or(|(day, _)| *day != date) {
             match self.store.today_active_ms(&date) {
                 Ok(total) => self.today = Some((date, total)),
@@ -268,7 +298,7 @@ where
     /// État en direct pour l'interface (contracts/ipc.md).
     pub fn live(&self) -> Live {
         let now = self.probe.clock.now();
-        let date = self.local_date(now);
+        let date = self.tracker.local_date(now);
         let mut today_active_ms = self
             .today
             .as_ref()
@@ -313,36 +343,23 @@ where
                     Foreground::Process(pid) if open.pids.contains(&pid));
                 (in_front, measure.active_ms)
             })?;
-        let (game_id, name) = self.names.get(&open.game?)?.clone();
+        let GameName { id, name } = self.names.get(&open.game?)?.clone();
         Some(CurrentSession {
-            game_id,
+            game_id: id,
             name,
             session_started_at: open.started_at.0,
             active_ms: measure.active_ms,
         })
     }
 
-    /// Quitter (FR-007) : un dernier sondage où plus rien ne tourne clôt
-    /// chaque session sur sa vraie mesure, pas sur son dernier point de
-    /// contrôle.
+    /// Quitter (FR-007) : chaque session se clôt sur sa vraie mesure, pas sur
+    /// son dernier point de contrôle.
     pub fn stop(&mut self) {
-        let last = Observation {
-            wall: self.probe.clock.now(),
-            mono: self.probe.clock.monotonic(),
-            running: BTreeMap::new(),
-            foreground: Foreground::Other,
-            last_input: self.probe.activity.last_input(),
-            power: Vec::new(),
-        };
-        let events = self.tracker.observe(&last);
+        let events = self
+            .tracker
+            .close_all(self.probe.clock.now(), self.probe.clock.monotonic());
         self.probe.activity.set_gamepads_enabled(false);
         self.write(events);
-    }
-
-    fn local_date(&self, at: Timestamp) -> String {
-        jiff::Timestamp::from_millisecond(at.0)
-            .map(|ts| self.tz.to_datetime(ts).date().to_string())
-            .unwrap_or_else(|_| "1970-01-01".to_owned())
     }
 }
 
@@ -355,25 +372,28 @@ fn progress(measure: &Measure) -> SessionProgress {
     }
 }
 
-fn register_autostart_once(autostart: &impl Autostart, store: &Store, now: Timestamp) {
-    match store.app_state(AUTOSTART_KEY) {
-        Ok(Some(_)) => {}
-        // Sans trace d'une inscription, c'est le premier lancement. En cas
-        // d'échec on réessaiera au suivant : FR-001 le demande.
-        Ok(None) => match autostart.register() {
-            Ok(()) => {
-                if let Err(e) = store.set_app_state(AUTOSTART_KEY, &now.0.to_string()) {
-                    report(e);
-                }
-            }
-            Err(e) => report(format!("démarrage automatique : {e}")),
-        },
-        Err(e) => report(e),
+/// Inscrit le démarrage automatique au premier lancement, puis le réécrit à
+/// chaque lancement tant qu'il est actif : l'entrée suit l'app déplacée. Un
+/// démarrage désactivé, ou supprimé après le premier lancement, n'est jamais
+/// refait (FR-016). La trace du premier lancement n'est posée qu'une fois
+/// l'entrée active : un OS qui ne la prend pas sera réessayé (FR-001).
+fn ensure_autostart(autostart: &impl Autostart, store: &Store, now: Timestamp) {
+    let first = match store.app_state(AUTOSTART_KEY) {
+        Ok(trace) => trace.is_none(),
+        Err(e) => return report(e),
+    };
+    if !first && autostart.state() != AutostartState::Enabled {
+        return;
     }
-}
-
-fn report(e: impl Display) {
-    eprintln!("temps-de-jeu : {e}");
+    if let Err(e) = autostart.register() {
+        return report(format!("démarrage automatique : {e}"));
+    }
+    if first
+        && autostart.state() == AutostartState::Enabled
+        && let Err(e) = store.set_app_state(AUTOSTART_KEY, &now.0.to_string())
+    {
+        report(e);
+    }
 }
 
 #[cfg(test)]

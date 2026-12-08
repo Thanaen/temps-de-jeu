@@ -183,8 +183,9 @@ impl Server {
         Ok(Connection::new(self.listener.accept()?))
     }
 
-    /// Retire le fichier de socket avant un arrêt qui ne passe pas par la
-    /// libération normale (`std::process::exit`). Sans effet sous Windows.
+    /// Retire le fichier de socket : à l'arrêt de l'agent, ou avant une
+    /// sortie qui ne passe pas par la libération normale
+    /// (`std::process::exit`). Sans effet sous Windows.
     pub fn release(&self) {
         if let Some(file) = &self.socket_file {
             let _ = std::fs::remove_file(file);
@@ -192,25 +193,24 @@ impl Server {
     }
 }
 
-/// Une connexion, côté agent ou côté interface.
+/// Une connexion, côté agent ou côté interface : deux moitiés sur un même
+/// flux, que [`Connection::split`] confie à deux fils.
 pub struct Connection {
-    /// On écrit par `&Stream`, sous le tampon de lecture.
-    stream: BufReader<Stream>,
-    line: String,
+    inbox: Inbox,
+    outbox: Outbox,
 }
 
 impl Connection {
     fn new(stream: Stream) -> Connection {
+        // `&Stream` lit et écrit : un même flux sert aux deux moitiés.
+        let stream = Arc::new(stream);
         Connection {
-            stream: BufReader::new(stream),
-            line: String::new(),
+            inbox: Inbox {
+                reader: BufReader::new(Shared(Arc::clone(&stream))),
+                line: String::new(),
+            },
+            outbox: Outbox { stream },
         }
-    }
-
-    fn write_raw(&mut self, bytes: &[u8]) -> io::Result<()> {
-        let mut writer = self.stream.get_ref();
-        writer.write_all(bytes)?;
-        writer.flush()
     }
 
     /// Côté interface : se connecte au socket.
@@ -220,19 +220,20 @@ impl Connection {
 
     /// Envoie un message, sur une ligne.
     pub fn send<T: Serialize>(&mut self, message: &T) -> io::Result<()> {
-        self.write_raw(protocol::encode(message).as_bytes())
+        self.outbox.send(message)
     }
 
     /// Reçoit le message suivant ; `None` quand l'autre côté a fermé. Une
     /// ligne qui ne se décode pas rend une erreur `InvalidData`.
     pub fn recv<T: DeserializeOwned>(&mut self) -> io::Result<Option<T>> {
-        self.line.clear();
-        if self.stream.read_line(&mut self.line)? == 0 {
-            return Ok(None);
-        }
-        protocol::decode(&self.line)
-            .map(Some)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+        self.inbox.recv()
+    }
+
+    /// Sépare la connexion en une moitié qui lit et une moitié qui écrit : le
+    /// fil qui attend un message ne retient pas celui qui écrit. Ce qui était
+    /// déjà lu après le `hello` reste à lire.
+    pub fn split(self) -> (Inbox, Outbox) {
+        (self.inbox, self.outbox)
     }
 
     /// Premier échange (contracts/ipc.md) : envoie notre `hello`, rend celui
@@ -261,25 +262,6 @@ impl Connection {
     }
 }
 
-impl Connection {
-    /// Sépare la connexion en une moitié qui lit et une moitié qui écrit, à
-    /// confier à deux fils : l'un qui attend un message ne retient pas
-    /// l'autre. Ce qui était déjà lu après le `hello` reste à lire.
-    pub fn split(self) -> (Inbox, Outbox) {
-        let buffered = self.stream.buffer().to_vec();
-        // `&Stream` lit et écrit : un même flux sert aux deux moitiés.
-        let stream = Arc::new(self.stream.into_inner());
-        let reader = io::Cursor::new(buffered).chain(Shared(Arc::clone(&stream)));
-        (
-            Inbox {
-                reader: BufReader::new(reader),
-                line: String::new(),
-            },
-            Outbox { stream },
-        )
-    }
-}
-
 struct Shared(Arc<Stream>);
 
 impl Read for Shared {
@@ -290,7 +272,7 @@ impl Read for Shared {
 
 /// Moitié d'une [`Connection`] qui lit.
 pub struct Inbox {
-    reader: BufReader<io::Chain<io::Cursor<Vec<u8>>, Shared>>,
+    reader: BufReader<Shared>,
     line: String,
 }
 
@@ -512,8 +494,9 @@ mod tests {
             let mut conn = server.accept().unwrap();
             conn.recv::<UiMessage>().unwrap_err().kind()
         });
-        let mut conn = Connection::connect(&endpoint).unwrap();
-        conn.write_raw(b"pas du JSON\n").unwrap();
+        let conn = Connection::connect(&endpoint).unwrap();
+        let mut raw = &*conn.outbox.stream;
+        raw.write_all(b"pas du JSON\n").unwrap();
         assert_eq!(agent.join().unwrap(), io::ErrorKind::InvalidData);
     }
 

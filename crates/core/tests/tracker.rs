@@ -6,15 +6,11 @@
 use std::time::Duration;
 
 use jiff::tz::TimeZone;
-use tdj_core::clock::Timestamp;
+use tdj_core::clock::{Clock, Timestamp};
 use tdj_core::model::Precision;
 use tdj_core::platform::{Foreground, PowerEvent, ProcessInfo};
-use tdj_core::testing::{
-    Event, FakeActivity, FakeClock, FakeForeground, FakePower, FakeProcesses, World, process,
-};
-use tdj_core::tracker::{
-    CHECKPOINT_EVERY, Measure, POLL_ACTIVE, POLL_IDLE, Probe, Tracker, TrackerEvent,
-};
+use tdj_core::testing::{Event, FakeProbe, World, process};
+use tdj_core::tracker::{CHECKPOINT_EVERY, Measure, POLL_ACTIVE, POLL_IDLE, Tracker, TrackerEvent};
 
 /// Samedi 6 décembre 2025, 12:00 UTC.
 const T0: Timestamp = Timestamp(1_765_022_400_000);
@@ -54,8 +50,6 @@ impl Recorded {
     }
 }
 
-type FakeProbe = Probe<FakeClock, FakeProcesses, FakeForeground, FakeActivity, FakePower>;
-
 struct Run {
     world: World,
     tracker: Tracker,
@@ -72,13 +66,7 @@ impl Run {
 
     fn with_tz(start: Timestamp, tz: TimeZone) -> Run {
         let world = World::new(start);
-        let probe = Probe {
-            clock: world.clock(),
-            processes: world.processes(),
-            foreground: world.foreground(),
-            activity: world.activity(),
-            power: world.power(),
-        };
+        let probe = world.probe();
         Run {
             world,
             tracker: Tracker::new(tz),
@@ -111,7 +99,7 @@ impl Run {
     }
 
     fn step(&mut self) {
-        let events = self.probe.step(&mut self.tracker, classify);
+        let (_, events) = self.probe.step(&mut self.tracker, classify);
         self.polls.push(self.elapsed);
         self.events.extend(events);
     }
@@ -677,13 +665,7 @@ fn measure_of_an_open_session_is_what_the_checkpoint_writes() {
     world
         .at(secs(0), Event::Start(process(7, "C:/Jeux/Hades.exe")))
         .at(secs(0), Event::Foreground(Foreground::Process(7)));
-    let mut probe: FakeProbe = Probe {
-        clock: world.clock(),
-        processes: world.processes(),
-        foreground: world.foreground(),
-        activity: world.activity(),
-        power: world.power(),
-    };
+    let mut probe = world.probe();
     let mut tracker = Tracker::new(TimeZone::UTC);
     assert_eq!(tracker.measure("Hades", T0), None);
 
@@ -691,7 +673,7 @@ fn measure_of_an_open_session_is_what_the_checkpoint_writes() {
     for _ in 0..20 {
         world.apply(Event::Input);
         world.advance(secs(5));
-        let events = probe.step(&mut tracker, classify);
+        let (_, events) = probe.step(&mut tracker, classify);
         checkpoint = events.into_iter().find_map(|event| match event {
             TrackerEvent::Checkpoint { measure, .. } => Some(measure),
             _ => None,
@@ -703,4 +685,57 @@ fn measure_of_an_open_session_is_what_the_checkpoint_writes() {
     let written = checkpoint.expect("un point de contrôle en 100 s");
     assert_eq!(tracker.measure("Hades", written.ended_at), Some(written));
     assert_eq!(tracker.measure("Autre", written.ended_at), None);
+}
+
+/// Quitter clôt chaque session sur sa vraie mesure, premier plan en attente
+/// compris tant que la dernière action est récente, sans passer par un
+/// sondage où le programme a disparu.
+#[test]
+fn close_all_ends_every_session_on_its_real_measure() {
+    let mut world = World::new(T0);
+    world
+        .at(secs(0), Event::Start(process(7, "C:/Jeux/Hades.exe")))
+        .at(secs(0), Event::Foreground(Foreground::Process(7)));
+    let mut probe = world.probe();
+    let mut tracker = Tracker::new(TimeZone::UTC);
+    world.apply(Event::Input);
+    for _ in 0..4 {
+        world.advance(secs(5));
+        probe.step(&mut tracker, classify);
+    }
+    let (wall, mono) = (probe.clock.now(), probe.clock.monotonic());
+    let open = tracker.measure("Hades", wall).unwrap();
+
+    let events = tracker.close_all(wall, mono);
+    let [TrackerEvent::Closed { key, measure }] = events.as_slice() else {
+        panic!("une clôture attendue : {events:?}");
+    };
+    assert_eq!(key, "Hades");
+    assert_eq!(*measure, open);
+    assert!(measure.active_ms >= 15_000, "{measure:?}");
+    assert!(!tracker.is_tracking());
+    assert!(tracker.close_all(wall, mono).is_empty());
+}
+
+#[test]
+fn close_all_drops_the_pending_time_after_a_long_pause() {
+    let mut world = World::new(T0);
+    world
+        .at(secs(0), Event::Start(process(7, "C:/Jeux/Hades.exe")))
+        .at(secs(0), Event::Foreground(Foreground::Process(7)))
+        .at(secs(1), Event::Input);
+    let mut probe = world.probe();
+    let mut tracker = Tracker::new(TimeZone::UTC);
+    for _ in 0..80 {
+        world.advance(secs(5));
+        probe.step(&mut tracker, classify);
+    }
+    let (wall, mono) = (probe.clock.now(), probe.clock.monotonic());
+    let closed = tracker.close_all(wall, mono);
+    let [TrackerEvent::Closed { measure, .. }] = closed.as_slice() else {
+        panic!("une clôture attendue");
+    };
+    // 400 s sans action : le temps actif s'est arrêté à la dernière action.
+    assert!(measure.active_ms <= 6_000, "{measure:?}");
+    assert!(measure.launched_ms >= 390_000);
 }

@@ -1,30 +1,42 @@
+use std::io;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tdj_core::clock::Timestamp;
 use tdj_core::platform::{AutostartState, Foreground};
-use tdj_core::testing::{
-    Event, FakeActivity, FakeAutostart, FakeClock, FakeForeground, FakePower, FakeProcesses, World,
-    process,
-};
+use tdj_core::testing::{Event, FakeAutostart, FakeProbe, World, process};
 
 use super::*;
 
 /// 2025-12-06 06:26:40 UTC.
 const START: Timestamp = Timestamp(1_765_000_000_000);
 
-type TestAgent =
-    Agent<FakeClock, FakeProcesses, FakeForeground, FakeActivity, FakePower, FakeAutostart>;
+type TestAgent<S = FakeAutostart> = Agent<
+    tdj_core::testing::FakeClock,
+    tdj_core::testing::FakeProcesses,
+    tdj_core::testing::FakeForeground,
+    tdj_core::testing::FakeActivity,
+    tdj_core::testing::FakePower,
+    S,
+>;
+
+fn agent_with<S: Autostart>(dir: &tempfile::TempDir, world: &World, autostart: S) -> TestAgent<S> {
+    agent_full(dir, world, autostart, Vec::new())
+}
+
+fn agent_full<S: Autostart>(
+    dir: &tempfile::TempDir,
+    world: &World,
+    autostart: S,
+    catalogs: Vec<Box<dyn LauncherCatalog>>,
+) -> TestAgent<S> {
+    let probe: FakeProbe = world.probe();
+    let store = Store::open(&dir.path().join("t.db")).unwrap();
+    Agent::start(probe, autostart, store, catalogs, TimeZone::UTC).unwrap()
+}
 
 fn agent_in(dir: &tempfile::TempDir, world: &World) -> TestAgent {
-    let probe = Probe {
-        clock: world.clock(),
-        processes: world.processes(),
-        foreground: world.foreground(),
-        activity: world.activity(),
-        power: world.power(),
-    };
-    let store = Store::open(&dir.path().join("t.db")).unwrap();
-    Agent::start(probe, world.autostart(), store, Vec::new(), TimeZone::UTC).unwrap()
+    agent_with(dir, world, world.autostart())
 }
 
 fn setup() -> (tempfile::TempDir, World, TestAgent) {
@@ -44,6 +56,19 @@ fn play(agent: &mut TestAgent, world: &mut World, seconds: u64, mut check: impl 
         world.advance(tick.next);
         elapsed += tick.next;
     }
+}
+
+/// Sessions ouvertes dont un point de contrôle a déjà été écrit.
+fn checked_rows(agent: &TestAgent) -> i64 {
+    agent
+        .store
+        .connection()
+        .query_row(
+            "SELECT COUNT(*) FROM session WHERE is_open = 1 AND active_ms > 0",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
 }
 
 fn start_games(world: &mut World) {
@@ -107,7 +132,7 @@ fn today_adds_only_what_was_not_written_yet() {
         if let Some(current) = &live.current {
             assert_eq!(live.today_active_ms, current.active_ms);
         }
-        checkpoints += i32::from(agent.open.values().any(|o| o.written_active_ms > 0));
+        checkpoints = checked_rows(agent);
     });
     assert!(checkpoints > 0);
 
@@ -139,7 +164,7 @@ fn an_unrecognized_program_is_counted_aside() {
     assert_eq!(live.current, None);
     assert_eq!(live.today_active_ms, 0);
     assert_eq!(live.unrecognized_pending, 1);
-    assert!(agent.tracker.is_tracking());
+    assert!(world.gamepads_enabled());
 }
 
 #[test]
@@ -171,19 +196,145 @@ fn stop_closes_sessions_on_their_real_measure() {
     assert!(!world.gamepads_enabled());
 }
 
-#[test]
-fn autostart_is_registered_once_and_never_redone() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut world = World::new(START);
-    world.apply(Event::Autostart(AutostartState::NotRegistered));
-    let agent = agent_in(&dir, &world);
-    assert_eq!(agent.live().autostart, AutostartState::Enabled);
-    drop(agent);
+/// Démarrage automatique qui compte ses inscriptions ; `adapter_works` à
+/// faux, l'OS ne le prend jamais (adaptateur absent).
+#[derive(Clone)]
+struct Spy(Arc<Mutex<SpyState>>);
 
-    // L'utilisateur le désactive depuis l'OS : un nouveau lancement n'y touche pas.
-    world.apply(Event::Autostart(AutostartState::NotRegistered));
-    let again = agent_in(&dir, &world);
-    assert_eq!(again.live().autostart, AutostartState::NotRegistered);
+struct SpyState {
+    state: AutostartState,
+    registered: u32,
+    adapter_works: bool,
+}
+
+impl Spy {
+    fn new(state: AutostartState, adapter_works: bool) -> Spy {
+        Spy(Arc::new(Mutex::new(SpyState {
+            state,
+            registered: 0,
+            adapter_works,
+        })))
+    }
+
+    fn registered(&self) -> u32 {
+        self.0.lock().unwrap().registered
+    }
+
+    fn set(&self, state: AutostartState) {
+        self.0.lock().unwrap().state = state;
+    }
+}
+
+impl Autostart for Spy {
+    fn register(&self) -> io::Result<()> {
+        let mut spy = self.0.lock().unwrap();
+        spy.registered += 1;
+        if spy.adapter_works && spy.state == AutostartState::NotRegistered {
+            spy.state = AutostartState::Enabled;
+        }
+        Ok(())
+    }
+
+    fn state(&self) -> AutostartState {
+        self.0.lock().unwrap().state
+    }
+}
+
+#[test]
+fn an_active_autostart_is_rewritten_at_each_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = World::new(START);
+    let spy = Spy::new(AutostartState::NotRegistered, true);
+    drop(agent_with(&dir, &world, spy.clone()));
+    assert_eq!(
+        (spy.registered(), spy.state()),
+        (1, AutostartState::Enabled)
+    );
+    // L'app a changé de place : l'entrée est réécrite.
+    drop(agent_with(&dir, &world, spy.clone()));
+    drop(agent_with(&dir, &world, spy.clone()));
+    assert_eq!(spy.registered(), 3);
+}
+
+#[test]
+fn a_disabled_or_deleted_autostart_is_never_redone() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = World::new(START);
+    let spy = Spy::new(AutostartState::NotRegistered, true);
+    drop(agent_with(&dir, &world, spy.clone()));
+
+    // Désactivé depuis l'OS.
+    spy.set(AutostartState::DisabledByUser);
+    let agent = agent_with(&dir, &world, spy.clone());
+    assert_eq!(agent.live().autostart, AutostartState::DisabledByUser);
+    drop(agent);
+    // Entrée supprimée à la main après le premier lancement.
+    spy.set(AutostartState::NotRegistered);
+    let agent = agent_with(&dir, &world, spy.clone());
+    assert_eq!(agent.live().autostart, AutostartState::NotRegistered);
+    assert_eq!(spy.registered(), 1);
+}
+
+#[test]
+fn an_autostart_the_os_did_not_take_is_retried_at_the_next_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = World::new(START);
+    let spy = Spy::new(AutostartState::NotRegistered, false);
+    drop(agent_with(&dir, &world, spy.clone()));
+    drop(agent_with(&dir, &world, spy.clone()));
+    assert_eq!(spy.registered(), 2);
+}
+
+#[test]
+fn a_session_the_store_could_not_open_is_opened_at_the_next_event() {
+    let (_dir, mut world, mut agent) = setup();
+    world
+        .at(
+            Duration::ZERO,
+            Event::Start(process(1, "C:/Jeux/Hades/Hades.exe")),
+        )
+        .at(Duration::ZERO, Event::Foreground(Foreground::Process(1)));
+    world.advance(Duration::ZERO);
+    agent
+        .store
+        .connection()
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE INSERT ON session
+         BEGIN SELECT RAISE(ABORT, 'refusé'); END;",
+        )
+        .unwrap();
+    play(&mut agent, &mut world, 20, |_| {});
+    assert_eq!(rows(&agent), []);
+
+    agent
+        .store
+        .connection()
+        .execute_batch("DROP TRIGGER refuse")
+        .unwrap();
+    // Le point de contrôle suivant ouvre la ligne, au vrai début, puis s'y écrit.
+    play(&mut agent, &mut world, 60, |_| {});
+    let [(started_at, active_ms, open)] = rows(&agent)[..] else {
+        panic!("une session attendue : {:?}", rows(&agent));
+    };
+    assert_eq!(started_at, START.0);
+    assert!(active_ms > 20_000, "{active_ms}");
+    assert!(open);
+
+    agent.stop();
+    assert!(rows(&agent).iter().all(|&(_, _, open)| !open));
+}
+
+/// `(started_at, active_ms, is_open)` des sessions écrites.
+fn rows(agent: &TestAgent) -> Vec<(i64, i64, bool)> {
+    agent
+        .store
+        .connection()
+        .prepare("SELECT started_at, active_ms, is_open FROM session ORDER BY id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
 }
 
 #[test]
@@ -214,8 +365,79 @@ fn a_program_fullscreen_long_enough_becomes_unrecognized() {
     play(&mut agent, &mut world, 100, |_| {});
     // Moins de deux minutes : rien n'est écrit, rien n'est suivi.
     assert_eq!(agent.live().unrecognized_pending, 0);
-    assert!(!agent.tracker.is_tracking());
+    assert!(!world.gamepads_enabled());
     play(&mut agent, &mut world, 60, |_| {});
     assert_eq!(agent.live().unrecognized_pending, 1);
-    assert!(agent.tracker.is_tracking());
+    assert!(world.gamepads_enabled());
+}
+
+/// Steam dont on change le contenu en cours de route.
+#[derive(Clone, Default)]
+struct FakeSteam(Arc<Mutex<Vec<tdj_core::launcher::InstalledGame>>>);
+
+impl LauncherCatalog for FakeSteam {
+    fn launcher(&self) -> tdj_core::model::Launcher {
+        tdj_core::model::Launcher::Steam
+    }
+
+    fn installed_games(
+        &self,
+    ) -> Result<Vec<tdj_core::launcher::InstalledGame>, tdj_launchers::CatalogError> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+
+    fn prior_playtime(
+        &self,
+    ) -> Result<Vec<tdj_core::launcher::PriorPlaytime>, tdj_launchers::CatalogError> {
+        Ok(Vec::new())
+    }
+}
+
+/// Un jeu que les catalogues ne connaissaient pas au lancement apparaît
+/// comme jeu en cours dès qu'ils le connaissent, sans attendre la fin de la
+/// session, et ses minutes déjà écrites rejoignent les totaux.
+#[test]
+fn a_promoted_program_shows_as_the_current_game() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut world = World::new(START);
+    let steam = FakeSteam::default();
+    let mut agent = agent_full(
+        &dir,
+        &world,
+        world.autostart(),
+        vec![Box::new(steam.clone())],
+    );
+    let mut hades = process(1, "/jeux/steamapps/common/Hades/Hades2");
+    hades.steam_app_id = Some(1_145_360);
+    hades.runs_under_wine = true;
+    world
+        .at(Duration::ZERO, Event::Start(hades))
+        .at(Duration::ZERO, Event::Foreground(Foreground::Process(1)));
+    world.advance(Duration::ZERO);
+    play(&mut agent, &mut world, 120, |_| {});
+    let live = agent.live();
+    assert_eq!((live.current, live.unrecognized_pending), (None, 1));
+
+    steam
+        .0
+        .lock()
+        .unwrap()
+        .push(tdj_core::launcher::InstalledGame {
+            launcher: tdj_core::model::Launcher::Steam,
+            external_id: "1145360".into(),
+            name: "Hades".into(),
+            install_dirs: vec!["/jeux/steamapps/common/Hades".into()],
+            executables: Vec::new(),
+        });
+    play(&mut agent, &mut world, 15 * 60, |_| {});
+    let live = agent.live();
+    assert_eq!(name(&live), Some("Hades"));
+    assert_eq!(live.unrecognized_pending, 0);
+    assert!(live.today_active_ms > 120_000, "{live:?}");
+    let origin: Option<i64> = agent
+        .store
+        .connection()
+        .query_row("SELECT origin_game_id FROM session", [], |r| r.get(0))
+        .unwrap();
+    assert!(origin.is_some());
 }

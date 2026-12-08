@@ -7,13 +7,14 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use rusqlite_migration::{M, Migrations};
 
-mod agent;
+mod live;
 mod purge;
 mod write;
 
+pub use live::GameName;
 pub use purge::PurgeReport;
 pub use tdj_core::model::{GameId, ProgramId, SessionId};
 pub use write::{NewSession, Program, SessionProgress};
@@ -79,8 +80,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// `%LOCALAPPDATA%\Temps de Jeu`, `~/Library/Application Support/Temps de Jeu`
 /// ou `$XDG_DATA_HOME/temps-de-jeu` (research.md R3).
 pub fn data_dir() -> Result<PathBuf> {
-    if let Some(dir) = std::env::var_os(DATA_DIR_ENV).filter(|d| !d.is_empty()) {
-        return Ok(PathBuf::from(dir));
+    if let Some(dir) = data_dir_override() {
+        return Ok(dir);
     }
     let (base, name) = if cfg!(windows) {
         (dirs::data_local_dir(), "Temps de Jeu")
@@ -90,6 +91,18 @@ pub fn data_dir() -> Result<PathBuf> {
         (dirs::data_dir(), "temps-de-jeu")
     };
     base.map(|b| b.join(name)).ok_or(Error::NoDataDir)
+}
+
+fn data_dir_override() -> Option<PathBuf> {
+    std::env::var_os(DATA_DIR_ENV)
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Le dossier de données est remplacé (`TDJ_DATA_DIR` : tests, mesures) : la
+/// base n'est pas celle de l'utilisateur.
+pub fn data_dir_overridden() -> bool {
+    data_dir_override().is_some()
 }
 
 /// Chemin de la base dans le dossier de données.
@@ -124,6 +137,31 @@ impl Store {
         let closed = self.close_open_sessions()?;
         let purged = self.purge_expired(now_ms)?;
         Ok((closed, purged))
+    }
+
+    /// Valeur d'une clé d'`app_state`.
+    pub fn app_state(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM app_state WHERE key = ?1", [key], |row| {
+                row.get(0)
+            })
+            .optional()?)
+    }
+
+    pub fn set_app_state(&self, key: &str, value: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO app_state (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    /// Nombre de lignes que la connexion a changées depuis son ouverture : ce
+    /// qui bouge entre deux appels dit qu'une écriture a eu lieu.
+    pub fn total_changes(&self) -> u64 {
+        self.conn.total_changes()
     }
 
     /// Connexion brute, pour les tests et les requêtes pas encore écrites.
@@ -163,5 +201,26 @@ mod tests {
     #[test]
     fn migrations_are_valid() {
         MIGRATIONS.validate().unwrap();
+    }
+
+    #[test]
+    fn app_state_keeps_the_last_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("t.db")).unwrap();
+        assert_eq!(store.app_state("k").unwrap(), None);
+        store.set_app_state("k", "1").unwrap();
+        store.set_app_state("k", "2").unwrap();
+        assert_eq!(store.app_state("k").unwrap().as_deref(), Some("2"));
+    }
+
+    #[test]
+    fn total_changes_moves_with_writes_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("t.db")).unwrap();
+        let before = store.total_changes();
+        store.app_state("k").unwrap();
+        assert_eq!(store.total_changes(), before);
+        store.set_app_state("k", "1").unwrap();
+        assert!(store.total_changes() > before);
     }
 }

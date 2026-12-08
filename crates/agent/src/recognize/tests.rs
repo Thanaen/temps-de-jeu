@@ -56,8 +56,17 @@ impl Fixture {
     }
 
     fn key(&mut self, info: &ProcessInfo, fullscreen_for: Duration) -> Option<ProgramKey> {
+        self.key_at(info, fullscreen_for, Duration::ZERO)
+    }
+
+    fn key_at(
+        &mut self,
+        info: &ProcessInfo,
+        fullscreen_for: Duration,
+        mono: Duration,
+    ) -> Option<ProgramKey> {
         self.recognizer
-            .key_for(&mut self.store, info, fullscreen_for, NOW)
+            .key_for(&mut self.store, info, fullscreen_for, NOW, Monotonic(mono))
     }
 
     fn count(&self, table: &str) -> i64 {
@@ -80,11 +89,11 @@ fn a_catalog_game_is_tracked_and_written_once() {
     let tracked = fx.recognizer.tracked(&key).unwrap().clone();
     assert_eq!(tracked.detection, Detection::Catalog);
     assert!(tracked.game.is_some());
-    assert!(fx.recognizer.take_wrote());
 
     // Un second sondage ne réécrit rien.
+    let changes = fx.store.total_changes();
     assert_eq!(fx.key(&hades, NO_FULLSCREEN), Some(key));
-    assert!(!fx.recognizer.take_wrote());
+    assert_eq!(fx.store.total_changes(), changes);
     assert_eq!((fx.count("program"), fx.count("game")), (1, 1));
     let name: String = fx
         .store
@@ -141,7 +150,7 @@ fn excluded_and_dismissed_programs_are_never_tracked() {
     let mut wine = process(2, "/opt/x/x.bin");
     wine.runs_under_wine = true;
     assert_eq!(fx.key(&wine, LONG), None);
-    assert!(!fx.recognizer.take_wrote());
+    assert_eq!(fx.count("program"), 1);
 }
 
 #[test]
@@ -154,7 +163,6 @@ fn an_unknown_program_writes_nothing_until_fullscreen_lasts() {
         None
     );
     assert_eq!((fx.count("program"), fx.count("game")), (0, 0));
-    assert!(!fx.recognizer.take_wrote());
 
     let key = fx.key(&tool, FULLSCREEN_HINT).unwrap();
     let tracked = fx.recognizer.tracked(&key).unwrap();
@@ -162,7 +170,6 @@ fn an_unknown_program_writes_nothing_until_fullscreen_lasts() {
     assert_eq!(tracked.game, None);
     assert_eq!(fx.count("program"), 1);
     assert_eq!(fx.store.unrecognized_pending().unwrap(), 1);
-    assert!(fx.recognizer.take_wrote());
 }
 
 #[test]
@@ -214,7 +221,7 @@ fn a_user_correction_is_followed_and_tagged() {
             detection: Detection::User
         })
     );
-    assert!(!fx.recognizer.take_wrote());
+    assert_eq!(fx.count("program"), 1);
 }
 
 #[test]
@@ -238,6 +245,110 @@ fn a_catalog_refresh_reexamines_pending_programs_only() {
         fx.key(&hades, NO_FULLSCREEN).as_deref(),
         Some("steam:1145360")
     );
+}
+
+fn wine_hades() -> ProcessInfo {
+    let mut hades = process(1, "/jeux/steamapps/common/Hades/Hades2");
+    hades.steam_app_id = Some(1145360);
+    hades.runs_under_wine = true;
+    hades
+}
+
+fn program_state(fx: &Fixture) -> (String, Option<i64>) {
+    fx.store
+        .connection()
+        .query_row("SELECT state, game_id FROM program", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap()
+}
+
+/// Un jeu installé depuis moins de 15 minutes manque aux catalogues déjà
+/// lus : un processus Steam inconnu d'eux les fait relire, au plus une fois
+/// par minute, avant que la ligne ne soit écrite.
+#[test]
+fn a_fresh_steam_game_reloads_the_catalogs_before_it_is_written() {
+    let steam = FakeSteam::default();
+    let mut fx = Fixture::new(vec![Box::new(steam.clone())]);
+    steam.0.lock().unwrap().push(hades_on_steam());
+
+    let key = fx.key_at(&wine_hades(), NO_FULLSCREEN, Duration::from_secs(61));
+    assert_eq!(key.as_deref(), Some("steam:1145360"));
+    let tracked = fx.recognizer.tracked("steam:1145360").unwrap();
+    assert!(tracked.game.is_some());
+    assert_eq!(tracked.detection, Detection::Launcher(Launcher::Steam));
+    assert_eq!(fx.store.unrecognized_pending().unwrap(), 0);
+    assert_eq!(program_state(&fx).0, "game");
+}
+
+#[test]
+fn catalogs_are_not_reloaded_more_than_once_a_minute() {
+    let steam = FakeSteam::default();
+    let mut fx = Fixture::new(vec![Box::new(steam.clone())]);
+    steam.0.lock().unwrap().push(hades_on_steam());
+    // 30 s après la lecture de départ : trop tôt, le jeu reste inconnu.
+    fx.key_at(&wine_hades(), NO_FULLSCREEN, Duration::from_secs(30));
+    assert_eq!(program_state(&fx), ("unrecognized".into(), None));
+}
+
+/// Écrit comme non reconnu faute de mieux, un programme que les catalogues
+/// reconnaissent ensuite devient un jeu, sans l'avis de l'utilisateur.
+#[test]
+fn an_unrecognized_program_becomes_a_game_once_a_catalog_knows_it() {
+    let steam = FakeSteam::default();
+    let mut fx = Fixture::new(vec![Box::new(steam.clone())]);
+    let hades = wine_hades();
+    let key = fx
+        .key_at(&hades, NO_FULLSCREEN, Duration::from_secs(30))
+        .unwrap();
+    assert_eq!(fx.recognizer.tracked(&key).unwrap().game, None);
+    assert_eq!(program_state(&fx), ("unrecognized".into(), None));
+
+    steam.0.lock().unwrap().push(hades_on_steam());
+    // Entre deux relectures, la décision tient.
+    fx.recognizer
+        .refresh_if_due(Monotonic(Duration::from_secs(14 * 60)));
+    fx.key_at(&hades, NO_FULLSCREEN, Duration::from_secs(14 * 60));
+    assert_eq!(fx.recognizer.tracked(&key).unwrap().game, None);
+
+    let at = Duration::from_secs(15 * 60);
+    fx.recognizer.refresh_if_due(Monotonic(at));
+    // Jusqu'à son réexamen, la décision d'avant sert.
+    assert!(fx.recognizer.tracked(&key).is_some());
+    fx.key_at(&hades, NO_FULLSCREEN, at);
+    let tracked = fx.recognizer.tracked(&key).unwrap();
+    assert!(tracked.game.is_some());
+    assert_eq!(tracked.detection, Detection::Launcher(Launcher::Steam));
+    let (state, game) = program_state(&fx);
+    assert_eq!((state.as_str(), game), ("game", tracked.game.map(|g| g.0)));
+    assert_eq!(fx.store.unrecognized_pending().unwrap(), 0);
+}
+
+#[test]
+fn a_user_decision_is_not_promoted_by_a_catalog() {
+    let steam = FakeSteam::default();
+    steam.0.lock().unwrap().push(hades_on_steam());
+    let mut fx = Fixture::new(vec![Box::new(steam)]);
+    // L'utilisateur a laissé ce programme non reconnu : sa décision tient.
+    fx.store
+        .find_or_create_program("steam:1145360", "Hades2", None)
+        .unwrap();
+    fx.store
+        .connection()
+        .execute("UPDATE program SET decided_by_user = 1", [])
+        .unwrap();
+    let key = fx
+        .key_at(&wine_hades(), NO_FULLSCREEN, Duration::from_secs(61))
+        .unwrap();
+    let tracked = fx.recognizer.tracked(&key).unwrap();
+    assert_eq!((tracked.game, tracked.detection), (None, Detection::User));
+
+    // Une relecture ne le remet pas à l'examen.
+    fx.recognizer
+        .refresh_if_due(Monotonic(Duration::from_secs(16 * 60)));
+    fx.key_at(&wine_hades(), NO_FULLSCREEN, Duration::from_secs(16 * 60));
+    assert_eq!(fx.recognizer.tracked(&key).unwrap().game, None);
+    assert_eq!(program_state(&fx), ("unrecognized".into(), None));
 }
 
 #[test]

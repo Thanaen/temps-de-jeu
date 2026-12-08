@@ -62,7 +62,7 @@ Un exécutable, dans l'un de trois états.
 Transitions :
 
 ```text
-            détection                 « C'est un jeu »
+            détection         « C'est un jeu » ou promotion (*)
 (inconnu) ───────────▶ unrecognized ─────────────────▶ game
     │                      │                            │
     │ détection            │ « Pas un jeu »             │ « Ce n'est pas un jeu »
@@ -73,6 +73,8 @@ Transitions :
                            ▼
                      (ligne supprimée : de nouveau proposé la prochaine fois qu'il tourne)
 ```
+
+(*) Promotion automatique, sans l'utilisateur : un programme `unrecognized` dont `decided_by_user = 0` devient `game` quand un catalogue ou un launcher le reconnaît ensuite (jeu installé après son premier lancement, catalogue relu toutes les 15 minutes). Ses sessions sans jeu d'origine prennent ce jeu, comme pour « C'est un jeu ». Le principe II ne protège que les décisions de l'utilisateur : un programme tranché (`decided_by_user = 1`) ou `dismissed` n'est jamais promu.
 
 Un programme `dismissed` ne garde que `identity` et `display_name` (FR-042) : ses sessions sont purgées à l'échéance du délai d'annulation.
 

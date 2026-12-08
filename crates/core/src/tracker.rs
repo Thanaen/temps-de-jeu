@@ -188,6 +188,27 @@ impl Tracker {
         self.sessions.get(key).map(|session| session.measure(at))
     }
 
+    /// Date locale de `at`, `AAAA-MM-JJ` (FR-054).
+    pub fn local_date(&self, at: Timestamp) -> String {
+        jiff::Timestamp::from_millisecond(at.0)
+            .map(|ts| self.tz.to_datetime(ts).date().to_string())
+            .unwrap_or_else(|_| "1970-01-01".to_owned())
+    }
+
+    /// Clôt toutes les sessions sur leur vraie mesure, sans attendre un
+    /// sondage où plus rien ne tourne : l'arrêt de l'agent (FR-007). Fermées
+    /// moins de 5 minutes après la dernière action, elles gardent le premier
+    /// plan en attente.
+    pub fn close_all(&mut self, wall: Timestamp, mono: Monotonic) -> Vec<TrackerEvent> {
+        std::mem::take(&mut self.sessions)
+            .into_iter()
+            .map(|(key, session)| TrackerEvent::Closed {
+                key,
+                measure: self.close(session, wall, mono),
+            })
+            .collect()
+    }
+
     /// Une session est ouverte : l'écoute des manettes doit l'être aussi.
     pub fn is_tracking(&self) -> bool {
         !self.sessions.is_empty()
@@ -253,7 +274,7 @@ impl Tracker {
                 session.launched += elapsed;
                 events.push(TrackerEvent::Closed {
                     key,
-                    measure: self.close(session, obs),
+                    measure: self.close(session, obs.wall, obs.mono),
                 });
                 continue;
             };
@@ -293,7 +314,7 @@ impl Tracker {
         // avant le réveil, pour ne pas écrire de session vide (FR-053).
         if suspending {
             for (key, session) in std::mem::take(&mut self.sessions) {
-                let measure = self.close(session, obs);
+                let measure = self.close(session, obs.wall, obs.mono);
                 events.push(TrackerEvent::Closed { key, measure });
             }
             self.last_tick = Some((obs.wall, obs.mono));
@@ -307,12 +328,9 @@ impl Tracker {
             }
             let started_at = self.start_time(obs, processes);
             let launched_before = wall_gap(obs.wall, started_at);
-            let (local_date, utc_offset_min) = jiff::Timestamp::from_millisecond(started_at.0)
-                .map(|ts| {
-                    let date = self.tz.to_datetime(ts).date().to_string();
-                    (date, self.tz.to_offset(ts).seconds() / 60)
-                })
-                .unwrap_or_else(|_| ("1970-01-01".to_owned(), 0));
+            let local_date = self.local_date(started_at);
+            let utc_offset_min = jiff::Timestamp::from_millisecond(started_at.0)
+                .map_or(0, |ts| self.tz.to_offset(ts).seconds() / 60);
             let precision = if foreground_known && input_known {
                 Precision::Full
             } else {
@@ -370,12 +388,12 @@ impl Tracker {
 
     /// Clôt une session à ce sondage. Fermée moins de 5 minutes après la
     /// dernière action, le joueur jouait jusqu'au bout : l'attente compte.
-    fn close(&self, mut session: Session, obs: &Observation) -> Measure {
-        if self.recent_action(obs.mono) {
+    fn close(&self, mut session: Session, wall: Timestamp, mono: Monotonic) -> Measure {
+        if self.recent_action(mono) {
             session.active += std::mem::take(&mut session.pending);
         }
         session.pending = Duration::ZERO;
-        session.measure(obs.wall)
+        session.measure(wall)
     }
 
     /// Début réel d'une session : la création du plus ancien de ses processus
@@ -449,10 +467,10 @@ where
         &mut self,
         tracker: &mut Tracker,
         classify: impl FnMut(&ProcessInfo) -> Option<ProgramKey>,
-    ) -> Vec<TrackerEvent> {
+    ) -> (Observation, Vec<TrackerEvent>) {
         let observation = self.observe(classify);
         let events = tracker.observe(&observation);
         self.activity.set_gamepads_enabled(tracker.is_tracking());
-        events
+        (observation, events)
     }
 }

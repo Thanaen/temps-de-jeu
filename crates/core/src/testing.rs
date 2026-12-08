@@ -35,6 +35,10 @@ use crate::platform::{
     ActivitySource, Autostart, AutostartState, Foreground, ForegroundSource, LastInput, PowerEvent,
     PowerEvents, ProcessInfo, ProcessSource, Regional, RegionalSettings, Weekday,
 };
+use crate::tracker::Probe;
+
+/// Un [`Probe`] sur les sources factices d'un [`World`].
+pub type FakeProbe = Probe<FakeClock, FakeProcesses, FakeForeground, FakeActivity, FakePower>;
 
 /// Ce qui peut arriver au système simulé.
 #[derive(Debug, Clone, PartialEq)]
@@ -232,6 +236,17 @@ impl World {
 
     pub fn power(&self) -> FakePower {
         FakePower(self.clone())
+    }
+
+    /// Toutes les sources du monde, prêtes pour un sondage.
+    pub fn probe(&self) -> FakeProbe {
+        Probe {
+            clock: self.clock(),
+            processes: self.processes(),
+            foreground: self.foreground(),
+            activity: self.activity(),
+            power: self.power(),
+        }
     }
 
     pub fn autostart(&self) -> FakeAutostart {

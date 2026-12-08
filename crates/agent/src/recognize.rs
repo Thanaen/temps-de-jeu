@@ -6,7 +6,7 @@
 //! en base) et écrit le programme reconnu. Un programme sans aucun indice
 //! n'est jamais écrit (FR-042).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -14,16 +14,21 @@ use tdj_core::classify::{Candidate, Correction, FULLSCREEN_HINT, Lists, Verdict,
 use tdj_core::clock::{Monotonic, Timestamp};
 use tdj_core::identity::program_identity;
 use tdj_core::launcher::InstalledGame;
-use tdj_core::model::{Detection, GameId, ProgramId, ProgramState};
+use tdj_core::model::{Detection, GameId, Launcher, ProgramId, ProgramState};
 use tdj_core::path::ExePath;
 use tdj_core::platform::ProcessInfo;
 use tdj_core::tracker::ProgramKey;
 use tdj_launchers::LauncherCatalog;
 use tdj_store::Store;
 
+use crate::report;
+
 /// Les catalogues des launchers sont relus à cette cadence : un jeu installé
 /// pendant que l'agent tourne est reconnu sans le relancer.
 const CATALOG_REFRESH: Duration = Duration::from_secs(15 * 60);
+/// Un jeu Steam que les catalogues ne connaissent pas encore (installé depuis
+/// moins de 15 minutes) les fait relire, au plus à cette cadence.
+const CATALOG_RELOAD_MIN: Duration = Duration::from_secs(60);
 
 /// Ce que l'agent a conclu d'une identité de programme.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,8 +58,10 @@ pub struct Recognizer {
     installed: Vec<InstalledGame>,
     loaded_at: Monotonic,
     cache: HashMap<String, Decision>,
-    /// Une ligne a été écrite depuis le dernier `take_wrote`.
-    wrote: bool,
+    /// Identités à réexaminer au prochain passage, depuis une relecture des
+    /// catalogues. Leur ancienne décision sert jusque-là : une session
+    /// ouverte garde son programme.
+    stale: HashSet<String>,
 }
 
 impl Recognizer {
@@ -65,37 +72,48 @@ impl Recognizer {
             installed: Vec::new(),
             loaded_at: now,
             cache: HashMap::new(),
-            wrote: false,
+            stale: HashSet::new(),
         };
-        recognizer.load_catalogs();
+        recognizer.reload(now);
         recognizer
     }
 
-    /// Relit les catalogues s'ils datent de plus de 15 minutes, et remet les
-    /// programmes sans indice à l'examen : un jeu installé depuis peut les
-    /// reconnaître.
+    /// Relit les catalogues s'ils datent de plus de 15 minutes.
     pub fn refresh_if_due(&mut self, now: Monotonic) {
         if now.since(self.loaded_at) >= CATALOG_REFRESH {
-            self.loaded_at = now;
-            self.load_catalogs();
-            self.cache
-                .retain(|_, decision| *decision != Decision::Pending);
+            self.reload(now);
         }
     }
 
-    /// Un catalogue absent ou illisible ne dit rien (FR-032).
-    fn load_catalogs(&mut self) {
+    /// Relit les catalogues et remet à l'examen les programmes que ce qui
+    /// s'est installé depuis peut faire reconnaître : ceux sans indice, et
+    /// les non reconnus que l'utilisateur n'a pas tranchés.
+    fn reload(&mut self, now: Monotonic) {
+        self.loaded_at = now;
+        // Un catalogue absent ou illisible ne dit rien (FR-032).
         self.installed = self
             .catalogs
             .iter()
             .filter_map(|catalog| catalog.installed_games().ok())
             .flatten()
             .collect();
+        self.cache
+            .retain(|_, decision| *decision != Decision::Pending);
+        self.stale.extend(
+            self.cache
+                .iter()
+                .filter(|(_, decision)| {
+                    matches!(decision, Decision::Track(t)
+                        if t.game.is_none() && t.detection != Detection::User)
+                })
+                .map(|(identity, _)| identity.clone()),
+        );
     }
 
-    /// Une ligne a-t-elle été écrite depuis le dernier appel ?
-    pub fn take_wrote(&mut self) -> bool {
-        std::mem::take(&mut self.wrote)
+    fn knows_steam_app(&self, app_id: u32) -> bool {
+        self.installed
+            .iter()
+            .any(|game| game.launcher == Launcher::Steam && game.external_id == app_id.to_string())
     }
 
     pub fn tracked(&self, key: &str) -> Option<&Tracked> {
@@ -107,43 +125,60 @@ impl Recognizer {
 
     /// Clé de suivi du processus, ou `None` s'il n'est pas suivi.
     /// `fullscreen_for` : durée d'affilée du processus en plein écran au
-    /// premier plan. `now` date les jeux créés.
+    /// premier plan. `wall` date les jeux créés ; `mono` cadence la relecture
+    /// des catalogues.
     pub fn key_for(
         &mut self,
         store: &mut Store,
         info: &ProcessInfo,
         fullscreen_for: Duration,
-        now: Timestamp,
+        wall: Timestamp,
+        mono: Monotonic,
     ) -> Option<ProgramKey> {
         let lists = self.lists;
         let identity = program_identity(info, |key| lists.is_excluded(key));
-        let siblings = match self.cache.get(&identity) {
-            Some(Decision::Track(_)) => return Some(identity),
+        let stale = self.stale.contains(&identity);
+        let cached = self.cache.get(&identity);
+        let tracked = matches!(cached, Some(Decision::Track(_)));
+        match cached {
+            Some(Decision::Track(_)) if !stale => return Some(identity),
             Some(Decision::Ignore) => return None,
-            Some(Decision::Pending) if fullscreen_for < FULLSCREEN_HINT => return None,
-            Some(Decision::Pending) => Vec::new(),
-            None => siblings_of(&info.exe_path),
-        };
-        match self.examine(store, &identity, info, siblings, fullscreen_for, now) {
+            Some(Decision::Pending) if !stale && fullscreen_for < FULLSCREEN_HINT => return None,
+            _ => {}
+        }
+        let new = cached.is_none();
+        if new
+            && info
+                .steam_app_id
+                .is_some_and(|id| !self.knows_steam_app(id))
+            && mono.since(self.loaded_at) >= CATALOG_RELOAD_MIN
+        {
+            self.reload(mono);
+        }
+        match self.examine(store, &identity, info, new, fullscreen_for, wall) {
             Ok(decision) => {
+                self.stale.remove(&identity);
                 let tracked = matches!(decision, Decision::Track(_));
                 self.cache.insert(identity.clone(), decision);
                 tracked.then_some(identity)
             }
-            // Rien n'est retenu : la base sera réessayée au prochain sondage.
+            // La décision d'avant tient, la base sera réessayée au prochain
+            // sondage.
             Err(e) => {
-                eprintln!("temps-de-jeu : {e}");
-                None
+                report(e);
+                tracked.then_some(identity)
             }
         }
     }
 
+    /// `new` : première fois que l'identité passe ici ; seule elle lit les
+    /// fichiers voisins, et seulement si rien d'autre n'a tranché.
     fn examine(
         &mut self,
         store: &mut Store,
         identity: &str,
         info: &ProcessInfo,
-        siblings: Vec<String>,
+        new: bool,
         fullscreen_for: Duration,
         now: Timestamp,
     ) -> tdj_store::Result<Decision> {
@@ -153,32 +188,51 @@ impl Recognizer {
             ProgramState::Game if program.decided_by_user => Some(Correction::Game),
             _ => None,
         });
-        let verdict = classify(
-            &Candidate {
-                process: info,
-                correction,
-                siblings: &siblings,
-                fullscreen_for,
-            },
-            &self.installed,
-            self.lists,
-        );
+        let classify_with = |siblings: &[String]| {
+            classify(
+                &Candidate {
+                    process: info,
+                    correction,
+                    siblings,
+                    fullscreen_for,
+                },
+                &self.installed,
+                self.lists,
+            )
+        };
+        let mut verdict = classify_with(&[]);
+        if new && known.is_none() && verdict == Verdict::Unknown {
+            verdict = classify_with(&siblings_of(&info.exe_path));
+        }
 
         if let Some(program) = known {
             // Une ligne existante fait foi : la détection ne la contredit
-            // jamais (principe II).
-            let detection = if program.decided_by_user {
-                Detection::User
-            } else if let Verdict::Game(title) = &verdict {
-                title.detection()
-            } else {
-                Detection::Heuristic
+            // jamais (principe II). Seul un non reconnu que personne n'a
+            // tranché devient un jeu quand un catalogue le connaît.
+            let title = match &verdict {
+                Verdict::Game(title) => Some(title),
+                _ => None,
+            };
+            let mut game = program.game_id;
+            if program.state == ProgramState::Unrecognized
+                && !program.decided_by_user
+                && let Some(title) = title
+            {
+                let id = store.game_for_title(title, now.0)?;
+                if store.promote_to_game(program.id, id)? {
+                    game = Some(id);
+                }
+            }
+            let detection = match (program.decided_by_user, title) {
+                (true, _) => Detection::User,
+                (false, Some(title)) => title.detection(),
+                (false, None) => Detection::Heuristic,
             };
             return Ok(match program.state {
                 ProgramState::Dismissed => Decision::Ignore,
                 ProgramState::Game | ProgramState::Unrecognized => Decision::Track(Tracked {
                     program: program.id,
-                    game: program.game_id,
+                    game,
                     detection,
                 }),
             });
@@ -196,7 +250,6 @@ impl Recognizer {
             Verdict::Unknown | Verdict::UserGame => return Ok(Decision::Pending),
         };
         let program = store.find_or_create_program(identity, &name, game)?;
-        self.wrote = true;
         Ok(Decision::Track(Tracked {
             program: program.id,
             game: program.game_id,

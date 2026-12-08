@@ -80,13 +80,7 @@ impl Machine {
         tdj_core::testing::FakeAutostart,
     > {
         let world = &self.world;
-        let probe = tdj_core::tracker::Probe {
-            clock: world.clock(),
-            processes: world.processes(),
-            foreground: world.foreground(),
-            activity: world.activity(),
-            power: world.power(),
-        };
+        let probe = world.probe();
         let steam = FakeSteam {
             dir: self.games.path().join("steamapps/common/Celeste"),
         };
