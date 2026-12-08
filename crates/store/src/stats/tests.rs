@@ -107,6 +107,7 @@ impl History {
         );
     }
 
+    /// Une session de `active_ms` sans pause : elle dure autant.
     fn session(
         &self,
         program: ProgramId,
@@ -114,6 +115,18 @@ impl History {
         at: i64,
         utc_offset_min: i32,
         active_ms: i64,
+    ) {
+        self.session_lasting(program, date, at, utc_offset_min, active_ms, active_ms);
+    }
+
+    fn session_lasting(
+        &self,
+        program: ProgramId,
+        date: &str,
+        at: i64,
+        utc_offset_min: i32,
+        active_ms: i64,
+        length_ms: i64,
     ) {
         let id = self
             .store
@@ -129,8 +142,9 @@ impl History {
         self.store
             .connection()
             .execute(
-                "UPDATE session SET active_ms = ?2, launched_ms = ?2, is_open = 0 WHERE id = ?1",
-                params![id.0, active_ms],
+                "UPDATE session SET active_ms = ?2, launched_ms = ?3, ended_at = started_at + ?3,
+                                    is_open = 0 WHERE id = ?1",
+                params![id.0, active_ms, length_ms],
             )
             .unwrap();
     }
@@ -290,6 +304,18 @@ fn friday_evening() -> DateTime {
     date(2026, 12, 4).at(20, 30, 0, 0)
 }
 
+/// Le suivi commence plus tôt, le dimanche 22 novembre : la semaine
+/// d'avant (du lundi 23) est suivie en entier, sans que son temps change.
+fn tracked_since_sunday_22(history: &History) {
+    history.play(
+        history.orbite,
+        "2026-11-22",
+        -13 * 24 * HOUR + 10 * HOUR,
+        0,
+        HOUR,
+    );
+}
+
 #[test]
 fn the_same_stage_of_the_previous_week_stops_at_the_same_day_and_hour() {
     let history = history();
@@ -326,6 +352,7 @@ fn the_same_stage_of_the_previous_week_stops_at_the_same_day_and_hour() {
 #[test]
 fn a_session_in_progress_at_the_cutoff_counts_only_up_to_it() {
     let history = history();
+    tracked_since_sunday_22(&history);
     // Commencée à 20 h le vendredi 27, 2 h de jeu : à 20 h 30, 30 min seulement.
     history.play(history.asterie, "2026-11-27", friday_27(20), 0, 2 * HOUR);
     let stats = history
@@ -337,9 +364,37 @@ fn a_session_in_progress_at_the_cutoff_counts_only_up_to_it() {
 }
 
 #[test]
-fn nothing_is_compared_with_a_week_that_was_not_tracked_yet_at_that_stage() {
+fn the_active_time_of_a_session_at_the_cutoff_is_spread_over_its_length() {
     let history = history();
-    // Le suivi a commencé le mardi 24 novembre à 22 h.
+    let program = history
+        .store
+        .find_or_create_program("exe-lent", "exe", Some(history.orbite))
+        .unwrap()
+        .id;
+    // Ouverte 4 h à partir de 19 h 30 le vendredi 27, dont 1 h de jeu
+    // actif : à 20 h 30, un quart de la session est passé, donc 15 min.
+    history.session_lasting(
+        program,
+        "2026-11-27",
+        FRIDAY_27 + 19 * HOUR + HOUR / 2,
+        0,
+        HOUR,
+        4 * HOUR,
+    );
+    let stage = history
+        .read
+        .stage_total(
+            this_week().weeks_before(1),
+            date(2026, 11, 27).at(20, 30, 0, 0),
+        )
+        .unwrap();
+    // Le mardi 24 (3 h) et le quart d'heure.
+    assert_eq!(stage, hours(3) + hours(1) / 4);
+}
+
+#[test]
+fn nothing_is_compared_with_a_week_that_was_not_tracked_from_its_first_day() {
+    let history = history();
     let stage = |now: DateTime| {
         history
             .read
@@ -347,12 +402,22 @@ fn nothing_is_compared_with_a_week_that_was_not_tracked_yet_at_that_stage() {
             .unwrap()
             .previous_stage
     };
-    // Le mardi 1er décembre à 21 h, il y a une semaine à 21 h : pas encore suivi.
-    assert_eq!(stage(date(2026, 12, 1).at(21, 0, 0, 0)), None);
-    // Une heure plus tard : la session du mardi 24 a commencé ; 1 h comptée sur 3.
-    assert_eq!(stage(date(2026, 12, 1).at(23, 0, 0, 0)), Some(hours(1)));
+    // Le suivi a commencé le mardi 24 novembre : le lundi 23 n'a pas été
+    // mesuré, la semaine du 23 n'est donc pas comparée, même le vendredi.
+    assert_eq!(stage(friday_evening()), None);
     // Avant le début du suivi : rien non plus.
     assert_eq!(stage(date(2026, 11, 26).at(21, 0, 0, 0)), None);
+    // Suivi dès le lundi 23 : la semaine se compare, même avant la
+    // première session de cette semaine-là.
+    history.play(
+        history.orbite,
+        "2026-11-23",
+        -12 * 24 * HOUR + 8 * HOUR,
+        0,
+        HOUR / 2,
+    );
+    assert_eq!(stage(date(2026, 11, 30).at(7, 0, 0, 0)), Some(hours(0)));
+    assert_eq!(stage(friday_evening()), Some(hours(3) + hours(1) / 2));
 }
 
 #[test]
@@ -372,6 +437,7 @@ fn tracking_starts_at_the_first_counted_session() {
 #[test]
 fn the_week_is_read_whole_and_adds_up() {
     let history = history();
+    tracked_since_sunday_22(&history);
     let stats = history
         .read
         .week_stats(friday_evening(), Weekday::Monday)
