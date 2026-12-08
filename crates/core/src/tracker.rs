@@ -38,6 +38,10 @@ pub const POLL_IDLE: Duration = Duration::from_secs(10);
 pub const CHECKPOINT_EVERY: Duration = Duration::from_secs(60);
 /// Inactivité au-delà de laquelle le temps actif s'arrête (FR-050).
 pub const INACTIVITY: Duration = Duration::from_secs(5 * 60);
+
+/// Écart en dessous duquel deux heures de dernière action rendues par le
+/// système désignent la même action (voir le contrat `ActivitySource`).
+pub const ACTION_JITTER: Duration = Duration::from_secs(1);
 /// Un sondage manqué de plus de trois intervalles signale une veille (R9).
 const SLEEP_FACTOR: u32 = 3;
 
@@ -215,8 +219,14 @@ impl Tracker {
             LastInput::At(at) if self.last_input != Some(at) => {
                 self.last_input = Some(at);
                 let ago = obs.wall.0.saturating_sub(at.0).max(0);
-                let mono = ActionAt::of(obs.mono);
-                (Some(ActionAt(mono.0.saturating_sub(ago))), true)
+                let candidate = ActionAt(ActionAt::of(obs.mono).0.saturating_sub(ago));
+                // Un système qui donne une durée d'inactivité, et non l'heure
+                // de l'action, rend une heure qui tremble de quelques
+                // millisecondes d'un tick à l'autre : ce n'est pas une action.
+                let moved = self
+                    .last_action
+                    .is_none_or(|last| candidate.0 > last.0 + millis(ACTION_JITTER));
+                (moved.then_some(candidate), true)
             }
             LastInput::At(_) => (None, true),
             LastInput::Unavailable => (None, false),

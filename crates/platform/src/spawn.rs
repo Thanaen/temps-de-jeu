@@ -6,6 +6,10 @@ use std::io;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+/// Argument qui fait de l'exécutable de l'app l'agent en arrière-plan, au
+/// lancement par l'interface comme au démarrage de l'ordinateur.
+pub const AGENT_ARG: &str = "--agent";
+
 /// Lance `exe` avec `args`, sans console ni entrées-sorties partagées, dans
 /// son propre groupe de processus : fermer l'interface ou son terminal ne
 /// l'arrête pas.

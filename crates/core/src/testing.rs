@@ -51,6 +51,10 @@ pub enum Event {
     Input,
     /// La mesure de l'activité devient impossible (FR-056).
     InputUnavailable,
+    /// Le système ne donne qu'une durée d'inactivité : l'heure de la
+    /// dernière action, recalculée à chaque lecture, tremble de quelques
+    /// millisecondes (`GetLastInputInfo`, `CGEventSource…`, XScreenSaver).
+    JitteryInput,
     Power(PowerEvent),
     /// L'heure murale saute (changement manuel, synchronisation, réveil
     /// après une veille) ; l'horloge monotone ne bouge pas.
@@ -84,6 +88,8 @@ struct State {
     last_input: LastInput,
     power: Vec<PowerEvent>,
     gamepads_enabled: bool,
+    /// Lectures de l'activité tremblantes, et leur nombre.
+    jitter: Option<u32>,
     autostart: AutostartState,
     regional: RegionalSettings,
 }
@@ -115,6 +121,7 @@ impl State {
             }
             Event::Input => self.last_input = LastInput::At(Timestamp(self.wall_ms)),
             Event::InputUnavailable => self.last_input = LastInput::Unavailable,
+            Event::JitteryInput => self.jitter = Some(0),
             Event::Power(event) => self.power.push(event),
             Event::WallJump(delta_ms) => self.wall_ms += delta_ms,
             Event::Autostart(state) => self.autostart = state,
@@ -144,6 +151,7 @@ impl World {
             last_input: LastInput::At(start),
             power: Vec::new(),
             gamepads_enabled: false,
+            jitter: None,
             autostart: AutostartState::Enabled,
             regional: RegionalSettings {
                 language: "fr-FR".into(),
@@ -280,7 +288,16 @@ pub struct FakeActivity(World);
 
 impl ActivitySource for FakeActivity {
     fn last_input(&mut self) -> LastInput {
-        self.0.state().last_input
+        let mut state = self.0.state();
+        match (state.last_input, &mut state.jitter) {
+            (LastInput::At(at), Some(reads)) => {
+                *reads += 1;
+                // −7, +8, −7, … ms autour de la vraie heure.
+                let shake = if *reads % 2 == 0 { 8 } else { -7 };
+                LastInput::At(Timestamp(at.0 + shake))
+            }
+            (last, _) => last,
+        }
     }
 
     fn set_gamepads_enabled(&mut self, enabled: bool) {

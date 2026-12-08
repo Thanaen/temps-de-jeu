@@ -72,6 +72,8 @@ Emplacement : répertoire de données de l'utilisateur (`%LOCALAPPDATA%\Temps de
 
 **Alternatives écartées** : événements de création de processus (ETW ou WMI sous Windows demandent souvent des droits élevés ; le connecteur netlink de Linux demande `CAP_NET_ADMIN`) ; notifications `NSWorkspace` seules sous macOS (ne voient que les apps graphiques empaquetées).
 
+**Note Windows (L09)** : `sysinfo` n'est pas utilisé sous Windows. Il ouvre chaque processus avec `PROCESS_VM_READ` et lit le chemin de l'exécutable dans sa mémoire (`GetModuleFileNameExW`), ce que le paragraphe précédent exclut ; un jeu lancé en administrateur ou protégé par un anti-triche n'a alors pas de chemin. L'adaptateur Windows liste les processus par Toolhelp et n'ouvre chacun qu'avec `PROCESS_QUERY_LIMITED_INFORMATION` (chemin par `QueryFullProcessImageNameW`, création par `GetProcessTimes`, compte par le jeton) ; un processus n'est ouvert qu'une fois, à sa première apparition. `sysinfo` reste la source sous macOS et Linux, sans les threads, que Linux liste comme des processus.
+
 Le sondage est le premier secteur des passages performance. Si `sysinfo` coûte trop, l'implémentation passe aux API natives (`NtQuerySystemInformation`, `/proc`, `proc_listpids`) sans toucher au cœur.
 
 ---
@@ -114,7 +116,9 @@ Sous Wayland, il n'existe pas de protocole standard qui donne le processus au pr
 
 L'agent n'ouvre les manettes que pendant qu'un jeu tourne, pour ne pas réveiller le processus le reste du temps.
 
-**Note Windows (L09)** : XInput est lu directement plutôt que par `gilrs`. Le module XInput de `gilrs` lance un thread qui interroge les manettes toutes les 10 ms et ne s'arrête jamais, même quand on ferme `gilrs` : il réveillerait l'agent cent fois par seconde, jeu lancé ou non. À la place, l'agent lit à chaque tick le numéro d'état (`dwPacketNumber`) des quatre emplacements XInput : un numéro qui change est une action, datée au tick (5 s au plus de retard, sans effet sur le seuil de 5 minutes). Aucun bouton ni axe n'est lu (FR-042). Limite : une manette qui n'est pas vue comme XInput par le système (DualSense sans pilote ni Steam Input au niveau système) n'est pas comptée ; le clavier et la souris le restent. À vérifier sur matériel (T031).
+**Heure de la dernière action** : la plupart des systèmes donnent une durée d'inactivité, et non l'heure de l'action. Recalculée à chaque lecture, cette heure tremble de quelques millisecondes ; le suivi ne compte une nouvelle action qu'au-delà d'une seconde d'écart (`ACTION_JITTER`). Sous Windows, l'adaptateur garde en plus l'heure calculée tant que `GetLastInputInfo` rend la même action.
+
+**Note Windows (L09)** : XInput est lu directement plutôt que par `gilrs`. Le module XInput de `gilrs` lance un thread qui interroge les manettes toutes les 10 ms et ne s'arrête jamais, même quand on ferme `gilrs` : il réveillerait l'agent cent fois par seconde, jeu lancé ou non. À la place, l'agent lit à chaque tick le numéro d'état (`dwPacketNumber`) des quatre emplacements XInput : un numéro qui change est une action, datée au tick (5 s au plus de retard, sans effet sur le seuil de 5 minutes). Aucun bouton ni axe n'est lu (FR-042). Limite : une manette qui n'est pas vue comme XInput par le système (DualSense sans pilote ni Steam Input au niveau système) n'est pas comptée ; le clavier et la souris le restent. À vérifier sur matériel (T031), avec une manette dont le stick dérive : chaque micro-mouvement change le numéro d'état.
 
 **À vérifier sur matériel** : que XInput voit bien la manette quand l'agent est en arrière-plan ; que macOS ne demande pas l'autorisation « Surveillance de l'entrée » pour lire une manette (si oui, refus géré par FR-056) ; que `/dev/input/event*` est lisible pour une manette sur les distributions courantes (règles `uaccess` de systemd).
 

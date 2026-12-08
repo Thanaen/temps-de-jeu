@@ -1,6 +1,9 @@
-//! Processus du compte courant (research.md R4), commun aux trois OS :
+//! Processus du compte courant sous macOS et Linux (research.md R4) :
 //! `sysinfo`, en ne demandant que l'exécutable, le parent, l'utilisateur et
 //! l'heure de création, ce qu'affiche un gestionnaire de tâches (FR-041).
+//! Windows a sa propre source (`windows::WindowsProcesses`) : `sysinfo` y lit
+//! la mémoire des processus. Sous Linux, l'adaptateur (L11) enrichira cette
+//! base des informations de Wine et de Proton (FR-057).
 
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, Uid, UpdateKind};
 use tdj_core::clock::Timestamp;
@@ -9,45 +12,44 @@ use tdj_core::platform::{ProcessInfo, ProcessSource};
 /// Les processus de l'utilisateur qui fait tourner l'agent (FR-055).
 pub struct SystemProcesses {
     system: System,
-    /// `None` quand le système ne dit pas à qui appartient l'agent : alors
-    /// aucun processus n'est rendu, plutôt que ceux de tout le monde.
-    user: Option<Uid>,
+    user: Uid,
 }
 
 impl SystemProcesses {
+    /// `None` si le compte de l'agent ne peut pas être lu.
     pub fn new() -> Option<SystemProcesses> {
         let mut system = System::new().ok()?;
         let own = sysinfo::get_current_pid().ok()?;
         system.refresh_processes_specifics(ProcessesToUpdate::Some(&[own]), true, refresh_kind());
-        let user = system.process(own).and_then(|p| p.user_id()).cloned();
+        let user = system.process(own)?.user_id()?.clone();
         Some(SystemProcesses { system, user })
     }
 }
 
 /// L'exécutable et l'utilisateur ne changent pas pendant la vie d'un
-/// processus : lus une fois. Ni mémoire, ni processeur, ni ligne de commande.
+/// processus : lus une fois. Ni mémoire, ni processeur, ni ligne de
+/// commande, ni threads (que Linux liste comme des processus).
 fn refresh_kind() -> ProcessRefreshKind {
     ProcessRefreshKind::nothing()
         .with_exe(UpdateKind::OnlyIfNotSet)
         .with_user(UpdateKind::OnlyIfNotSet)
+        .without_tasks()
 }
 
 impl ProcessSource for SystemProcesses {
     fn snapshot(&mut self) -> Vec<ProcessInfo> {
-        let Some(user) = &self.user else {
-            return Vec::new();
-        };
         self.system
             .refresh_processes_specifics(ProcessesToUpdate::All, true, refresh_kind());
         self.system
             .processes()
             .values()
-            .filter(|process| process.user_id() == Some(user))
+            .filter(|process| process.user_id() == Some(&self.user))
             .filter_map(|process| {
+                let exe = process.exe().filter(|exe| !exe.as_os_str().is_empty())?;
                 Some(ProcessInfo {
                     pid: process.pid().as_u32(),
                     parent_pid: process.parent().map(|pid| pid.as_u32()),
-                    exe_path: process.exe()?.to_owned(),
+                    exe_path: exe.to_owned(),
                     started_at: started_at(process.start_time()),
                     steam_app_id: None,
                     runs_under_wine: false,
@@ -68,10 +70,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_agent_sees_itself_and_its_executable() {
+    fn the_agent_sees_itself_once_and_not_its_threads() {
+        // Des threads qui vivent pendant la lecture.
+        let (stop, wait) = std::sync::mpsc::channel::<()>();
+        let wait = std::sync::Arc::new(std::sync::Mutex::new(wait));
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                let wait = wait.clone();
+                std::thread::spawn(move || {
+                    let _ = wait.lock().unwrap().recv();
+                })
+            })
+            .collect();
         let mut source = SystemProcesses::new().expect("sysinfo");
         let processes = source.snapshot();
+        drop(stop);
+        threads.into_iter().for_each(|t| t.join().unwrap());
+
         let own = std::process::id();
+        let exe = std::env::current_exe().unwrap();
+        let same_exe = processes
+            .iter()
+            .filter(|p| std::fs::canonicalize(&p.exe_path).ok() == std::fs::canonicalize(&exe).ok())
+            .filter(|p| p.parent_pid == Some(own))
+            .count();
+        assert_eq!(same_exe, 0, "des threads passent pour des processus");
         let me = processes
             .iter()
             .find(|p| p.pid == own)

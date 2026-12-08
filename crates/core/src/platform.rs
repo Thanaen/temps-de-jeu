@@ -62,6 +62,10 @@ pub enum LastInput {
 pub trait ActivitySource {
     /// Dernière action au clavier, à la souris ou à la manette (FR-050,
     /// FR-051). Ne lit jamais ce qui a été tapé (FR-042).
+    ///
+    /// Une même action peut revenir avec une heure qui tremble d'un appel à
+    /// l'autre (heure recalculée depuis une durée d'inactivité) : le suivi ne
+    /// voit une nouvelle action qu'au-delà de `tracker::ACTION_JITTER`.
     fn last_input(&mut self) -> LastInput;
     /// Ouvre ou ferme l'écoute des manettes, seulement pendant qu'un jeu tourne.
     fn set_gamepads_enabled(&mut self, enabled: bool);

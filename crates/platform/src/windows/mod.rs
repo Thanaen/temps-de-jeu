@@ -1,18 +1,21 @@
 //! Adaptateurs Windows des traits de `tdj_core::platform` (T030, research.md
-//! R5, R6, R9, R10). Les processus viennent de [`crate::processes`], commun
-//! aux trois OS.
+//! R4, R5, R6, R9, R10). Les règles sans appel système sont dans
+//! [`crate::windows_rules`].
 //!
-//! Chaque bloc `unsafe` appelle une seule fonction Win32 avec des structures
+//! Chaque bloc `unsafe` appelle une fonction Win32 avec des structures
 //! locales initialisées et leur taille déclarée ; aucun pointeur ne survit à
 //! l'appel, sauf celui de l'abonnement à la veille (voir [`WindowsPower`]).
 #![allow(unsafe_code)]
 
-pub(crate) mod rules;
+mod processes;
+
+pub use processes::WindowsProcesses;
 
 use std::ffi::c_void;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tdj_core::clock::{Clock, SystemClock, Timestamp};
 use tdj_core::platform::{
@@ -21,28 +24,32 @@ use tdj_core::platform::{
 };
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Globalization::{
-    GetLocaleInfoEx, GetUserDefaultLocaleName, LOCALE_IFIRSTDAYOFWEEK,
+    GetLocaleInfoEx, GetUserPreferredUILanguages, LOCALE_IFIRSTDAYOFWEEK, LOCALE_RETURN_NUMBER,
+    MUI_LANGUAGE_NAME,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
 };
 use windows_sys::Win32::System::Power::{
-    DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, PowerRegisterSuspendResumeNotification,
+    DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, HPOWERNOTIFY, PowerRegisterSuspendResumeNotification,
     PowerUnregisterSuspendResumeNotification,
 };
 use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows_sys::Win32::UI::Input::XboxController::{XINPUT_STATE, XInputGetState};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DEVICE_NOTIFY_CALLBACK, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId,
+    DEVICE_NOTIFY_CALLBACK, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsZoomed,
     PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
 };
 use winreg::HKCU;
 
-use rules::{Gamepads, covers, first_weekday, idle_millis, run_command, startup_approved};
+use crate::windows_rules::{
+    Gamepads, KeyboardInput, Rect, covers, first_language, first_weekday, run_command,
+    startup_approved,
+};
 
 /// Fenêtre au premier plan, lue à chaque tick : un appel système, sans
-/// thread ni boucle de messages (research.md R5).
+/// thread ni boucle de messages (research.md R5, note Windows).
 #[derive(Debug, Default)]
 pub struct WindowsForeground;
 
@@ -59,6 +66,15 @@ fn window_pid(window: HWND) -> Option<u32> {
     (pid != 0).then_some(pid)
 }
 
+fn rect(r: RECT) -> Rect {
+    Rect {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+    }
+}
+
 impl ForegroundSource for WindowsForeground {
     fn current(&mut self) -> Foreground {
         match foreground_window().and_then(window_pid) {
@@ -68,18 +84,23 @@ impl ForegroundSource for WindowsForeground {
     }
 
     /// Géométrie seulement : la fenêtre au premier plan de `pid` couvre-t-elle
-    /// son écran ?
+    /// son écran sans être simplement agrandie ?
     fn is_fullscreen(&mut self, pid: u32) -> Option<bool> {
         let Some(window) = foreground_window().filter(|w| window_pid(*w) == Some(pid)) else {
             return Some(false);
         };
-        let mut rect = RECT::default();
-        // SAFETY : `rect` est local ; la fenêtre peut avoir disparu, l'appel
-        // échoue alors proprement.
-        if unsafe { GetWindowRect(window, &mut rect) } == 0 {
+        // SAFETY : sans pointeur. Une fenêtre agrandie déborde de son écran
+        // sans être en plein écran.
+        if unsafe { IsZoomed(window) } != 0 {
+            return Some(false);
+        }
+        let mut window_rect = RECT::default();
+        // SAFETY : `window_rect` est local ; si la fenêtre a disparu, l'appel
+        // échoue proprement.
+        if unsafe { GetWindowRect(window, &mut window_rect) } == 0 {
             return None;
         }
-        // SAFETY : sans pointeur ; rend toujours un écran avec ce drapeau.
+        // SAFETY : sans pointeur.
         let monitor = unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) };
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
@@ -89,19 +110,16 @@ impl ForegroundSource for WindowsForeground {
         if monitor.is_null() || unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
             return None;
         }
-        let m = info.rcMonitor;
-        Some(covers(
-            (rect.left, rect.top, rect.right, rect.bottom),
-            (m.left, m.top, m.right, m.bottom),
-        ))
+        Some(covers(rect(window_rect), rect(info.rcMonitor)))
     }
 }
 
 /// Dernière action au clavier ou à la souris (`GetLastInputInfo`), et aux
-/// manettes XInput pendant qu'un jeu tourne (research.md R6).
+/// manettes XInput pendant qu'un jeu tourne (research.md R6, note Windows).
 #[derive(Debug, Default)]
 pub struct WindowsActivity {
     clock: SystemClock,
+    keyboard: KeyboardInput,
     /// Écoute des manettes, ouverte seulement pendant qu'un jeu tourne.
     gamepads: Option<Gamepads>,
     last_gamepad: Option<Timestamp>,
@@ -127,28 +145,29 @@ impl ActivitySource for WindowsActivity {
             return LastInput::Unavailable;
         }
         // SAFETY : sans argument.
-        let idle = idle_millis(unsafe { GetTickCount() }, info.dwTime);
+        let now_tick = unsafe { GetTickCount() };
         let now = self.clock.now();
+        let keyboard = self.keyboard.at(info.dwTime, now_tick, now);
         if let Some(pads) = &mut self.gamepads
             && pads.observe(gamepad_packets())
         {
             self.last_gamepad = Some(now);
         }
-        let keyboard = Timestamp(now.0 - i64::from(idle));
         LastInput::At(self.last_gamepad.map_or(keyboard, |pad| pad.max(keyboard)))
     }
 
     fn set_gamepads_enabled(&mut self, enabled: bool) {
-        match (enabled, self.gamepads.is_some()) {
-            (true, false) => self.gamepads = Some(Gamepads::default()),
-            (false, true) => self.gamepads = None,
-            _ => {}
+        if enabled != self.gamepads.is_some() {
+            self.gamepads = enabled.then(|| Gamepads::new(gamepad_packets()));
         }
     }
 }
 
+/// Un seul abonnement à la veille par processus : celui de l'agent.
+static POWER_SUBSCRIBED: AtomicBool = AtomicBool::new(false);
+
 /// Événements de veille reçus par le rappel du système, en attente d'être
-/// lus. Un seul abonnement par processus : celui de l'agent.
+/// lus.
 static POWER_EVENTS: Mutex<Vec<PowerEvent>> = Mutex::new(Vec::new());
 
 unsafe extern "system" fn on_power(
@@ -173,15 +192,19 @@ unsafe extern "system" fn on_power(
 /// research.md R9), sans fenêtre.
 #[derive(Debug)]
 pub struct WindowsPower {
-    registration: isize,
+    registration: HPOWERNOTIFY,
 }
 
 impl WindowsPower {
-    /// `None` si le système refuse l'abonnement : le cœur détecte alors la
-    /// veille par les sauts d'horloge seuls.
+    /// `None` si le système refuse l'abonnement, ou s'il existe déjà : le
+    /// cœur détecte alors la veille par les sauts d'horloge seuls.
     pub fn new() -> Option<WindowsPower> {
-        // Le système garde l'adresse des paramètres jusqu'au désabonnement :
-        // ils vivent jusqu'à la fin du processus (une seule fois, 16 octets).
+        if POWER_SUBSCRIBED.swap(true, Ordering::SeqCst) {
+            return None;
+        }
+        // Le système garde l'adresse des paramètres jusqu'au désabonnement,
+        // et un rappel peut encore courir juste après : ils vivent jusqu'à la
+        // fin du processus (16 octets, une fois par abonnement).
         let params: &'static mut DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS =
             Box::leak(Box::new(DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
                 Callback: Some(on_power),
@@ -197,8 +220,12 @@ impl WindowsPower {
                 &mut registration,
             )
         };
-        (status == 0).then_some(WindowsPower {
-            registration: registration as isize,
+        if status != 0 {
+            POWER_SUBSCRIBED.store(false, Ordering::SeqCst);
+            return None;
+        }
+        Some(WindowsPower {
+            registration: registration as HPOWERNOTIFY,
         })
     }
 }
@@ -207,6 +234,11 @@ impl Drop for WindowsPower {
     fn drop(&mut self) {
         // SAFETY : l'abonnement vient de `new` et n'est rendu qu'une fois.
         unsafe { PowerUnregisterSuspendResumeNotification(self.registration) };
+        POWER_EVENTS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+        POWER_SUBSCRIBED.store(false, Ordering::SeqCst);
     }
 }
 
@@ -229,21 +261,16 @@ const APPROVED_KEY: &str =
 /// dans `StartupApproved\Run` ; l'app ne la défait jamais (FR-016).
 #[derive(Debug, Clone)]
 pub struct WindowsAutostart {
+    /// Nom de l'entrée, tel que le Gestionnaire des tâches l'affiche.
     name: String,
-    exe: PathBuf,
+    command: String,
 }
 
 impl WindowsAutostart {
-    /// L'agent, lancé depuis l'exécutable de l'app, sous le nom « Temps de Jeu ».
-    pub fn new(exe: PathBuf) -> WindowsAutostart {
-        WindowsAutostart::named("Temps de Jeu", exe)
-    }
-
-    /// Sous un autre nom d'entrée (tests).
-    pub fn named(name: &str, exe: PathBuf) -> WindowsAutostart {
+    pub fn new(name: &str, exe: PathBuf, args: &[&str]) -> WindowsAutostart {
         WindowsAutostart {
             name: name.to_owned(),
-            exe,
+            command: run_command(&exe, args),
         }
     }
 }
@@ -252,7 +279,7 @@ impl Autostart for WindowsAutostart {
     /// N'écrit que `Run` : si l'utilisateur a désactivé l'entrée, elle le reste.
     fn register(&self) -> io::Result<()> {
         let (run, _) = HKCU.create_subkey(RUN_KEY)?;
-        run.set_value(&self.name, &run_command(&self.exe))
+        run.set_value(&self.name, &self.command)
     }
 
     fn state(&self) -> AutostartState {
@@ -275,35 +302,44 @@ impl Autostart for WindowsAutostart {
     }
 }
 
-/// Langue, premier jour de la semaine (FR-054) et animations réduites.
+/// Langue d'affichage, premier jour de la semaine (FR-054) et animations
+/// réduites.
 #[derive(Debug, Default)]
 pub struct WindowsRegional;
 
+/// Langue d'affichage de Windows (FR-015), et non le format régional.
+fn display_language() -> Option<String> {
+    let mut count = 0u32;
+    let mut buffer = [0u16; 256];
+    let mut len = buffer.len() as u32;
+    // SAFETY : le tampon est local et sa taille est déclarée.
+    let ok = unsafe {
+        GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, buffer.as_mut_ptr(), &mut len)
+    };
+    if ok == 0 {
+        return None;
+    }
+    first_language(&buffer[..(len as usize).min(buffer.len())])
+}
+
+/// Premier jour de la semaine du format régional de l'utilisateur.
+fn first_day() -> u32 {
+    let mut day = 0u32;
+    // SAFETY : NULL = format de l'utilisateur ; avec LOCALE_RETURN_NUMBER,
+    // le système écrit un nombre de 32 bits, soit deux caractères UTF-16.
+    unsafe {
+        GetLocaleInfoEx(
+            std::ptr::null(),
+            LOCALE_IFIRSTDAYOFWEEK | LOCALE_RETURN_NUMBER,
+            (&mut day as *mut u32).cast(),
+            2,
+        )
+    };
+    day
+}
+
 impl Regional for WindowsRegional {
     fn current(&self) -> RegionalSettings {
-        let mut name = [0u16; 85]; // LOCALE_NAME_MAX_LENGTH
-        // SAFETY : le tampon est local et sa taille est déclarée.
-        let len = unsafe { GetUserDefaultLocaleName(name.as_mut_ptr(), name.len() as i32) };
-        let language = match usize::try_from(len) {
-            Ok(len) if len > 1 => String::from_utf16_lossy(&name[..len - 1]),
-            _ => "en-US".to_owned(),
-        };
-
-        let mut day = [0u16; 4];
-        // SAFETY : NULL = langue de l'utilisateur ; le tampon est local et
-        // sa taille est déclarée.
-        let len = unsafe {
-            GetLocaleInfoEx(
-                std::ptr::null(),
-                LOCALE_IFIRSTDAYOFWEEK,
-                day.as_mut_ptr(),
-                day.len() as i32,
-            )
-        };
-        let day = usize::try_from(len).map_or(String::new(), |len| {
-            String::from_utf16_lossy(&day[..len.min(day.len())])
-        });
-
         let mut animations = 1i32;
         // SAFETY : SPI_GETCLIENTAREAANIMATION écrit un BOOL dans `animations`.
         let read = unsafe {
@@ -315,8 +351,8 @@ impl Regional for WindowsRegional {
             )
         };
         RegionalSettings {
-            language,
-            first_weekday: first_weekday(&day),
+            language: display_language().unwrap_or_else(|| "en-US".to_owned()),
+            first_weekday: first_weekday(first_day()),
             reduce_motion: read != 0 && animations == 0,
         }
     }
@@ -327,44 +363,65 @@ mod tests {
     use super::*;
 
     #[test]
-    fn foreground_and_activity_answer() {
+    fn foreground_answers() {
         let mut foreground = WindowsForeground;
         if let Foreground::Process(pid) = foreground.current() {
             assert!(foreground.is_fullscreen(pid).is_some());
         }
         assert_eq!(foreground.is_fullscreen(0), Some(false));
+    }
 
+    /// Sans toucher à rien, la dernière action ne bouge pas d'une lecture à
+    /// l'autre.
+    #[test]
+    fn last_input_is_stable_without_input() {
         let mut activity = WindowsActivity::default();
         activity.set_gamepads_enabled(true);
-        let before = SystemClock::new().now();
-        match activity.last_input() {
-            LastInput::At(at) => assert!(
-                at <= SystemClock::new().now() && at.0 > 0,
-                "{at:?} {before:?}"
-            ),
-            LastInput::Unavailable => panic!("GetLastInputInfo"),
-        }
+        let first = activity.last_input();
+        let LastInput::At(at) = first else {
+            panic!("GetLastInputInfo : {first:?}");
+        };
+        assert!(at <= SystemClock::new().now());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(activity.last_input(), first);
         activity.set_gamepads_enabled(false);
     }
 
     #[test]
-    fn power_subscription() {
+    fn one_power_subscription_per_process() {
         let mut power = WindowsPower::new().expect("abonnement à la veille");
+        assert!(WindowsPower::new().is_none());
         assert!(power.drain().is_empty());
+        drop(power);
+        assert!(WindowsPower::new().is_some());
+    }
+
+    /// Retire les valeurs de test du registre, même si le test échoue.
+    struct Cleanup(String);
+
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            for key in [RUN_KEY, APPROVED_KEY] {
+                if let Ok((key, _)) = HKCU.create_subkey(key) {
+                    let _ = key.delete_value(&self.0);
+                }
+            }
+        }
     }
 
     #[test]
     fn autostart_entry_and_its_disabling() {
         let name = format!("Temps de Jeu (test {})", std::process::id());
-        let exe = std::env::current_exe().unwrap();
-        let autostart = WindowsAutostart::named(&name, exe.clone());
+        let _cleanup = Cleanup(name.clone());
+        let exe = PathBuf::from(r"C:\Temps de Jeu\temps-de-jeu.exe");
+        let autostart = WindowsAutostart::new(&name, exe, &["--agent"]);
         assert_eq!(autostart.state(), AutostartState::NotRegistered);
 
         autostart.register().unwrap();
         let (run, _) = HKCU.create_subkey(RUN_KEY).unwrap();
         assert_eq!(
             run.get_value::<String, _>(&name).unwrap(),
-            run_command(&exe)
+            r#""C:\Temps de Jeu\temps-de-jeu.exe" --agent"#
         );
         assert_eq!(autostart.state(), AutostartState::Enabled);
 
@@ -379,10 +436,6 @@ mod tests {
         // S'inscrire de nouveau ne la réactive pas (FR-016).
         autostart.register().unwrap();
         assert_eq!(autostart.state(), AutostartState::DisabledByUser);
-
-        approved.delete_value(&name).unwrap();
-        run.delete_value(&name).unwrap();
-        assert_eq!(autostart.state(), AutostartState::NotRegistered);
     }
 
     #[test]
