@@ -36,7 +36,9 @@ pub enum FeedEvent {
     Live(Live),
     /// Une écriture a touché les stats : les écrans relisent leurs agrégats.
     DataChanged,
-    /// Le dernier événement d'un fil : plus rien ne viendra.
+    /// La liaison est perdue. Après `AgentGone`, le fil retente de se
+    /// connecter : si l'agent revient, `DataChanged` puis `Live` suivent.
+    /// `ProtocolMismatch` est le dernier événement du fil.
     Closed(Loss),
 }
 
