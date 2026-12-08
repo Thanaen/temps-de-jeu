@@ -18,9 +18,10 @@ pub mod macos;
 #[cfg(windows)]
 pub mod windows;
 
-/// Langue et mouvement réduit du système sur lequel tourne l'interface
-/// (FR-015, research.md R13). Lus une fois : un réglage changé pendant que
-/// l'app est ouverte ne s'applique qu'au prochain lancement.
+/// Réglages du système courant : langue, premier jour de la semaine et
+/// mouvement réduit (FR-015, FR-054, research.md R13). Chaque appel les lit à
+/// nouveau ; sous Linux, la lecture ouvre une connexion D-Bus et peut attendre
+/// la réponse du portail.
 pub fn regional_settings() -> tdj_core::platform::RegionalSettings {
     use tdj_core::platform::Regional as _;
     #[cfg(target_os = "linux")]
