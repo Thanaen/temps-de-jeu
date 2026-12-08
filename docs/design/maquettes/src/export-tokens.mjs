@@ -38,15 +38,15 @@ const sizeConsts = Object.entries(tokens.size).flatMap(([k, v]) => {
   return [`    pub const ${k.toUpperCase()}: Pixels = px(${v}.);`];
 }).join('\n');
 
-// Esquisse Rust. Elle n'a pas été compilée : elle fixe les noms et les valeurs, pas l'API exacte de la version de GPUI retenue au plan.
-const hex = (c) => `rgb(0x${c.slice(1).toUpperCase()})`;
+// Rust compilé par tdj-ui : le fichier écrit est mis en forme par rustfmt (cargo fmt) après l'export.
+const hex = (c) => `${c.length === 9 ? 'rgba' : 'rgb'}(0x${c.slice(1).toUpperCase()})`;
 const fields = Object.keys(colors(D));
 const block = (T) => Object.entries(colors(T)).map(([k, v]) => `        ${k}: ${hex(v)},`).join('\n');
 const rs = `//! Thème « Cadran » de Temps de Jeu.
 //! Généré par export-tokens.mjs depuis les tokens des maquettes : ne pas modifier à la main.
-//! ESQUISSE NON COMPILÉE : les noms et les valeurs font foi, l'API GPUI exacte est à ajuster au plan technique.
+//! Compilé tel quel par le crate \`tdj-ui\` (module \`theme\`) : les deux restent un seul fichier.
 
-use gpui::{px, rgb, Pixels, Rgba};
+use gpui::{Pixels, Rgba, px, rgb, rgba};
 
 pub struct Colors {
 ${fields.map((k) => `    pub ${k}: Rgba,`).join('\n')}

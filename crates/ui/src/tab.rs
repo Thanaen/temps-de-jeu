@@ -31,3 +31,11 @@ impl Tab {
         self as usize
     }
 }
+
+/// L'écran montré : un onglet, ou l'écran des programmes non reconnus, atteint
+/// par un lien et non par un onglet (aucun onglet n'est alors actif).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    Tab(Tab),
+    Unrecognized,
+}

@@ -1,11 +1,11 @@
-//! Durées et nombres écrits selon `DESIGN.md` (T040).
+//! Durées découpées et nombres écrits selon `DESIGN.md` (T040).
 //!
-//! Le cœur ne connaît que deux langues, celles de l'app (FR-015). Il écrit
-//! les durées affichées (« 2 h 05 ») et les nombres à milliers, dont les
-//! espaces insécables sont de la donnée. Les phrases et les mots accordés
-//! (« 1 heure », « 2 heures », 0 et 1 au singulier en français) vivent dans
-//! les catalogues de textes de l'interface, qui s'appuient sur les règles de
-//! pluriel de Fluent.
+//! Le cœur ne connaît que deux langues, celles de l'app (FR-015). Il découpe
+//! une durée comme elle s'affiche ([`DurationParts`]) et écrit les nombres à
+//! milliers, dont les espaces insécables sont de la donnée. Les mots (« moins
+//! de », « 1 heure », « 2 heures », 0 et 1 au singulier en français) et la
+//! durée écrite vivent dans les catalogues de textes de l'interface, qui
+//! s'appuient sur les règles de pluriel de Fluent : un mot n'a qu'une source.
 
 use std::time::Duration;
 
@@ -75,19 +75,4 @@ pub fn number(value: u64, lang: Lang) -> String {
         out.push(digit);
     }
     out
-}
-
-/// Durée affichée : « 2 h 05 », « 41 min », « moins de 1 min », « 0 min ».
-pub fn duration(duration: Duration, lang: Lang) -> String {
-    match DurationParts::of(duration) {
-        DurationParts::Zero => format!("0{NBSP}min"),
-        DurationParts::UnderMinute => match lang {
-            Lang::Fr => format!("moins de 1{NBSP}min"),
-            Lang::En => format!("less than 1{NBSP}min"),
-        },
-        DurationParts::Minutes(minutes) => format!("{minutes}{NBSP}min"),
-        DurationParts::HoursMinutes { hours, minutes } => {
-            format!("{}{NBSP}h{NBSP}{minutes:02}", number(hours, lang))
-        }
-    }
 }

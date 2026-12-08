@@ -16,11 +16,14 @@ gpui-component.workspace = true
 gpui_platform.workspace = true
 fluent-bundle.workspace = true
 unic-langid.workspace = true
+jiff.workspace = true
+async-channel.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 fluent-syntax.workspace = true
 tempfile.workspace = true
+rusqlite.workspace = true
 
 [lints]
 workspace = true

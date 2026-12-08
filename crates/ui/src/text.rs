@@ -1,0 +1,28 @@
+//! Le texte courant de 13 px, partagé par le bandeau, les signaux et les
+//! écrans : une phrase d'aide, une légende, un détail.
+
+use gpui::{
+    Div, ElementId, InteractiveElement as _, ParentElement as _, Rgba, Role, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, div, relative,
+};
+
+use crate::theme::type_size;
+
+pub fn small(text: impl Into<SharedString>, color: Rgba) -> Div {
+    div()
+        .text_size(type_size::SMALL)
+        .line_height(relative(type_size::LINE_HEIGHT_TEXT))
+        .text_color(color)
+        .child(text.into())
+}
+
+/// Un morceau de texte que `Role::Label` expose tel quel à un lecteur
+/// d'écran : GPUI n'envoie pas à l'arbre d'accessibilité un texte simple.
+pub fn exposed(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
+    let text = text.into();
+    div()
+        .id(id)
+        .role(Role::Label)
+        .aria_label(text.clone())
+        .child(text)
+}

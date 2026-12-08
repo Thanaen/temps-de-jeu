@@ -16,30 +16,54 @@ pub mod theme;
 
 pub mod agent_client;
 pub mod appearance;
+mod banners;
+mod chart;
+mod clock;
+mod data;
+mod duration;
 pub mod env;
+pub mod feed;
 mod focus;
 mod fonts;
 pub mod i18n;
+mod icon;
+mod link;
+mod monogram;
+mod name;
 mod placeholder;
+pub mod screens;
 pub mod scroll;
 mod shell;
+mod strip;
 mod tab;
+mod text;
 mod tooltip;
 
+use std::path::PathBuf;
+
+use async_channel::Receiver;
 use gpui::{
     App, AppContext as _, Bounds, Size, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
 
+use feed::{Feed, FeedEvent, FeedHandle};
+
 pub use env::Env;
 pub use shell::Shell;
-pub use tab::Tab;
+pub use tab::{Screen, Tab};
 
 /// Pose les globaux dont la coquille a besoin et raccorde le clavier. Le
-/// thème est le sombre, faute de réglage pour en choisir un autre.
-fn install(cx: &mut App, env: Env) {
+/// thème est le sombre, faute de réglage pour en choisir un autre. `events`
+/// apporte l'état en direct de l'agent, `database` est la base que les écrans
+/// lisent en lecture seule.
+fn install(cx: &mut App, env: Env, events: Receiver<FeedEvent>, database: Option<PathBuf>) {
     cx.set_global(env);
     cx.set_global(i18n::I18n::new(env.lang));
     cx.set_global(appearance::Appearance::dark());
+    cx.set_global(clock::Clock::system());
+    cx.set_global(data::Database::new(database));
+    let feed = Feed::start(events, cx);
+    cx.set_global(FeedHandle(feed));
     Shell::bind_keys(cx);
 }
 
@@ -47,27 +71,14 @@ fn install(cx: &mut App, env: Env) {
 /// lance avec `launch_agent` s'il ne tourne pas (T016) : ouvrir l'app relance
 /// le suivi même quand le démarrage automatique est coupé (FR-016).
 pub fn run(launch_agent: impl FnOnce() -> std::io::Result<()> + Send + 'static) {
+    let (events_tx, events) = async_channel::unbounded();
     std::thread::spawn(move || {
-        let link = tdj_store::data_dir().map(|dir| {
-            let endpoint = tdj_platform::ipc::Endpoint::for_current_user(&dir);
-            agent_client::connect_or_launch(
-                &endpoint,
-                env!("CARGO_PKG_VERSION"),
-                launch_agent,
-                agent_client::LAUNCH_WAIT,
-            )
-        });
-        match link {
-            // La connexion servira à l'état en direct (lot L13) ; pour
-            // l'instant, savoir que l'agent tourne suffit.
-            Ok(Ok(_link)) => {}
-            Ok(Err(e)) => eprintln!("temps-de-jeu : {e}"),
-            Err(e) => eprintln!("temps-de-jeu : {e}"),
-        }
+        agent_client::run(launch_agent, env!("CARGO_PKG_VERSION"), &events_tx);
     });
-    gpui_platform::application().run(|cx: &mut App| {
+    let database = tdj_store::database_path().ok();
+    gpui_platform::application().run(move |cx: &mut App| {
         fonts::register(cx);
-        install(cx, Env::detect());
+        install(cx, Env::detect(), events, database);
         let min = Size {
             width: theme::size::WINDOW_MIN_WIDTH,
             height: theme::size::WINDOW_MIN_HEIGHT,

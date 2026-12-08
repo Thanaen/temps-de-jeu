@@ -1,8 +1,9 @@
-//! Durées et nombres écrits comme le veut `DESIGN.md` (T039).
+//! Durées découpées et nombres écrits comme le veut `DESIGN.md` (T039). La
+//! durée écrite, avec ses mots, est testée avec les catalogues (`tdj-ui`).
 
 use std::time::Duration;
 
-use tdj_core::format::{Lang, NBSP, duration, number};
+use tdj_core::format::{DurationParts, Lang, NBSP, number};
 
 fn minutes(n: u64) -> Duration {
     Duration::from_secs(n * 60)
@@ -14,47 +15,51 @@ fn visible(text: &str) -> String {
 }
 
 #[test]
-fn durations_are_written_in_hours_and_minutes() {
-    assert_eq!(visible(&duration(minutes(125), Lang::Fr)), "2~h~05");
-    assert_eq!(visible(&duration(minutes(41), Lang::Fr)), "41~min");
-    assert_eq!(visible(&duration(minutes(60), Lang::Fr)), "1~h~00");
-    assert_eq!(visible(&duration(minutes(59), Lang::Fr)), "59~min");
+fn durations_are_cut_in_hours_and_minutes() {
+    assert_eq!(
+        DurationParts::of(minutes(125)),
+        DurationParts::HoursMinutes {
+            hours: 2,
+            minutes: 5
+        }
+    );
+    assert_eq!(DurationParts::of(minutes(41)), DurationParts::Minutes(41));
+    assert_eq!(
+        DurationParts::of(minutes(60)),
+        DurationParts::HoursMinutes {
+            hours: 1,
+            minutes: 0
+        }
+    );
+    assert_eq!(DurationParts::of(minutes(59)), DurationParts::Minutes(59));
 }
 
 #[test]
 fn seconds_are_never_shown_and_never_round_up() {
-    let almost = Duration::from_secs(41 * 60 + 59);
-    assert_eq!(visible(&duration(almost, Lang::Fr)), "41~min");
-    let almost_hour = Duration::from_secs(60 * 60 - 1);
-    assert_eq!(visible(&duration(almost_hour, Lang::Fr)), "59~min");
+    assert_eq!(
+        DurationParts::of(Duration::from_secs(41 * 60 + 59)),
+        DurationParts::Minutes(41)
+    );
+    assert_eq!(
+        DurationParts::of(Duration::from_secs(60 * 60 - 1)),
+        DurationParts::Minutes(59)
+    );
 }
 
 #[test]
 fn zero_is_distinct_from_under_a_minute() {
-    assert_eq!(visible(&duration(Duration::ZERO, Lang::Fr)), "0~min");
+    assert_eq!(DurationParts::of(Duration::ZERO), DurationParts::Zero);
     assert_eq!(
-        visible(&duration(Duration::from_millis(1), Lang::Fr)),
-        "moins de 1~min"
+        DurationParts::of(Duration::from_millis(1)),
+        DurationParts::UnderMinute
     );
     assert_eq!(
-        visible(&duration(Duration::from_secs(59), Lang::En)),
-        "less than 1~min"
+        DurationParts::of(Duration::from_secs(59)),
+        DurationParts::UnderMinute
     );
     assert_eq!(
-        visible(&duration(Duration::from_secs(60), Lang::Fr)),
-        "1~min"
-    );
-}
-
-#[test]
-fn thousands_of_hours_are_grouped_with_no_break() {
-    assert_eq!(
-        visible(&duration(minutes(20_000 * 60 + 5), Lang::Fr)),
-        "20~000~h~05"
-    );
-    assert_eq!(
-        visible(&duration(minutes(1_234 * 60 + 30), Lang::En)),
-        "1,234~h~30"
+        DurationParts::of(Duration::from_secs(60)),
+        DurationParts::Minutes(1)
     );
 }
 

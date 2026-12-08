@@ -128,17 +128,17 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 ### L13 · Socle de l'interface : navigation, langues, formats (issue #23)
 
-- [x] T039 [P] [US2] Tests de formatage dans `crates/core/tests/format.rs` : « 2 h 05 », « 41 min », « moins d'une minute », espaces insécables, U+00A0 pour les milliers (DESIGN.md) ; les accords 0 et 1 au singulier sont testés avec les catalogues, dans `crates/ui/src/i18n.rs`
-- [x] T040 [US2] Formatage des durées et des nombres dans `crates/core/src/format.rs`
+- [x] T039 [P] [US2] Tests de formatage dans `crates/core/tests/format.rs` : découpage des durées (« 2 h 05 » = 2 h et 5 min, 41 min, moins d'une minute distinct de zéro) et nombres avec U+00A0 pour les milliers (DESIGN.md) ; la durée écrite (« 2 h 05 », « moins de 1 min »), les accords 0 et 1 au singulier et les mots sont testés avec les catalogues, dans `crates/ui/src/i18n/tests.rs`
+- [x] T040 [US2] Découpage des durées et formatage des nombres dans `crates/core/src/format.rs` (les mots et la durée écrite vivent dans les catalogues de l'interface)
 - [x] T041 [US2] Traductions Fluent dans `crates/ui/locales/{fr,en}/main.ftl` et choix de la langue de l'OS par les adaptateurs `Regional` de `tdj-platform` (FR-015)
 - [x] T042 [US2] Barre d'onglets Accueil / Historique / Jeux et icône Réglages dans `crates/ui/src/shell.rs`, barre de défilement et réglage « réduire les animations » de l'OS (research.md R13)
 
 ### L14 · Écran d'accueil (issue #24)
 
-- [ ] T043 [P] [US2] Requêtes d'agrégats du jour et de la semaine dans `crates/store/src/stats.rs` (temps de `session.active_ms` par `session.local_date`, jeu résolu par `game.merged_into`, premier jour de la semaine de l'OS), avec tests sur un historique connu
-- [ ] T044 [US2] Écran d'accueil dans `crates/ui/src/screens/home.rs` : temps du jour, de la semaine, 5 jeux puis « et N autres jeux », bandeau « En cours » mis à jour à la seconde à partir de l'état en direct (FR-010)
-- [ ] T045 [US2] États vide et premier lancement (bloc « Tout est prêt », ligne-lien vers un programme non reconnu) dans `crates/ui/src/screens/home.rs`
-- [ ] T046 [US2] Signaux discrets dans la fenêtre : programmes non reconnus en attente (FR-009), démarrage automatique désactivé (FR-016), « Mesure moins fine sur ce système » (FR-056), nouvelle version (FR-038), dans `crates/ui/src/banners.rs`
+- [x] T043 [P] [US2] Requêtes d'agrégats du jour et de la semaine dans `crates/store/src/stats.rs` (temps de `session.active_ms` par `session.local_date`, jeu résolu par `game.merged_into`, premier jour de la semaine de l'OS), avec tests sur un historique connu
+- [x] T044 [US2] Écran d'accueil dans `crates/ui/src/screens/home.rs` : temps du jour, de la semaine, 5 jeux puis « et N autres jeux », bandeau « En cours » mis à jour à la seconde à partir de l'état en direct (FR-010)
+- [x] T045 [US2] États vide et premier lancement (bloc « Tout est prêt », ligne-lien vers un programme non reconnu) dans `crates/ui/src/screens/home.rs`
+- [x] T046 [US2] Signaux discrets dans la fenêtre : programmes non reconnus en attente (FR-009), démarrage automatique désactivé (FR-016), « Mesure moins fine sur ce système » (FR-056), nouvelle version (FR-038), dans `crates/ui/src/banners.rs`
 - [ ] T047 [US2] Relecture des trois relecteurs (Designer, UX Writer, captures) et mise à jour des maquettes si l'écran s'écarte du design
 
 ### L15 · Zone de notification et popover (issue #25)

@@ -6900,6 +6900,7 @@ name = "tdj-store"
 version = "0.1.0"
 dependencies = [
  "dirs 7.0.0",
+ "jiff",
  "rusqlite",
  "rusqlite_migration",
  "tdj-core",
@@ -6910,11 +6911,14 @@ dependencies = [
 name = "tdj-ui"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "fluent-bundle",
  "fluent-syntax",
  "gpui-component",
  "gpui-pre",
  "gpui-pre-platform",
+ "jiff",
+ "rusqlite",
  "tdj-core",
  "tdj-platform",
  "tdj-store",

@@ -2,7 +2,7 @@
 //! Généré par export-tokens.mjs depuis les tokens des maquettes : ne pas modifier à la main.
 //! Compilé tel quel par le crate `tdj-ui` (module `theme`) : les deux restent un seul fichier.
 
-use gpui::{Pixels, Rgba, px, rgb};
+use gpui::{Pixels, Rgba, px, rgb, rgba};
 
 pub struct Colors {
     pub bg_app: Rgba,
@@ -28,6 +28,7 @@ pub struct Colors {
     pub heat_4: Rgba,
     pub danger: Rgba,
     pub focus_ring: Rgba,
+    pub shadow: Rgba,
 }
 
 impl Colors {
@@ -56,6 +57,7 @@ impl Colors {
             heat_4: rgb(0xB4BDC6),
             danger: rgb(0xFF7B6E),
             focus_ring: rgb(0xF3F5F6),
+            shadow: rgba(0x00000073),
         }
     }
 
@@ -84,6 +86,7 @@ impl Colors {
             heat_4: rgb(0x48525D),
             danger: rgb(0xC6281C),
             focus_ring: rgb(0x101316),
+            shadow: rgba(0x10131624),
         }
     }
 

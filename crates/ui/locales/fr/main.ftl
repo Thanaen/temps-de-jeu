@@ -32,3 +32,138 @@ duration-spoken-minutes =
         [one] { $number } minute
        *[other] { $number } minutes
     }
+
+# Accueil
+home-today = Aujourd’hui
+home-week = Cette semaine
+home-top = Les plus joués
+home-chart = Temps de jeu par jour cette semaine
+chart-hours-caption = Par jour, en heures
+home-today-games = Jeux joués aujourd’hui
+home-no-games = Aucun jeu lancé cette semaine pour l’instant.
+home-collapse = Réduire la liste
+
+others-today =
+    { $count ->
+        [one] et { $number } autre jeu
+       *[other] et { $number } autres jeux
+    }
+
+others-week =
+    { $count ->
+        [one] et { $number } autre jeu cette semaine
+       *[other] et { $number } autres jeux cette semaine
+    }
+
+# Écart avec la semaine d'avant, arrêtée au même jour et à la même heure.
+compare-same = Autant que la semaine dernière à ce stade
+compare-more = { $duration } de plus que la semaine dernière à ce stade
+compare-less = { $duration } de moins que la semaine dernière à ce stade
+
+# Premier lancement : le même écran, à zéro, et ce qui le remplira.
+ready-title = Tout est prêt
+ready-no-setup = Aucun réglage nécessaire.
+ready-play = Lancer un jeu, comme d’habitude.
+ready-clock = Le temps de jeu s’affiche ici dans la minute, sans rien faire.
+ready-privacy = Les temps de jeu restent sur cet ordinateur.
+
+unrecognized-waiting =
+    { $count ->
+        [one] { $number } programme non reconnu attend une réponse
+       *[other] { $number } programmes non reconnus attendent une réponse
+    }
+
+# Bandeau « En cours », toujours présent.
+live-now = En cours
+live-since = depuis { $time }
+live-since-date = depuis le { $date }, { $time }
+live-aria = En cours : { $game }, { $duration }, { $since }
+live-idle-title = Suivi actif
+live-idle-detail = Aucun jeu en cours
+live-idle-aria = Suivi actif : aucun jeu en cours
+live-lost-title = Suivi à l’arrêt
+live-lost-detail = Le temps de jeu n’est pas mesuré
+live-lost-aria = Suivi à l’arrêt : le temps de jeu n’est pas mesuré
+# L'agent continue de suivre, mais pas de le dire ici : protocole différent.
+live-mismatch-detail = Redémarrer Temps de Jeu pour l’afficher ici
+live-mismatch-aria = Suivi actif : redémarrer Temps de Jeu pour l’afficher ici
+
+# Durée écrite : « moins de 1 min » s'écrit « moins de » 1 « min ».
+duration-less-than = moins de
+
+# Signaux discrets dans la fenêtre.
+unrecognized-programs =
+    { $count ->
+        [one] { $number } programme non reconnu
+       *[other] { $number } programmes non reconnus
+    }
+signal-degraded = Mesure moins fine sur ce système
+signal-degraded-tip = Ce système n’indique pas quelle fenêtre est au premier plan. Le temps compte tant que le jeu tourne, hors périodes d’inactivité.
+signal-autostart = Lancement au démarrage désactivé
+signal-update = Version { $version } disponible
+
+# Dates : $weekday de 1 (lundi) à 7, $day, $month de 1 à 12.
+weekday-short =
+    { $weekday ->
+        [1] lun.
+        [2] mar.
+        [3] mer.
+        [4] jeu.
+        [5] ven.
+        [6] sam.
+       *[7] dim.
+    }
+date-short =
+    { $day ->
+        [1] 1er
+       *[other] { $day }
+    } { $month ->
+        [1] janv.
+        [2] févr.
+        [3] mars
+        [4] avr.
+        [5] mai
+        [6] juin
+        [7] juil.
+        [8] août
+        [9] sept.
+        [10] oct.
+        [11] nov.
+       *[12] déc.
+    }
+date-long =
+    { $weekday ->
+        [1] lundi
+        [2] mardi
+        [3] mercredi
+        [4] jeudi
+        [5] vendredi
+        [6] samedi
+       *[7] dimanche
+    } { $day ->
+        [1] 1er
+       *[other] { $day }
+    } { $month ->
+        [1] janvier
+        [2] février
+        [3] mars
+        [4] avril
+        [5] mai
+        [6] juin
+        [7] juillet
+        [8] août
+        [9] septembre
+        [10] octobre
+        [11] novembre
+       *[12] décembre
+    }
+
+# Graphique de la semaine : « vendredi 4 décembre : 4 h 40 ».
+chart-day = { $date } : { $duration }
+chart-day-today = { $date } : { $duration } (aujourd’hui)
+# Le signe de « moins de 1 min » dans le graphique, où « moins de » ne tient pas.
+chart-less-than = <
+named-duration = { $name } : { $duration }
+
+# Écran des programmes non reconnus, en attendant son contenu.
+unrecognized-title = Programmes non reconnus

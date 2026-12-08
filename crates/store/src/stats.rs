@@ -1,0 +1,223 @@
+//! Agrégats que l'interface lit pour l'accueil (T043, FR-010) : temps actif
+//! par jour, par jeu et par période.
+//!
+//! Le temps est celui de `session.active_ms`, rangé à la date locale où la
+//! session a commencé (FR-054) : une session à cheval sur minuit compte en
+//! entier ce jour-là. Le jeu d'une session est le jeu où son jeu d'origine a
+//! été fusionné, s'il l'a été. La base écrit les dates en texte
+//! (`AAAA-MM-JJ`) : elles sont lues et écrites ici, l'appelant ne voit que
+//! des dates, des heures murales et des durées.
+
+use std::time::Duration;
+
+use jiff::Timestamp;
+use jiff::ToSpan;
+use jiff::civil::{Date, DateTime};
+use jiff::tz::TimeZone;
+use rusqlite::types::Type;
+use rusqlite::{Row, params};
+use tdj_core::model::GameId;
+use tdj_core::platform::Weekday;
+use tdj_core::week::Week;
+
+use crate::counted::{COUNTED_FROM, GAME_NAME};
+use crate::{ReadStore, Result};
+
+/// Temps actif d'un jour.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DayTotal {
+    pub date: Date,
+    pub active: Duration,
+}
+
+/// Temps actif d'un jeu sur une période.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameTotal {
+    /// Le jeu pour les stats (la cible d'une fusion, s'il y en a une).
+    pub id: GameId,
+    pub name: String,
+    pub active: Duration,
+}
+
+impl GameTotal {
+    /// Du plus joué au moins joué, à égalité par nom, puis par identifiant :
+    /// le seul classement des jeux, celui de la base et celui de l'écran qui
+    /// y ajoute la session en cours.
+    pub fn rank(games: &mut [GameTotal]) {
+        games.sort_by(|a, b| {
+            b.active
+                .cmp(&a.active)
+                .then_with(|| a.name.cmp(&b.name))
+                .then_with(|| a.id.0.cmp(&b.id.0))
+        });
+    }
+}
+
+/// Tout ce que l'accueil lit, d'un seul instantané de la base : les totaux se
+/// recoupent (DESIGN.md, règle 16).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WeekStats {
+    pub today: Date,
+    pub week: Week,
+    /// Début du suivi : l'heure murale du début de la première session
+    /// comptée. `None` tant qu'aucune session n'a été mesurée.
+    pub tracking_start: Option<DateTime>,
+    /// Un jour sans session n'a pas de ligne.
+    pub days: Vec<DayTotal>,
+    pub today_games: Vec<GameTotal>,
+    pub week_games: Vec<GameTotal>,
+    /// Temps de la semaine d'avant, arrêté au même jour et à la même heure
+    /// (FR-012) ; `None` si le suivi n'avait pas commencé à ce moment-là.
+    pub previous_stage: Option<Duration>,
+}
+
+impl WeekStats {
+    /// Ce qu'on affiche tant que la base n'a pas pu être lue : rien de mesuré.
+    pub fn empty(now: DateTime, first_weekday: Weekday) -> WeekStats {
+        WeekStats {
+            today: now.date(),
+            week: Week::containing(now.date(), first_weekday),
+            tracking_start: None,
+            days: Vec::new(),
+            today_games: Vec::new(),
+            week_games: Vec::new(),
+            previous_stage: None,
+        }
+    }
+}
+
+impl ReadStore {
+    /// Les agrégats de la semaine de `now` (heure murale locale), dans une
+    /// seule transaction de lecture : un instantané de la base, même si
+    /// l'agent écrit entre deux requêtes.
+    pub fn week_stats(&self, now: DateTime, first_weekday: Weekday) -> Result<WeekStats> {
+        let snapshot = self.conn.unchecked_transaction()?;
+        let today = now.date();
+        let week = Week::containing(today, first_weekday);
+        let tracking_start = self.tracking_start()?;
+        // Même jour, même heure, une semaine plus tôt.
+        let cutoff = now - 7.days();
+        let previous_stage = match tracking_start {
+            Some(start) if start <= cutoff => Some(self.stage_total(week.weeks_before(1), cutoff)?),
+            _ => None,
+        };
+        let stats = WeekStats {
+            today,
+            week,
+            tracking_start,
+            days: self.daily_totals(week)?,
+            today_games: self.game_totals(today, today)?,
+            week_games: self.game_totals(week.first(), week.last())?,
+            previous_stage,
+        };
+        snapshot.commit()?;
+        Ok(stats)
+    }
+
+    /// Temps actif de chaque jour de la semaine où il y en a eu, du plus
+    /// ancien au plus récent.
+    fn daily_totals(&self, week: Week) -> Result<Vec<DayTotal>> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT s.local_date, SUM(s.active_ms) {COUNTED_FROM}
+               AND s.local_date BETWEEN ?1 AND ?2
+             GROUP BY s.local_date ORDER BY s.local_date"
+        ))?;
+        let rows = statement.query_map(
+            params![week.first().to_string(), week.last().to_string()],
+            |row| {
+                Ok(DayTotal {
+                    date: date_column(row, 0)?,
+                    active: millis(row.get(1)?),
+                })
+            },
+        )?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Temps actif de chaque jeu joué de `first` à `last` inclus, du plus
+    /// joué au moins joué. Un jeu sans temps actif n'y est pas.
+    fn game_totals(&self, first: Date, last: Date) -> Result<Vec<GameTotal>> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT t.id, {GAME_NAME}, SUM(s.active_ms) {COUNTED_FROM}
+               AND s.local_date BETWEEN ?1 AND ?2
+             GROUP BY t.id HAVING SUM(s.active_ms) > 0"
+        ))?;
+        let rows = statement.query_map(params![first.to_string(), last.to_string()], |row| {
+            Ok(GameTotal {
+                id: GameId(row.get(0)?),
+                name: row.get(1)?,
+                active: millis(row.get(2)?),
+            })
+        })?;
+        let mut games: Vec<GameTotal> = rows.collect::<std::result::Result<_, _>>()?;
+        GameTotal::rank(&mut games);
+        Ok(games)
+    }
+
+    /// Temps actif de la semaine jusqu'à `until` (heure murale locale) : une
+    /// session en cours à cet instant n'est comptée que jusqu'à lui, et une
+    /// session commencée après n'est pas comptée (FR-012).
+    fn stage_total(&self, week: Week, until: DateTime) -> Result<Duration> {
+        let total: i64 = self.conn.query_row(
+            &format!(
+                "SELECT COALESCE(SUM(MIN(s.active_ms,
+                                        MAX(0, ?3 - (s.started_at + s.utc_offset_min * 60000)))), 0)
+                 {COUNTED_FROM} AND s.local_date BETWEEN ?1 AND ?2"
+            ),
+            params![
+                week.first().to_string(),
+                week.last().to_string(),
+                wall_ms(until)
+            ],
+            |row| row.get(0),
+        )?;
+        Ok(millis(total))
+    }
+
+    /// Le début du suivi : l'heure murale du début de la première session
+    /// comptée.
+    fn tracking_start(&self) -> Result<Option<DateTime>> {
+        let first: Option<i64> = self.conn.query_row(
+            &format!("SELECT MIN(s.started_at + s.utc_offset_min * 60000) {COUNTED_FROM}"),
+            [],
+            |row| row.get(0),
+        )?;
+        first
+            .map(|ms| {
+                Timestamp::from_millisecond(ms)
+                    .map(|at| TimeZone::UTC.to_datetime(at))
+                    .map_err(|e| conversion(0, Type::Integer, e))
+            })
+            .transpose()
+            .map_err(Into::into)
+    }
+}
+
+fn millis(ms: i64) -> Duration {
+    Duration::from_millis(u64::try_from(ms).unwrap_or(0))
+}
+
+/// L'heure murale comme la base la compare : `started_at + utc_offset_min`,
+/// des millisecondes depuis l'époque, comme si le décalage local était UTC.
+fn wall_ms(wall: DateTime) -> i64 {
+    TimeZone::UTC
+        .to_timestamp(wall)
+        .expect("UTC n'a pas de transition : toute heure murale y existe")
+        .as_millisecond()
+}
+
+fn date_column(row: &Row<'_>, index: usize) -> rusqlite::Result<Date> {
+    let text: String = row.get(index)?;
+    text.parse().map_err(|e| conversion(index, Type::Text, e))
+}
+
+fn conversion(
+    index: usize,
+    kind: Type,
+    error: impl std::error::Error + Send + Sync + 'static,
+) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(index, kind, Box::new(error))
+}
+
+#[cfg(test)]
+mod tests;

@@ -32,3 +32,132 @@ duration-spoken-minutes =
         [one] { $number } minute
        *[other] { $number } minutes
     }
+
+# Home
+home-today = Today
+home-week = This week
+home-top = Most played
+home-chart = Play time per day this week
+chart-hours-caption = Per day, in hours
+home-today-games = Games played today
+home-no-games = No games played this week yet.
+home-collapse = Show fewer
+
+others-today =
+    { $count ->
+        [one] and { $number } other game
+       *[other] and { $number } other games
+    }
+
+others-week =
+    { $count ->
+        [one] and { $number } other game this week
+       *[other] and { $number } other games this week
+    }
+
+# Gap with last week, stopped at the same day and hour.
+compare-same = Same as last week at this point
+compare-more = { $duration } more than last week at this point
+compare-less = { $duration } less than last week at this point
+
+# First launch : the same screen, at zero, and what will fill it.
+ready-title = All set
+ready-no-setup = No setup needed.
+ready-play = Launch a game as usual.
+ready-clock = Play time shows up here within a minute, on its own.
+ready-privacy = Play time stays on this computer.
+
+unrecognized-waiting =
+    { $count ->
+        [one] { $number } unrecognized program needs an answer
+       *[other] { $number } unrecognized programs need an answer
+    }
+
+# The "Now playing" strip, always there.
+live-now = Now playing
+live-since = since { $time }
+live-since-date = since { $date }, { $time }
+live-aria = Now playing: { $game }, { $duration }, { $since }
+live-idle-title = Tracking on
+live-idle-detail = No game running
+live-idle-aria = Tracking on: no game running
+live-lost-title = Tracking off
+live-lost-detail = Play time isn't being measured
+live-lost-aria = Tracking off: play time isn't being measured
+# The agent keeps tracking, but this window can't show it: different protocol.
+live-mismatch-detail = Restart Temps de Jeu to show it here
+live-mismatch-aria = Tracking on: restart Temps de Jeu to show it here
+
+# Written duration : "less than 1 min" is written "less than" 1 "min".
+duration-less-than = less than
+
+# Discreet signals in the window.
+unrecognized-programs =
+    { $count ->
+        [one] { $number } unrecognized program
+       *[other] { $number } unrecognized programs
+    }
+signal-degraded = Less precise measurement on this system
+signal-degraded-tip = This system doesn't report which window is in front. Time counts while the game is running, except when idle.
+signal-autostart = Launch at startup turned off
+signal-update = Version { $version } available
+
+# Dates : $weekday from 1 (Monday) to 7, $day, $month from 1 to 12.
+weekday-short =
+    { $weekday ->
+        [1] Mon
+        [2] Tue
+        [3] Wed
+        [4] Thu
+        [5] Fri
+        [6] Sat
+       *[7] Sun
+    }
+date-short =
+    { $month ->
+        [1] Jan
+        [2] Feb
+        [3] Mar
+        [4] Apr
+        [5] May
+        [6] Jun
+        [7] Jul
+        [8] Aug
+        [9] Sep
+        [10] Oct
+        [11] Nov
+       *[12] Dec
+    } { $day }
+date-long =
+    { $weekday ->
+        [1] Monday
+        [2] Tuesday
+        [3] Wednesday
+        [4] Thursday
+        [5] Friday
+        [6] Saturday
+       *[7] Sunday
+    }, { $month ->
+        [1] January
+        [2] February
+        [3] March
+        [4] April
+        [5] May
+        [6] June
+        [7] July
+        [8] August
+        [9] September
+        [10] October
+        [11] November
+       *[12] December
+    } { $day }
+
+# Week chart : "Friday, December 4: 4 h 40".
+chart-day = { $date }: { $duration }
+chart-day-today = { $date }: { $duration } (today)
+# The sign of "less than 1 min" in the chart, where "less than" does not fit.
+chart-less-than = <
+named-duration = { $name }: { $duration }
+
+# Unrecognized programs screen, until it has its content.
+unrecognized-title = Unrecognized programs

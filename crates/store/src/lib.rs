@@ -10,12 +10,15 @@ use std::sync::LazyLock;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use rusqlite_migration::{M, Migrations};
 
+mod counted;
 mod live;
 mod purge;
+mod stats;
 mod write;
 
 pub use live::GameName;
 pub use purge::PurgeReport;
+pub use stats::{DayTotal, GameTotal, WeekStats};
 pub use tdj_core::model::{GameId, ProgramId, SessionId};
 pub use write::{NewSession, Program, SessionProgress};
 
