@@ -2,8 +2,8 @@
 //! `sysinfo`, en ne demandant que l'exécutable, le parent, l'utilisateur et
 //! l'heure de création, ce qu'affiche un gestionnaire de tâches (FR-041).
 //! Windows a sa propre source (`windows::WindowsProcesses`) : `sysinfo` y lit
-//! la mémoire des processus. Sous Linux, l'adaptateur (L11) enrichira cette
-//! base des informations de Wine et de Proton (FR-057).
+//! la mémoire des processus. Sous Linux, `linux::LinuxProcesses` complète
+//! cette base pour Wine, Proton et Steam (FR-057).
 
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, Uid, UpdateKind};
 use tdj_core::clock::Timestamp;

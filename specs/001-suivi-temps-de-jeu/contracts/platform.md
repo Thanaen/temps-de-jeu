@@ -22,7 +22,7 @@ pub struct ProcessInfo {
     /// Heure de création du processus, quand le système la donne : elle date
     /// le vrai début d'une session lancée entre deux sondages (FR-005).
     pub started_at: Option<Timestamp>,
-    /// Linux seulement : ligne de commande et variable SteamAppId, pour Proton (FR-057).
+    /// Linux seulement : ligne de commande du `reaper` de Steam dont descend le processus (FR-057).
     pub steam_app_id: Option<u32>,
     pub runs_under_wine: bool,
 }
@@ -126,7 +126,7 @@ pub trait LauncherCatalog {
 
 Steam (`steam.rs`) : `Steam::system()` cherche les dossiers par défaut des trois OS (sous Linux : `~/.local/share/Steam`, `~/.steam/steam`, Flatpak, Snap) ; la clé de registre `SteamPath` arrive avec l'abstraction du registre (L07). Les bibliothèques viennent de `steamapps/libraryfolders.vdf` (format actuel et ancien format), avec les chemins que Steam y écrit, puis la racine elle-même, lue même si ce fichier est absent ou abîmé ; les jeux viennent des `appmanifest_*.acf` complètement installés (bit 4 de `StateFlags`) ; une bibliothèque absente ou un manifeste illisible est sauté, et un jeu vu deux fois n'est rendu qu'une fois. Le temps connu vient de `userdata/<compte>/config/localconfig.vdf` (minutes) du compte `MostRecent` de `config/loginusers.vdf`, sur la première racine qui en a un ; il peut compter des applis qui ne sont pas des jeux, et l'import ne garde que les jeux connus.
 
-Sous Proton, l'identifiant Steam d'un processus se lit dans la ligne de commande du processus `reaper` (`AppId=N` avant `--`) ou dans la variable `SteamAppId` : ces deux lectures sont dans `tdj_core::launcher` (`steam_app_id_from_cmdline`, `steam_app_id`), pour que l'adaptateur Linux de `tdj-platform` remplisse `ProcessInfo::steam_app_id` sans dépendre des catalogues.
+Sous Linux, l'identifiant Steam d'un processus, natif ou Proton, se lit dans la ligne de commande du processus `reaper` dont il descend (`AppId=N` avant `--`) ; la variable `SteamAppId` n'est pas lue, il faudrait l'environnement de tous les processus. Cette lecture est dans `tdj_core::launcher` (`steam_app_id_from_cmdline`), pour que l'adaptateur Linux de `tdj-platform` remplisse `ProcessInfo::steam_app_id` sans dépendre des catalogues.
 
 ## Zone de notification
 

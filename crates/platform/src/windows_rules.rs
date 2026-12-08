@@ -40,14 +40,14 @@ impl KeyboardInput {
 /// une manette qui se branche, est une action ; on ne regarde jamais quels
 /// boutons ont bougé (FR-042).
 #[derive(Debug)]
-pub(crate) struct Gamepads {
+pub(crate) struct XInputPackets {
     last: [Option<u32>; 4],
 }
 
-impl Gamepads {
+impl XInputPackets {
     /// Commence l'écoute : la première lecture sert de référence.
-    pub(crate) fn new(packets: [Option<u32>; 4]) -> Gamepads {
-        Gamepads { last: packets }
+    pub(crate) fn new(packets: [Option<u32>; 4]) -> XInputPackets {
+        XInputPackets { last: packets }
     }
 
     /// Vrai si une manette a servi depuis la lecture précédente.
@@ -195,7 +195,7 @@ mod tests {
 
     #[test]
     fn a_gamepad_acts_when_its_state_changes() {
-        let mut pads = Gamepads::new([Some(10), None, None, None]);
+        let mut pads = XInputPackets::new([Some(10), None, None, None]);
         assert!(!pads.observe([Some(10), None, None, None]));
         assert!(pads.observe([Some(11), None, None, None]));
         // Une manette qui se branche ; une qui se débranche ne compte pas.

@@ -19,8 +19,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use tdj_core::clock::{Clock, SystemClock, Timestamp};
 use tdj_core::platform::{
-    ActivitySource, Autostart, AutostartState, Foreground, ForegroundSource, LastInput, PowerEvent,
-    PowerEvents, Regional, RegionalSettings,
+    ActivitySource, Autostart, AutostartState, DEFAULT_LANGUAGE, Foreground, ForegroundSource,
+    LastInput, PowerEvent, PowerEvents, Regional, RegionalSettings,
 };
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Globalization::{
@@ -45,7 +45,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use winreg::HKCU;
 
 use crate::windows_rules::{
-    Gamepads, KeyboardInput, Rect, covers, first_language, first_weekday, run_command,
+    KeyboardInput, Rect, XInputPackets, covers, first_language, first_weekday, run_command,
     startup_approved,
 };
 
@@ -127,7 +127,7 @@ pub struct WindowsActivity {
     clock: SystemClock,
     keyboard: KeyboardInput,
     /// Écoute des manettes, ouverte seulement pendant qu'un jeu tourne.
-    gamepads: Option<Gamepads>,
+    gamepads: Option<XInputPackets>,
     last_gamepad: Option<Timestamp>,
 }
 
@@ -164,7 +164,7 @@ impl ActivitySource for WindowsActivity {
 
     fn set_gamepads_enabled(&mut self, enabled: bool) {
         if enabled != self.gamepads.is_some() {
-            self.gamepads = enabled.then(|| Gamepads::new(gamepad_packets()));
+            self.gamepads = enabled.then(|| XInputPackets::new(gamepad_packets()));
         }
     }
 }
@@ -357,7 +357,7 @@ impl Regional for WindowsRegional {
             )
         };
         RegionalSettings {
-            language: display_language().unwrap_or_else(|| "en-US".to_owned()),
+            language: display_language().unwrap_or_else(|| DEFAULT_LANGUAGE.to_owned()),
             first_weekday: first_weekday(first_day()),
             reduce_motion: read != 0 && animations == 0,
         }
