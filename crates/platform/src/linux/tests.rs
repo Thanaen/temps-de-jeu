@@ -154,7 +154,9 @@ fn active_window_of_a_process() {
             .change_property32(PropMode::REPLACE, target, name, kind, values)
             .unwrap();
     };
-    set(window, x11.atoms._NET_WM_PID, AtomEnum::CARDINAL, &[pid]);
+    // Un client dans son propre espace de noms (Flatpak) écrit un pid qui
+    // n'existe pas sur l'hôte : le serveur X donne le vrai.
+    set(window, x11.atoms._NET_WM_PID, AtomEnum::CARDINAL, &[2]);
     set(
         window,
         x11.atoms._NET_WM_STATE,
@@ -321,6 +323,12 @@ fn autostart_follows_the_app_but_never_undoes_a_choice() {
     let moved = autostart_in(dir.path(), "/home/a/Apps/temps-de-jeu");
     moved.register().unwrap();
     assert_eq!(std::fs::read_to_string(&moved.path).unwrap(), moved.entry);
+
+    // Un délai ajouté par le bureau reste : seul `Exec` est l'affaire de l'app.
+    let delayed = format!("{}X-GNOME-Autostart-Delay=10\n", moved.entry);
+    std::fs::write(&moved.path, &delayed).unwrap();
+    moved.register().unwrap();
+    assert_eq!(std::fs::read_to_string(&moved.path).unwrap(), delayed);
 
     // Désactivé depuis les réglages de GNOME : plus jamais touché.
     let disabled = moved.entry.replace(

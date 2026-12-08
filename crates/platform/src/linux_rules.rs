@@ -200,25 +200,37 @@ pub(crate) fn autostart_state(entry: Option<&str>) -> AutostartState {
     let Some(entry) = entry else {
         return AutostartState::NotRegistered;
     };
-    let mut in_entry = false;
-    for line in entry.lines().map(str::trim) {
-        if line.starts_with('[') {
-            in_entry = line == "[Desktop Entry]";
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        let (key, value) = (key.trim(), value.trim());
+    let disabled = desktop_entry(entry).any(|(key, value)| {
         let yes = matches!(value, "true" | "1");
         let no = matches!(value, "false" | "0");
         // `X-GNOME-Autostart-enabled`, `X-MATE-Autostart-enabled`…
         let enabled_key = key.starts_with("X-") && key.ends_with("-Autostart-enabled");
-        if in_entry && ((key == "Hidden" && yes) || (enabled_key && no)) {
-            return AutostartState::DisabledByUser;
-        }
+        (key == "Hidden" && yes) || (enabled_key && no)
+    });
+    if disabled {
+        AutostartState::DisabledByUser
+    } else {
+        AutostartState::Enabled
     }
-    AutostartState::Enabled
+}
+
+/// Ce que lance le fichier (`Exec`) : seule clé que l'app remet à jour, les
+/// autres (un délai ajouté par le bureau) restent celles de la personne.
+pub(crate) fn desktop_exec(entry: &str) -> Option<&str> {
+    desktop_entry(entry).find_map(|(key, value)| (key == "Exec").then_some(value))
+}
+
+/// Les clés de la section `[Desktop Entry]`.
+fn desktop_entry(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    let mut in_entry = false;
+    text.lines().map(str::trim).filter_map(move |line| {
+        if line.starts_with('[') {
+            in_entry = line == "[Desktop Entry]";
+            return None;
+        }
+        let (key, value) = line.split_once('=')?;
+        in_entry.then(|| (key.trim(), value.trim()))
+    })
 }
 
 /// Fichier `.desktop` qui lance l'agent à l'ouverture de session.
@@ -493,6 +505,11 @@ mod tests {
         // Une clé d'une autre section ne compte pas.
         let other = format!("{entry}[Desktop Action x]\nHidden=true\n");
         assert_eq!(autostart_state(Some(&other)), AutostartState::Enabled);
+        assert_eq!(
+            desktop_exec(&format!("{entry}[Desktop Action x]\nExec=autre\n")),
+            Some("\"/opt/Temps de Jeu/temps-de-jeu\" --agent")
+        );
+        assert_eq!(desktop_exec("[Desktop Entry]\nName=x\n"), None);
     }
 
     #[test]

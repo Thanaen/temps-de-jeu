@@ -3,6 +3,7 @@
 //! rouverte au sondage suivant si le serveur a été perdu.
 
 use x11rb::connection::{Connection as _, RequestConnection as _};
+use x11rb::protocol::res::{ClientIdMask, ClientIdSpec, ConnectionExt as _};
 use x11rb::protocol::screensaver::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, Window};
 use x11rb::rust_connection::RustConnection;
@@ -57,8 +58,7 @@ impl X11 {
     }
 
     /// Fenêtre active (`_NET_ACTIVE_WINDOW` de la racine, tenu à jour par le
-    /// gestionnaire de fenêtres) et pid du programme qui l'a ouverte
-    /// (`_NET_WM_PID`).
+    /// gestionnaire de fenêtres) et pid du programme qui l'a ouverte.
     fn active(&self) -> Active {
         let Some(root) = self.property(
             self.root,
@@ -73,13 +73,35 @@ impl X11 {
         };
         // Une fenêtre fermée entre les deux lectures rend une erreur X : rien
         // au premier plan.
-        match self
-            .property(id, self.atoms._NET_WM_PID, AtomEnum::CARDINAL, 1)
-            .and_then(|pid| pid.first().copied())
-        {
+        let Some(wm_pid) = self.property(id, self.atoms._NET_WM_PID, AtomEnum::CARDINAL, 1) else {
+            return Active::Nothing;
+        };
+        // X-Resource répond d'après l'identifiant seul, même pour une fenêtre
+        // détruite : on ne le consulte qu'après la lecture ci-dessus.
+        match self.client_pid(id).or(wm_pid.first().copied()) {
             Some(pid) if pid > 0 => Active::Window { id, pid },
             _ => Active::Nothing,
         }
+    }
+
+    /// Pid du client X qui possède `window`, vu par le serveur (extension
+    /// X-Resource, `SO_PEERCRED`). `_NET_WM_PID` est le `getpid()` du client :
+    /// dans un espace de noms de pid (Flatpak), il ne correspond à aucun
+    /// processus de l'hôte. `None` pour un client distant ou un serveur sans
+    /// X-Resource 1.2 : on se rabat alors sur `_NET_WM_PID`.
+    fn client_pid(&self, window: Window) -> Option<u32> {
+        let spec = ClientIdSpec {
+            client: window,
+            mask: ClientIdMask::LOCAL_CLIENT_PID,
+        };
+        let reply = self.conn.res_query_client_ids(&[spec]).ok()?.reply().ok()?;
+        reply
+            .ids
+            .iter()
+            .find(|id| id.spec.mask == ClientIdMask::LOCAL_CLIENT_PID)?
+            .value
+            .first()
+            .copied()
     }
 
     /// `_NET_WM_STATE_FULLSCREEN`, que pose le gestionnaire de fenêtres.

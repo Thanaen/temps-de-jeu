@@ -31,8 +31,8 @@ use tdj_core::platform::{
 
 use crate::gamepads::Gamepads;
 use crate::linux_rules::{
-    Session, autostart_entry, autostart_state, desktop_file_name, kde_animations_off, language,
-    session,
+    Session, autostart_entry, autostart_state, desktop_exec, desktop_file_name, kde_animations_off,
+    language, session,
 };
 use x11::{Active, X11Link};
 
@@ -273,7 +273,7 @@ impl Autostart for LinuxAutostart {
         match std::fs::read_to_string(&self.path) {
             Ok(current) => {
                 if autostart_state(Some(&current)) == AutostartState::Enabled
-                    && current != self.entry
+                    && desktop_exec(&current) != desktop_exec(&self.entry)
                 {
                     self.write(true)
                 } else {

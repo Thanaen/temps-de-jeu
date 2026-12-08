@@ -67,7 +67,7 @@ objc2-service-management = { workspace = true, features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 dirs.workspace = true
 libc.workspace = true
-x11rb = { workspace = true, features = ["screensaver"] }
+x11rb = { workspace = true, features = ["res", "screensaver"] }
 zbus.workspace = true
 futures-lite.workspace = true
 wayland-client.workspace = true

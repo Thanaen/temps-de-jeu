@@ -88,7 +88,7 @@ Le sondage est le premier secteur des passages performance. Si `sysinfo` coûte 
 | --- | --- | --- |
 | Windows | `GetForegroundWindow` puis `GetWindowThreadProcessId` | Lu à chaque tick (voir la note Windows ci-dessous) |
 | macOS | `NSWorkspace.frontmostApplication` et la notification `didActivateApplication` | Sans autorisation particulière |
-| Linux X11 | propriété `_NET_ACTIVE_WINDOW` de la racine, puis `_NET_WM_PID` (`x11rb`) | Lu à chaque tick (voir la note Linux ci-dessous) |
+| Linux X11 | propriété `_NET_ACTIVE_WINDOW` de la racine, puis pid du client par X-Resource, `_NET_WM_PID` à défaut (`x11rb`) | Lu à chaque tick (voir la note Linux ci-dessous) |
 | Linux Wayland | aucun moyen commun aux bureaux | Mode dégradé de FR-056 |
 
 Sous Wayland, il n'existe pas de protocole standard qui donne le processus au premier plan à une app ordinaire ; GNOME n'en expose aucun sans extension. La v1 applique donc FR-056 : temps actif = temps lancé hors périodes d'inactivité, FR-052 ne s'applique pas, et l'app affiche « Mesure moins fine sur ce système ».
@@ -101,7 +101,7 @@ Sous Wayland, il n'existe pas de protocole standard qui donne le processus au pr
 
 **Note macOS (L10)** : `NSWorkspace` met `frontmostApplication` à jour et envoie ses notifications (veille, réveil) par la boucle d'événements du fil principal. L'agent doit la faire tourner ; c'est déjà le cas avec `tao` pour l'icône de la barre des menus (R10). À câbler au lot L12.
 
-**Note Linux (L11)** : comme sous Windows, la fenêtre active est lue à chaque tick (deux allers-retours avec le serveur X) plutôt que suivie par `PropertyNotify`, qui demanderait un fil de plus. Une fenêtre fermée entre les deux lectures compte comme « rien au premier plan » ; un serveur X perdu, comme « inconnu », et la connexion est rouverte au tick suivant. Wine donne à ses fenêtres le `_NET_WM_PID` du processus du jeu, celui dont R4 remplace le chemin par l'exécutable Windows. Sous Wayland, le premier plan reste inconnu, y compris pour les jeux XWayland, tant que T035 n'a pas vérifié `_NET_ACTIVE_WINDOW` sur matériel.
+**Note Linux (L11)** : comme sous Windows, la fenêtre active est lue à chaque tick (deux allers-retours avec le serveur X) plutôt que suivie par `PropertyNotify`, qui demanderait un fil de plus. Une fenêtre fermée entre les deux lectures compte comme « rien au premier plan » ; un serveur X perdu, comme « inconnu », et la connexion est rouverte au tick suivant. Le pid vient d'abord du serveur X (extension X-Resource, `LocalClientPID`, lu par `SO_PEERCRED`) : `_NET_WM_PID` est le `getpid()` du client, faux pour un jeu dans un espace de noms de pid (Steam ou un jeu en Flatpak). `_NET_WM_PID` ne sert que pour un client distant ou un serveur sans X-Resource 1.2. Sous Wine, la fenêtre appartient au processus du jeu, celui dont R4 remplace le chemin par l'exécutable Windows. Sous Wayland, le premier plan reste inconnu, y compris pour les jeux XWayland, tant que T035 n'a pas vérifié `_NET_ACTIVE_WINDOW` sur matériel.
 
 **Plein écran** : sous Windows, comparer le rectangle de la fenêtre au premier plan avec celui de son écran (géométrie, pas contenu) sert d'indice pour classer un programme inconnu (R8). Sous X11, l'indice est l'état `_NET_WM_STATE_FULLSCREEN` de la fenêtre, que posent SDL, Wine et la plupart des moteurs ; une fenêtre sans bordure à la taille de l'écran qui ne le pose pas n'est pas vue comme plein écran. Pas d'indice de ce type sous macOS (il faudrait l'autorisation d'accessibilité).
 
