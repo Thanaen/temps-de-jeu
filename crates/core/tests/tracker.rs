@@ -283,6 +283,22 @@ fn inactivity_over_five_minutes_stops_active_time_at_last_action() {
     assert_near(session.active(), secs(120 + 300), POLL_ACTIVE);
 }
 
+/// FR-050 sur un système qui ne donne qu'une durée d'inactivité : l'heure
+/// de la dernière action tremble d'un sondage à l'autre sans que personne ne
+/// touche à rien, et l'inactivité doit quand même se voir.
+#[test]
+fn a_trembling_last_action_is_not_a_new_action() {
+    let mut run = Run::new(T0);
+    run.on(0, Event::JitteryInput)
+        .game(0, 7, "Hades")
+        .on(0, Event::Foreground(Foreground::Process(7)))
+        .on(0, Event::Input)
+        .on(1200, Event::Stop(7))
+        .until(1300);
+
+    assert_near(run.only("Hades").active(), Duration::ZERO, POLL_ACTIVE);
+}
+
 /// FR-050 : une pause de moins de 5 minutes reste du temps actif (lecture,
 /// cinématique).
 #[test]

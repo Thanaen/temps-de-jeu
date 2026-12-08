@@ -1,9 +1,17 @@
 //! Ce qui touche au système (plan, `tdj-platform`).
 //!
-//! Pour l'instant : le socket local entre l'agent et l'interface
-//! ([`ipc`], research.md R12) et le lancement de l'agent ([`spawn`]). Les
-//! implémentations des traits de `tdj_core::platform` viendront ici, un module
-//! par OS.
+//! Le socket local entre l'agent et l'interface ([`ipc`], research.md R12),
+//! le lancement de l'agent ([`spawn`]), et les implémentations des traits de
+//! `tdj_core::platform`, un module par OS.
 
 pub mod ipc;
+#[cfg(not(windows))]
+pub mod processes;
 pub mod spawn;
+
+#[cfg(windows)]
+pub mod windows;
+/// Règles des adaptateurs Windows sans appel système : testées sur les trois
+/// OS.
+#[cfg(any(windows, test))]
+mod windows_rules;

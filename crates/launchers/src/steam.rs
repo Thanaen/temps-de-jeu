@@ -175,15 +175,18 @@ fn installed_game(steamapps: &Path, state: &Obj<'_>) -> Option<InstalledGame> {
     })
 }
 
-/// Applications que Steam installe pour faire tourner les jeux et qui n'en
-/// sont pas (contracts/platform.md, catalogues de launchers).
+/// Applications de Steam qui ne sont pas des jeux : outils qui font tourner
+/// les jeux (contracts/platform.md, catalogues de launchers), et logiciels
+/// courants qui compteraient des milliers d'heures à l'import.
 fn is_tool_id(app_id: u32) -> bool {
-    const TOOL_IDS: [u32; 5] = [
+    const TOOL_IDS: [u32; 7] = [
         228_980,   // Steamworks Common Redistributables
         1_070_560, // Steam Linux Runtime 1.0 (scout)
         1_391_110, // Steam Linux Runtime 2.0 (soldier)
         1_628_350, // Steam Linux Runtime 3.0 (sniper)
         1_493_710, // Proton Experimental
+        250_820,   // SteamVR
+        431_960,   // Wallpaper Engine
     ];
     TOOL_IDS.contains(&app_id)
 }
@@ -305,6 +308,14 @@ mod tests {
     fn manifests_without_the_fields_are_not_games() {
         let state = parse(
             "\"AppState\"\n{\n\t\"appid\"\t\"1\"\n\t\"name\"\t\"x\"\n\t\"StateFlags\"\t\"4\"\n}\n",
+        );
+        assert_eq!(installed_game(Path::new("steamapps"), &state), None);
+    }
+
+    #[test]
+    fn software_sold_on_steam_is_not_a_game() {
+        let state = parse(
+            "\"AppState\"\n{\n\t\"appid\"\t\"431960\"\n\t\"name\"\t\"Wallpaper Engine\"\n\t\"installdir\"\t\"wallpaper_engine\"\n\t\"StateFlags\"\t\"4\"\n}\n",
         );
         assert_eq!(installed_game(Path::new("steamapps"), &state), None);
     }

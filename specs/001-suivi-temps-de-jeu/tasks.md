@@ -99,8 +99,8 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 ### L09 · Adaptateurs Windows (issue #19)
 
-- [ ] T030 [US1] `crates/platform/src/windows/` : processus du compte via `sysinfo` restreint (FR-055), premier plan par `SetWinEventHook` (sans titre, FR-042), plein écran par géométrie, `GetLastInputInfo`, manettes `gilrs` avec XInput, `RegisterSuspendResumeNotification`, démarrage automatique `Run` et détection `StartupApproved` (FR-001, FR-016), premier jour de la semaine
-- [ ] T031 [US1] Vérifier sur machine réelle : manette vue en arrière-plan, désactivation depuis le Gestionnaire des tâches détectée ; consigner le résultat dans research.md
+- [x] T030 [US1] `crates/platform/src/windows/` : processus du compte par Toolhelp et `PROCESS_QUERY_LIMITED_INFORMATION` (FR-055, FR-041), premier plan par `GetForegroundWindow` à chaque tick (sans titre, FR-042), plein écran par géométrie, `GetLastInputInfo`, manettes par XInput directement, `PowerRegisterSuspendResumeNotification`, démarrage automatique `Run` et détection `StartupApproved` (FR-001, FR-016), langue d'affichage et premier jour de la semaine ; choix expliqués dans les notes Windows de research.md R4, R5 et R6
+- [ ] T031 [US1] Vérifier sur machine réelle : manette vue en arrière-plan, stick qui dérive, désactivation depuis le Gestionnaire des tâches détectée ; consigner le résultat dans research.md
 
 ### L10 · Adaptateurs macOS (issue #20)
 
