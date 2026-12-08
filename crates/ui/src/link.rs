@@ -63,7 +63,10 @@ pub fn text_link(
         .hover(move |style| style.text_color(hover))
         .child(label)
         .child(
+            // Le chevron a 5 px de jeu de chaque côté dans sa boîte de 14 px : sans
+            // ce retrait, l'anneau serait plus large à droite qu'à gauche.
             icon.element(px(14.), rest)
+                .mr(px(-4.))
                 .group_hover(id, move |style| style.text_color(hover)),
         )
 }
