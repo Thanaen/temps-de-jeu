@@ -39,7 +39,8 @@ use crate::platform::{
 /// Ce qui peut arriver au système simulé.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
-    /// Un processus apparaît (remplace celui qui aurait le même pid).
+    /// Un processus apparaît (remplace celui qui aurait le même pid). Son
+    /// heure de création est l'instant de l'événement, sauf si elle est donnée.
     Start(ProcessInfo),
     /// Un processus se termine.
     Stop(u32),
@@ -63,6 +64,7 @@ pub fn process(pid: u32, exe_path: &str) -> ProcessInfo {
         pid,
         parent_pid: None,
         exe_path: PathBuf::from(exe_path),
+        started_at: None,
         steam_app_id: None,
         runs_under_wine: false,
     }
@@ -95,7 +97,9 @@ impl State {
 
     fn apply(&mut self, event: Event) {
         match event {
-            Event::Start(info) => {
+            Event::Start(mut info) => {
+                // Comme le système : l'heure de création est celle du lancement.
+                info.started_at.get_or_insert(Timestamp(self.wall_ms));
                 self.processes.insert(info.pid, info);
             }
             Event::Stop(pid) => {
@@ -345,7 +349,9 @@ mod tests {
         assert!(processes.snapshot().is_empty());
 
         world.advance(secs(55));
-        assert_eq!(processes.snapshot(), vec![process(1, "/jeux/a")]);
+        let mut expected = process(1, "/jeux/a");
+        expected.started_at = Some(Timestamp(START.0 + 10_000));
+        assert_eq!(processes.snapshot(), vec![expected]);
         assert_eq!(foreground.current(), Foreground::Process(1));
         // L'action est datée de son instant, pas de la fin de l'avance.
         assert_eq!(

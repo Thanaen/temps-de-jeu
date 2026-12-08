@@ -71,9 +71,9 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 ### L04 · Moteur de suivi et mesure du temps (issue #14)
 
-- [ ] T017 [P] [US1] Tests de scénarios dans `crates/core/tests/tracker.rs`, un par règle : ouverture et clôture sous 30 s (FR-005), session de moins d'une minute gardée (FR-006), inactivité de plus de 5 min arrêtée à la dernière action (FR-050), action manette (FR-051), deux jeux dont un seul au premier plan (FR-052), veille et réveil (FR-053), session à cheval sur minuit et changement d'heure (FR-054), premier plan inconnu (FR-056)
-- [ ] T018 [US1] Machine à états des sessions dans `crates/core/src/tracker.rs` : calcul de `session.active_ms` et `session.launched_ms`, `session.local_date` et `session.utc_offset_min` au début (`jiff`), `session.precision`, détection de veille par saut d'horloge (research.md R9)
-- [ ] T019 [US1] Intervalle de sondage adaptatif (5 s pendant un jeu, 10 s sinon) et point de contrôle toutes les 60 s dans `crates/core/src/tracker.rs` (FR-007)
+- [x] T017 [P] [US1] Tests de scénarios dans `crates/core/tests/tracker.rs`, un par règle : ouverture et clôture sous 30 s (FR-005), session de moins d'une minute gardée (FR-006), inactivité de plus de 5 min arrêtée à la dernière action (FR-050), action manette (FR-051), deux jeux dont un seul au premier plan (FR-052), veille et réveil (FR-053), session à cheval sur minuit et changement d'heure (FR-054), premier plan inconnu (FR-056)
+- [x] T018 [US1] Machine à états des sessions dans `crates/core/src/tracker.rs` : calcul de `session.active_ms` et `session.launched_ms`, `session.local_date` et `session.utc_offset_min` au début (`jiff`), `session.precision`, détection de veille par saut d'horloge (research.md R9)
+- [x] T019 [US1] Intervalle de sondage adaptatif (5 s pendant un jeu, 10 s sinon) et point de contrôle toutes les 60 s dans `crates/core/src/tracker.rs` (FR-007)
 
 ### L05 · Classement des programmes (issue #15)
 

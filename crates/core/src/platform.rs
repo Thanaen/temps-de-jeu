@@ -18,6 +18,9 @@ pub struct ProcessInfo {
     pub pid: u32,
     pub parent_pid: Option<u32>,
     pub exe_path: PathBuf,
+    /// Heure de création du processus, quand le système la donne : elle date
+    /// le début réel d'une session (FR-005) mieux que le sondage.
+    pub started_at: Option<Timestamp>,
     /// Linux seulement : variable `SteamAppId` ou ligne de commande de
     /// `reaper`, pour Proton (FR-057).
     pub steam_app_id: Option<u32>,
