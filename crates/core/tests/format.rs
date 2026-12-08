@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use tdj_core::format::{Lang, NBSP, duration, duration_spoken, number};
+use tdj_core::format::{Lang, NBSP, duration, number};
 
 fn minutes(n: u64) -> Duration {
     Duration::from_secs(n * 60)
@@ -67,33 +67,6 @@ fn numbers_use_the_separator_of_the_language() {
     assert_eq!(number(1_234_567, Lang::En), "1,234,567");
     assert!(number(12_345, Lang::Fr).contains('\u{00A0}'));
     assert!(!number(12_345, Lang::Fr).contains(' '));
-}
-
-#[test]
-fn spoken_durations_agree_in_number() {
-    let fr = |n| visible(&duration_spoken(minutes(n), Lang::Fr));
-    assert_eq!(fr(84), "1~heure 24~minutes");
-    assert_eq!(fr(120), "2~heures");
-    assert_eq!(fr(121), "2~heures 1~minute");
-    assert_eq!(fr(1), "1~minute");
-    assert_eq!(fr(0), "0~minute");
-    assert_eq!(
-        duration_spoken(Duration::from_secs(20), Lang::Fr),
-        "moins d’une minute"
-    );
-    let en = |n| visible(&duration_spoken(minutes(n), Lang::En));
-    assert_eq!(en(84), "1~hour 24~minutes");
-    assert_eq!(en(0), "0~minutes");
-    assert_eq!(en(1), "1~minute");
-}
-
-#[test]
-fn zero_and_one_are_singular_in_french_only() {
-    assert!(Lang::Fr.is_singular(0));
-    assert!(Lang::Fr.is_singular(1));
-    assert!(!Lang::Fr.is_singular(2));
-    assert!(!Lang::En.is_singular(0));
-    assert!(Lang::En.is_singular(1));
 }
 
 #[test]

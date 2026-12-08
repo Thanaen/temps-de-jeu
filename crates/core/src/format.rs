@@ -1,10 +1,11 @@
 //! Durées et nombres écrits selon `DESIGN.md` (T040).
 //!
 //! Le cœur ne connaît que deux langues, celles de l'app (FR-015). Il écrit
-//! ce qui dépend d'un nombre : une durée, un nombre à milliers, un accord.
-//! Les phrases, elles, vivent dans les catalogues de textes de l'interface.
-//! Les espaces insécables sont écrites ici pour les durées et les milliers,
-//! parce que ce sont des données et non des phrases.
+//! les durées affichées (« 2 h 05 ») et les nombres à milliers, dont les
+//! espaces insécables sont de la donnée. Les phrases et les mots accordés
+//! (« 1 heure », « 2 heures », 0 et 1 au singulier en français) vivent dans
+//! les catalogues de textes de l'interface, qui s'appuient sur les règles de
+//! pluriel de Fluent.
 
 use std::time::Duration;
 
@@ -13,10 +14,9 @@ use std::time::Duration;
 pub const NBSP: char = '\u{00A0}';
 
 /// Langue de l'app (FR-015).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Lang {
     Fr,
-    #[default]
     En,
 }
 
@@ -29,23 +29,6 @@ impl Lang {
             Lang::Fr
         } else {
             Lang::En
-        }
-    }
-
-    /// Code de la langue, tel que les catalogues de textes le nomment.
-    pub fn tag(self) -> &'static str {
-        match self {
-            Lang::Fr => "fr",
-            Lang::En => "en",
-        }
-    }
-
-    /// Accord : 0 et 1 sont au singulier en français, seul 1 l'est en
-    /// anglais.
-    pub fn is_singular(self, count: u64) -> bool {
-        match self {
-            Lang::Fr => count < 2,
-            Lang::En => count == 1,
         }
     }
 }
@@ -105,40 +88,6 @@ pub fn duration(duration: Duration, lang: Lang) -> String {
         DurationParts::Minutes(minutes) => format!("{minutes}{NBSP}min"),
         DurationParts::HoursMinutes { hours, minutes } => {
             format!("{}{NBSP}h{NBSP}{minutes:02}", number(hours, lang))
-        }
-    }
-}
-
-/// Durée lue par un lecteur d'écran : « 1 heure 24 minutes », « moins d’une
-/// minute ». Les heures et les minutes sont toujours dites en toutes
-/// lettres, avec l'accord de la langue.
-pub fn duration_spoken(duration: Duration, lang: Lang) -> String {
-    let unit = |count: u64, fr: (&str, &str), en: (&str, &str)| {
-        let (one, many) = match lang {
-            Lang::Fr => fr,
-            Lang::En => en,
-        };
-        let word = if lang.is_singular(count) { one } else { many };
-        format!("{}{NBSP}{word}", number(count, lang))
-    };
-    let hours = |n| unit(n, ("heure", "heures"), ("hour", "hours"));
-    let minutes = |n| unit(n, ("minute", "minutes"), ("minute", "minutes"));
-    match DurationParts::of(duration) {
-        DurationParts::Zero => minutes(0),
-        DurationParts::UnderMinute => match lang {
-            Lang::Fr => "moins d’une minute".to_owned(),
-            Lang::En => "less than a minute".to_owned(),
-        },
-        DurationParts::Minutes(m) => minutes(m),
-        DurationParts::HoursMinutes {
-            hours: h,
-            minutes: 0,
-        } => hours(h),
-        DurationParts::HoursMinutes {
-            hours: h,
-            minutes: m,
-        } => {
-            format!("{} {}", hours(h), minutes(m))
         }
     }
 }
