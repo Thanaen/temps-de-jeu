@@ -124,7 +124,9 @@ pub trait LauncherCatalog {
 }
 ```
 
-Steam (`steam.rs`) : `Steam::system()` cherche les dossiers par défaut des trois OS (sous Linux : `~/.local/share/Steam`, `~/.steam/steam`, Flatpak, Snap) ; la clé de registre `SteamPath` arrive avec l'abstraction du registre (L07). Les bibliothèques viennent de `steamapps/libraryfolders.vdf` (format actuel et ancien format), les jeux des `appmanifest_*.acf` complètement installés (bit 4 de `StateFlags`) ; une bibliothèque absente ou un manifeste illisible est sauté. Le temps connu vient de `userdata/<compte>/config/localconfig.vdf` (minutes) du compte `MostRecent` de `config/loginusers.vdf`. Sous Proton, l'identifiant du jeu se lit dans la ligne de commande du processus `reaper` (`AppId=N` avant `--`) ou dans `SteamAppId` (`app_id_from_cmdline`, `app_id_from_env`).
+Steam (`steam.rs`) : `Steam::system()` cherche les dossiers par défaut des trois OS (sous Linux : `~/.local/share/Steam`, `~/.steam/steam`, Flatpak, Snap) ; la clé de registre `SteamPath` arrive avec l'abstraction du registre (L07). Les bibliothèques viennent de `steamapps/libraryfolders.vdf` (format actuel et ancien format), avec les chemins que Steam y écrit, puis la racine elle-même, lue même si ce fichier est absent ou abîmé ; les jeux viennent des `appmanifest_*.acf` complètement installés (bit 4 de `StateFlags`) ; une bibliothèque absente ou un manifeste illisible est sauté, et un jeu vu deux fois n'est rendu qu'une fois. Le temps connu vient de `userdata/<compte>/config/localconfig.vdf` (minutes) du compte `MostRecent` de `config/loginusers.vdf`, sur la première racine qui en a un ; il peut compter des applis qui ne sont pas des jeux, et l'import ne garde que les jeux connus.
+
+Sous Proton, l'identifiant Steam d'un processus se lit dans la ligne de commande du processus `reaper` (`AppId=N` avant `--`) ou dans la variable `SteamAppId` : ces deux lectures sont dans `tdj_core::launcher` (`steam_app_id_from_cmdline`, `steam_app_id`), pour que l'adaptateur Linux de `tdj-platform` remplisse `ProcessInfo::steam_app_id` sans dépendre des catalogues.
 
 ## Zone de notification
 

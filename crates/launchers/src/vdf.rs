@@ -4,24 +4,33 @@
 
 use std::path::Path;
 
-use keyvalues_parser::{Obj, Value};
+use keyvalues_parser::{Obj, Parser, Value};
 
 use crate::CatalogError;
 
-/// Lit un fichier VDF et rend son objet racine.
+/// Lit un fichier VDF et rend son objet racine. Un octet qui n'est pas de
+/// l'UTF-8 (nom d'ami dans `localconfig.vdf`) ne fait pas perdre le fichier.
 pub(crate) fn read(path: &Path) -> Result<Obj<'static>, CatalogError> {
-    let text = std::fs::read_to_string(path).map_err(|source| CatalogError::Io {
+    let bytes = std::fs::read(path).map_err(|source| CatalogError::Io {
         path: path.to_owned(),
         source,
     })?;
-    parse(&text).map_err(|message| CatalogError::Format {
+    parse(&String::from_utf8_lossy(&bytes)).map_err(|message| CatalogError::Format {
         path: path.to_owned(),
         message,
     })
 }
 
+/// Steam échappe les `\` qu'il écrit ; un fichier retouché à la main peut
+/// contenir `"D:\SteamLibrary"`. Il est alors relu en prenant `\` tel quel.
 pub(crate) fn parse(text: &str) -> Result<Obj<'static>, String> {
-    let vdf = keyvalues_parser::parse(text).map_err(|e| e.to_string())?;
+    let vdf = match keyvalues_parser::parse(text) {
+        Ok(vdf) => vdf,
+        Err(error) => Parser::new()
+            .literal_special_chars(true)
+            .parse(text)
+            .map_err(|_| error.to_string())?,
+    };
     match vdf.value {
         Value::Obj(obj) => Ok(obj.into_owned()),
         Value::Str(_) => Err("la racine n'est pas un objet".into()),
@@ -29,7 +38,7 @@ pub(crate) fn parse(text: &str) -> Result<Obj<'static>, String> {
 }
 
 /// Première valeur de `key`, sans tenir compte de la casse.
-pub(crate) fn get<'o>(obj: &'o Obj<'_>, key: &str) -> Option<&'o Value<'o>> {
+fn get<'o>(obj: &'o Obj<'_>, key: &str) -> Option<&'o Value<'o>> {
     obj.iter()
         .find(|(k, _)| k.eq_ignore_ascii_case(key))
         .and_then(|(_, values)| values.first())

@@ -1,8 +1,7 @@
 //! Catalogues des launchers (contracts/platform.md, research.md R7).
 //!
 //! Chaque launcher a son module, qui lit des fichiers locaux et rend les
-//! jeux installés ([`InstalledGame`]) et le temps déjà joué
-//! ([`PriorPlaytime`]). Ils ne touchent ni au réseau ni aux processus. Un
+//! jeux installés et le temps déjà joué (types de `tdj_core::launcher`). Ils ne touchent ni au réseau ni aux processus. Un
 //! launcher absent ou illisible rend une erreur que l'appelant ignore sans
 //! message (FR-032).
 
@@ -10,7 +9,7 @@ use std::fmt;
 use std::io;
 use std::path::PathBuf;
 
-pub use tdj_core::launcher::{InstalledGame, PriorPlaytime};
+use tdj_core::launcher::{InstalledGame, PriorPlaytime};
 use tdj_core::model::Launcher;
 
 pub mod steam;
@@ -39,7 +38,14 @@ impl fmt::Display for CatalogError {
     }
 }
 
-impl std::error::Error for CatalogError {}
+impl std::error::Error for CatalogError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            CatalogError::Io { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+}
 
 /// Un launcher dont on lit les fichiers locaux.
 pub trait LauncherCatalog {

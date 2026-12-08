@@ -7,18 +7,20 @@
 //!   dans `steamapps/common/<installdir>`.
 //! - Temps déjà joué : `userdata/<compte>/config/localconfig.vdf` du compte
 //!   utilisé en dernier (`config/loginusers.vdf`), en minutes.
-//! - Identifiant d'un processus : variable `SteamAppId`, ou ligne de
-//!   commande du processus parent `reaper SteamLaunch AppId=…` sous Linux.
+//!
+//! L'identifiant Steam d'un processus en cours (`SteamAppId`, `reaper`) se
+//! lit côté plateforme : voir `tdj_core::launcher`.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use keyvalues_parser::{Obj, Value};
+use tdj_core::launcher::{InstalledGame, PriorPlaytime};
 use tdj_core::model::Launcher;
 
-use crate::vdf::{get_obj, get_str};
-use crate::{CatalogError, InstalledGame, LauncherCatalog, PriorPlaytime, vdf};
+use crate::vdf::{self, get_obj, get_str};
+use crate::{CatalogError, LauncherCatalog};
 
 /// Steam, lu depuis une ou plusieurs racines d'installation.
 #[derive(Debug, Clone)]
@@ -41,29 +43,23 @@ impl Steam {
         if cfg!(windows) {
             roots.push(PathBuf::from(r"C:\Program Files (x86)\Steam"));
             roots.push(PathBuf::from(r"C:\Program Files\Steam"));
-        } else if cfg!(target_os = "macos") {
-            roots.extend(dirs::data_dir().map(|d| d.join("Steam")));
         } else {
             roots.extend(dirs::data_dir().map(|d| d.join("Steam")));
-            if let Some(home) = dirs::home_dir() {
-                roots.push(home.join(".steam/steam"));
-                roots.push(home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"));
-                roots.push(home.join("snap/steam/common/.local/share/Steam"));
-            }
+        }
+        if cfg!(all(unix, not(target_os = "macos")))
+            && let Some(home) = dirs::home_dir()
+        {
+            roots.push(home.join(".steam/steam"));
+            roots.push(home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"));
+            roots.push(home.join("snap/steam/common/.local/share/Steam"));
         }
         Steam { roots }
     }
 
-    /// Racines qui existent, sans doublon (`~/.steam/steam` est souvent un
-    /// lien vers `~/.local/share/Steam`).
-    fn existing_roots(&self) -> Vec<PathBuf> {
-        let mut seen = BTreeSet::new();
+    fn existing_roots(&self) -> impl Iterator<Item = &PathBuf> {
         self.roots
             .iter()
             .filter(|root| root.join("steamapps").is_dir())
-            .filter(|root| seen.insert(canonical(root)))
-            .cloned()
-            .collect()
     }
 }
 
@@ -72,31 +68,14 @@ impl LauncherCatalog for Steam {
         Launcher::Steam
     }
 
+    /// Un même jeu vu deux fois (deux racines qui sont la même installation,
+    /// `~/.steam/steam` lien vers `~/.local/share/Steam`) n'est rendu qu'une
+    /// fois, avec le premier chemin trouvé.
     fn installed_games(&self) -> Result<Vec<InstalledGame>, CatalogError> {
-        let roots = self.existing_roots();
-        if roots.is_empty() {
+        let libraries: Vec<PathBuf> = self.existing_roots().flat_map(|r| libraries(r)).collect();
+        if libraries.is_empty() {
             return Err(CatalogError::NotInstalled);
         }
-        let mut libraries = Vec::new();
-        let mut seen = BTreeSet::new();
-        for root in &roots {
-            let mut found = vec![root.clone()];
-            if let Some(file) = library_file(root) {
-                let text = read_text(&file)?;
-                found.extend(parse_library_folders(&text).map_err(|message| {
-                    CatalogError::Format {
-                        path: file.clone(),
-                        message,
-                    }
-                })?);
-            }
-            for library in found {
-                if seen.insert(canonical(&library)) {
-                    libraries.push(library);
-                }
-            }
-        }
-
         let mut games = Vec::new();
         let mut ids = BTreeSet::new();
         for library in libraries {
@@ -113,104 +92,55 @@ impl LauncherCatalog for Steam {
             manifests.sort();
             for path in manifests {
                 // Un manifeste illisible ne cache pas les autres jeux.
-                let Ok(text) = std::fs::read_to_string(&path) else {
+                let Some(game) = vdf::read(&path)
+                    .ok()
+                    .and_then(|state| installed_game(&steamapps, &state))
+                else {
                     continue;
                 };
-                let Ok(Some(manifest)) = parse_manifest(&text) else {
-                    continue;
-                };
-                if !ids.insert(manifest.app_id) {
-                    continue;
+                if ids.insert(game.external_id.clone()) {
+                    games.push(game);
                 }
-                games.push(InstalledGame {
-                    launcher: Launcher::Steam,
-                    external_id: manifest.app_id.to_string(),
-                    name: manifest.name,
-                    install_dirs: vec![steamapps.join("common").join(manifest.install_dir)],
-                    executables: Vec::new(),
-                });
             }
         }
         Ok(games)
     }
 
+    /// Temps du compte utilisé en dernier, sur la première racine qui en a
+    /// un. Steam y compte aussi des applis qui ne sont pas des jeux (Wallpaper
+    /// Engine, SteamVR) : l'import ne garde que les jeux connus.
     fn prior_playtime(&self) -> Result<Vec<PriorPlaytime>, CatalogError> {
-        let roots = self.existing_roots();
-        let root = roots.first().ok_or(CatalogError::NotInstalled)?;
-        let users = root.join("config").join("loginusers.vdf");
-        let account =
-            most_recent_account(&vdf::read(&users)?).ok_or_else(|| CatalogError::Format {
-                path: users.clone(),
-                message: "aucun compte".into(),
-            })?;
-        let config = root
-            .join("userdata")
-            .join(account.to_string())
-            .join("config")
-            .join("localconfig.vdf");
-        Ok(playtimes(&vdf::read(&config)?))
+        let mut error = CatalogError::NotInstalled;
+        for root in self.existing_roots() {
+            match playtime_at(root) {
+                Ok(times) => return Ok(times),
+                Err(e) => error = e,
+            }
+        }
+        Err(error)
     }
 }
 
-/// Un `appmanifest_<appid>.acf` lu.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Manifest {
-    pub app_id: u32,
-    pub name: String,
-    pub install_dir: String,
-}
-
-/// Lit un manifeste. `Ok(None)` : pas un jeu installé (téléchargement en
-/// cours, ou outil que Steam installe comme une appli : Proton, Steam Linux
-/// Runtime, redistribuables).
-pub fn parse_manifest(text: &str) -> Result<Option<Manifest>, String> {
-    let state = vdf::parse(text)?;
-    let field = |key: &str| {
-        get_str(&state, key)
-            .map(str::to_owned)
-            .ok_or_else(|| format!("champ {key} absent"))
-    };
-    let app_id: u32 = field("appid")?
-        .parse()
-        .map_err(|_| "appid illisible".to_owned())?;
-    let name = field("name")?;
-    let install_dir = field("installdir")?;
-    // Bit 4 de StateFlags : entièrement installé.
-    let installed = get_str(&state, "StateFlags")
-        .and_then(|flags| flags.parse::<u32>().ok())
-        .is_some_and(|flags| flags & 4 != 0);
-    if !installed || is_tool(app_id, &name) {
-        return Ok(None);
-    }
-    Ok(Some(Manifest {
-        app_id,
-        name,
-        install_dir,
-    }))
-}
-
-/// Applications que Steam installe pour faire tourner les jeux et qui n'en
-/// sont pas (contracts/platform.md, catalogues de launchers).
-pub fn is_tool(app_id: u32, name: &str) -> bool {
-    const TOOL_IDS: [u32; 5] = [
-        228_980,   // Steamworks Common Redistributables
-        1_070_560, // Steam Linux Runtime 1.0 (scout)
-        1_391_110, // Steam Linux Runtime 2.0 (soldier)
-        1_628_350, // Steam Linux Runtime 3.0 (sniper)
-        1_493_710, // Proton Experimental
-    ];
-    TOOL_IDS.contains(&app_id)
-        || ["Proton ", "Steam Linux Runtime", "Steamworks "]
-            .iter()
-            .any(|prefix| name.starts_with(prefix))
-        || name == "Proton Experimental"
+/// Bibliothèques d'une racine : celles de `libraryfolders.vdf` d'abord, avec
+/// les chemins que Steam y écrit (réels, pas des liens), puis la racine
+/// elle-même, qui reste lue si le fichier est absent ou abîmé.
+fn libraries(root: &Path) -> Vec<PathBuf> {
+    let mut found = [
+        root.join("steamapps").join("libraryfolders.vdf"),
+        root.join("config").join("libraryfolders.vdf"),
+    ]
+    .iter()
+    .find_map(|file| vdf::read(file).ok())
+    .map(|folders| library_paths(&folders))
+    .unwrap_or_default();
+    found.push(root.to_owned());
+    found
 }
 
 /// Bibliothèques déclarées dans `libraryfolders.vdf`, ancien format compris.
-pub fn parse_library_folders(text: &str) -> Result<Vec<PathBuf>, String> {
-    let root = vdf::parse(text)?;
+fn library_paths(folders: &Obj<'_>) -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    for (key, values) in root.iter() {
+    for (key, values) in folders.iter() {
         if !key.chars().all(|c| c.is_ascii_digit()) {
             continue;
         }
@@ -223,56 +153,81 @@ pub fn parse_library_folders(text: &str) -> Result<Vec<PathBuf>, String> {
             }
         }
     }
-    Ok(paths)
+    paths
 }
 
-/// Identifiant Steam d'un jeu d'après la ligne de commande de son processus
-/// parent sous Linux : `reaper SteamLaunch AppId=1245620 -- …` (FR-057).
-pub fn app_id_from_cmdline<S: AsRef<str>>(args: &[S]) -> Option<u32> {
-    let args: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
-    let launch = args.iter().position(|arg| *arg == "SteamLaunch")?;
-    args[launch + 1..]
+/// Le jeu d'un `appmanifest_<appid>.acf`, s'il est entièrement installé
+/// (bit 4 de `StateFlags`) et n'est pas un outil de Steam.
+fn installed_game(steamapps: &Path, state: &Obj<'_>) -> Option<InstalledGame> {
+    let app_id: u32 = get_str(state, "appid")?.parse().ok()?;
+    let name = get_str(state, "name")?;
+    let install_dir = get_str(state, "installdir")?;
+    let flags: u32 = get_str(state, "StateFlags")?.parse().ok()?;
+    if flags & 4 == 0 || is_tool_id(app_id) || is_tool_name(name) {
+        return None;
+    }
+    Some(InstalledGame {
+        launcher: Launcher::Steam,
+        external_id: app_id.to_string(),
+        name: name.to_owned(),
+        install_dirs: vec![steamapps.join("common").join(install_dir)],
+        executables: Vec::new(),
+    })
+}
+
+/// Applications que Steam installe pour faire tourner les jeux et qui n'en
+/// sont pas (contracts/platform.md, catalogues de launchers).
+fn is_tool_id(app_id: u32) -> bool {
+    const TOOL_IDS: [u32; 5] = [
+        228_980,   // Steamworks Common Redistributables
+        1_070_560, // Steam Linux Runtime 1.0 (scout)
+        1_391_110, // Steam Linux Runtime 2.0 (soldier)
+        1_628_350, // Steam Linux Runtime 3.0 (sniper)
+        1_493_710, // Proton Experimental
+    ];
+    TOOL_IDS.contains(&app_id)
+}
+
+/// Les versions de Proton et du runtime changent d'identifiant ; leur nom
+/// garde le même début.
+fn is_tool_name(name: &str) -> bool {
+    ["Proton ", "Steam Linux Runtime", "Steamworks "]
         .iter()
-        .take_while(|arg| **arg != "--")
-        .find_map(|arg| arg.strip_prefix("AppId="))
-        .and_then(parse_app_id)
+        .any(|prefix| name.starts_with(prefix))
 }
 
-/// Identifiant Steam d'après la variable `SteamAppId` d'un processus.
-pub fn app_id_from_env(value: Option<&str>) -> Option<u32> {
-    value.and_then(parse_app_id)
+fn playtime_at(root: &Path) -> Result<Vec<PriorPlaytime>, CatalogError> {
+    let users = root.join("config").join("loginusers.vdf");
+    let account = most_recent_account(&vdf::read(&users)?).ok_or_else(|| CatalogError::Format {
+        path: users.clone(),
+        message: "aucun compte".into(),
+    })?;
+    let config = root
+        .join("userdata")
+        .join(account.to_string())
+        .join("config")
+        .join("localconfig.vdf");
+    Ok(playtimes(&vdf::read(&config)?))
 }
 
-fn parse_app_id(text: &str) -> Option<u32> {
-    text.trim().parse().ok().filter(|id| *id != 0)
-}
-
-/// Compte utilisé en dernier (`MostRecent`), en identifiant de compte court
-/// (le nom du dossier dans `userdata`).
+/// Compte utilisé en dernier (`MostRecent`, sinon le plus récent
+/// `Timestamp`), en identifiant de compte court : le nom de son dossier dans
+/// `userdata`.
 fn most_recent_account(users: &Obj<'_>) -> Option<u64> {
     const STEAM_ID64_BASE: u64 = 76_561_197_960_265_728;
-    let mut best: Option<(bool, u64, u64)> = None;
-    for (id, values) in users.iter() {
-        let Some(user) = values.first().and_then(Value::get_obj) else {
-            continue;
-        };
-        let Some(account) = id
-            .parse::<u64>()
-            .ok()
-            .and_then(|id| id.checked_sub(STEAM_ID64_BASE))
-        else {
-            continue;
-        };
-        let recent = get_str(user, "MostRecent") == Some("1");
-        let stamp = get_str(user, "Timestamp")
-            .and_then(|t| t.parse().ok())
-            .unwrap_or(0);
-        let candidate = (recent, stamp, account);
-        if best.is_none_or(|b| (candidate.0, candidate.1) > (b.0, b.1)) {
-            best = Some(candidate);
-        }
-    }
-    best.map(|(_, _, account)| account)
+    users
+        .iter()
+        .filter_map(|(id, values)| {
+            let user = values.first()?.get_obj()?;
+            let account = id.parse::<u64>().ok()?.checked_sub(STEAM_ID64_BASE)?;
+            let recent = get_str(user, "MostRecent") == Some("1");
+            let stamp: u64 = get_str(user, "Timestamp")
+                .and_then(|t| t.parse().ok())
+                .unwrap_or(0);
+            Some(((recent, stamp), account))
+        })
+        .max_by_key(|(rank, _)| *rank)
+        .map(|(_, account)| account)
 }
 
 /// Temps par appli dans `localconfig.vdf` (`Playtime`, en minutes), sans les
@@ -289,22 +244,13 @@ fn playtimes(config: &Obj<'_>) -> Vec<PriorPlaytime> {
             let app_id: u32 = id.parse().ok()?;
             let app = values.first()?.get_obj()?;
             let minutes: u64 = get_str(app, "Playtime")?.parse().ok()?;
-            (minutes > 0 && !is_tool(app_id, "")).then(|| PriorPlaytime {
+            (minutes > 0 && !is_tool_id(app_id)).then(|| PriorPlaytime {
                 launcher: Launcher::Steam,
                 external_id: app_id.to_string(),
-                total: Duration::from_secs(minutes * 60),
+                total: Duration::from_secs(minutes.saturating_mul(60)),
             })
         })
         .collect()
-}
-
-fn library_file(root: &Path) -> Option<PathBuf> {
-    [
-        root.join("steamapps").join("libraryfolders.vdf"),
-        root.join("config").join("libraryfolders.vdf"),
-    ]
-    .into_iter()
-    .find(|path| path.is_file())
 }
 
 fn is_manifest(path: &Path) -> bool {
@@ -313,13 +259,61 @@ fn is_manifest(path: &Path) -> bool {
         .is_some_and(|name| name.starts_with("appmanifest_") && name.ends_with(".acf"))
 }
 
-fn read_text(path: &Path) -> Result<String, CatalogError> {
-    std::fs::read_to_string(path).map_err(|source| CatalogError::Io {
-        path: path.to_owned(),
-        source,
-    })
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn canonical(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
+    fn parse(text: &str) -> Obj<'static> {
+        vdf::parse(text).unwrap()
+    }
+
+    #[test]
+    fn library_folders_in_both_formats() {
+        let windows = include_str!("../../../tests/fixtures/steam/windows/libraryfolders.vdf");
+        assert_eq!(
+            library_paths(&parse(windows)),
+            [
+                PathBuf::from(r"C:\Program Files (x86)\Steam"),
+                PathBuf::from(r"D:\SteamLibrary")
+            ]
+        );
+        let linux = include_str!("../../../tests/fixtures/steam/linux/libraryfolders.vdf");
+        assert_eq!(
+            library_paths(&parse(linux)),
+            [
+                PathBuf::from("/home/player/.local/share/Steam"),
+                PathBuf::from("/mnt/games/SteamLibrary")
+            ]
+        );
+        let legacy = include_str!("../../../tests/fixtures/steam/legacy-libraryfolders.vdf");
+        assert_eq!(
+            library_paths(&parse(legacy)),
+            [
+                PathBuf::from(r"D:\SteamLibrary"),
+                PathBuf::from(r"E:\Jeux\Steam")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_hand_edited_backslash_is_read_as_is() {
+        let folders = parse("\"libraryfolders\"\n{\n\t\"1\"\t\"D:\\SteamLibrary\"\n}\n");
+        assert_eq!(library_paths(&folders), [PathBuf::from(r"D:\SteamLibrary")]);
+    }
+
+    #[test]
+    fn manifests_without_the_fields_are_not_games() {
+        let state = parse(
+            "\"AppState\"\n{\n\t\"appid\"\t\"1\"\n\t\"name\"\t\"x\"\n\t\"StateFlags\"\t\"4\"\n}\n",
+        );
+        assert_eq!(installed_game(Path::new("steamapps"), &state), None);
+    }
+
+    #[test]
+    fn an_absurd_playtime_does_not_overflow() {
+        let config = parse(
+            "\"UserLocalConfigStore\"\n{\n\"Software\"\n{\n\"Valve\"\n{\n\"Steam\"\n{\n\"apps\"\n{\n\"10\"\n{\n\"Playtime\"\t\"18446744073709551615\"\n}\n}\n}\n}\n}\n}\n",
+        );
+        assert_eq!(playtimes(&config)[0].total, Duration::from_secs(u64::MAX));
+    }
 }
