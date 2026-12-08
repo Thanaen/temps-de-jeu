@@ -189,7 +189,7 @@ mod tests {
             // Le shell attend sur `read` tant que le test garde le tube ouvert.
             command.stdin(std::process::Stdio::piped());
             for _ in 0..50 {
-                match command.spawn() {
+                match crate::test_forks::spawn(command) {
                     Ok(child) => return Sleeper(child),
                     Err(error) if error.raw_os_error() == Some(libc::ETXTBSY) => {
                         std::thread::sleep(std::time::Duration::from_millis(20));

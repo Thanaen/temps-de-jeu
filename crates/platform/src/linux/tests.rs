@@ -16,11 +16,12 @@ use super::*;
 
 /// Lance `program` et lit la première ligne qu'il écrit (son adresse).
 fn start(program: &str, args: &[&str]) -> Option<(Child, String)> {
-    let spawned = Command::new(program)
-        .args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn();
+    let spawned = crate::test_forks::spawn(
+        Command::new(program)
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null()),
+    );
     let mut child = match spawned {
         Ok(child) => child,
         Err(error) if std::env::var_os("CI").is_some() => panic!("{program} : {error}"),

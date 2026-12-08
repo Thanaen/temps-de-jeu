@@ -361,6 +361,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn simultaneous_starts_over_a_stale_file_keep_one_agent() {
+        // Pas de `fork` d'un autre test pendant la course.
+        let _no_forks = crate::test_forks::FORKS
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
         let endpoint = endpoint(&dir, "race");
         std::fs::create_dir_all(endpoint.parent_dir().unwrap()).unwrap();
