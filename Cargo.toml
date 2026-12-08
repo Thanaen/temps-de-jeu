@@ -44,11 +44,18 @@ futures-lite = "2"
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 libc = "0.2"
+# Interface : textes et langue de l'OS (research.md R13).
+fluent-bundle = "0.16"
+fluent-syntax = "0.12"
+unic-langid = "0.9"
 
 # GPUI : instantané publié depuis le dépôt de Zed, à la version qu'exige
-# gpui-component 0.12.0 (plan, research.md R1), qui s'ajoutera avec le champ
-# de recherche (lot L17). Versions épinglées exactement.
+# gpui-component 0.12.0 (plan, research.md R1). Versions épinglées exactement.
+# gpui-component fournit la barre de défilement (crates/ui/src/scroll.rs) ; son
+# infobulle n'est pas reprise, l'app dessine la sienne (crates/ui/src/tooltip.rs,
+# raisons en R1).
 gpui = { package = "gpui-pre", version = "=0.3.15" }
+gpui-component = "=0.12.0"
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", features = ["x11", "wayland", "font-kit"] }
 
 [workspace.lints.rust]

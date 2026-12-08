@@ -10,7 +10,7 @@ Versions relevées sur crates.io le 2026-12-07.
 
 ## R1. Interface : quelle distribution de GPUI
 
-**Décision** : `gpui-pre` 0.3.x (instantané de GPUI publié depuis le dépôt de Zed) avec `gpui-component` 0.12.x, versions épinglées exactement (`=`) dans le workspace. On n'utilise de `gpui-component` que les briques que GPUI ne fournit pas : champ de saisie (recherche dans Jeux), barre de défilement, liste virtualisée, infobulle. Tout le reste est dessiné avec les primitives GPUI et le thème Cadran.
+**Décision** : `gpui-pre` 0.3.x (instantané de GPUI publié depuis le dépôt de Zed) avec `gpui-component` 0.12.x, versions épinglées exactement (`=`) dans le workspace. On n'utilise de `gpui-component` que les briques que GPUI ne fournit pas : champ de saisie (recherche dans Jeux), barre de défilement, liste virtualisée. La barre de défilement (`Scrollbar`, en fait celle de `gpui-base`) est posée sur le dessin du design system par ses styles (pouce de 8 px, zone de 16 px, `data_bar` puis `text_secondary`, toujours visible), sans `Root` ni `init` ni thème de la bibliothèque : le lot L13 l'emploie dans `crates/ui/src/scroll.rs`. Son dessin ne doit pas dépendre du thème de la bibliothèque : la piste est posée transparente dans tous les états, et un lot qui appelle `gpui_component::init` (champ de saisie) vérifie que la barre ne change pas (un thème de la bibliothèque au rayon `md` nul rendrait le pouce carré). L'infobulle de la bibliothèque n'est pas reprise, car elle exige un `Root` autour de la fenêtre, le thème de la bibliothèque et deux glissements animés (150 et 200 ms) hors des animations retenues : l'infobulle de l'icône Réglages est dessinée par l'app (`crates/ui/src/tooltip.rs`), et un lot suivant qui a besoin d'une infobulle réutilise celle-là au lieu de reprendre l'autre. Tout le reste est dessiné avec les primitives GPUI et le thème Cadran.
 
 **Raisons** :
 - Le crate officiel `gpui` sur crates.io est resté en 0.2.2 (octobre 2025). Le design system a été dessiné sous ses contraintes, mais il manque un champ de saisie et une barre de défilement, que la spec demande (FR-013, recherche) et que le design dessine.
@@ -237,9 +237,9 @@ L'inscription a lieu au premier lancement. Si l'utilisateur la désactive ensuit
 ## R13. Langue, textes et accessibilité
 
 - Traductions : `fluent-bundle`, fichiers `locales/{fr,en}/*.ftl` ; les règles de pluriel de Fluent pour le français traitent 0 et 1 au singulier, comme le veut le design system.
-- Langue de l'OS : `sys-locale` ; français si la langue commence par `fr`, anglais sinon (FR-015).
+- Langue de l'OS : lue par les adaptateurs `Regional` de `tdj-platform`, qui donnent aussi le premier jour de la semaine et le réglage « réduire les animations » depuis une seule source par OS (langue d'affichage sous Windows, préférences sous macOS, ordre de préférence gettext sous Linux) ; un crate générique de locale n'aurait pas lu ces réglages. Français si la langue commence par `fr`, anglais sinon (FR-015).
 - Durées et nombres formatés par le cœur selon `DESIGN.md` (« 2 h 05 », « 41 min », espaces insécables, U+00A0 pour les milliers).
-- Réduction des animations : `SPI_GETCLIENTAREAANIMATION` sous Windows, `accessibilityDisplayShouldReduceMotion` sous macOS, clé `org.gnome.desktop.interface enable-animations` ou réglage GTK `gtk-enable-animations` sous Linux.
+- Réduction des animations : `SPI_GETCLIENTAREAANIMATION` sous Windows, `accessibilityDisplayShouldReduceMotion` sous macOS, sous Linux la clé `org.gnome.desktop.interface enable-animations` lue par le portail des réglages (XDG Desktop Portal), avec repli sur `AnimationDurationFactor` de `kdeglobals` (KDE).
 
 ---
 

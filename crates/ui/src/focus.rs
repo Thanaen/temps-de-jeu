@@ -1,0 +1,23 @@
+//! Anneau de focus (design-system.md, section 4). GPUI n'a ni `outline` ni
+//! bordure extérieure : l'anneau s'écrit en deux ombres étalées.
+
+use gpui::{BoxShadow, Rgba, point, px};
+
+use crate::theme::{Colors, size};
+
+/// Marge de 2 px de la couleur du fond sur lequel pose le contrôle, puis
+/// anneau de 2 px de `focus_ring`. La marge reprend le fond réel : un
+/// contrôle posé sur une surface ne doit pas la barrer d'un liseré `bg_app`.
+pub fn focus_ring(colors: &Colors, background: Rgba) -> Vec<BoxShadow> {
+    let shadow = |color: Rgba, spread| BoxShadow {
+        color: color.into(),
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: spread,
+        inset: false,
+    };
+    vec![
+        shadow(colors.focus_ring, size::FOCUS_GAP + size::FOCUS_RING),
+        shadow(background, size::FOCUS_GAP),
+    ]
+}
