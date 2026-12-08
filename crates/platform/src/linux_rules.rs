@@ -1,6 +1,7 @@
 //! Règles des adaptateurs Linux qui ne dépendent pas du système : elles se
 //! testent sur les trois OS.
 
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use tdj_core::clock::Timestamp;
@@ -97,21 +98,34 @@ pub(crate) struct WinePath {
 
 pub(crate) fn wine_path(windows: &str, prefix: &Path) -> Option<WinePath> {
     let drive = windows.chars().next()?.to_ascii_lowercase();
-    let rest: PathBuf = windows
+    let rest: Vec<&str> = windows
         .get(3..)?
         .split(['\\', '/'])
         .filter(|part| !part.is_empty() && *part != ".")
         .collect();
-    let device = prefix.join("dosdevices").join(format!("{drive}:"));
+    let device = unix_join(prefix.as_os_str(), &["dosdevices", &format!("{drive}:")]);
     let usual = match drive {
-        'c' => prefix.join("drive_c"),
-        'z' => PathBuf::from("/"),
+        'c' => unix_join(prefix.as_os_str(), &["drive_c"]),
+        'z' => OsString::from("/"),
         _ => device.clone(),
     };
     Some(WinePath {
-        via_device: device.join(&rest),
-        usual: usual.join(&rest),
+        via_device: unix_join(&device, &rest).into(),
+        usual: unix_join(&usual, &rest).into(),
     })
+}
+
+/// Chemin Unix, joint par `/` sur tout hôte : `Path::join` lirait `c:` comme
+/// un lecteur sous Windows, où ces règles sont aussi testées.
+fn unix_join(base: &OsStr, parts: &[&str]) -> OsString {
+    let mut path = base.to_os_string();
+    for part in parts {
+        if path.as_encoded_bytes().last() != Some(&b'/') {
+            path.push("/");
+        }
+        path.push(part);
+    }
+    path
 }
 
 /// Langue de l'interface, en BCP 47, d'après les variables de locale :

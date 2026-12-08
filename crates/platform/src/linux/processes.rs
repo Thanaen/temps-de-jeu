@@ -186,6 +186,8 @@ mod tests {
         /// Un test lancé en parallèle peut tenir, le temps d'un `fork`, le
         /// descripteur d'écriture de la copie : `exec` répond alors ETXTBSY.
         fn spawn(command: &mut std::process::Command) -> Sleeper {
+            // Le shell attend sur `read` tant que le test garde le tube ouvert.
+            command.stdin(std::process::Stdio::piped());
             for _ in 0..50 {
                 match command.spawn() {
                     Ok(child) => return Sleeper(child),
@@ -232,11 +234,14 @@ mod tests {
     fn a_game_launched_by_steam_carries_its_app_id() {
         let dir = tempfile::tempdir().unwrap();
         let reaper = copy_of("/bin/sh", dir.path(), "reaper");
-        let game = copy_of("/bin/sleep", dir.path(), "jeu");
+        // Pas `/bin/sleep` : sous uutils (Ubuntu 26.04), un seul exécutable
+        // choisit son outil d'après son nom, et une copie nommée autrement
+        // s'arrête aussitôt. `read` est une commande interne du shell.
+        let game = copy_of("/bin/sh", dir.path(), "jeu");
         let _steam = Sleeper::spawn(
             std::process::Command::new(&reaper)
                 .arg("-c")
-                .arg(format!("{} 30; true", game.display()))
+                .arg(format!("{} -c 'read x'; true", game.display()))
                 .args(["SteamLaunch", "AppId=1245620", "--"]),
         );
         let mut source = LinuxProcesses::new().unwrap();
@@ -250,14 +255,14 @@ mod tests {
     #[test]
     fn a_wine_process_is_its_windows_program() {
         let dir = tempfile::tempdir().unwrap();
-        let loader = copy_of("/bin/sleep", dir.path(), "wine64-preloader");
+        let loader = copy_of("/bin/sh", dir.path(), "wine64-preloader");
         let game = dir.path().join("Jeu.exe");
         std::fs::write(&game, b"").unwrap();
         let windows = format!("Z:{}", game.display()).replace('/', "\\");
         let _wine = Sleeper::spawn(
             std::process::Command::new(&loader)
                 .arg0(windows)
-                .arg("30")
+                .args(["-c", "read x"])
                 .env("WINEPREFIX", dir.path().join("pfx")),
         );
         let mut source = LinuxProcesses::new().unwrap();
