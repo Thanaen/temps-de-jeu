@@ -91,7 +91,7 @@ pub trait Regional {
 
 Indépendants de l'OS en dehors des chemins par défaut : ils ne lisent que des fichiers (et le registre sous Windows, par une petite abstraction pour les tests).
 
-`InstalledGame` est défini dans `tdj_core::launcher`, parce que le classement (research.md R8, règle 2) le lit ; `tdj-launchers` le produit. Un catalogue ne déclare que des jeux : le catalogue Steam écarte les outils que Steam installe comme des applications (Proton, Steam Linux Runtime, Steamworks Common Redistributables), et, quand il peut lire leur type dans `appinfo.vdf`, les applications et outils qui ne sont pas des jeux. Les chemins (dossiers, exécutables) sont ceux du système hôte : sous Linux, un jeu Wine se déclare par son chemin Linux, pas par `Z:\…`.
+`InstalledGame` est défini dans `tdj_core::launcher`, parce que le classement (research.md R8, règle 2) le lit ; `tdj-launchers` le produit. Un catalogue ne déclare que des jeux : le catalogue Steam écarte les outils que Steam installe comme des applications (Proton, Steam Linux Runtime, Steamworks Common Redistributables), par une liste d'identifiants et de préfixes de noms (`appinfo.vdf`, binaire, n'est pas lu en v1). Les chemins (dossiers, exécutables) sont ceux du système hôte : sous Linux, un jeu Wine se déclare par son chemin Linux, pas par `Z:\…`.
 
 ```rust
 pub struct InstalledGame {
@@ -108,6 +108,13 @@ pub struct PriorPlaytime {
     pub total: Duration,
 }
 
+/// `PriorPlaytime` est aussi dans `tdj_core::launcher` ; le reste est dans `tdj-launchers`.
+pub enum CatalogError {
+    NotInstalled,                                  // aucun dossier du launcher
+    Io { path: PathBuf, source: io::Error },       // fichier illisible
+    Format { path: PathBuf, message: String },     // fichier mal formé
+}
+
 pub trait LauncherCatalog {
     fn launcher(&self) -> Launcher;
     /// Erreur de lecture = launcher absent ou illisible : ignoré sans message (FR-032).
@@ -116,6 +123,10 @@ pub trait LauncherCatalog {
     fn prior_playtime(&self) -> Result<Vec<PriorPlaytime>, CatalogError>;
 }
 ```
+
+Steam (`steam.rs`) : `Steam::system()` cherche les dossiers par défaut des trois OS (sous Linux : `~/.local/share/Steam`, `~/.steam/steam`, Flatpak, Snap) ; la clé de registre `SteamPath` arrive avec l'abstraction du registre (L07). Les bibliothèques viennent de `steamapps/libraryfolders.vdf` (format actuel et ancien format), avec les chemins que Steam y écrit, puis la racine elle-même, lue même si ce fichier est absent ou abîmé ; les jeux viennent des `appmanifest_*.acf` complètement installés (bit 4 de `StateFlags`) ; une bibliothèque absente ou un manifeste illisible est sauté, et un jeu vu deux fois n'est rendu qu'une fois. Le temps connu vient de `userdata/<compte>/config/localconfig.vdf` (minutes) du compte `MostRecent` de `config/loginusers.vdf`, sur la première racine qui en a un ; il peut compter des applis qui ne sont pas des jeux, et l'import ne garde que les jeux connus.
+
+Sous Proton, l'identifiant Steam d'un processus se lit dans la ligne de commande du processus `reaper` (`AppId=N` avant `--`) ou dans la variable `SteamAppId` : ces deux lectures sont dans `tdj_core::launcher` (`steam_app_id_from_cmdline`, `steam_app_id`), pour que l'adaptateur Linux de `tdj-platform` remplisse `ProcessInfo::steam_app_id` sans dépendre des catalogues.
 
 ## Zone de notification
 

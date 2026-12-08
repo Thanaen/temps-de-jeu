@@ -1,0 +1,12 @@
+/home/player/.local/share/Steam/ubuntu12_32/reaper
+SteamLaunch
+AppId=1245620
+--
+/home/player/.local/share/Steam/ubuntu12_32/steam-launch-wrapper
+--
+/home/player/.local/share/Steam/steamapps/common/SteamLinuxRuntime_sniper/_v2-entry-point
+--verb=waitforexitandrun
+--
+/home/player/.local/share/Steam/steamapps/common/Proton - Experimental/proton
+waitforexitandrun
+/mnt/games/SteamLibrary/steamapps/common/ELDEN RING/Game/start_protected_game.exe

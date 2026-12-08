@@ -1,0 +1,20 @@
+[package]
+name = "tdj-launchers"
+description = "Catalogues des launchers pour Temps de Jeu : jeux installés et temps déjà connu, lus dans les fichiers locaux (research.md R7)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+tdj-core.workspace = true
+dirs.workspace = true
+keyvalues-parser.workspace = true
+
+[dev-dependencies]
+tdj-core = { workspace = true, features = ["testing"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

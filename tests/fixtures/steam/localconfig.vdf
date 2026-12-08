@@ -1,0 +1,49 @@
+"UserLocalConfigStore"
+{
+	"Broadcast"
+	{
+		"Permissions"		"1"
+	}
+	"Software"
+	{
+		"Valve"
+		{
+			"Steam"
+			{
+				"apps"
+				{
+					"1145360"
+					{
+						"LastPlayed"		"1764901227"
+						"Playtime2wks"		"312"
+						"Playtime"		"5826"
+						"cloud"
+						{
+							"last_sync_state"		"synchronized"
+						}
+						"autocloud"
+						{
+							"lastlaunch"		"1764899016"
+							"lastexit"		"1764901227"
+						}
+					}
+					"1245620"
+					{
+						"LastPlayed"		"1764988321"
+						"Playtime"		"9314"
+						"Playtime2wks"		"1088"
+					}
+					"1493710"
+					{
+						"LastPlayed"		"1764988300"
+						"Playtime"		"0"
+					}
+					"730"
+					{
+						"LastPlayed"		"1702119001"
+					}
+				}
+			}
+		}
+	}
+}
