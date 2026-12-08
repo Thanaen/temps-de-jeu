@@ -5227,9 +5227,12 @@ dependencies = [
 name = "tdj-agent"
 version = "0.1.0"
 dependencies = [
+ "jiff",
  "tdj-core",
+ "tdj-launchers",
  "tdj-platform",
  "tdj-store",
+ "tempfile",
 ]
 
 [[package]]

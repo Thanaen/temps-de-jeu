@@ -182,6 +182,12 @@ impl Tracker {
         }
     }
 
+    /// Mesure en cours d'une session ouverte, temps en attente compris : ce que
+    /// le prochain point de contrôle écrirait.
+    pub fn measure(&self, key: &str, at: Timestamp) -> Option<Measure> {
+        self.sessions.get(key).map(|session| session.measure(at))
+    }
+
     /// Une session est ouverte : l'écoute des manettes doit l'être aussi.
     pub fn is_tracking(&self) -> bool {
         !self.sessions.is_empty()

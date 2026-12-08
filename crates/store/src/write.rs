@@ -1,9 +1,7 @@
 //! Écritures de l'agent (T010) : jeux, programmes et sessions.
 
 use rusqlite::{OptionalExtension, params};
-use tdj_core::model::{
-    Detection, GameId, Precision, ProgramId, ProgramState, SessionId, SourceKind,
-};
+use tdj_core::model::{Detection, GameId, Precision, ProgramId, ProgramState, SessionId};
 
 use crate::{Error, Result, Store};
 
@@ -41,42 +39,6 @@ pub struct SessionProgress {
 }
 
 impl Store {
-    /// Retrouve le jeu lié à un identifiant externe, ou le crée avec ce lien
-    /// (FR-003 : un même titre vu deux fois reste un seul jeu).
-    pub fn game_for_source(
-        &mut self,
-        source: SourceKind,
-        external_id: &str,
-        detected_name: &str,
-        now_ms: i64,
-    ) -> Result<GameId> {
-        let tx = self.conn.transaction()?;
-        let existing = tx
-            .query_row(
-                "SELECT game_id FROM game_source WHERE launcher = ?1 AND external_id = ?2",
-                params![source.as_str(), external_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let id = match existing {
-            Some(id) => id,
-            None => {
-                tx.execute(
-                    "INSERT INTO game (detected_name, created_at) VALUES (?1, ?2)",
-                    params![detected_name, now_ms],
-                )?;
-                let id = tx.last_insert_rowid();
-                tx.execute(
-                    "INSERT INTO game_source (game_id, launcher, external_id) VALUES (?1, ?2, ?3)",
-                    params![id, source.as_str(), external_id],
-                )?;
-                id
-            }
-        };
-        tx.commit()?;
-        Ok(GameId(id))
-    }
-
     /// Retrouve un programme par son identité, ou l'enregistre : comme jeu
     /// de `game` s'il est donné, sinon comme non reconnu (FR-008).
     ///
@@ -89,7 +51,7 @@ impl Store {
         display_name: &str,
         game: Option<GameId>,
     ) -> Result<Program> {
-        if let Some(program) = self.program_by_identity(identity)? {
+        if let Some(program) = self.program(identity)? {
             return Ok(program);
         }
         let state = if game.is_some() {
@@ -109,7 +71,8 @@ impl Store {
         })
     }
 
-    fn program_by_identity(&self, identity: &str) -> Result<Option<Program>> {
+    /// Le programme enregistré sous cette identité, s'il y en a un.
+    pub fn program(&self, identity: &str) -> Result<Option<Program>> {
         let row = self
             .conn
             .query_row(
@@ -204,7 +167,8 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use tdj_core::model::Launcher;
+    use tdj_core::identity::Title;
+    use tdj_core::model::{Launcher, SourceKind};
 
     use super::*;
 
@@ -212,6 +176,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("t.db")).unwrap();
         (dir, store)
+    }
+
+    fn title(name: &str, source: SourceKind, external_id: &str) -> Title {
+        Title {
+            name: name.into(),
+            source,
+            external_id: external_id.into(),
+        }
     }
 
     fn new_session(program_id: ProgramId, started_at_ms: i64) -> NewSession<'static> {
@@ -238,10 +210,14 @@ mod tests {
     fn same_source_gives_same_game() {
         let (_dir, mut store) = store();
         let steam = SourceKind::Launcher(Launcher::Steam);
-        let a = store.game_for_source(steam, "1145360", "Hades", 1).unwrap();
-        let b = store.game_for_source(steam, "1145360", "HADES", 2).unwrap();
+        let a = store
+            .game_for_title(&title("Hades", steam, "1145360"), 1)
+            .unwrap();
+        let b = store
+            .game_for_title(&title("Renommé", steam, "1145360"), 2)
+            .unwrap();
         let other = store
-            .game_for_source(SourceKind::Catalog, "1145360", "Hades", 3)
+            .game_for_title(&title("Autre", SourceKind::Catalog, "1145360"), 3)
             .unwrap();
         assert_eq!(a, b);
         assert_ne!(a, other);
@@ -251,7 +227,7 @@ mod tests {
     fn known_program_is_returned_unchanged() {
         let (_dir, mut store) = store();
         let game = store
-            .game_for_source(SourceKind::Catalog, "osu", "osu!", 1)
+            .game_for_title(&title("osu!", SourceKind::Catalog, "osu"), 1)
             .unwrap();
         let first = store
             .find_or_create_program("c:/osu!/osu!.exe", "osu!.exe", None)
@@ -274,7 +250,7 @@ mod tests {
     fn session_lifecycle() {
         let (_dir, mut store) = store();
         let game = store
-            .game_for_source(SourceKind::Catalog, "hades", "Hades", 0)
+            .game_for_title(&title("Hades", SourceKind::Catalog, "hades"), 0)
             .unwrap();
         let program = store
             .find_or_create_program("steam:1145360", "Hades.exe", Some(game))

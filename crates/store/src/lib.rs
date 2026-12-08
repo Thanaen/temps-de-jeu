@@ -10,6 +10,7 @@ use std::sync::LazyLock;
 use rusqlite::{Connection, OpenFlags};
 use rusqlite_migration::{M, Migrations};
 
+mod agent;
 mod purge;
 mod write;
 

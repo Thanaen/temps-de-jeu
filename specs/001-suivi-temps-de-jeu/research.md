@@ -35,6 +35,8 @@ Versions relevées sur crates.io le 2026-12-07.
 
 Ouvrir l'interface démarre l'agent s'il ne tourne pas : le suivi reprend dès que l'app est ouverte (cas limite « démarrage automatique désactivé », FR-016).
 
+**Boucle de l'agent (L12)** : au démarrage, l'agent clôt les sessions restées ouvertes par un arrêt brutal à leur dernier point de contrôle et purge les échéances passées, puis, au tout premier lancement (pas de clé `autostart_registered_at` dans `app_state`), inscrit le démarrage automatique ; l'inscription n'est plus tentée ensuite, pour qu'une désactivation par l'utilisateur tienne (FR-016), mais l'est de nouveau au lancement suivant si elle a échoué. Chaque programme est classé une fois par identité (R8) et la décision est retenue : suivi, ignoré, ou en attente. Un programme sans aucun indice n'est jamais écrit (FR-042) ; il n'est examiné de nouveau que s'il reste au moins deux minutes en plein écran au premier plan, ou quand les catalogues des launchers sont relus (toutes les 15 minutes). Quitter fait un dernier sondage où plus rien ne tourne : chaque session se clôt sur sa vraie mesure.
+
 **Raisons** :
 - Principe IV : « Il tourne fenêtre fermée, sans garder l'interface en mémoire. » Un processus GPUI sans fenêtre garde son contexte graphique et ses fontes ; le budget SC-006 (50 Mo résidents) serait difficile à tenir et impossible à garantir dans le temps.
 - Le cœur reste testable sans fenêtre (contrainte technique de la constitution) : l'agent est exactement ce cœur plus les adaptateurs OS.
@@ -99,7 +101,7 @@ Sous Wayland, il n'existe pas de protocole standard qui donne le processus au pr
 
 **Note Windows (L09)** : le trait `ForegroundSource` est lu par le cœur à chaque tick ; `GetForegroundWindow` y répond en un appel, sans thread ni boucle de messages. `SetWinEventHook` n'apporterait rien tant que l'agent sonde ; il reste l'option si l'agent devient piloté par les événements.
 
-**Note macOS (L10)** : `NSWorkspace` met `frontmostApplication` à jour et envoie ses notifications (veille, réveil) par la boucle d'événements du fil principal. L'agent doit la faire tourner ; c'est déjà le cas avec `tao` pour l'icône de la barre des menus (R10). À câbler au lot L12.
+**Note macOS (L10)** : `NSWorkspace` met `frontmostApplication` à jour et envoie ses notifications (veille, réveil) par la boucle d'événements du fil principal. L'agent doit la faire tourner ; c'est déjà le cas avec `tao` pour l'icône de la barre des menus (R10). La boucle de l'agent tourne sur le fil principal depuis le lot L12 mais ne fait pas encore tourner cette boucle d'événements : le lot L15 la câble, et d'ici là la veille se détecte par le saut d'horloge (R9).
 
 **Note Linux (L11)** : comme sous Windows, la fenêtre active est lue à chaque tick (deux allers-retours avec le serveur X) plutôt que suivie par `PropertyNotify`, qui demanderait un fil de plus. Une fenêtre fermée entre les deux lectures compte comme « rien au premier plan » ; un serveur X perdu, comme « inconnu », et la connexion est rouverte au tick suivant. Le pid vient d'abord du serveur X (extension X-Resource, `LocalClientPID`, lu par `SO_PEERCRED`) : `_NET_WM_PID` est le `getpid()` du client, faux pour un jeu dans un espace de noms de pid (Steam ou un jeu en Flatpak). `_NET_WM_PID` ne sert que pour un client distant ou un serveur sans X-Resource 1.2. Sous Wine, la fenêtre appartient au processus du jeu, celui dont R4 remplace le chemin par l'exécutable Windows. Sous Wayland, le premier plan reste inconnu, y compris pour les jeux XWayland, tant que T035 n'a pas vérifié `_NET_ACTIVE_WINDOW` sur matériel.
 
@@ -185,6 +187,8 @@ Les indices ne regardent que le système de fichiers autour de l'exécutable et 
 - Heure locale (FR-054) : `jiff` pour les fuseaux et les changements d'heure. Chaque session stocke son début en UTC et la date locale de son début, calculée au moment où elle commence. Une session à cheval sur minuit appartient en entier à cette date ; un changement de fuseau ne réattribue pas le passé.
 - Premier jour de la semaine : `GetLocaleInfoEx(LOCALE_IFIRSTDAYOFWEEK)` sous Windows, `NSCalendar.currentCalendar.firstWeekday` sous macOS, `nl_langinfo(_NL_TIME_FIRST_WEEKDAY)` sous Linux (glibc), lundi par défaut. Sous Linux, l'agent lit la locale de `LC_TIME` par `newlocale` et `nl_langinfo_l`, sans changer celle du processus, et compte le rang à partir de `_NL_TIME_WEEK_1STDAY` (une date, dimanche ou lundi selon la locale) ; la locale `C` vaut lundi. La veille passe par un fil abonné au signal `PrepareForSleep` de logind, qui attend sans sonder.
 
+**Note agent (L12)** : la boucle de l'agent tourne sur le fil principal, où sont créées les sources du système (celles de veille de Windows et de macOS ne passent pas d'un fil à l'autre). Un sondage, la publication de l'état, puis l'attente des commandes de l'interface jusqu'au sondage suivant. Sous macOS, `NSWorkspace` ne livre ses notifications de veille et de réveil que si la boucle d'événements du fil principal tourne : tant que le lot L15 ne la lui donne pas, la veille y est détectée par le saut d'horloge de cette décision seulement.
+
 ---
 
 ## R10. Zone de notification et démarrage automatique
@@ -225,6 +229,8 @@ L'inscription a lieu au premier lancement. Si l'utilisateur la désactive ensuit
 **Décision** : socket local (`interprocess` : tube nommé sous Windows, socket Unix ailleurs), messages JSON délimités par des sauts de ligne, version de protocole échangée à la connexion. Le socket sert aussi de verrou d'instance unique : un second agent qui ne peut pas s'y lier s'arrête. Détail dans [contracts/ipc.md](contracts/ipc.md).
 
 **Raisons** : un seul écrivain en base (R3), donc les corrections passent par l'agent ; l'interface reçoit l'état en direct (jeu en cours, durée) sans relire la base chaque seconde.
+
+**Note agent (L12)** : chaque connexion a un fil qui lit et un fil qui écrit ; la boucle de suivi ne touche jamais un socket. Elle publie son état dans un concentrateur qui met le message dans la file de chaque interface connectée (64 messages au plus : une interface qui n'en lit plus est déconnectée, le suivi n'attend jamais). `live` part à la connexion, quand l'état change (ni l'heure, ni les minutes jouées, ni le total du jour pendant une session : l'interface les interpole) et toutes les 10 secondes pendant une session ; `data_changed` part après tout sondage qui a écrit. Les commandes passent du fil de lecture à la boucle, qui répond sur la connexion d'origine ; seul `quit` est servi pour l'instant.
 
 ---
 

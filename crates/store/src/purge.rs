@@ -103,6 +103,7 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    use tdj_core::identity::Title;
     use tdj_core::model::{Detection, Precision, SourceKind};
     use tdj_core::undo::purge_deadline;
 
@@ -123,7 +124,14 @@ mod tests {
 
         fn game(&mut self, name: &str) -> GameId {
             self.store
-                .game_for_source(SourceKind::Catalog, name, name, 0)
+                .game_for_title(
+                    &Title {
+                        name: name.into(),
+                        source: SourceKind::Catalog,
+                        external_id: name.into(),
+                    },
+                    0,
+                )
                 .unwrap()
         }
 

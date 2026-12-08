@@ -1,13 +1,23 @@
 //! Agent de Temps de Jeu (research.md R2) : `temps-de-jeu --agent`.
 //!
-//! Pour l'instant il tient le socket local, qui fait de lui l'instance
-//! unique, et répond à l'interface. Le suivi arrive avec le lot L12.
+//! Il tient le socket local, qui fait de lui l'instance unique, sonde les
+//! processus, classe les programmes, suit les sessions, les écrit en base et
+//! pousse l'état en direct à l'interface connectée.
 
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Instant;
 
+use jiff::tz::TimeZone;
 use tdj_platform::ipc::{BindError, Endpoint, Server};
+use tdj_store::Store;
 
 mod ipc;
+mod recognize;
+mod run;
+mod system;
+
+pub use run::{Agent, Tick};
 
 /// Point d'entrée de `temps-de-jeu --agent`.
 pub fn run(app_version: &'static str) -> ExitCode {
@@ -19,10 +29,13 @@ pub fn run(app_version: &'static str) -> ExitCode {
         }
     };
     match Server::bind(&endpoint) {
-        Ok(server) => {
-            ipc::serve(&server, app_version);
-            ExitCode::SUCCESS
-        }
+        Ok(server) => match track(Arc::new(server), app_version) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("temps-de-jeu : {e}");
+                ExitCode::FAILURE
+            }
+        },
         // Instance unique : le premier agent continue, celui-ci s'efface.
         Err(BindError::AlreadyRunning) => {
             eprintln!("temps-de-jeu : un agent tourne déjà.");
@@ -31,6 +44,44 @@ pub fn run(app_version: &'static str) -> ExitCode {
         Err(e) => {
             eprintln!("temps-de-jeu : {e}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+/// La boucle de l'agent, sur le fil appelant : les sources du système n'en
+/// sortent pas (macOS y attendra sa boucle d'événements, lot L15). Un
+/// sondage, la publication de l'état, puis l'attente des commandes de
+/// l'interface jusqu'au sondage suivant. `quit` clôt les sessions et rend la
+/// main.
+fn track(server: Arc<Server>, app_version: &'static str) -> Result<(), String> {
+    let store = Store::open(&tdj_store::database_path().map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    let (probe, autostart) = system::sources()?;
+    let catalogs: Vec<Box<dyn tdj_launchers::LauncherCatalog>> =
+        vec![Box::new(tdj_launchers::steam::Steam::system())];
+    let mut agent = Agent::start(probe, autostart, store, catalogs, TimeZone::system())
+        .map_err(|e| e.to_string())?;
+    let mut service = ipc::Service::start(Arc::clone(&server), app_version);
+
+    loop {
+        let tick = agent.tick();
+        service.publish(agent.live(), tick.wrote, Instant::now());
+        let due = Instant::now() + tick.next;
+        while let Some(command) =
+            service.next_command(due.saturating_duration_since(Instant::now()))
+        {
+            if command.is_quit() {
+                agent.stop();
+                if let Some(reply) = command.answer() {
+                    service.reply(command.from, reply);
+                }
+                service.close();
+                server.release();
+                return Ok(());
+            }
+            if let Some(reply) = command.answer() {
+                service.reply(command.from, reply);
+            }
         }
     }
 }

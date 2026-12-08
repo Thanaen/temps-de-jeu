@@ -1,5 +1,5 @@
 //! T015 : avec le vrai exécutable, un second agent s'arrête et le premier
-//! répond à l'interface jusqu'à `quit`.
+//! répond à l'interface jusqu'à `quit`, après lui avoir donné son état.
 
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
@@ -66,8 +66,17 @@ fn second_agent_steps_aside_and_first_quits_on_request() {
     let stderr = String::from_utf8_lossy(&second.stderr);
     assert!(stderr.contains("un agent tourne déjà"), "{stderr}");
 
+    // L'agent donne son état en direct à qui se connecte (T037), avant de
+    // répondre à la commande.
     conn.send(&UiMessage::Quit { request_id: 1 }).unwrap();
-    let reply = conn.recv::<AgentMessage>().unwrap();
+    let mut live = 0;
+    let reply = loop {
+        match conn.recv::<AgentMessage>().unwrap() {
+            Some(AgentMessage::Live(_)) => live += 1,
+            other => break other,
+        }
+    };
+    assert!(live >= 1, "aucun état en direct reçu");
     assert_eq!(
         reply,
         Some(AgentMessage::Result(CommandResult {

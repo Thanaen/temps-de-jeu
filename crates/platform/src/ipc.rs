@@ -8,8 +8,9 @@
 //! agent qui ne peut pas s'y lier, parce qu'un premier répond, s'arrête.
 
 use std::ffi::OsString;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use interprocess::local_socket::prelude::*;
@@ -260,6 +261,66 @@ impl Connection {
     }
 }
 
+impl Connection {
+    /// Sépare la connexion en une moitié qui lit et une moitié qui écrit, à
+    /// confier à deux fils : l'un qui attend un message ne retient pas
+    /// l'autre. Ce qui était déjà lu après le `hello` reste à lire.
+    pub fn split(self) -> (Inbox, Outbox) {
+        let buffered = self.stream.buffer().to_vec();
+        // `&Stream` lit et écrit : un même flux sert aux deux moitiés.
+        let stream = Arc::new(self.stream.into_inner());
+        let reader = io::Cursor::new(buffered).chain(Shared(Arc::clone(&stream)));
+        (
+            Inbox {
+                reader: BufReader::new(reader),
+                line: String::new(),
+            },
+            Outbox { stream },
+        )
+    }
+}
+
+struct Shared(Arc<Stream>);
+
+impl Read for Shared {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        (&*self.0).read(buf)
+    }
+}
+
+/// Moitié d'une [`Connection`] qui lit.
+pub struct Inbox {
+    reader: BufReader<io::Chain<io::Cursor<Vec<u8>>, Shared>>,
+    line: String,
+}
+
+impl Inbox {
+    /// Comme [`Connection::recv`].
+    pub fn recv<T: DeserializeOwned>(&mut self) -> io::Result<Option<T>> {
+        self.line.clear();
+        if self.reader.read_line(&mut self.line)? == 0 {
+            return Ok(None);
+        }
+        protocol::decode(&self.line)
+            .map(Some)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    }
+}
+
+/// Moitié d'une [`Connection`] qui écrit.
+pub struct Outbox {
+    stream: Arc<Stream>,
+}
+
+impl Outbox {
+    /// Comme [`Connection::send`].
+    pub fn send<T: Serialize>(&mut self, message: &T) -> io::Result<()> {
+        let mut writer = &*self.stream;
+        writer.write_all(protocol::encode(message).as_bytes())?;
+        writer.flush()
+    }
+}
+
 /// Un message qui peut être un `hello` : `AgentMessage` ou `UiMessage`.
 pub trait IntoHello {
     fn into_hello(self) -> Option<Hello>;
@@ -322,6 +383,40 @@ mod tests {
         let (ui_hello, next) = agent.join().unwrap();
         assert_eq!(ui_hello, Hello::current("ui"));
         assert_eq!(next, Some(UiMessage::Quit { request_id: 3 }));
+    }
+
+    #[test]
+    fn halves_keep_what_was_already_read_and_work_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = endpoint(&dir, "split");
+        let server = Server::bind(&endpoint).unwrap();
+        let agent = thread::spawn(move || {
+            let mut conn = server.accept().unwrap();
+            conn.hello::<UiMessage>(&Hello::current("agent")).unwrap();
+            // Le message qui suit le `hello` est peut-être déjà dans le tampon.
+            thread::sleep(Duration::from_millis(100));
+            let (mut inbox, mut outbox) = conn.split();
+            let first = inbox.recv::<UiMessage>().unwrap();
+            outbox.send(&AgentMessage::DataChanged).unwrap();
+            let second = inbox.recv::<UiMessage>().unwrap();
+            let end = inbox.recv::<UiMessage>().unwrap();
+            (first, second, end)
+        });
+
+        let mut conn = Connection::connect(&endpoint).unwrap();
+        conn.hello::<AgentMessage>(&Hello::current("ui")).unwrap();
+        conn.send(&UiMessage::Quit { request_id: 1 }).unwrap();
+        assert_eq!(
+            conn.recv::<AgentMessage>().unwrap(),
+            Some(AgentMessage::DataChanged)
+        );
+        conn.send(&UiMessage::Quit { request_id: 2 }).unwrap();
+        drop(conn);
+
+        let (first, second, end) = agent.join().unwrap();
+        assert_eq!(first, Some(UiMessage::Quit { request_id: 1 }));
+        assert_eq!(second, Some(UiMessage::Quit { request_id: 2 }));
+        assert_eq!(end, None);
     }
 
     #[test]

@@ -668,3 +668,39 @@ fn input_from_before_the_agent_started_keeps_its_age() {
     assert_eq!(session.launched(), secs(240));
     assert_eq!(session.active(), Duration::ZERO);
 }
+
+/// L'agent lit la mesure d'une session ouverte pour l'état en direct : c'est
+/// celle que le prochain point de contrôle écrit.
+#[test]
+fn measure_of_an_open_session_is_what_the_checkpoint_writes() {
+    let mut world = World::new(T0);
+    world
+        .at(secs(0), Event::Start(process(7, "C:/Jeux/Hades.exe")))
+        .at(secs(0), Event::Foreground(Foreground::Process(7)));
+    let mut probe: FakeProbe = Probe {
+        clock: world.clock(),
+        processes: world.processes(),
+        foreground: world.foreground(),
+        activity: world.activity(),
+        power: world.power(),
+    };
+    let mut tracker = Tracker::new(TimeZone::UTC);
+    assert_eq!(tracker.measure("Hades", T0), None);
+
+    let mut checkpoint = None;
+    for _ in 0..20 {
+        world.apply(Event::Input);
+        world.advance(secs(5));
+        let events = probe.step(&mut tracker, classify);
+        checkpoint = events.into_iter().find_map(|event| match event {
+            TrackerEvent::Checkpoint { measure, .. } => Some(measure),
+            _ => None,
+        });
+        if checkpoint.is_some() {
+            break;
+        }
+    }
+    let written = checkpoint.expect("un point de contrôle en 100 s");
+    assert_eq!(tracker.measure("Hades", written.ended_at), Some(written));
+    assert_eq!(tracker.measure("Autre", written.ended_at), None);
+}
