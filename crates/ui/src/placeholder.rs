@@ -17,10 +17,10 @@ pub struct Placeholder {
 
 impl Placeholder {
     /// `id` distingue la barre de défilement de cet écran de celles des autres.
-    pub fn new(id: usize, title: Text) -> Placeholder {
+    pub fn new(id: &'static str, title: Text) -> Placeholder {
         Placeholder {
             title,
-            scroll: ScrollArea::new(("screen", id)),
+            scroll: ScrollArea::new(id),
         }
     }
 

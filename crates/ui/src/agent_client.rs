@@ -7,8 +7,11 @@ use std::io;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use async_channel::Sender;
 use tdj_core::protocol::{AgentMessage, Hello, PROTOCOL_VERSION};
 use tdj_platform::ipc::{Connection, Endpoint};
+
+use crate::feed::{FeedEvent, Loss};
 
 /// Temps laissé à un agent qu'on vient de lancer pour ouvrir son socket.
 pub const LAUNCH_WAIT: Duration = Duration::from_secs(2);
@@ -17,6 +20,59 @@ pub const LAUNCH_WAIT: Duration = Duration::from_secs(2);
 pub struct AgentLink {
     pub connection: Connection,
     pub agent: Hello,
+}
+
+impl AgentLink {
+    /// Lit l'agent jusqu'à la fermeture du socket, et poste ce qui intéresse
+    /// l'état en direct. Un message illisible est journalisé et ignoré : le
+    /// suivant peut l'être, et l'agent n'est pas arrêté pour autant. La
+    /// fermeture est le dernier événement.
+    pub fn forward(self, events: &Sender<FeedEvent>) {
+        // L'écriture reste ouverte : la fermer couperait la connexion.
+        let (mut inbox, _outbox) = self.connection.split();
+        loop {
+            match inbox.recv::<AgentMessage>() {
+                Ok(Some(message)) => {
+                    if let Some(event) = FeedEvent::of(message)
+                        && events.send_blocking(event).is_err()
+                    {
+                        return;
+                    }
+                }
+                Ok(None) => break,
+                Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                    eprintln!("temps-de-jeu : message de l'agent illisible : {e}");
+                }
+                Err(e) => {
+                    eprintln!("temps-de-jeu : lecture de l'agent : {e}");
+                    break;
+                }
+            }
+        }
+        let _ = events.send_blocking(FeedEvent::Closed(Loss::AgentGone));
+    }
+}
+
+/// Rejoint l'agent (en le lançant avec `launch` s'il ne répond pas), puis
+/// poste son état dans `events` jusqu'à la fermeture. À lancer dans son fil.
+pub fn run(launch: impl FnOnce() -> io::Result<()>, app_version: &str, events: &Sender<FeedEvent>) {
+    let linked = tdj_store::data_dir()
+        .map_err(|e| eprintln!("temps-de-jeu : {e}"))
+        .map(|dir| {
+            let endpoint = tdj_platform::ipc::Endpoint::for_current_user(&dir);
+            connect_or_launch(&endpoint, app_version, launch, LAUNCH_WAIT)
+        });
+    match linked {
+        Ok(Ok(link)) => return link.forward(events),
+        Ok(Err(LinkError::ProtocolMismatch(agent))) => {
+            eprintln!("temps-de-jeu : {}", LinkError::ProtocolMismatch(agent));
+            let _ = events.send_blocking(FeedEvent::Closed(Loss::ProtocolMismatch));
+            return;
+        }
+        Ok(Err(e)) => eprintln!("temps-de-jeu : {e}"),
+        Err(()) => {}
+    }
+    let _ = events.send_blocking(FeedEvent::Closed(Loss::AgentGone));
 }
 
 #[derive(Debug)]
@@ -91,7 +147,9 @@ fn handshake(mut connection: Connection, app_version: &str) -> Result<AgentLink,
 mod tests {
     use std::sync::mpsc;
 
-    use tdj_core::protocol::UiMessage;
+    use tdj_core::model::{GameId, Precision};
+    use tdj_core::platform::AutostartState;
+    use tdj_core::protocol::{Live, UiMessage};
     use tdj_platform::ipc::Server;
 
     use super::*;
@@ -185,5 +243,58 @@ mod tests {
             matches!(result, Err(LinkError::ProtocolMismatch(h)) if h.protocol == PROTOCOL_VERSION + 1)
         );
         agent.join().unwrap();
+    }
+
+    fn live(today_active_ms: i64) -> Live {
+        Live {
+            now: 0,
+            current: None,
+            today_active_ms,
+            unrecognized_pending: 0,
+            precision: Precision::Full,
+            autostart: AutostartState::Enabled,
+            update_available: None,
+        }
+    }
+
+    #[test]
+    fn an_unreadable_message_is_skipped_and_the_agent_is_still_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = endpoint(&dir, "garbled");
+        let server = Server::bind(&endpoint).unwrap();
+        let agent = thread::spawn(move || {
+            let mut conn = server.accept().unwrap();
+            let hello = Hello {
+                protocol: PROTOCOL_VERSION,
+                app_version: "agent".into(),
+            };
+            conn.hello::<UiMessage>(&hello).unwrap();
+            // Un message que l'interface ne comprend pas, puis deux qu'elle comprend.
+            conn.send(&UiMessage::MarkGame {
+                request_id: 1,
+                program_id: tdj_core::model::ProgramId(1),
+                game_id: Some(GameId(1)),
+            })
+            .unwrap();
+            conn.send(&AgentMessage::Live(live(1_000))).unwrap();
+            conn.send(&AgentMessage::DataChanged).unwrap();
+        });
+        let link =
+            connect_or_launch(&endpoint, "ui", || panic!("pas de lancement"), LAUNCH_WAIT).unwrap();
+        let (events, inbox) = async_channel::unbounded();
+        link.forward(&events);
+        agent.join().unwrap();
+        let received: Vec<_> = std::iter::from_fn(|| inbox.try_recv().ok()).collect();
+        assert!(
+            matches!(
+                received.as_slice(),
+                [
+                    FeedEvent::Live(l),
+                    FeedEvent::DataChanged,
+                    FeedEvent::Closed(Loss::AgentGone)
+                ] if l.today_active_ms == 1_000
+            ),
+            "{received:?}"
+        );
     }
 }

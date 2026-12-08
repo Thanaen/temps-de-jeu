@@ -38,6 +38,9 @@ home-today = Today
 home-week = This week
 home-top = Most played
 home-chart = Play time per day this week
+home-chart-hours = Play time per day this week, in hours
+chart-hours-caption = Per day, in hours
+home-today-games = Games played today
 home-no-games = No game played this week yet.
 home-collapse = Show fewer
 
@@ -62,24 +65,29 @@ compare-less = { $duration } less than last week at this point
 ready-title = All set
 ready-no-setup = No setup needed.
 ready-play = Launch a game as usual.
-ready-clock = Play time shows up here within a minute, with nothing to do.
+ready-clock = Play time shows up here within a minute, on its own.
 ready-privacy = Play time stays on this computer.
-ready-aria = First launch
 
 unrecognized-waiting =
     { $count ->
-        [one] { $number } unrecognized program is waiting for an answer
-       *[other] { $number } unrecognized programs are waiting for an answer
+        [one] { $number } unrecognized program needs an answer
+       *[other] { $number } unrecognized programs need an answer
     }
 
 # The "Now playing" strip, always there.
 live-now = Now playing
 live-since = since { $time }
-live-aria = Now playing: { $game }, { $duration }, since { $time }
+live-since-date = since { $date }, { $time }
+live-aria = Now playing: { $game }, { $duration }, { $since }
 live-idle-title = Tracking on
 live-idle-detail = No game running
 live-idle-aria = Tracking on: no game running
-live-lost = Tracking stopped
+live-lost-title = Tracking off
+live-lost-detail = Play time isn't being measured
+live-lost-aria = Tracking off: play time isn't being measured
+# The agent keeps tracking, but this window can't show it: different protocol.
+live-mismatch-detail = Restart Temps de Jeu to show it here
+live-mismatch-aria = Tracking on: restart Temps de Jeu to show it here
 
 # Written duration : "less than 1 min" is written "less than" 1 "min".
 duration-less-than = less than
@@ -91,7 +99,7 @@ unrecognized-programs =
        *[other] { $number } unrecognized programs
     }
 signal-degraded = Less precise measurement on this system
-signal-degraded-tip = This system does not say which window is in the foreground. Time counts while the game runs, outside idle periods.
+signal-degraded-tip = This system doesn't report which window is in front. Time counts while the game is running, except when idle.
 signal-autostart = Launch at startup turned off
 signal-update = Version { $version } available
 
@@ -106,6 +114,21 @@ weekday-short =
         [6] Sat
        *[7] Sun
     }
+date-short =
+    { $month ->
+        [1] Jan
+        [2] Feb
+        [3] Mar
+        [4] Apr
+        [5] May
+        [6] Jun
+        [7] Jul
+        [8] Aug
+        [9] Sep
+        [10] Oct
+        [11] Nov
+       *[12] Dec
+    } { $day }
 date-long =
     { $weekday ->
         [1] Monday
@@ -133,7 +156,8 @@ date-long =
 # Week chart : "Friday, December 4: 4 h 40".
 chart-day = { $date }: { $duration }
 chart-day-today = { $date }: { $duration } (today)
-chart-under-minute = < 1 min
+# The sign of "less than 1 min" in the chart, where "less than" does not fit.
+chart-less-than = <
 named-duration = { $name }: { $duration }
 
 # Unrecognized programs screen, until it has its content.

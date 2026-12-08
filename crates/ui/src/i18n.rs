@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use fluent_bundle::{FluentArgs, FluentBundle, FluentResource};
 use gpui::Global;
-use tdj_core::format::{DurationParts, Lang, number};
+use jiff::civil::Date;
+use tdj_core::format::{DurationParts, Lang, NBSP, number};
 use unic_langid::LanguageIdentifier;
 
 const FR: &str = include_str!("../locales/fr/main.ftl");
@@ -20,10 +21,10 @@ const EN: &str = include_str!("../locales/en/main.ftl");
 /// et un message du catalogue qu'aucune énumération ne déclare fait échouer
 /// le même test.
 macro_rules! message_ids {
-    ($(#[$meta:meta])* $name:ident { $($variant:ident => $id:literal,)+ }) => {
+    ($(#[$meta:meta])* $vis:vis $name:ident { $($variant:ident => $id:literal,)+ }) => {
         $(#[$meta])*
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        pub enum $name {
+        $vis enum $name {
             $($variant,)+
         }
 
@@ -42,7 +43,7 @@ macro_rules! message_ids {
 
 message_ids! {
     /// Un texte sans paramètre.
-    Text {
+    pub Text {
         AppName => "app-name",
         NavLabel => "nav-label",
         TabHome => "tab-home",
@@ -52,9 +53,12 @@ message_ids! {
         UnrecognizedTitle => "unrecognized-title",
         DurationUnderMinute => "duration-spoken-under-minute",
         HomeToday => "home-today",
+        HomeTodayGames => "home-today-games",
         HomeWeek => "home-week",
         HomeTop => "home-top",
         HomeChart => "home-chart",
+        HomeChartHours => "home-chart-hours",
+        ChartHoursCaption => "chart-hours-caption",
         HomeNoGames => "home-no-games",
         HomeCollapse => "home-collapse",
         CompareSame => "compare-same",
@@ -63,41 +67,27 @@ message_ids! {
         ReadyPlay => "ready-play",
         ReadyClock => "ready-clock",
         ReadyPrivacy => "ready-privacy",
-        ReadyAria => "ready-aria",
         LiveNow => "live-now",
         LiveIdleTitle => "live-idle-title",
         LiveIdleDetail => "live-idle-detail",
         LiveIdleAria => "live-idle-aria",
-        LiveLost => "live-lost",
+        LiveLostTitle => "live-lost-title",
+        LiveLostDetail => "live-lost-detail",
+        LiveLostAria => "live-lost-aria",
+        LiveMismatchDetail => "live-mismatch-detail",
+        LiveMismatchAria => "live-mismatch-aria",
         DurationLessThan => "duration-less-than",
+        ChartLessThan => "chart-less-than",
         SignalDegraded => "signal-degraded",
         SignalDegradedTip => "signal-degraded-tip",
         SignalAutostart => "signal-autostart",
-        ChartUnderMinute => "chart-under-minute",
-    }
-}
-
-message_ids! {
-    /// Un texte à paramètres nommés, que l'appelant fournit déjà écrits
-    /// (durée, heure, nom) : voir [`I18n::template`].
-    Template {
-        LiveSince => "live-since",
-        LiveAria => "live-aria",
-        CompareMore => "compare-more",
-        CompareLess => "compare-less",
-        UpdateAvailable => "signal-update",
-        DateLong => "date-long",
-        WeekdayShort => "weekday-short",
-        ChartDay => "chart-day",
-        ChartDayToday => "chart-day-today",
-        NamedDuration => "named-duration",
     }
 }
 
 message_ids! {
     /// Un texte accordé avec un nombre : le catalogue choisit la forme selon
     /// la variable de [`Counted::variable`] et écrit `$number`.
-    Counted {
+    pub Counted {
         GamesCount => "games-count",
         OthersToday => "others-today",
         OthersWeek => "others-week",
@@ -105,6 +95,17 @@ message_ids! {
         UnrecognizedWaiting => "unrecognized-waiting",
         SpokenHours => "duration-spoken-hours",
         SpokenMinutes => "duration-spoken-minutes",
+    }
+}
+
+message_ids! {
+    /// Les jours du calendrier : numéros en paramètres, mots dans le
+    /// catalogue. Seules [`I18n::date_long`], [`I18n::date_short`] et
+    /// [`I18n::weekday_short`] les appellent.
+    Calendar {
+        DateLong => "date-long",
+        DateShort => "date-short",
+        WeekdayShort => "weekday-short",
     }
 }
 
@@ -120,6 +121,115 @@ impl Counted {
             Counted::SpokenHours => "hours",
             Counted::SpokenMinutes => "minutes",
         }
+    }
+}
+
+/// Un texte à paramètres nommés : les paramètres font partie du type, donc un
+/// message du catalogue ne peut pas être appelé avec un paramètre en moins. Les
+/// valeurs arrivent déjà écrites (durée, heure, nom).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Template<'a> {
+    /// « depuis 20:12 », pour une session commencée aujourd'hui.
+    LiveSince {
+        time: &'a str,
+    },
+    /// « depuis le 13 oct., 10:16 », pour une session d'un autre jour.
+    LiveSinceDate {
+        date: &'a str,
+        time: &'a str,
+    },
+    /// `since` est le texte de [`Template::LiveSince`] ou de
+    /// [`Template::LiveSinceDate`].
+    LiveAria {
+        game: &'a str,
+        duration: &'a str,
+        since: &'a str,
+    },
+    CompareMore {
+        duration: &'a str,
+    },
+    CompareLess {
+        duration: &'a str,
+    },
+    UpdateAvailable {
+        version: &'a str,
+    },
+    ChartDay {
+        date: &'a str,
+        duration: &'a str,
+    },
+    ChartDayToday {
+        date: &'a str,
+        duration: &'a str,
+    },
+    NamedDuration {
+        name: &'a str,
+        duration: &'a str,
+    },
+}
+
+impl<'a> Template<'a> {
+    /// Tous les identifiants, dans l'ordre des variantes : un test les compare
+    /// au catalogue.
+    #[cfg(test)]
+    const IDS: &'static [&'static str] = &[
+        "live-since",
+        "live-since-date",
+        "live-aria",
+        "compare-more",
+        "compare-less",
+        "signal-update",
+        "chart-day",
+        "chart-day-today",
+        "named-duration",
+    ];
+
+    const fn id(self) -> &'static str {
+        match self {
+            Template::LiveSince { .. } => "live-since",
+            Template::LiveSinceDate { .. } => "live-since-date",
+            Template::LiveAria { .. } => "live-aria",
+            Template::CompareMore { .. } => "compare-more",
+            Template::CompareLess { .. } => "compare-less",
+            Template::UpdateAvailable { .. } => "signal-update",
+            Template::ChartDay { .. } => "chart-day",
+            Template::ChartDayToday { .. } => "chart-day-today",
+            Template::NamedDuration { .. } => "named-duration",
+        }
+    }
+
+    fn args(self) -> FluentArgs<'a> {
+        let mut args = FluentArgs::new();
+        let mut set = |name: &'static str, value: &'a str| args.set(name, value);
+        match self {
+            Template::LiveSince { time } => set("time", time),
+            Template::LiveSinceDate { date, time } => {
+                set("date", date);
+                set("time", time);
+            }
+            Template::LiveAria {
+                game,
+                duration,
+                since,
+            } => {
+                set("game", game);
+                set("duration", duration);
+                set("since", since);
+            }
+            Template::CompareMore { duration } | Template::CompareLess { duration } => {
+                set("duration", duration);
+            }
+            Template::UpdateAvailable { version } => set("version", version),
+            Template::ChartDay { date, duration } | Template::ChartDayToday { date, duration } => {
+                set("date", date);
+                set("duration", duration);
+            }
+            Template::NamedDuration { name, duration } => {
+                set("name", name);
+                set("duration", duration);
+            }
+        }
+        args
     }
 }
 
@@ -151,19 +261,8 @@ impl I18n {
         self.format(message.id(), None)
     }
 
-    /// Un texte à paramètres nommés. Les valeurs arrivent déjà écrites : les
-    /// durées par [`tdj_core::format`], les noms tels que la base les donne.
-    pub fn template(&self, message: Template, args: &[(&'static str, &str)]) -> String {
-        let mut fluent = FluentArgs::new();
-        for (name, value) in args {
-            fluent.set(*name, value.to_string());
-        }
-        self.format(message.id(), Some(&fluent))
-    }
-
-    /// Un nombre de la langue de l'app (« 1 240 », « 1,240 »).
-    pub fn number(&self, value: u64) -> String {
-        number(value, self.lang)
+    pub fn template(&self, message: Template) -> String {
+        self.format(message.id(), Some(&message.args()))
     }
 
     pub fn lang(&self) -> Lang {
@@ -171,21 +270,30 @@ impl I18n {
     }
 
     /// Un jour du calendrier, en toutes lettres : « vendredi 4 décembre ».
-    pub fn date_long(&self, day: jiff::civil::Date) -> String {
-        let weekday = i64::from(day.weekday().to_monday_one_offset());
-        let (number, month) = (i64::from(day.day()), i64::from(day.month()));
-        let mut args = FluentArgs::new();
-        args.set("weekday", weekday);
-        args.set("day", number);
-        args.set("month", month);
-        self.format(Template::DateLong.id(), Some(&args))
+    pub fn date_long(&self, day: Date) -> String {
+        self.calendar(Calendar::DateLong, day, true)
+    }
+
+    /// Un jour du calendrier, abrégé : « 13 oct. », « Oct 13 ».
+    pub fn date_short(&self, day: Date) -> String {
+        self.calendar(Calendar::DateShort, day, false)
     }
 
     /// Le jour de la semaine, abrégé : « lun. », « Mon ».
-    pub fn weekday_short(&self, day: jiff::civil::Date) -> String {
+    pub fn weekday_short(&self, day: Date) -> String {
         let mut args = FluentArgs::new();
         args.set("weekday", i64::from(day.weekday().to_monday_one_offset()));
-        self.format(Template::WeekdayShort.id(), Some(&args))
+        self.format(Calendar::WeekdayShort.id(), Some(&args))
+    }
+
+    fn calendar(&self, message: Calendar, day: Date, with_weekday: bool) -> String {
+        let mut args = FluentArgs::new();
+        if with_weekday {
+            args.set("weekday", i64::from(day.weekday().to_monday_one_offset()));
+        }
+        args.set("day", i64::from(day.day()));
+        args.set("month", i64::from(day.month()));
+        self.format(message.id(), Some(&args))
     }
 
     /// Un texte accordé : « 0 jeu », « 1 jeu », « 2 jeux ».
@@ -194,6 +302,22 @@ impl I18n {
         args.set(message.variable(), n);
         args.set("number", number(n, self.lang));
         self.format(message.id(), Some(&args))
+    }
+
+    /// Durée écrite, comme l'écran l'affiche : « 2 h 05 », « 41 min », « moins
+    /// de 1 min », « 0 min ». Seul « moins de » est un mot de catalogue : une
+    /// durée n'a pas d'autre texte.
+    pub fn duration(&self, duration: Duration) -> String {
+        match DurationParts::of(duration) {
+            DurationParts::Zero => format!("0{NBSP}min"),
+            DurationParts::UnderMinute => {
+                format!("{} 1{NBSP}min", self.text(Text::DurationLessThan))
+            }
+            DurationParts::Minutes(minutes) => format!("{minutes}{NBSP}min"),
+            DurationParts::HoursMinutes { hours, minutes } => {
+                format!("{}{NBSP}h{NBSP}{minutes:02}", number(hours, self.lang))
+            }
+        }
     }
 
     /// Durée lue par un lecteur d'écran : « 1 heure 24 minutes », « moins
@@ -237,131 +361,4 @@ fn parse(tag: &str, source: &str) -> FluentResource {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::BTreeSet;
-
-    use fluent_bundle::FluentResource;
-    use fluent_syntax::ast::Entry;
-
-    use super::*;
-
-    /// Identifiants des messages d'un catalogue, lus dans son arbre syntaxique.
-    fn catalog_ids(source: &str) -> BTreeSet<String> {
-        let resource: FluentResource = parse("test", source);
-        resource
-            .entries()
-            .filter_map(|entry| match entry {
-                Entry::Message(message) => Some(message.id.name.to_owned()),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn declared_ids() -> BTreeSet<String> {
-        let texts = Text::ALL.iter().map(|m| m.id());
-        let counted = Counted::ALL.iter().map(|m| m.id());
-        let templates = Template::ALL.iter().map(|m| m.id());
-        texts
-            .chain(counted)
-            .chain(templates)
-            .map(str::to_owned)
-            .collect()
-    }
-
-    #[test]
-    fn both_catalogs_hold_exactly_the_declared_messages() {
-        assert_eq!(catalog_ids(FR), declared_ids());
-        assert_eq!(catalog_ids(EN), declared_ids());
-    }
-
-    #[test]
-    fn every_message_formats_without_error_in_both_languages() {
-        for lang in [Lang::Fr, Lang::En] {
-            let i18n = I18n::new(lang);
-            for message in Text::ALL {
-                let pattern = i18n.bundle.get_message(message.id()).unwrap();
-                let mut errors = Vec::new();
-                i18n.bundle
-                    .format_pattern(pattern.value().unwrap(), None, &mut errors);
-                assert!(errors.is_empty(), "{message:?} en {lang:?} : {errors:?}");
-            }
-            let day = jiff::civil::date(2026, 12, 1);
-            assert!(!i18n.date_long(day).is_empty());
-            assert!(!i18n.weekday_short(day).is_empty());
-            for message in Template::ALL {
-                // Tous les paramètres que les messages connaissent ; `format`
-                // vérifie qu'aucun ne manque (`debug_assert!`).
-                let args = [
-                    "game", "duration", "time", "date", "version", "name", "weekday", "day",
-                    "month",
-                ];
-                let args: Vec<_> = args.iter().map(|name| (*name, "1")).collect();
-                assert!(
-                    !i18n.template(*message, &args).is_empty(),
-                    "{message:?} en {lang:?}"
-                );
-            }
-            for message in Counted::ALL {
-                // `format` vérifie l'absence d'erreur (`debug_assert!`).
-                let text = i18n.count(*message, 2);
-                assert!(!text.is_empty(), "{message:?} en {lang:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn french_counts_zero_and_one_as_singular() {
-        let fr = I18n::new(Lang::Fr);
-        assert_eq!(fr.count(Counted::GamesCount, 0), "0\u{a0}jeu");
-        assert_eq!(fr.count(Counted::GamesCount, 1), "1\u{a0}jeu");
-        assert_eq!(fr.count(Counted::GamesCount, 2), "2\u{a0}jeux");
-        assert_eq!(fr.count(Counted::GamesCount, 1_240), "1\u{a0}240\u{a0}jeux");
-    }
-
-    #[test]
-    fn english_counts_only_one_as_singular() {
-        let en = I18n::new(Lang::En);
-        assert_eq!(en.count(Counted::GamesCount, 0), "0\u{a0}games");
-        assert_eq!(en.count(Counted::GamesCount, 1), "1\u{a0}game");
-        assert_eq!(en.count(Counted::GamesCount, 1_240), "1,240\u{a0}games");
-    }
-
-    fn minutes(n: u64) -> Duration {
-        Duration::from_secs(n * 60)
-    }
-
-    #[test]
-    fn spoken_durations_agree_in_number_in_french() {
-        let fr = I18n::new(Lang::Fr);
-        let said = |n| fr.duration_spoken(minutes(n)).replace('\u{a0}', "~");
-        assert_eq!(said(84), "1~heure 24~minutes");
-        assert_eq!(said(120), "2~heures");
-        assert_eq!(said(121), "2~heures 1~minute");
-        assert_eq!(said(1), "1~minute");
-        assert_eq!(said(0), "0~minute");
-        assert_eq!(
-            fr.duration_spoken(Duration::from_secs(20)),
-            "moins d’une minute"
-        );
-    }
-
-    #[test]
-    fn spoken_durations_agree_in_number_in_english() {
-        let en = I18n::new(Lang::En);
-        let said = |n| en.duration_spoken(minutes(n)).replace('\u{a0}', "~");
-        assert_eq!(said(84), "1~hour 24~minutes");
-        assert_eq!(said(0), "0~minutes");
-        assert_eq!(said(1), "1~minute");
-        assert_eq!(said(60 * 1_234), "1,234~hours");
-        assert_eq!(
-            en.duration_spoken(Duration::from_secs(20)),
-            "less than a minute"
-        );
-    }
-
-    #[test]
-    fn tabs_are_named_in_the_language_of_the_app() {
-        assert_eq!(I18n::new(Lang::Fr).text(Text::TabHistory), "Historique");
-        assert_eq!(I18n::new(Lang::En).text(Text::TabHistory), "History");
-    }
-}
+mod tests;

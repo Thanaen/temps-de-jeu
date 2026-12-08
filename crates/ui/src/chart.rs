@@ -7,53 +7,78 @@
 //! barre, avec un plancher d'une heure. Un jour d'avant le suivi ou à venir n'a
 //! ni barre ni valeur (règle 14) ; un jour à 0 min a un simple trait.
 
+use std::time::Duration;
+
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Div, FontWeight, InteractiveElement as _, ParentElement as _, Role, SharedString,
+    Div, FontWeight, InteractiveElement as _, ParentElement as _, Role, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, div, px, relative,
 };
 use jiff::civil::Date;
 
-use crate::duration::{DurationStyle, duration};
+use crate::duration::{DurationStyle, duration, rounded_hours};
 use crate::i18n::{I18n, Template, Text};
-use crate::theme::{Colors, font, motion, radius, size, space, type_size};
-use crate::tooltip::tooltip;
+use crate::text::small;
+use crate::theme::{Colors, radius, size, space, type_size};
+use crate::tooltip::{Anchor, with_tooltip};
 
 /// Un jour du graphique.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChartDay {
     pub date: Date,
     /// `None` : à venir, ou d'avant le début du suivi.
-    pub active_ms: Option<i64>,
+    pub active: Option<Duration>,
     pub today: bool,
 }
 
 /// Espace sous la barre la plus haute pour la valeur écrite au-dessus.
 const VALUE_ROOM: f32 = 24.;
 
-const ONE_MINUTE_MS: i64 = 60_000;
+const ONE_MINUTE: Duration = Duration::from_secs(60);
 
-/// Hauteur de la barre de `ms`, sur une échelle de `scale_ms` pour `height` px.
-fn bar_height(ms: i64, scale_ms: i64, height: f32) -> f32 {
-    if ms <= 0 {
+/// À partir de là, un jour ne tient plus en « 161 h 00 » : les valeurs
+/// s'écrivent en heures arrondies, unité dite une fois (design-system.md,
+/// section 4, « Barres » ; DESIGN.md, règle 12). Une valeur de 100 h et plus
+/// a au moins sept caractères, que la colonne d'un jour ne contient pas à
+/// 820 px.
+const ROUNDED_FROM: Duration = Duration::from_secs(100 * 3_600);
+
+/// Hauteur de la barre de `value`, sur une échelle de `scale` pour `height` px.
+fn bar_height(value: Duration, scale: Duration, height: f32) -> f32 {
+    if value.is_zero() {
         return 0.;
     }
-    ((ms as f64 / scale_ms as f64) as f32 * height)
+    ((value.as_secs_f64() / scale.as_secs_f64()) as f32 * height)
         .round()
         .max(3.)
 }
 
 /// L'échelle : la plus haute barre, au moins une heure.
-fn scale_ms(days: &[ChartDay]) -> i64 {
-    let floor = size::CHART_SCALE_FLOOR_MINUTES as i64 * ONE_MINUTE_MS;
+fn scale(days: &[ChartDay]) -> Duration {
+    let floor = ONE_MINUTE * size::CHART_SCALE_FLOOR_MINUTES as u32;
     days.iter()
-        .filter_map(|d| d.active_ms)
-        .fold(floor, i64::max)
+        .filter_map(|d| d.active)
+        .fold(floor, Duration::max)
+}
+
+/// Un jour atteint 100 h : les valeurs sont des heures arrondies.
+fn is_rounded(days: &[ChartDay]) -> bool {
+    days.iter()
+        .filter_map(|d| d.active)
+        .any(|d| d >= ROUNDED_FROM)
 }
 
 /// La valeur écrite au-dessus d'une barre. Sous une minute, « < 1 min » : la
 /// colonne n'a pas la place de « moins de 1 min » (la durée exacte est dans
 /// l'infobulle et le texte lu).
-fn value(day: &ChartDay, ms: i64, i18n: &I18n, colors: &Colors, index: usize) -> Div {
+fn value(
+    day: &ChartDay,
+    active: Duration,
+    rounded: bool,
+    i18n: &I18n,
+    colors: &Colors,
+    index: usize,
+) -> Div {
     let hot = day.today;
     let weight = if hot {
         FontWeight::SEMIBOLD
@@ -65,200 +90,235 @@ fn value(day: &ChartDay, ms: i64, i18n: &I18n, colors: &Colors, index: usize) ->
     } else {
         colors.text_secondary
     };
-    let line = div().flex().justify_center().min_h(px(16.)).flex_none();
-    if ms > 0 && ms < ONE_MINUTE_MS {
-        return line
-            .font_family(font::NUMERIC)
-            .text_size(type_size::CAPTION)
-            .font_weight(weight)
-            .text_color(color)
-            .whitespace_nowrap()
-            .child(SharedString::from(i18n.text(Text::ChartUnderMinute)));
-    }
-    line.child(duration(
-        ("chart-value", index),
-        ms,
-        &DurationStyle {
-            size: type_size::CAPTION,
-            weight,
-            color,
-            unit_color: color,
-            optical: false,
-        },
-        i18n,
-    ))
+    let style = DurationStyle::caption(color, weight);
+    let id = ("chart-value", index);
+    let text = if rounded {
+        rounded_hours(id, active, &style, i18n)
+    } else {
+        duration(id, active, &style, i18n)
+    };
+    div()
+        .flex()
+        .justify_center()
+        .min_h(px(16.))
+        .flex_none()
+        .child(text)
 }
 
 /// Ce que lit un lecteur d'écran, et l'infobulle d'une barre.
-fn day_text(day: &ChartDay, ms: i64, i18n: &I18n, spoken: bool) -> String {
+fn day_text(day: &ChartDay, active: Duration, i18n: &I18n, spoken: bool) -> String {
     let date = i18n.date_long(day.date);
     let duration = if spoken {
-        i18n.duration_spoken(std::time::Duration::from_millis(ms.max(0) as u64))
+        i18n.duration_spoken(active)
     } else {
-        tdj_core::format::duration(
-            std::time::Duration::from_millis(ms.max(0) as u64),
-            i18n.lang(),
-        )
+        i18n.duration(active)
     };
-    let template = if day.today {
-        Template::ChartDayToday
+    if day.today {
+        i18n.template(Template::ChartDayToday {
+            date: &date,
+            duration: &duration,
+        })
     } else {
-        Template::ChartDay
-    };
-    i18n.template(template, &[("date", &date), ("duration", &duration)])
+        i18n.template(Template::ChartDay {
+            date: &date,
+            duration: &duration,
+        })
+    }
 }
 
-pub fn week_chart(days: &[ChartDay], i18n: &I18n, colors: &Colors) -> Div {
-    let scale = scale_ms(days);
+/// Un jour : sa barre et son nom, et l'infobulle de l'un et de l'autre.
+fn column(
+    index: usize,
+    day: &ChartDay,
+    scale: Duration,
+    rounded: bool,
+    i18n: &I18n,
+    colors: &Colors,
+) -> Stateful<Div> {
+    let strong = day.today;
     let height: f32 = size::CHART_HEIGHT.into();
-    let top = radius::SM;
-    let columns = days.iter().enumerate().map(|(index, day)| {
-        let column = div()
-            .id(("chart-day", index))
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .justify_end()
-            .items_center()
-            .gap(space::S1);
-        let Some(ms) = day.active_ms else {
-            return column;
-        };
-        let fill = if day.today {
-            colors.accent
+    let label = div()
+        .px(px(4.))
+        .py(px(2.))
+        .whitespace_nowrap()
+        .text_size(type_size::CAPTION)
+        .line_height(relative(1.35))
+        .font_weight(if strong {
+            FontWeight::SEMIBOLD
         } else {
-            colors.data_bar
-        };
-        let bar = if ms == 0 {
+            FontWeight::NORMAL
+        })
+        .text_color(if strong {
+            colors.text_primary
+        } else {
+            colors.text_tertiary
+        })
+        .child(SharedString::from(i18n.weekday_short(day.date)));
+    let mut plot = div()
+        .w_full()
+        .h(px(height + VALUE_ROOM))
+        // Le trait de l'axe, posé par le graphique, prend 1 px sous la barre.
+        .mb(px(1.))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .items_center()
+        .gap(space::S1);
+    let mut column = div()
+        .id(("chart-day", index))
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(space::S1);
+    if let Some(active) = day.active {
+        let bar = if active.is_zero() {
             // Zéro veut dire « mesuré, et rien joué » : un trait, pas une barre.
+            div().h(px(2.)).bg(if day.today {
+                colors.accent
+            } else {
+                colors.data_bar_muted
+            })
+        } else {
             div()
-                .w_full()
-                .max_w(size::CHART_BAR_MAX_WIDTH)
-                .h(px(2.))
+                .h(px(bar_height(active, scale, height)))
+                .rounded_tl(radius::SM)
+                .rounded_tr(radius::SM)
                 .bg(if day.today {
                     colors.accent
                 } else {
-                    colors.data_bar_muted
+                    colors.data_bar
                 })
-        } else {
-            div()
-                .w_full()
-                .max_w(size::CHART_BAR_MAX_WIDTH)
-                .h(px(bar_height(ms, scale, height)))
-                .rounded_tl(top)
-                .rounded_tr(top)
-                .bg(fill)
         };
-        let tip = SharedString::from(day_text(day, ms, i18n, false));
-        column
-            .tooltip_show_delay(motion::TOOLTIP_DELAY)
-            .tooltip(tooltip(tip))
-            .child(value(day, ms, i18n, colors, index))
-            .child(bar)
-    });
-    let labels = days.iter().map(|day| {
-        let strong = day.today;
-        div().flex_1().min_w_0().flex().justify_center().child(
-            div()
-                .px(px(4.))
-                .py(px(2.))
-                .whitespace_nowrap()
-                .text_size(type_size::CAPTION)
-                .line_height(relative(1.35))
-                .font_weight(if strong {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(if strong {
-                    colors.text_primary
-                } else {
-                    colors.text_tertiary
-                })
-                .child(SharedString::from(i18n.weekday_short(day.date))),
-        )
-    });
+        plot = plot
+            .child(value(day, active, rounded, i18n, colors, index))
+            .child(bar.w_full().max_w(size::CHART_BAR_MAX_WIDTH));
+        let tip = SharedString::from(day_text(day, active, i18n, false));
+        column = with_tooltip(column, Anchor::start(), move |_, _| Some(tip.clone()));
+    }
+    column.child(plot).child(label)
+}
+
+pub fn week_chart(days: &[ChartDay], i18n: &I18n, colors: &Colors) -> Div {
+    let scale = scale(days);
+    let rounded = is_rounded(days);
+    let height: f32 = size::CHART_HEIGHT.into();
     let spoken: Vec<_> = days
         .iter()
-        .filter_map(|day| day.active_ms.map(|ms| day_text(day, ms, i18n, true)))
+        .filter_map(|day| day.active.map(|a| day_text(day, a, i18n, true)))
         .collect();
-    let description = format!("{}. {}", i18n.text(Text::HomeChart), spoken.join(", "));
+    let title = if rounded {
+        Text::HomeChartHours
+    } else {
+        Text::HomeChart
+    };
+    let description = format!("{}. {}", i18n.text(title), spoken.join(", "));
+    // La ligne « en heures » prend la place de la marge au-dessus du
+    // graphique : rien ne descend quand un jour atteint 100 h (DESIGN.md,
+    // règle 1).
+    let caption = small(i18n.text(Text::ChartHoursCaption), colors.text_tertiary)
+        .text_size(type_size::CAPTION)
+        .min_h(px(16.))
+        .mb(space::S2);
     div()
+        .mt(if rounded { px(0.) } else { space::S6 })
         .flex()
         .flex_col()
-        .gap(space::S1)
+        .when(rounded, |chart| chart.child(caption))
         .child(
             div()
                 .id("week-chart")
                 .role(Role::Image)
                 .aria_label(SharedString::from(description))
+                .relative()
                 .flex()
-                .items_end()
                 .gap(space::S2)
-                .h(px(height + VALUE_ROOM))
-                .border_b_1()
-                .border_color(colors.border_strong)
-                .children(columns),
+                .children(
+                    days.iter()
+                        .enumerate()
+                        .map(|(i, day)| column(i, day, scale, rounded, i18n, colors)),
+                )
+                .child(
+                    // L'axe, sur toute la largeur, sous le tracé de chaque jour.
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(px(height + VALUE_ROOM))
+                        .h(px(1.))
+                        .bg(colors.border_strong),
+                ),
         )
-        .child(div().flex().gap(space::S2).children(labels))
 }
 
 #[cfg(test)]
 mod tests {
     use jiff::civil::date;
-    use tdj_core::format::Lang;
+    use tdj_core::format::{Lang, NBSP};
 
     use super::*;
 
-    fn day(ms: Option<i64>, today: bool) -> ChartDay {
+    fn day(active: Option<Duration>, today: bool) -> ChartDay {
         ChartDay {
             date: date(2026, 12, 4),
-            active_ms: ms,
+            active,
             today,
         }
     }
 
+    fn minutes(m: u64) -> Option<Duration> {
+        Some(ONE_MINUTE * m as u32)
+    }
+
     #[test]
     fn the_scale_has_a_floor_of_one_hour() {
-        let minutes = |m: i64| Some(m * ONE_MINUTE_MS);
         assert_eq!(
-            scale_ms(&[day(minutes(1), false), day(None, false)]),
-            60 * ONE_MINUTE_MS
+            scale(&[day(minutes(1), false), day(None, false)]),
+            60 * ONE_MINUTE
         );
         assert_eq!(
-            scale_ms(&[day(minutes(280), false), day(minutes(90), true)]),
-            280 * ONE_MINUTE_MS
+            scale(&[day(minutes(280), false), day(minutes(90), true)]),
+            280 * ONE_MINUTE
         );
     }
 
     #[test]
     fn a_played_minute_is_always_visible_and_zero_has_no_bar() {
-        assert_eq!(bar_height(0, 3_600_000, 140.), 0.);
-        assert_eq!(bar_height(ONE_MINUTE_MS, 3_600_000, 140.), 3.);
-        assert_eq!(bar_height(3_600_000, 3_600_000, 140.), 140.);
-        assert_eq!(bar_height(1_800_000, 3_600_000, 140.), 70.);
+        let hour = 60 * ONE_MINUTE;
+        assert_eq!(bar_height(Duration::ZERO, hour, 140.), 0.);
+        assert_eq!(bar_height(ONE_MINUTE, hour, 140.), 3.);
+        assert_eq!(bar_height(hour, hour, 140.), 140.);
+        assert_eq!(bar_height(hour / 2, hour, 140.), 70.);
+    }
+
+    #[test]
+    fn values_are_rounded_hours_from_a_day_of_100_hours() {
+        assert!(!is_rounded(&[day(minutes(99 * 60 + 59), false)]));
+        assert!(is_rounded(&[
+            day(minutes(60), false),
+            day(minutes(100 * 60), true)
+        ]));
+        assert!(!is_rounded(&[day(None, false)]));
     }
 
     #[test]
     fn a_bar_is_described_with_its_day_and_marks_today() {
         let fr = I18n::new(Lang::Fr);
-        let said = |d: &ChartDay, ms| day_text(d, ms, &fr, true).replace('\u{a0}', "~");
+        let said = |d: &ChartDay, active| day_text(d, active, &fr, true).replace(NBSP, "~");
         assert_eq!(
-            said(&day(None, false), 280 * ONE_MINUTE_MS),
+            said(&day(None, false), 280 * ONE_MINUTE),
             "vendredi 4~décembre~: 4~heures 40~minutes"
         );
         assert_eq!(
-            said(&day(None, true), 0),
+            said(&day(None, true), Duration::ZERO),
             "vendredi 4~décembre~: 0~minute (aujourd’hui)"
         );
-        let shown =
-            day_text(&day(None, false), 280 * ONE_MINUTE_MS, &fr, false).replace('\u{a0}', "~");
+        let shown = day_text(&day(None, false), 280 * ONE_MINUTE, &fr, false).replace(NBSP, "~");
         assert_eq!(shown, "vendredi 4~décembre~: 4~h~40");
         let en = I18n::new(Lang::En);
         assert_eq!(
-            day_text(&day(None, true), 20_000, &en, true).replace('\u{a0}', "~"),
+            day_text(&day(None, true), Duration::from_secs(20), &en, true).replace(NBSP, "~"),
             "Friday, December 4: less than a minute (today)"
         );
     }

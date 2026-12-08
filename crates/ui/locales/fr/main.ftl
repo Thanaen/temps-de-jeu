@@ -38,6 +38,9 @@ home-today = Aujourd’hui
 home-week = Cette semaine
 home-top = Les plus joués
 home-chart = Temps de jeu par jour cette semaine
+home-chart-hours = Temps de jeu par jour cette semaine, en heures
+chart-hours-caption = Par jour, en heures
+home-today-games = Jeux joués aujourd’hui
 home-no-games = Aucun jeu lancé cette semaine pour l’instant.
 home-collapse = Réduire la liste
 
@@ -64,7 +67,6 @@ ready-no-setup = Aucun réglage nécessaire.
 ready-play = Lancer un jeu, comme d’habitude.
 ready-clock = Le temps de jeu s’affiche ici dans la minute, sans rien faire.
 ready-privacy = Les temps de jeu restent sur cet ordinateur.
-ready-aria = Premier lancement
 
 unrecognized-waiting =
     { $count ->
@@ -75,11 +77,17 @@ unrecognized-waiting =
 # Bandeau « En cours », toujours présent.
 live-now = En cours
 live-since = depuis { $time }
-live-aria = En cours : { $game }, { $duration }, depuis { $time }
+live-since-date = depuis le { $date }, { $time }
+live-aria = En cours : { $game }, { $duration }, { $since }
 live-idle-title = Suivi actif
 live-idle-detail = Aucun jeu en cours
 live-idle-aria = Suivi actif : aucun jeu en cours
-live-lost = Suivi à l’arrêt
+live-lost-title = Suivi à l’arrêt
+live-lost-detail = Le temps de jeu n’est pas mesuré
+live-lost-aria = Suivi à l’arrêt : le temps de jeu n’est pas mesuré
+# L'agent continue de suivre, mais pas de le dire ici : protocole différent.
+live-mismatch-detail = Redémarrer Temps de Jeu pour l’afficher ici
+live-mismatch-aria = Suivi actif : redémarrer Temps de Jeu pour l’afficher ici
 
 # Durée écrite : « moins de 1 min » s'écrit « moins de » 1 « min ».
 duration-less-than = moins de
@@ -105,6 +113,24 @@ weekday-short =
         [5] ven.
         [6] sam.
        *[7] dim.
+    }
+date-short =
+    { $day ->
+        [1] 1er
+       *[other] { $day }
+    } { $month ->
+        [1] janv.
+        [2] févr.
+        [3] mars
+        [4] avr.
+        [5] mai
+        [6] juin
+        [7] juil.
+        [8] août
+        [9] sept.
+        [10] oct.
+        [11] nov.
+       *[12] déc.
     }
 date-long =
     { $weekday ->
@@ -136,7 +162,8 @@ date-long =
 # Graphique de la semaine : « vendredi 4 décembre : 4 h 40 ».
 chart-day = { $date } : { $duration }
 chart-day-today = { $date } : { $duration } (aujourd’hui)
-chart-under-minute = < 1 min
+# Le signe de « moins de 1 min » dans le graphique, où « moins de » ne tient pas.
+chart-less-than = <
 named-duration = { $name } : { $duration }
 
 # Écran des programmes non reconnus, en attendant son contenu.

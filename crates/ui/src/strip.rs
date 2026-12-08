@@ -9,27 +9,22 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, Div, ElementId, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, div, px, relative,
+    Styled as _, div, px,
 };
+use jiff::civil::DateTime;
+use std::time::Duration;
 use tdj_core::protocol::CurrentSession;
 
-use crate::clock::clock_time;
+use crate::clock::{Clock, clock_time};
 use crate::duration::{DurationStyle, duration};
 use crate::env::Env;
+use crate::feed::{FeedNow, Loss};
 use crate::i18n::{I18n, Template, Text};
 use crate::monogram::monogram;
 use crate::name::{NameStyle, name_label};
+use crate::text::small;
 use crate::theme::{Colors, motion, size, space, type_size};
-
-/// Ce que le bandeau montre.
-pub enum StripState<'a> {
-    /// Pas encore de nouvelle de l'agent.
-    Waiting,
-    /// L'agent ne répond plus : plus personne ne mesure.
-    Lost,
-    Idle,
-    Playing(&'a CurrentSession),
-}
+use crate::tooltip::{BoundsCell, measure};
 
 /// Le point « En cours » : trois battements d'opacité sur 6 s, puis fixe. Il
 /// repart avec chaque session ; en mouvement réduit, il reste fixe.
@@ -49,6 +44,7 @@ fn live_dot(session_start: i64, colors: &Colors, reduce_motion: bool) -> impl In
     .into_any_element()
 }
 
+/// Le suivi est actif, sans jeu : un point plein.
 fn idle_dot(colors: &Colors) -> Div {
     div()
         .flex_none()
@@ -57,25 +53,58 @@ fn idle_dot(colors: &Colors) -> Div {
         .bg(colors.data_bar)
 }
 
-fn small(text: impl Into<SharedString>, weight: FontWeight, color: gpui::Rgba) -> Div {
+/// Le suivi est à l'arrêt : un point creux, pour que la forme dise la
+/// différence avant la couleur (DESIGN.md, règles 8 et 9).
+fn lost_dot(colors: &Colors) -> Div {
     div()
         .flex_none()
+        .size(px(8.))
+        .rounded_full()
+        .border(px(1.5))
+        .border_color(colors.data_bar)
+}
+
+/// Un texte du bandeau : sur une ligne, jamais coupé.
+fn line(text: impl Into<SharedString>, weight: FontWeight, color: gpui::Rgba) -> Div {
+    small(text, color)
+        .flex_none()
         .whitespace_nowrap()
-        .text_size(type_size::SMALL)
         .font_weight(weight)
-        .line_height(relative(type_size::LINE_HEIGHT_TEXT))
-        .text_color(color)
-        .child(text.into())
+}
+
+/// « depuis 20:12 » pour une session d'aujourd'hui, « depuis le 13 oct.,
+/// 10:16 » pour une session commencée un autre jour.
+fn since(started: DateTime, today: DateTime, i18n: &I18n) -> String {
+    let time = clock_time(started);
+    if started.date() == today.date() {
+        i18n.template(Template::LiveSince { time: &time })
+    } else {
+        let date = i18n.date_short(started.date());
+        i18n.template(Template::LiveSinceDate {
+            date: &date,
+            time: &time,
+        })
+    }
+}
+
+/// Le titre et le détail d'un bandeau sans jeu, avec le texte que lit un
+/// lecteur d'écran.
+struct Resting {
+    dot: Div,
+    detail: Text,
+    aria: Text,
 }
 
 /// `signals` : ce qui s'ajoute au repos (voir `banners`).
 pub fn live_strip(
-    state: StripState<'_>,
+    now: &FeedNow,
     signals: Vec<AnyElement>,
+    clock: &Clock,
     env: &Env,
     i18n: &I18n,
     colors: &Colors,
 ) -> Stateful<Div> {
+    let below = BoundsCell::default();
     let row = div()
         .max_w(size::CONTENT_MAX_WIDTH)
         .mx_auto()
@@ -84,89 +113,54 @@ pub fn live_strip(
         .flex()
         .items_center()
         .gap(space::S3);
-    let (row, label) = match state {
-        StripState::Waiting => (row, None),
-        StripState::Lost => {
-            let text = i18n.text(Text::LiveLost);
-            let row = row.child(idle_dot(colors)).child(small(
-                text.clone(),
-                FontWeight::SEMIBOLD,
-                colors.text_primary,
-            ));
-            (row, Some(text))
-        }
-        StripState::Idle => {
-            let row = row
-                .child(idle_dot(colors))
-                .child(small(
-                    i18n.text(Text::LiveIdleTitle),
-                    FontWeight::SEMIBOLD,
-                    colors.text_primary,
-                ))
-                .child(small(
-                    i18n.text(Text::LiveIdleDetail),
-                    FontWeight::NORMAL,
-                    colors.text_secondary,
-                ))
-                .children(signals);
-            (row, Some(i18n.text(Text::LiveIdleAria)))
-        }
-        StripState::Playing(current) => {
-            let time = clock_time(current.session_started_at);
-            let since = i18n.template(Template::LiveSince, &[("time", &time)]);
-            let spoken = i18n.duration_spoken(std::time::Duration::from_millis(
-                current.active_ms.max(0) as u64,
-            ));
-            let label = i18n.template(
-                Template::LiveAria,
-                &[
-                    ("game", &current.name),
-                    ("duration", &spoken),
-                    ("time", &time),
-                ],
-            );
-            let row = row
-                .child(live_dot(
-                    current.session_started_at,
-                    colors,
-                    env.reduce_motion,
-                ))
-                .child(small(
-                    i18n.text(Text::LiveNow),
-                    FontWeight::SEMIBOLD,
-                    colors.accent_text,
-                ))
-                .child(monogram(&current.name, 28., colors))
-                .child(
-                    name_label(
-                        "live-game",
-                        &current.name,
-                        &NameStyle {
-                            size: type_size::LEAD,
-                            weight: FontWeight::SEMIBOLD,
-                            color: colors.text_primary,
-                        },
-                    )
-                    .flex_initial(),
-                )
-                .child(duration(
-                    "live-duration",
-                    current.active_ms,
-                    &DurationStyle {
-                        size: type_size::LEAD,
-                        weight: FontWeight::MEDIUM,
-                        color: colors.text_primary,
-                        unit_color: colors.text_secondary,
-                        optical: false,
-                    },
-                    i18n,
-                ))
-                .child(small(since, FontWeight::NORMAL, colors.text_secondary));
-            (row, Some(label))
-        }
+    let (row, label) = match now {
+        FeedNow::Waiting => (row, None),
+        FeedNow::Lost {
+            loss: Loss::AgentGone,
+            ..
+        } => resting(
+            row,
+            Text::LiveLostTitle,
+            Resting {
+                dot: lost_dot(colors),
+                detail: Text::LiveLostDetail,
+                aria: Text::LiveLostAria,
+            },
+            Vec::new(),
+            (i18n, colors),
+        ),
+        FeedNow::Lost {
+            loss: Loss::ProtocolMismatch,
+            ..
+        } => resting(
+            row,
+            Text::LiveIdleTitle,
+            Resting {
+                dot: idle_dot(colors),
+                detail: Text::LiveMismatchDetail,
+                aria: Text::LiveMismatchAria,
+            },
+            Vec::new(),
+            (i18n, colors),
+        ),
+        FeedNow::Live(live) => match &live.current {
+            None => resting(
+                row,
+                Text::LiveIdleTitle,
+                Resting {
+                    dot: idle_dot(colors),
+                    detail: Text::LiveIdleDetail,
+                    aria: Text::LiveIdleAria,
+                },
+                signals,
+                (i18n, colors),
+            ),
+            Some(current) => playing(row, current, clock, env, i18n, colors, &below),
+        },
     };
     let strip = div()
         .id("live-strip")
+        .relative()
         .flex_none()
         .border_b_1()
         .border_color(colors.border_subtle)
@@ -178,4 +172,76 @@ pub fn live_strip(
                 .aria_label(SharedString::from(label))
         })
         .child(row)
+        .child(measure(&below))
+}
+
+fn resting(
+    row: Div,
+    title: Text,
+    state: Resting,
+    signals: Vec<AnyElement>,
+    (i18n, colors): (&I18n, &Colors),
+) -> (Div, Option<String>) {
+    let row = row
+        .child(state.dot)
+        .child(line(
+            i18n.text(title),
+            FontWeight::SEMIBOLD,
+            colors.text_primary,
+        ))
+        .child(line(
+            i18n.text(state.detail),
+            FontWeight::NORMAL,
+            colors.text_secondary,
+        ))
+        .children(signals);
+    (row, Some(i18n.text(state.aria)))
+}
+
+fn playing(
+    row: Div,
+    current: &CurrentSession,
+    clock: &Clock,
+    env: &Env,
+    i18n: &I18n,
+    colors: &Colors,
+    below: &BoundsCell,
+) -> (Div, Option<String>) {
+    let active = Duration::from_millis(current.active_ms.max(0) as u64);
+    let since = clock
+        .local(current.session_started_at)
+        .map(|started| since(started, clock.now(), i18n))
+        .unwrap_or_default();
+    let spoken = i18n.duration_spoken(active);
+    let label = i18n.template(Template::LiveAria {
+        game: &current.name,
+        duration: &spoken,
+        since: &since,
+    });
+    let name = NameStyle {
+        size: type_size::LEAD,
+        weight: FontWeight::SEMIBOLD,
+        color: colors.text_primary,
+    };
+    let row = row
+        .child(live_dot(
+            current.session_started_at,
+            colors,
+            env.reduce_motion,
+        ))
+        .child(line(
+            i18n.text(Text::LiveNow),
+            FontWeight::SEMIBOLD,
+            colors.accent_text,
+        ))
+        .child(monogram(&current.name, 28., colors))
+        .child(name_label("live-game", &current.name, name, Some(below.clone())).flex_initial())
+        .child(duration(
+            "live-duration",
+            active,
+            &DurationStyle::lead(colors, FontWeight::MEDIUM),
+            i18n,
+        ))
+        .child(line(since, FontWeight::NORMAL, colors.text_secondary));
+    (row, Some(label))
 }

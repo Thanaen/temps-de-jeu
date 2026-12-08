@@ -1,7 +1,7 @@
 //! La semaine du calendrier, selon le premier jour que donne l'OS (FR-054).
 //!
 //! Une semaine est un jour de départ et sept jours de suite. Les dates sont
-//! celles du calendrier local, écrites `AAAA-MM-JJ` comme `session.local_date`.
+//! celles du calendrier local, comme `session.local_date`.
 
 use jiff::Span;
 use jiff::civil::{Date, Weekday as CivilWeekday};
@@ -44,15 +44,12 @@ impl Week {
     }
 }
 
-/// Date comme la base l'écrit : `2026-12-05`.
-pub fn key(day: Date) -> String {
-    day.to_string()
-}
-
 fn shift(day: Date, days: i64) -> Date {
-    // Hors de la plage du calendrier (an 9999), on garde le jour : un
-    // affichage faux d'un jour vaut mieux qu'un plantage.
-    day.checked_add(Span::new().days(days)).unwrap_or(day)
+    // Un plantage ne vaut pas mieux qu'un jour faux : la plage du calendrier
+    // de jiff (années -9999 à 9999) est largement hors de portée d'une date
+    // que l'horloge ou la base ont donnée, donc le cas n'arrive pas.
+    day.checked_add(Span::new().days(days))
+        .expect("décalage de quelques jours dans la plage du calendrier")
 }
 
 fn civil(weekday: Weekday) -> CivilWeekday {
@@ -78,13 +75,13 @@ mod tests {
         // Le samedi 5 décembre 2026.
         let saturday = date(2026, 12, 5);
         let monday = Week::containing(saturday, Weekday::Monday);
-        assert_eq!(key(monday.first()), "2026-11-30");
-        assert_eq!(key(monday.last()), "2026-12-06");
+        assert_eq!(monday.first().to_string(), "2026-11-30");
+        assert_eq!(monday.last().to_string(), "2026-12-06");
         let sunday = Week::containing(saturday, Weekday::Sunday);
-        assert_eq!(key(sunday.first()), "2026-11-29");
-        assert_eq!(key(sunday.last()), "2026-12-05");
+        assert_eq!(sunday.first().to_string(), "2026-11-29");
+        assert_eq!(sunday.last().to_string(), "2026-12-05");
         let saturday_first = Week::containing(saturday, Weekday::Saturday);
-        assert_eq!(key(saturday_first.first()), "2026-12-05");
+        assert_eq!(saturday_first.first().to_string(), "2026-12-05");
     }
 
     #[test]
@@ -98,9 +95,9 @@ mod tests {
     #[test]
     fn weeks_cross_months_and_years() {
         let week = Week::containing(date(2027, 1, 1), Weekday::Monday);
-        assert_eq!(key(week.first()), "2026-12-28");
-        assert_eq!(key(week.last()), "2027-01-03");
+        assert_eq!(week.first().to_string(), "2026-12-28");
+        assert_eq!(week.last().to_string(), "2027-01-03");
         assert_eq!(week.days()[4], date(2027, 1, 1));
-        assert_eq!(key(week.weeks_before(1).first()), "2026-12-21");
+        assert_eq!(week.weeks_before(1).first().to_string(), "2026-12-21");
     }
 }

@@ -128,8 +128,8 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 ### L13 · Socle de l'interface : navigation, langues, formats (issue #23)
 
-- [x] T039 [P] [US2] Tests de formatage dans `crates/core/tests/format.rs` : « 2 h 05 », « 41 min », « moins d'une minute », espaces insécables, U+00A0 pour les milliers (DESIGN.md) ; les accords 0 et 1 au singulier sont testés avec les catalogues, dans `crates/ui/src/i18n.rs`
-- [x] T040 [US2] Formatage des durées et des nombres dans `crates/core/src/format.rs`
+- [x] T039 [P] [US2] Tests de formatage dans `crates/core/tests/format.rs` : découpage des durées (« 2 h 05 » = 2 h et 5 min, 41 min, moins d'une minute distinct de zéro) et nombres avec U+00A0 pour les milliers (DESIGN.md) ; la durée écrite (« 2 h 05 », « moins de 1 min »), les accords 0 et 1 au singulier et les mots sont testés avec les catalogues, dans `crates/ui/src/i18n.rs`
+- [x] T040 [US2] Découpage des durées et formatage des nombres dans `crates/core/src/format.rs` (les mots et la durée écrite vivent dans les catalogues de l'interface)
 - [x] T041 [US2] Traductions Fluent dans `crates/ui/locales/{fr,en}/main.ftl` et choix de la langue de l'OS par les adaptateurs `Regional` de `tdj-platform` (FR-015)
 - [x] T042 [US2] Barre d'onglets Accueil / Historique / Jeux et icône Réglages dans `crates/ui/src/shell.rs`, barre de défilement et réglage « réduire les animations » de l'OS (research.md R13)
 

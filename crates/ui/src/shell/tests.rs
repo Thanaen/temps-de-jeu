@@ -1,24 +1,139 @@
+use std::path::PathBuf;
+
+use async_channel::Sender;
 use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 use tdj_core::format::Lang;
-use tdj_core::platform::Weekday;
+use tdj_core::identity::Title;
+use tdj_core::model::{Detection, GameId, Launcher, Precision, SourceKind};
+use tdj_core::platform::{AutostartState, Weekday};
+use tdj_core::protocol::{CurrentSession, Live};
+use tdj_store::{NewSession, Store};
 
 use super::*;
 use crate::Env;
+use crate::feed::{FeedEvent, Loss};
 
-fn open(cx: &mut TestAppContext) -> (gpui::Entity<Shell>, &mut VisualTestContext) {
+const ENV: Env = Env {
+    lang: Lang::Fr,
+    first_weekday: Weekday::Monday,
+    reduce_motion: false,
+};
+
+struct Fixture {
+    shell: gpui::Entity<Shell>,
+    events: Sender<FeedEvent>,
+    _dir: tempfile::TempDir,
+    store: Store,
+}
+
+fn instant(text: &str) -> Timestamp {
+    text.parse().unwrap()
+}
+
+/// La fenêtre ouverte sur une base vide, l'horloge arrêtée à `at` (UTC).
+fn open<'a>(cx: &'a mut TestAppContext, at: &str) -> (Fixture, &'a mut VisualTestContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path: PathBuf = dir.path().join("t.db");
+    let store = Store::open(&path).unwrap();
+    let (events, inbox) = async_channel::unbounded();
     cx.update(|cx| {
-        crate::install(
-            cx,
-            Env {
-                lang: Lang::Fr,
-                first_weekday: Weekday::Monday,
-                reduce_motion: false,
-            },
-            std::sync::mpsc::channel().1,
-            None,
-        );
+        crate::install(cx, ENV, inbox, Some(path));
+        cx.set_global(Clock::fixed(instant(at), TimeZone::UTC));
     });
-    cx.add_window_view(Shell::new)
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    let fixture = Fixture {
+        shell,
+        events,
+        _dir: dir,
+        store,
+    };
+    (fixture, cx)
+}
+
+impl Fixture {
+    fn send(&self, cx: &mut VisualTestContext, event: FeedEvent) {
+        self.events.try_send(event).unwrap();
+        cx.run_until_parked();
+    }
+
+    /// Une session terminée de `active_ms`, à la date `date` à 10 h UTC.
+    fn play(&mut self, name: &str, date: &str, active_ms: i64) {
+        let game = self
+            .store
+            .game_for_title(
+                &Title {
+                    name: name.into(),
+                    source: SourceKind::Launcher(Launcher::Steam),
+                    external_id: name.into(),
+                },
+                0,
+            )
+            .unwrap();
+        let program = self
+            .store
+            .find_or_create_program(name, "exe", Some(game))
+            .unwrap()
+            .id;
+        let day: Date = date.parse().unwrap();
+        let started = day.at(10, 0, 0, 0);
+        let started_at_ms = TimeZone::UTC
+            .to_timestamp(started)
+            .unwrap()
+            .as_millisecond();
+        let id = self
+            .store
+            .open_session(&NewSession {
+                program_id: program,
+                started_at_ms,
+                local_date: date,
+                utc_offset_min: 0,
+                detection: Detection::Catalog,
+                precision: Precision::Full,
+            })
+            .unwrap();
+        self.store
+            .connection()
+            .execute(
+                "UPDATE session SET active_ms = ?2, launched_ms = ?2, is_open = 0 WHERE id = ?1",
+                rusqlite::params![id.0, active_ms],
+            )
+            .unwrap();
+    }
+
+    /// Ce que l'accueil a lu : version des données et temps du jour.
+    fn home(&self, cx: &mut VisualTestContext) -> (u64, Date, usize) {
+        let home = self.shell.read_with(cx, |shell, _| shell.home.clone());
+        home.read_with(cx, |home, _| {
+            let (version, stats) = home.loaded_for_test().expect("lu");
+            (version, stats.today, stats.today_games.len())
+        })
+    }
+}
+
+fn live(unrecognized: u32, autostart: AutostartState, now: &str) -> Live {
+    Live {
+        now: instant(now).as_millisecond(),
+        current: None,
+        today_active_ms: 0,
+        unrecognized_pending: unrecognized,
+        precision: Precision::Full,
+        autostart,
+        update_available: None,
+    }
+}
+
+fn playing(now: &str) -> Live {
+    let mut live = live(0, AutostartState::Enabled, now);
+    live.current = Some(CurrentSession {
+        game_id: GameId(1),
+        name: "Astérie".into(),
+        session_started_at: instant(now).as_millisecond() - 60_000,
+        active_ms: 60_000,
+    });
+    live
 }
 
 /// Une vraie frappe : touche enfoncée, puis relâchée. `simulate_keystrokes`
@@ -42,53 +157,216 @@ fn focused_tab(shell: &gpui::Entity<Shell>, cx: &mut VisualTestContext) -> Optio
     })
 }
 
+/// Tab jusqu'à ce que le focus tombe sur la poignée choisie, au plus
+/// `tries` fois.
+fn tab_to(
+    fixture: &Fixture,
+    cx: &mut VisualTestContext,
+    tries: usize,
+    handle: impl Fn(&Shell) -> FocusHandle,
+) -> bool {
+    let handle = fixture.shell.read_with(cx, |shell, _| handle(shell));
+    for _ in 0..tries {
+        cx.simulate_keystrokes("tab");
+        if cx.update(|window, _| handle.is_focused(window)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn screen(fixture: &Fixture, cx: &mut VisualTestContext) -> Screen {
+    fixture.shell.read_with(cx, |shell, _| shell.screen())
+}
+
+const SATURDAY_EVENING: &str = "2026-12-05T21:36:00Z";
+
 #[gpui::test]
 fn the_app_opens_on_the_home_tab(cx: &mut TestAppContext) {
-    let (shell, cx) = open(cx);
-    assert_eq!(shell.read_with(cx, |shell, _| shell.tab()), Tab::Home);
+    let (fixture, cx) = open(cx, SATURDAY_EVENING);
+    assert_eq!(screen(&fixture, cx), Screen::Tab(Tab::Home));
 }
 
 #[gpui::test]
 fn tab_works_from_the_first_frame_without_a_click(cx: &mut TestAppContext) {
-    let (shell, cx) = open(cx);
-    assert_eq!(focused_tab(&shell, cx), None);
+    let (fixture, cx) = open(cx, SATURDAY_EVENING);
+    assert_eq!(focused_tab(&fixture.shell, cx), None);
     cx.simulate_keystrokes("tab");
-    assert_eq!(focused_tab(&shell, cx), Some(Tab::Home));
+    assert_eq!(focused_tab(&fixture.shell, cx), Some(Tab::Home));
     cx.simulate_keystrokes("tab");
-    assert_eq!(focused_tab(&shell, cx), Some(Tab::History));
+    assert_eq!(focused_tab(&fixture.shell, cx), Some(Tab::History));
     cx.simulate_keystrokes("shift-tab shift-tab");
     // Avant le premier onglet, le focus quitte la barre : il revient à la fin.
-    assert_eq!(focused_tab(&shell, cx), Some(Tab::Settings));
+    assert_eq!(focused_tab(&fixture.shell, cx), Some(Tab::Settings));
 }
 
 #[gpui::test]
 fn enter_and_space_open_the_focused_tab(cx: &mut TestAppContext) {
-    let (shell, cx) = open(cx);
-    let tab = |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.tab());
+    let (fixture, cx) = open(cx, SATURDAY_EVENING);
     cx.simulate_keystrokes("tab tab");
     press(cx, "enter");
-    assert_eq!(tab(cx), Tab::History);
+    assert_eq!(screen(&fixture, cx), Screen::Tab(Tab::History));
     cx.simulate_keystrokes("tab");
     press(cx, "space");
-    assert_eq!(tab(cx), Tab::Games);
+    assert_eq!(screen(&fixture, cx), Screen::Tab(Tab::Games));
     cx.simulate_keystrokes("tab");
     press(cx, "enter");
-    assert_eq!(tab(cx), Tab::Settings);
+    assert_eq!(screen(&fixture, cx), Screen::Tab(Tab::Settings));
     cx.simulate_keystrokes("shift-tab shift-tab");
     press(cx, "enter");
-    assert_eq!(tab(cx), Tab::History);
+    assert_eq!(screen(&fixture, cx), Screen::Tab(Tab::History));
 }
 
 #[gpui::test]
 fn a_new_tab_opens_scrolled_to_the_top(cx: &mut TestAppContext) {
-    let (shell, cx) = open(cx);
+    let (fixture, cx) = open(cx, SATURDAY_EVENING);
     let offset = |cx: &mut VisualTestContext| {
-        shell.read_with(cx, |shell, _| shell.screens[Tab::Games.index()].scroll_y())
+        fixture
+            .shell
+            .read_with(cx, |shell, _| shell.games.scroll_y())
     };
-    shell.update(cx, |shell, _| {
-        shell.screens[Tab::Games.index()].scroll_to(px(-120.));
+    fixture.shell.update(cx, |shell, _| {
+        shell.games.scroll_to(px(-120.));
     });
     assert_eq!(offset(cx), px(-120.));
-    shell.update(cx, |shell, cx| shell.select(Tab::Games, cx));
+    fixture
+        .shell
+        .update(cx, |shell, cx| shell.select(Tab::Games, cx));
     assert_eq!(offset(cx), px(0.));
+}
+
+#[gpui::test]
+fn the_unrecognized_link_opens_its_screen_from_the_keyboard(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx, SATURDAY_EVENING);
+    // Sans programme en attente, le lien n'existe pas.
+    fixture.send(
+        cx,
+        FeedEvent::Live(live(0, AutostartState::Enabled, SATURDAY_EVENING)),
+    );
+    assert!(!tab_to(&fixture, cx, 6, |s| s.unrecognized_focus.clone()));
+    fixture.send(
+        cx,
+        FeedEvent::Live(live(2, AutostartState::Enabled, SATURDAY_EVENING)),
+    );
+    // Les onglets d'abord, puis le lien, avant l'icône des Réglages.
+    assert!(tab_to(&fixture, cx, 6, |s| s.unrecognized_focus.clone()));
+    press(cx, "enter");
+    assert_eq!(screen(&fixture, cx), Screen::Unrecognized);
+    // Aucun onglet n'est actif sur cet écran ; un onglet en revient.
+    fixture
+        .shell
+        .update(cx, |shell, cx| shell.select(Tab::Home, cx));
+    assert_eq!(screen(&fixture, cx), Screen::Tab(Tab::Home));
+}
+
+#[gpui::test]
+fn the_first_launch_line_opens_the_unrecognized_screen(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx, SATURDAY_EVENING);
+    fixture.send(
+        cx,
+        FeedEvent::Live(live(1, AutostartState::Enabled, SATURDAY_EVENING)),
+    );
+    let home = fixture.shell.read_with(cx, |shell, _| shell.home.clone());
+    let waiting = home.read_with(cx, |home, _| home.waiting_focus.clone());
+    // Le lien de la barre d'onglets, puis celui de l'écran.
+    let mut reached = false;
+    for _ in 0..12 {
+        cx.simulate_keystrokes("tab");
+        if cx.update(|window, _| waiting.is_focused(window)) {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "le focus n'a jamais atteint la ligne-lien");
+    press(cx, "enter");
+    assert_eq!(screen(&fixture, cx), Screen::Unrecognized);
+}
+
+#[gpui::test]
+fn the_autostart_link_goes_once_the_settings_were_seen(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx, SATURDAY_EVENING);
+    fixture.send(
+        cx,
+        FeedEvent::Live(live(0, AutostartState::DisabledByUser, SATURDAY_EVENING)),
+    );
+    assert!(tab_to(&fixture, cx, 8, |s| s.autostart_focus.clone()));
+    press(cx, "enter");
+    assert_eq!(screen(&fixture, cx), Screen::Tab(Tab::Settings));
+    // Retour à l'accueil : le lien a fait son travail.
+    fixture
+        .shell
+        .update(cx, |shell, cx| shell.select(Tab::Home, cx));
+    // Le focus du lien disparu ne compte plus : on repart du début.
+    cx.update(|window, cx| window.blur(cx));
+    assert!(!tab_to(&fixture, cx, 10, |s| s.autostart_focus.clone()));
+    assert!(fixture.shell.read_with(cx, |shell, _| shell.settings_seen));
+}
+
+#[gpui::test]
+fn the_home_rereads_the_base_on_data_changed(cx: &mut TestAppContext) {
+    let (mut fixture, cx) = open(cx, SATURDAY_EVENING);
+    fixture.send(
+        cx,
+        FeedEvent::Live(live(0, AutostartState::Enabled, SATURDAY_EVENING)),
+    );
+    assert_eq!(fixture.home(cx).2, 0);
+    fixture.play("Astérie", "2026-12-05", 3_600_000);
+    // L'agent n'a rien dit : la minute n'a pas tourné, la base est relue à
+    // `data_changed` seulement.
+    fixture.send(
+        cx,
+        FeedEvent::Live(live(0, AutostartState::Enabled, SATURDAY_EVENING)),
+    );
+    assert_eq!(fixture.home(cx).2, 0);
+    fixture.send(cx, FeedEvent::DataChanged);
+    let (version, _, games) = fixture.home(cx);
+    assert_eq!((version, games), (1, 1));
+}
+
+#[gpui::test]
+fn the_home_turns_to_the_new_day_at_midnight(cx: &mut TestAppContext) {
+    let (mut fixture, cx) = open(cx, "2026-12-05T23:59:50Z");
+    fixture.play("Astérie", "2026-12-05", 3_600_000);
+    fixture.send(cx, FeedEvent::DataChanged);
+    let (_, today, games) = fixture.home(cx);
+    assert_eq!((today.to_string(), games), ("2026-12-05".into(), 1));
+    // Minuit passe : le prochain message de l'agent suffit.
+    cx.update(|_, cx| cx.set_global(Clock::fixed(instant("2026-12-06T00:00:05Z"), TimeZone::UTC)));
+    fixture.send(
+        cx,
+        FeedEvent::Live(live(0, AutostartState::Enabled, "2026-12-06T00:00:05Z")),
+    );
+    let (_, today, games) = fixture.home(cx);
+    assert_eq!((today.to_string(), games), ("2026-12-06".into(), 0));
+}
+
+#[gpui::test]
+fn losing_the_agent_rereads_the_base_and_keeps_the_last_known_programs(cx: &mut TestAppContext) {
+    let (mut fixture, cx) = open(cx, SATURDAY_EVENING);
+    fixture.send(
+        cx,
+        FeedEvent::Live(live(3, AutostartState::Enabled, SATURDAY_EVENING)),
+    );
+    let (before, _, _) = fixture.home(cx);
+    fixture.play("Astérie", "2026-12-05", 1_800_000);
+    fixture.send(cx, FeedEvent::Closed(Loss::AgentGone));
+    let (after, _, games) = fixture.home(cx);
+    assert!(
+        after > before,
+        "les totaux restent amputés de la dernière mesure"
+    );
+    assert_eq!(games, 1);
+    let feed = fixture.shell.read_with(cx, |shell, _| shell.feed.clone());
+    let unrecognized = cx.update(|_, cx| {
+        let clock = cx.global::<Clock>();
+        feed.read(cx).now(Instant::now(), clock).unrecognized()
+    });
+    assert_eq!(unrecognized, 3);
+}
+
+#[gpui::test]
+fn a_session_in_progress_keeps_the_screen_alive_without_a_database(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx, SATURDAY_EVENING);
+    fixture.send(cx, FeedEvent::Live(playing(SATURDAY_EVENING)));
+    assert_eq!(screen(&fixture, cx), Screen::Tab(Tab::Home));
 }

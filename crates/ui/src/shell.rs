@@ -15,27 +15,25 @@ use gpui::{
 };
 
 use crate::appearance::Appearance;
-use crate::banners::{self, Destination, Go, Signals};
+use crate::banners;
+use crate::clock::Clock;
 use crate::env::Env;
-use crate::feed::{Feed, FeedHandle};
+use crate::feed::{Feed, FeedHandle, FeedNow};
 use crate::focus::focus_ring;
 use crate::i18n::{I18n, Text};
 use crate::placeholder::Placeholder;
 use crate::screens::home::Home;
-use crate::strip::{StripState, live_strip};
-use crate::tab::Tab;
-use crate::theme::{Colors, font, motion, radius, size, space, type_size};
-use crate::tooltip::tooltip;
+use crate::strip::live_strip;
+use crate::tab::{Screen, Tab};
+use crate::theme::{Colors, font, radius, size, space, type_size};
+use crate::tooltip::{Anchor, with_tooltip};
 
 actions!(shell, [FocusNext, FocusPrevious]);
 
 const SETTINGS_ICON: &[u8] = include_bytes!("../assets/icons/settings.svg");
 
 pub struct Shell {
-    tab: Tab,
-    /// L'écran des programmes non reconnus, atteint par un lien et non par un
-    /// onglet : aucun onglet n'est alors actif.
-    unrecognized_open: bool,
+    screen: Screen,
     /// Les Réglages ont été ouverts : le lien du démarrage automatique
     /// désactivé a fait son travail (design-system.md, planche « Bandeau »).
     settings_seen: bool,
@@ -47,8 +45,11 @@ pub struct Shell {
     autostart_focus: FocusHandle,
     feed: Entity<Feed>,
     home: Entity<Home>,
-    /// Écrans provisoires indexés par onglet, en attendant les lots suivants (l'emplacement de l'Accueil reste inutilisé : `home` le remplace).
-    screens: [Placeholder; 4],
+    /// Les écrans des lots suivants : chacun remplacera son écran provisoire
+    /// par une entité, comme l'accueil.
+    history: Placeholder,
+    games: Placeholder,
+    settings: Placeholder,
     unrecognized: Placeholder,
 }
 
@@ -66,11 +67,10 @@ impl Shell {
         // Le bandeau avance à la seconde : l'entité se notifie, la coquille se redessine.
         cx.observe(&feed, |_, _, cx| cx.notify()).detach();
         let home = cx.new(|cx| Home::new(feed.clone(), cx));
-        cx.subscribe(&home, |shell, _, to: &Destination, cx| shell.go(*to, cx))
+        cx.subscribe(&home, |shell, _, to: &Screen, cx| shell.open(*to, cx))
             .detach();
         Shell {
-            tab: Tab::Home,
-            unrecognized_open: false,
+            screen: Screen::Tab(Tab::Home),
             settings_seen: false,
             root_focus,
             tab_focus: Tab::ALL.map(|_| cx.focus_handle().tab_stop(true)),
@@ -78,8 +78,10 @@ impl Shell {
             autostart_focus: cx.focus_handle().tab_stop(true),
             feed,
             home,
-            screens: Tab::ALL.map(|tab| Placeholder::new(tab.index(), tab.msg())),
-            unrecognized: Placeholder::new(Tab::ALL.len(), Text::UnrecognizedTitle),
+            history: Placeholder::new("screen-history", Text::TabHistory),
+            games: Placeholder::new("screen-games", Text::TabGames),
+            settings: Placeholder::new("screen-settings", Text::TabSettings),
+            unrecognized: Placeholder::new("screen-unrecognized", Text::UnrecognizedTitle),
         }
     }
 
@@ -91,39 +93,42 @@ impl Shell {
         ]);
     }
 
-    pub fn tab(&self) -> Tab {
-        self.tab
+    pub fn screen(&self) -> Screen {
+        self.screen
     }
 
     pub fn select(&mut self, tab: Tab, cx: &mut Context<Self>) {
-        if tab == Tab::Settings {
+        self.open(Screen::Tab(tab), cx);
+    }
+
+    /// Un onglet, un lien de l'accueil ou un signal de la fenêtre.
+    pub fn open(&mut self, screen: Screen, cx: &mut Context<Self>) {
+        if screen == Screen::Tab(Tab::Settings) {
             self.settings_seen = true;
         }
-        if tab != self.tab || self.unrecognized_open {
-            self.tab = tab;
-            self.unrecognized_open = false;
-            self.scroll_to_top(tab, cx);
+        if screen != self.screen {
+            self.screen = screen;
+            self.scroll_to_top(screen, cx);
             cx.notify();
         }
     }
 
-    /// Un lien de l'accueil ou un signal de la fenêtre.
-    fn go(&mut self, to: Destination, cx: &mut Context<Self>) {
-        match to {
-            Destination::Settings => self.select(Tab::Settings, cx),
-            Destination::Unrecognized => {
-                self.unrecognized_open = true;
-                self.unrecognized.scroll_to_top();
-                cx.notify();
-            }
+    /// Chaque écran s'ouvre en haut.
+    fn scroll_to_top(&self, screen: Screen, cx: &mut Context<Self>) {
+        match screen {
+            Screen::Tab(Tab::Home) => self.home.update(cx, |home, _| home.scroll_to_top()),
+            Screen::Tab(Tab::History) => self.history.scroll_to_top(),
+            Screen::Tab(Tab::Games) => self.games.scroll_to_top(),
+            Screen::Tab(Tab::Settings) => self.settings.scroll_to_top(),
+            Screen::Unrecognized => self.unrecognized.scroll_to_top(),
         }
     }
 
-    fn scroll_to_top(&self, tab: Tab, cx: &mut Context<Self>) {
-        match tab {
-            Tab::Home => self.home.update(cx, |home, _| home.scroll_to_top()),
-            _ => self.screens[tab.index()].scroll_to_top(),
-        }
+    /// Le lien du démarrage automatique désactivé se montre jusqu'à ce que les
+    /// Réglages aient été ouverts : qui l'a coupé exprès n'est pas relancé
+    /// (FR-016).
+    fn shows_autostart_link(&self, autostart_disabled: bool) -> bool {
+        autostart_disabled && !self.settings_seen
     }
 
     /// Ce qu'on atteint au clavier : un onglet ou l'icône. Entrée et Espace
@@ -152,7 +157,7 @@ impl Shell {
         colors: &Colors,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let on = tab == self.tab && !self.unrecognized_open;
+        let on = self.screen == Screen::Tab(tab);
         let group = SharedString::from(format!("tab-{}", tab.index()));
         let text = if on {
             colors.text_primary
@@ -195,7 +200,7 @@ impl Shell {
     }
 
     fn settings_button(&self, label: String, colors: &Colors, cx: &Context<Self>) -> Stateful<Div> {
-        let on = self.tab == Tab::Settings && !self.unrecognized_open;
+        let on = self.screen == Screen::Tab(Tab::Settings);
         let icon = if on {
             colors.text_primary
         } else {
@@ -203,25 +208,26 @@ impl Shell {
         };
         let hover = colors.text_primary;
         let label = SharedString::from(label);
-        self.target(Tab::Settings, colors, cx)
+        let button = self
+            .target(Tab::Settings, colors, cx)
             .group("settings")
             .role(Role::Button)
             .aria_label(label.clone())
             .size(size::CONTROL_HEIGHT)
             .when(on, |button| button.bg(colors.bg_raised))
             .hover(|style| style.bg(colors.bg_hover))
-            .tooltip_show_delay(motion::TOOLTIP_DELAY)
-            .tooltip(tooltip(label))
             .child(
                 svg()
                     .data(SETTINGS_ICON)
                     .size(px(18.))
                     .text_color(icon)
                     .group_hover("settings", move |style| style.text_color(hover)),
-            )
+            );
+        // Collée à la marge de droite : l'infobulle s'y cale, à droite.
+        with_tooltip(button, Anchor::end(), move |_, _| Some(label.clone()))
     }
 
-    fn tab_bar(&self, signals: &Signals, go: &Go, colors: &Colors, cx: &Context<Self>) -> Div {
+    fn tab_bar(&self, now: &FeedNow, colors: &Colors, cx: &Context<Self>) -> Div {
         let i18n = cx.global::<I18n>();
         let tabs: Vec<_> = Tab::NAV
             .iter()
@@ -230,16 +236,17 @@ impl Shell {
         let nav_label = SharedString::from(i18n.text(Text::NavLabel));
         let settings = self.settings_button(i18n.text(Tab::Settings.msg()), colors, cx);
         let mut right = Vec::new();
-        if signals.unrecognized > 0 {
+        let waiting = now.unrecognized();
+        if waiting > 0 {
             right.push(banners::unrecognized_link(
-                signals.unrecognized,
+                waiting,
                 &self.unrecognized_focus,
                 i18n,
                 colors,
-                go,
+                cx.listener(|shell, _: &ClickEvent, _, cx| shell.open(Screen::Unrecognized, cx)),
             ));
         }
-        if let Some(version) = &signals.update {
+        if let Some(version) = now.live().and_then(|live| live.update_available.as_deref()) {
             right.push(banners::update_label(version, i18n, colors));
         }
         div()
@@ -276,40 +283,57 @@ impl Shell {
                     ),
             )
     }
+
+    /// Ce que le bandeau ajoute au repos : la mesure moins fine, puis le lien
+    /// du démarrage automatique, en dernier (ils tiennent tous deux à 820 px).
+    fn strip_signals(
+        &self,
+        now: &FeedNow,
+        colors: &Colors,
+        cx: &Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        let i18n = cx.global::<I18n>();
+        let Some(live) = now.live() else {
+            return Vec::new();
+        };
+        let mut signals = Vec::new();
+        if live.degraded {
+            signals.push(banners::degraded_signal(i18n, colors));
+        }
+        if self.shows_autostart_link(live.autostart_disabled) {
+            signals.push(banners::autostart_link(
+                &self.autostart_focus,
+                i18n,
+                colors,
+                cx.listener(|shell, _: &ClickEvent, _, cx| {
+                    shell.open(Screen::Tab(Tab::Settings), cx);
+                }),
+            ));
+        }
+        signals
+    }
 }
 
 impl Render for Shell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = Appearance::colors(cx);
         let env = *cx.global::<Env>();
-        let live = self.feed.read(cx).live_now(Instant::now());
-        let signals = Signals::of(live.as_ref(), self.settings_seen);
-        let this = cx.entity().downgrade();
-        let go: Go = std::rc::Rc::new(move |to: Destination, _: &mut Window, cx: &mut App| {
-            this.update(cx, |shell, cx| shell.go(to, cx)).ok();
-        });
-        let i18n = cx.global::<I18n>();
-        let state = match (&live, self.feed.read(cx).is_closed()) {
-            (_, true) => StripState::Lost,
-            (None, false) => StripState::Waiting,
-            (Some(live), false) => live
-                .current
-                .as_ref()
-                .map_or(StripState::Idle, StripState::Playing),
-        };
+        let clock = cx.global::<Clock>();
+        let now = self.feed.read(cx).now(Instant::now(), clock);
         let strip = live_strip(
-            state,
-            banners::strip_signals(&signals, &self.autostart_focus, i18n, &colors, &go),
+            &now,
+            self.strip_signals(&now, &colors, cx),
+            clock,
             &env,
-            i18n,
+            cx.global::<I18n>(),
             &colors,
         );
-        let screen = if self.unrecognized_open {
-            self.unrecognized.render(cx).into_any_element()
-        } else if self.tab == Tab::Home {
-            self.home.clone().into_any_element()
-        } else {
-            self.screens[self.tab.index()].render(cx).into_any_element()
+        let screen = match self.screen {
+            Screen::Tab(Tab::Home) => self.home.clone().into_any_element(),
+            Screen::Tab(Tab::History) => self.history.render(cx).into_any_element(),
+            Screen::Tab(Tab::Games) => self.games.render(cx).into_any_element(),
+            Screen::Tab(Tab::Settings) => self.settings.render(cx).into_any_element(),
+            Screen::Unrecognized => self.unrecognized.render(cx).into_any_element(),
         };
         div()
             .id("shell")
@@ -324,7 +348,7 @@ impl Render for Shell {
             .text_color(colors.text_primary)
             .on_action(cx.listener(|_, _: &FocusNext, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPrevious, window, cx| window.focus_prev(cx)))
-            .child(self.tab_bar(&signals, &go, &colors, cx))
+            .child(self.tab_bar(&now, &colors, cx))
             .child(strip)
             .child(screen)
     }

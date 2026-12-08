@@ -1,0 +1,203 @@
+use std::collections::BTreeSet;
+
+use fluent_bundle::FluentResource;
+use fluent_syntax::ast::Entry;
+
+use super::*;
+
+/// Identifiants des messages d'un catalogue, lus dans son arbre syntaxique.
+fn catalog_ids(source: &str) -> BTreeSet<String> {
+    let resource: FluentResource = parse("test", source);
+    resource
+        .entries()
+        .filter_map(|entry| match entry {
+            Entry::Message(message) => Some(message.id.name.to_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn declared_ids() -> BTreeSet<String> {
+    let texts = Text::ALL.iter().map(|m| m.id());
+    let counted = Counted::ALL.iter().map(|m| m.id());
+    let calendar = Calendar::ALL.iter().map(|m| m.id());
+    let templates = Template::IDS.iter().copied();
+    texts
+        .chain(counted)
+        .chain(calendar)
+        .chain(templates)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Un exemplaire de chaque texte à paramètres.
+fn templates() -> Vec<Template<'static>> {
+    vec![
+        Template::LiveSince { time: "20:12" },
+        Template::LiveSinceDate {
+            date: "13 oct.",
+            time: "10:16",
+        },
+        Template::LiveAria {
+            game: "Astérie",
+            duration: "1 heure",
+            since: "depuis 20:12",
+        },
+        Template::CompareMore { duration: "2 h 25" },
+        Template::CompareLess { duration: "2 h 25" },
+        Template::UpdateAvailable { version: "0.2.0" },
+        Template::ChartDay {
+            date: "lundi 30 novembre",
+            duration: "1 h 00",
+        },
+        Template::ChartDayToday {
+            date: "lundi 30 novembre",
+            duration: "1 h 00",
+        },
+        Template::NamedDuration {
+            name: "Astérie",
+            duration: "1 h 00",
+        },
+    ]
+}
+
+#[test]
+fn both_catalogs_hold_exactly_the_declared_messages() {
+    assert_eq!(catalog_ids(FR), declared_ids());
+    assert_eq!(catalog_ids(EN), declared_ids());
+    let ids: Vec<_> = templates().into_iter().map(Template::id).collect();
+    assert_eq!(
+        ids,
+        Template::IDS,
+        "un texte à paramètres n'a pas d'exemplaire"
+    );
+}
+
+#[test]
+fn every_message_formats_without_error_in_both_languages() {
+    for lang in [Lang::Fr, Lang::En] {
+        let i18n = I18n::new(lang);
+        for message in Text::ALL {
+            // `format` vérifie l'absence d'erreur (`debug_assert!`).
+            assert!(!i18n.text(*message).is_empty(), "{message:?} en {lang:?}");
+        }
+        let day = jiff::civil::date(2026, 12, 1);
+        assert!(!i18n.date_long(day).is_empty());
+        assert!(!i18n.date_short(day).is_empty());
+        assert!(!i18n.weekday_short(day).is_empty());
+        for message in templates() {
+            assert!(
+                !i18n.template(message).is_empty(),
+                "{message:?} en {lang:?}"
+            );
+        }
+        for message in Counted::ALL {
+            let text = i18n.count(*message, 2);
+            assert!(!text.is_empty(), "{message:?} en {lang:?}");
+        }
+    }
+}
+
+#[test]
+fn short_dates_are_written_in_the_language_of_the_app() {
+    let fr = I18n::new(Lang::Fr);
+    let en = I18n::new(Lang::En);
+    let day = jiff::civil::date(2026, 10, 13);
+    assert_eq!(fr.date_short(day), "13 oct.");
+    assert_eq!(en.date_short(day), "Oct 13");
+    assert_eq!(fr.date_short(jiff::civil::date(2026, 1, 1)), "1er janv.");
+    assert_eq!(
+        fr.template(Template::LiveSinceDate {
+            date: "13 oct.",
+            time: "10:16"
+        }),
+        "depuis le 13 oct., 10:16"
+    );
+}
+
+#[test]
+fn unrecognized_programs_waiting_agree_in_both_languages() {
+    let en = I18n::new(Lang::En);
+    assert_eq!(
+        en.count(Counted::UnrecognizedWaiting, 1)
+            .replace('\u{a0}', "~"),
+        "1 unrecognized program needs an answer"
+    );
+    assert_eq!(
+        en.count(Counted::UnrecognizedWaiting, 3),
+        "3 unrecognized programs need an answer"
+    );
+}
+
+#[test]
+fn durations_are_written_in_hours_and_minutes() {
+    let fr = I18n::new(Lang::Fr);
+    let en = I18n::new(Lang::En);
+    let said = |i18n: &I18n, secs: u64| i18n.duration(Duration::from_secs(secs)).replace(NBSP, "~");
+    assert_eq!(said(&fr, 125 * 60), "2~h~05");
+    assert_eq!(said(&fr, 41 * 60), "41~min");
+    assert_eq!(said(&fr, 60 * 60), "1~h~00");
+    assert_eq!(said(&fr, 0), "0~min");
+    assert_eq!(said(&fr, 41 * 60 + 59), "41~min");
+    // Seul « moins de » vient du catalogue.
+    assert_eq!(said(&fr, 1), "moins de 1~min");
+    assert_eq!(said(&en, 59), "less than 1~min");
+    assert_eq!(said(&fr, (20_000 * 60 + 5) * 60), "20~000~h~05");
+    assert_eq!(said(&en, (1_234 * 60 + 30) * 60), "1,234~h~30");
+}
+
+#[test]
+fn french_counts_zero_and_one_as_singular() {
+    let fr = I18n::new(Lang::Fr);
+    assert_eq!(fr.count(Counted::GamesCount, 0), "0\u{a0}jeu");
+    assert_eq!(fr.count(Counted::GamesCount, 1), "1\u{a0}jeu");
+    assert_eq!(fr.count(Counted::GamesCount, 2), "2\u{a0}jeux");
+    assert_eq!(fr.count(Counted::GamesCount, 1_240), "1\u{a0}240\u{a0}jeux");
+}
+
+#[test]
+fn english_counts_only_one_as_singular() {
+    let en = I18n::new(Lang::En);
+    assert_eq!(en.count(Counted::GamesCount, 0), "0\u{a0}games");
+    assert_eq!(en.count(Counted::GamesCount, 1), "1\u{a0}game");
+    assert_eq!(en.count(Counted::GamesCount, 1_240), "1,240\u{a0}games");
+}
+
+fn minutes(n: u64) -> Duration {
+    Duration::from_secs(n * 60)
+}
+
+#[test]
+fn spoken_durations_agree_in_number_in_french() {
+    let fr = I18n::new(Lang::Fr);
+    let said = |n| fr.duration_spoken(minutes(n)).replace('\u{a0}', "~");
+    assert_eq!(said(84), "1~heure 24~minutes");
+    assert_eq!(said(120), "2~heures");
+    assert_eq!(said(121), "2~heures 1~minute");
+    assert_eq!(said(1), "1~minute");
+    assert_eq!(said(0), "0~minute");
+    assert_eq!(
+        fr.duration_spoken(Duration::from_secs(20)),
+        "moins d’une minute"
+    );
+}
+
+#[test]
+fn spoken_durations_agree_in_number_in_english() {
+    let en = I18n::new(Lang::En);
+    let said = |n| en.duration_spoken(minutes(n)).replace('\u{a0}', "~");
+    assert_eq!(said(84), "1~hour 24~minutes");
+    assert_eq!(said(0), "0~minutes");
+    assert_eq!(said(1), "1~minute");
+    assert_eq!(said(60 * 1_234), "1,234~hours");
+    assert_eq!(
+        en.duration_spoken(Duration::from_secs(20)),
+        "less than a minute"
+    );
+}
+
+#[test]
+fn tabs_are_named_in_the_language_of_the_app() {
+    assert_eq!(I18n::new(Lang::Fr).text(Text::TabHistory), "Historique");
+    assert_eq!(I18n::new(Lang::En).text(Text::TabHistory), "History");
+}
