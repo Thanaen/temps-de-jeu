@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use tdj_core::model::{GameId, Precision};
 use tdj_core::platform::AutostartState;
@@ -7,9 +8,16 @@ use tdj_platform::ipc::Endpoint;
 
 use super::*;
 
+/// Un nom de tube par test : les tests tournent en parallèle dans le même
+/// processus, et un tube déjà pris répond `AlreadyRunning`.
 fn endpoint(dir: &Path) -> Endpoint {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
     if cfg!(windows) {
-        Endpoint::new(format!(r"\\.\pipe\tdj-agent-test-{}", std::process::id()))
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        Endpoint::new(format!(
+            r"\\.\pipe\tdj-agent-test-{}-{n}",
+            std::process::id()
+        ))
     } else {
         Endpoint::new(dir.join("agent.sock"))
     }
