@@ -190,6 +190,11 @@ fn rule_2_steam_and_proton_tools_carrying_the_app_id_stay_excluded() {
         "/home/a/.steam/steam/ubuntu12_32/reaper",
         "/home/a/.steam/steam/steamapps/common/SteamLinuxRuntime_sniper/pressure-vessel/bin/pressure-vessel-wrap",
         "/home/a/.steam/steam/steamapps/compatdata/1245620/pfx/drive_c/windows/system32/steam.exe",
+        // Aides de Wine lancées dans le préfixe du jeu (installation d'un
+        // redistribuable, configuration).
+        "/home/a/.steam/steam/steamapps/compatdata/1245620/pfx/drive_c/windows/system32/msiexec.exe",
+        "/home/a/.steam/steam/steamapps/compatdata/1245620/pfx/drive_c/windows/system32/winecfg.exe",
+        "/home/a/.steam/steam/steamapps/compatdata/1245620/pfx/drive_c/windows/regedit.exe",
     ] {
         let case = Case::new(tool)
             .steam_app_id(1_245_620)

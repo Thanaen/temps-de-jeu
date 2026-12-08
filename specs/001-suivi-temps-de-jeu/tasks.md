@@ -84,8 +84,8 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 ### L06 · Catalogue Steam (trois OS, Proton) (issue #16)
 
-- [ ] T024 [P] [US1] Fichiers réels anonymisés dans `tests/fixtures/steam/` : `libraryfolders.vdf`, plusieurs `appmanifest_*.acf`, une ligne de commande `reaper SteamLaunch AppId=…`
-- [ ] T025 [US1] Trait `LauncherCatalog` de contracts/platform.md et module Steam dans `crates/launchers/src/steam.rs` : bibliothèques, jeux installés, identifiant par `SteamAppId` ou processus parent sous Linux (FR-002, FR-057) ; un launcher absent ou illisible est ignoré sans erreur
+- [x] T024 [P] [US1] Fichiers réels anonymisés dans `tests/fixtures/steam/` : `libraryfolders.vdf`, plusieurs `appmanifest_*.acf`, une ligne de commande `reaper SteamLaunch AppId=…` (reconstitués d'après le format public avec des comptes fictifs ; copies réelles anonymisées en L28)
+- [x] T025 [US1] Trait `LauncherCatalog` de contracts/platform.md et module Steam dans `crates/launchers/src/steam.rs` : bibliothèques, jeux installés, identifiant par `SteamAppId` ou processus parent sous Linux (FR-002, FR-057) ; un launcher absent ou illisible est ignoré sans erreur
 
 ### L07 · Catalogues Windows : Epic, GOG, Battle.net, EA, Ubisoft (issue #17)
 

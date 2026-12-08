@@ -1,0 +1,32 @@
+"libraryfolders"
+{
+	"0"
+	{
+		"path"		"/home/player/.local/share/Steam"
+		"label"		""
+		"contentid"		"2873459123402856221"
+		"totalsize"		"0"
+		"update_clean_bytes_tally"		"2031981"
+		"time_last_update_verified"		"1764990102"
+		"apps"
+		{
+			"228980"		"0"
+			"1493710"		"1247896384"
+			"1628350"		"702318592"
+		}
+	}
+	"1"
+	{
+		"path"		"/mnt/games/SteamLibrary"
+		"label"		"Jeux"
+		"contentid"		"6619244158722390457"
+		"totalsize"		"1967925166080"
+		"update_clean_bytes_tally"		"0"
+		"time_last_update_verified"		"1764990102"
+		"apps"
+		{
+			"1245620"		"53620219742"
+			"427520"		"0"
+		}
+	}
+}

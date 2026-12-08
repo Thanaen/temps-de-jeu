@@ -19,3 +19,12 @@ pub struct InstalledGame {
     /// Exécutables, quand le launcher les connaît.
     pub executables: Vec<PathBuf>,
 }
+
+/// Temps de jeu qu'un launcher connaît déjà, pour l'import unique du premier
+/// lancement (FR-032).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PriorPlaytime {
+    pub launcher: Launcher,
+    pub external_id: String,
+    pub total: std::time::Duration,
+}

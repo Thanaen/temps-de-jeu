@@ -18,6 +18,7 @@ tdj-ui = { path = "crates/ui" }
 dirs = "7.0"
 interprocess = "2.4"
 jiff = "1.1"
+keyvalues-parser = "0.2.4"
 rusqlite = { version = "0.43", features = ["bundled"] }
 rusqlite_migration = "2.9"
 tempfile = "3.27"

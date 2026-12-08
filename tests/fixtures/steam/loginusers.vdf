@@ -1,0 +1,25 @@
+"users"
+{
+	"76561198000000002"
+	{
+		"AccountName"		"compte_secondaire"
+		"PersonaName"		"Invité"
+		"RememberPassword"		"1"
+		"WantsOfflineMode"		"0"
+		"SkipOfflineModeWarning"		"0"
+		"AllowAutoLogin"		"0"
+		"MostRecent"		"0"
+		"Timestamp"		"1731002210"
+	}
+	"76561198000000001"
+	{
+		"AccountName"		"joueur"
+		"PersonaName"		"Joueur"
+		"RememberPassword"		"1"
+		"WantsOfflineMode"		"0"
+		"SkipOfflineModeWarning"		"0"
+		"AllowAutoLogin"		"1"
+		"MostRecent"		"1"
+		"Timestamp"		"1764988002"
+	}
+}
