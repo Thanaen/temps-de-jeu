@@ -91,7 +91,7 @@ pub trait Regional {
 
 Indépendants de l'OS en dehors des chemins par défaut : ils ne lisent que des fichiers (et le registre sous Windows, par une petite abstraction pour les tests).
 
-`InstalledGame` est défini dans `tdj_core::launcher`, parce que le classement (research.md R8, règle 2) le lit ; `tdj-launchers` le produit. Un catalogue ne déclare que des jeux : le catalogue Steam écarte les outils que Steam installe comme des applications (Proton, Steam Linux Runtime, Steamworks Common Redistributables), par une liste d'identifiants et de préfixes de noms (`appinfo.vdf`, binaire, n'est pas lu en v1). Les chemins (dossiers, exécutables) sont ceux du système hôte : sous Linux, un jeu Wine se déclare par son chemin Linux, pas par `Z:\…`.
+`InstalledGame` est défini dans `tdj_core::launcher`, parce que le classement (research.md R8, règle 2) le lit ; `tdj-launchers` le produit. Un catalogue ne déclare que des jeux : le catalogue Steam écarte les outils que Steam installe comme des applications (Proton, Steam Linux Runtime, Steamworks Common Redistributables) et quelques logiciels courants (SteamVR, Wallpaper Engine), par une liste d'identifiants et de préfixes de noms (`appinfo.vdf`, binaire, n'est pas lu en v1). Les chemins (dossiers, exécutables) sont ceux du système hôte : sous Linux, un jeu Wine se déclare par son chemin Linux, pas par `Z:\…`.
 
 ```rust
 pub struct InstalledGame {
