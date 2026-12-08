@@ -12,6 +12,7 @@ repository = "https://github.com/Thanaen/temps-de-jeu"
 [workspace.dependencies]
 tdj-agent = { path = "crates/agent" }
 tdj-core = { path = "crates/core" }
+tdj-launchers = { path = "crates/launchers" }
 tdj-platform = { path = "crates/platform" }
 tdj-store = { path = "crates/store" }
 tdj-ui = { path = "crates/ui" }

@@ -2,6 +2,7 @@
 //! data-model.md interdit.
 
 use rusqlite::{Connection, params};
+use tdj_core::identity::Title;
 use tdj_core::model::{Detection, Launcher, Precision, ProgramState, SourceKind};
 use tdj_store::{NewSession, ReadStore, SessionProgress, Store};
 
@@ -25,7 +26,14 @@ fn created_from_scratch_then_reopened_without_loss() {
     let session = {
         let mut store = Store::open(&path).unwrap();
         let game = store
-            .game_for_source(SourceKind::Launcher(Launcher::Steam), "1145360", "Hades", 1)
+            .game_for_title(
+                &Title {
+                    name: "Hades".into(),
+                    source: SourceKind::Launcher(Launcher::Steam),
+                    external_id: "1145360".into(),
+                },
+                1,
+            )
             .unwrap();
         let program = store
             .find_or_create_program("steam:1145360", "Hades.exe", Some(game))
@@ -91,7 +99,14 @@ fn conn_with_game() -> (tempfile::TempDir, Store, i64) {
     let (dir, path) = new_db();
     let mut store = Store::open(&path).unwrap();
     let game = store
-        .game_for_source(SourceKind::Catalog, "hades", "Hades", 0)
+        .game_for_title(
+            &Title {
+                name: "Hades".into(),
+                source: SourceKind::Catalog,
+                external_id: "hades".into(),
+            },
+            0,
+        )
         .unwrap();
     (dir, store, game.0)
 }

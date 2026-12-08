@@ -114,9 +114,9 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 ### L12 · Agent en arrière-plan (issue #22)
 
-- [ ] T036 [US1] Boucle de l'agent dans `crates/agent/src/run.rs` : sondage, classement, moteur de suivi, écriture via `crates/store`, purge au démarrage, inscription au démarrage automatique au premier lancement (FR-001)
-- [ ] T037 [US1] Diffusion de l'état en direct (`live`, `data_changed`) à l'interface connectée dans `crates/agent/src/ipc.rs`
-- [ ] T038 [US1] Test d'intégration de bout en bout dans `crates/agent/tests/end_to_end.rs` avec les sources factices : trois jeux, un programme non reconnu, un navigateur en plein écran, un arrêt brutal relancé, le tout sans aucun accès réseau (FR-004, FR-007, FR-008, FR-037)
+- [x] T036 [US1] Boucle de l'agent dans `crates/agent/src/run.rs` : sondage, classement, moteur de suivi, écriture via `crates/store`, purge au démarrage, inscription au démarrage automatique au premier lancement (FR-001)
+- [x] T037 [US1] Diffusion de l'état en direct (`live`, `data_changed`) à l'interface connectée dans `crates/agent/src/ipc.rs`
+- [x] T038 [US1] Test d'intégration de bout en bout dans `crates/agent/tests/end_to_end.rs` avec les sources factices : trois jeux, un programme non reconnu, un navigateur en plein écran, un arrêt brutal relancé, le tout sans aucun accès réseau (FR-004, FR-007, FR-008, FR-037)
 
 ---
 

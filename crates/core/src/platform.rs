@@ -84,6 +84,14 @@ pub trait PowerEvents {
     fn drain(&mut self) -> Vec<PowerEvent>;
 }
 
+/// Source de veille absente (l'OS refuse l'abonnement) : rien à lire, le
+/// cœur détecte la veille par les sauts d'horloge.
+impl<T: PowerEvents> PowerEvents for Option<T> {
+    fn drain(&mut self) -> Vec<PowerEvent> {
+        self.as_mut().map(PowerEvents::drain).unwrap_or_default()
+    }
+}
+
 /// État du démarrage automatique. Sa forme texte (`enabled`,
 /// `disabled_by_user`, `not_registered`) est celle du protocole.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,6 +106,19 @@ pub trait Autostart {
     fn register(&self) -> io::Result<()>;
     /// FR-016 : l'app signale une désactivation, elle ne la défait jamais.
     fn state(&self) -> AutostartState;
+}
+
+/// Démarrage automatique indisponible (pas de dossier de configuration) :
+/// jamais inscrit, et l'inscription ne fait rien.
+impl<T: Autostart> Autostart for Option<T> {
+    fn register(&self) -> io::Result<()> {
+        self.as_ref().map_or(Ok(()), Autostart::register)
+    }
+
+    fn state(&self) -> AutostartState {
+        self.as_ref()
+            .map_or(AutostartState::NotRegistered, Autostart::state)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,4 +146,31 @@ pub struct RegionalSettings {
 
 pub trait Regional {
     fn current(&self) -> RegionalSettings;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_source_reads_nothing_and_registers_nothing() {
+        struct Never;
+        impl PowerEvents for Never {
+            fn drain(&mut self) -> Vec<PowerEvent> {
+                unreachable!()
+            }
+        }
+        impl Autostart for Never {
+            fn register(&self) -> io::Result<()> {
+                unreachable!()
+            }
+            fn state(&self) -> AutostartState {
+                unreachable!()
+            }
+        }
+        let mut none: Option<Never> = None;
+        assert!(none.drain().is_empty());
+        assert!(none.register().is_ok());
+        assert_eq!(none.state(), AutostartState::NotRegistered);
+    }
 }

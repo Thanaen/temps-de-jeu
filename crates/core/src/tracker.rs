@@ -149,6 +149,16 @@ pub struct Tracker {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct ActionAt(i64);
 
+/// Ce qui sépare un instant du sondage d'avant.
+#[derive(Clone, Copy)]
+enum Gap {
+    Elapsed(Duration),
+    /// Le système a dormi : rien ne compte après `before`, le dernier sondage.
+    Slept {
+        before: Timestamp,
+    },
+}
+
 impl ActionAt {
     fn of(mono: Monotonic) -> ActionAt {
         ActionAt(millis(mono.0))
@@ -182,6 +192,56 @@ impl Tracker {
         }
     }
 
+    /// Mesure en cours d'une session ouverte, temps en attente compris : ce que
+    /// le prochain point de contrôle écrirait.
+    pub fn measure(&self, key: &str, at: Timestamp) -> Option<Measure> {
+        self.sessions.get(key).map(|session| session.measure(at))
+    }
+
+    /// Date locale de `at`, `AAAA-MM-JJ` (FR-054).
+    pub fn local_date(&self, at: Timestamp) -> String {
+        jiff::Timestamp::from_millisecond(at.0)
+            .map(|ts| self.tz.to_datetime(ts).date().to_string())
+            .unwrap_or_else(|_| "1970-01-01".to_owned())
+    }
+
+    /// Clôt toutes les sessions sur leur vraie mesure, sans attendre un
+    /// sondage où plus rien ne tourne : l'arrêt de l'agent (FR-007). Le temps
+    /// depuis le dernier sondage compte comme lancé ; après une veille, tout se
+    /// clôt au dernier sondage d'avant (FR-053). Fermées moins de 5 minutes
+    /// après la dernière action, elles gardent le premier plan en attente.
+    pub fn close_all(&mut self, wall: Timestamp, mono: Monotonic) -> Vec<TrackerEvent> {
+        let gap = self.gap(wall, mono);
+        std::mem::take(&mut self.sessions)
+            .into_iter()
+            .map(|(key, mut session)| {
+                let measure = match gap {
+                    Gap::Slept { before } => session.measure(before),
+                    Gap::Elapsed(elapsed) => {
+                        session.launched += elapsed;
+                        self.close(session, wall, mono)
+                    }
+                };
+                TrackerEvent::Closed { key, measure }
+            })
+            .collect()
+    }
+
+    /// Temps écoulé depuis le sondage d'avant, ou veille entre les deux.
+    fn gap(&self, wall: Timestamp, mono: Monotonic) -> Gap {
+        match self.last_tick {
+            None => Gap::Elapsed(Duration::ZERO),
+            Some((before, before_mono)) => {
+                let expected = self.poll_interval() * SLEEP_FACTOR;
+                if mono.since(before_mono) > expected || wall_gap(wall, before) > expected {
+                    Gap::Slept { before }
+                } else {
+                    Gap::Elapsed(mono.since(before_mono))
+                }
+            }
+        }
+    }
+
     /// Une session est ouverte : l'écoute des manettes doit l'être aussi.
     pub fn is_tracking(&self) -> bool {
         !self.sessions.is_empty()
@@ -192,25 +252,19 @@ impl Tracker {
 
         // 1. Temps écoulé depuis le sondage d'avant, ou veille.
         let mut suspending = obs.power.contains(&PowerEvent::Suspending);
-        let elapsed = match self.last_tick {
-            None => Duration::ZERO,
-            Some((wall, mono)) => {
-                let expected = self.poll_interval() * SLEEP_FACTOR;
-                let slept = obs.mono.since(mono) > expected || wall_gap(obs.wall, wall) > expected;
-                if slept {
-                    // La veille est passée : rien à clore de plus après.
-                    suspending = false;
-                    // FR-053 : tout se clôt au dernier sondage d'avant la veille.
-                    for (key, session) in std::mem::take(&mut self.sessions) {
-                        events.push(TrackerEvent::Closed {
-                            key,
-                            measure: session.measure(wall),
-                        });
-                    }
-                    Duration::ZERO
-                } else {
-                    obs.mono.since(mono)
+        let elapsed = match self.gap(obs.wall, obs.mono) {
+            Gap::Elapsed(elapsed) => elapsed,
+            Gap::Slept { before } => {
+                // La veille est passée : rien à clore de plus après.
+                suspending = false;
+                // FR-053 : tout se clôt au dernier sondage d'avant la veille.
+                for (key, session) in std::mem::take(&mut self.sessions) {
+                    events.push(TrackerEvent::Closed {
+                        key,
+                        measure: session.measure(before),
+                    });
                 }
+                Duration::ZERO
             }
         };
 
@@ -247,7 +301,7 @@ impl Tracker {
                 session.launched += elapsed;
                 events.push(TrackerEvent::Closed {
                     key,
-                    measure: self.close(session, obs),
+                    measure: self.close(session, obs.wall, obs.mono),
                 });
                 continue;
             };
@@ -287,7 +341,7 @@ impl Tracker {
         // avant le réveil, pour ne pas écrire de session vide (FR-053).
         if suspending {
             for (key, session) in std::mem::take(&mut self.sessions) {
-                let measure = self.close(session, obs);
+                let measure = self.close(session, obs.wall, obs.mono);
                 events.push(TrackerEvent::Closed { key, measure });
             }
             self.last_tick = Some((obs.wall, obs.mono));
@@ -301,12 +355,9 @@ impl Tracker {
             }
             let started_at = self.start_time(obs, processes);
             let launched_before = wall_gap(obs.wall, started_at);
-            let (local_date, utc_offset_min) = jiff::Timestamp::from_millisecond(started_at.0)
-                .map(|ts| {
-                    let date = self.tz.to_datetime(ts).date().to_string();
-                    (date, self.tz.to_offset(ts).seconds() / 60)
-                })
-                .unwrap_or_else(|_| ("1970-01-01".to_owned(), 0));
+            let local_date = self.local_date(started_at);
+            let utc_offset_min = jiff::Timestamp::from_millisecond(started_at.0)
+                .map_or(0, |ts| self.tz.to_offset(ts).seconds() / 60);
             let precision = if foreground_known && input_known {
                 Precision::Full
             } else {
@@ -364,12 +415,12 @@ impl Tracker {
 
     /// Clôt une session à ce sondage. Fermée moins de 5 minutes après la
     /// dernière action, le joueur jouait jusqu'au bout : l'attente compte.
-    fn close(&self, mut session: Session, obs: &Observation) -> Measure {
-        if self.recent_action(obs.mono) {
+    fn close(&self, mut session: Session, wall: Timestamp, mono: Monotonic) -> Measure {
+        if self.recent_action(mono) {
             session.active += std::mem::take(&mut session.pending);
         }
         session.pending = Duration::ZERO;
-        session.measure(obs.wall)
+        session.measure(wall)
     }
 
     /// Début réel d'une session : la création du plus ancien de ses processus
@@ -443,10 +494,10 @@ where
         &mut self,
         tracker: &mut Tracker,
         classify: impl FnMut(&ProcessInfo) -> Option<ProgramKey>,
-    ) -> Vec<TrackerEvent> {
+    ) -> (Observation, Vec<TrackerEvent>) {
         let observation = self.observe(classify);
         let events = tracker.observe(&observation);
         self.activity.set_gamepads_enabled(tracker.is_tracking());
-        events
+        (observation, events)
     }
 }
