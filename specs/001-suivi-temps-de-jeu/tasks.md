@@ -135,7 +135,7 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 ### L14 · Écran d'accueil (issue #24)
 
-- [ ] T043 [P] [US2] Requêtes d'agrégats du jour et de la semaine dans `crates/store/src/stats.rs` (temps de `session.active_ms` par `session.local_date`, jeu résolu par `game.merged_into`, premier jour de la semaine de l'OS), avec tests sur un historique connu
+- [x] T043 [P] [US2] Requêtes d'agrégats du jour et de la semaine dans `crates/store/src/stats.rs` (temps de `session.active_ms` par `session.local_date`, jeu résolu par `game.merged_into`, premier jour de la semaine de l'OS), avec tests sur un historique connu
 - [ ] T044 [US2] Écran d'accueil dans `crates/ui/src/screens/home.rs` : temps du jour, de la semaine, 5 jeux puis « et N autres jeux », bandeau « En cours » mis à jour à la seconde à partir de l'état en direct (FR-010)
 - [ ] T045 [US2] États vide et premier lancement (bloc « Tout est prêt », ligne-lien vers un programme non reconnu) dans `crates/ui/src/screens/home.rs`
 - [ ] T046 [US2] Signaux discrets dans la fenêtre : programmes non reconnus en attente (FR-009), démarrage automatique désactivé (FR-016), « Mesure moins fine sur ce système » (FR-056), nouvelle version (FR-038), dans `crates/ui/src/banners.rs`

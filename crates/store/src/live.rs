@@ -4,7 +4,13 @@
 use rusqlite::OptionalExtension;
 use tdj_core::model::GameId;
 
+use crate::stats::COUNTED_SQL;
 use crate::{Result, Store};
+
+/// Nom affiché d'un jeu `t` : celui de l'utilisateur, sinon le nom officiel
+/// (`md`, ses métadonnées), sinon le nom détecté.
+pub(crate) const GAME_NAME_SQL: &str =
+    "COALESCE(NULLIF(t.custom_name, ''), NULLIF(md.official_name, ''), t.detected_name)";
 
 /// Un jeu tel que les stats le comptent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,12 +27,13 @@ impl Store {
     /// d'origine : elle n'y est pas.
     pub fn today_active_ms(&self, local_date: &str) -> Result<i64> {
         Ok(self.conn.query_row(
-            "SELECT COALESCE(SUM(s.active_ms), 0)
-             FROM session s
-             JOIN game g ON g.id = s.origin_game_id
-             LEFT JOIN game m ON m.id = g.merged_into
-             WHERE s.local_date = ?1 AND s.purge_after IS NULL
-               AND g.purge_after IS NULL AND m.purge_after IS NULL",
+            &format!(
+                "SELECT COALESCE(SUM(s.active_ms), 0)
+                 FROM session s
+                 JOIN game g ON g.id = s.origin_game_id
+                 LEFT JOIN game m ON m.id = g.merged_into
+                 WHERE s.local_date = ?1 AND {COUNTED_SQL}"
+            ),
             [local_date],
             |row| row.get(0),
         )?)
@@ -48,12 +55,13 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT t.id,
-                        COALESCE(NULLIF(t.custom_name, ''), NULLIF(md.official_name, ''), t.detected_name)
-                 FROM game g
-                 JOIN game t ON t.id = COALESCE(g.merged_into, g.id)
-                 LEFT JOIN game_metadata md ON md.game_id = t.id
-                 WHERE g.id = ?1",
+                &format!(
+                    "SELECT t.id, {GAME_NAME_SQL}
+                     FROM game g
+                     JOIN game t ON t.id = COALESCE(g.merged_into, g.id)
+                     LEFT JOIN game_metadata md ON md.game_id = t.id
+                     WHERE g.id = ?1"
+                ),
                 [game.0],
                 |row| {
                     Ok(GameName {

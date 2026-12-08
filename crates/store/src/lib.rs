@@ -12,10 +12,12 @@ use rusqlite_migration::{M, Migrations};
 
 mod live;
 mod purge;
+mod stats;
 mod write;
 
 pub use live::GameName;
 pub use purge::PurgeReport;
+pub use stats::{DayTotal, GameTotal};
 pub use tdj_core::model::{GameId, ProgramId, SessionId};
 pub use write::{NewSession, Program, SessionProgress};
 

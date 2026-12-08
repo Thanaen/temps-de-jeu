@@ -16,3 +16,4 @@ pub mod protocol;
 pub mod testing;
 pub mod tracker;
 pub mod undo;
+pub mod week;
