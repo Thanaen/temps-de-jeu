@@ -18,6 +18,19 @@ pub mod macos;
 #[cfg(windows)]
 pub mod windows;
 
+/// Langue et mouvement réduit du système sur lequel tourne l'interface
+/// (FR-015, research.md R13). Lus une fois : un réglage changé pendant que
+/// l'app est ouverte ne s'applique qu'au prochain lancement.
+pub fn regional_settings() -> tdj_core::platform::RegionalSettings {
+    use tdj_core::platform::Regional as _;
+    #[cfg(target_os = "linux")]
+    return linux::LinuxRegional::default().current();
+    #[cfg(target_os = "macos")]
+    return macos::MacRegional.current();
+    #[cfg(windows)]
+    return windows::WindowsRegional.current();
+}
+
 /// Règles des adaptateurs Linux sans appel système : testées sur les trois
 /// OS.
 #[cfg(any(target_os = "linux", test))]

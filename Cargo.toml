@@ -44,6 +44,9 @@ futures-lite = "2"
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 libc = "0.2"
+# Interface : textes et langue de l'OS (research.md R13).
+fluent-bundle = "0.16"
+unic-langid = "0.9"
 
 # GPUI : instantané publié depuis le dépôt de Zed, à la version qu'exige
 # gpui-component 0.12.0 (plan, research.md R1), qui s'ajoutera avec le champ

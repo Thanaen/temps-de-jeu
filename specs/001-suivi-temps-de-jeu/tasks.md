@@ -130,8 +130,8 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 - [x] T039 [P] [US2] Tests de formatage dans `crates/core/tests/format.rs` : « 2 h 05 », « 41 min », « moins d'une minute », espaces insécables, U+00A0 pour les milliers, accords 0 et 1 au singulier (DESIGN.md)
 - [x] T040 [US2] Formatage des durées et des nombres dans `crates/core/src/format.rs`
-- [ ] T041 [US2] Traductions Fluent dans `crates/ui/locales/{fr,en}/main.ftl` et choix de la langue de l'OS (`sys-locale`, FR-015)
-- [ ] T042 [US2] Barre d'onglets Accueil / Historique / Jeux et icône Réglages dans `crates/ui/src/shell.rs`, barre de défilement et réglage « réduire les animations » de l'OS (research.md R13)
+- [x] T041 [US2] Traductions Fluent dans `crates/ui/locales/{fr,en}/main.ftl` et choix de la langue de l'OS (`sys-locale`, FR-015)
+- [x] T042 [US2] Barre d'onglets Accueil / Historique / Jeux et icône Réglages dans `crates/ui/src/shell.rs`, barre de défilement et réglage « réduire les animations » de l'OS (research.md R13)
 
 ### L14 · Écran d'accueil (issue #24)
 

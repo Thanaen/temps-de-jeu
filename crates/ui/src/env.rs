@@ -1,0 +1,57 @@
+//! Ce que le système dit à l'interface au lancement : la langue (FR-015) et
+//! le réglage « réduire les animations » (research.md R13).
+//!
+//! Lu une fois ; l'adaptateur de chaque OS est dans `tdj-platform`. Quand la
+//! lecture échoue, il rend l'anglais et le mouvement normal.
+
+use gpui::Global;
+use tdj_core::format::Lang;
+use tdj_core::platform::RegionalSettings;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Env {
+    pub lang: Lang,
+    /// Mouvement réduit, c'est moins et plus doux, pas zéro (DESIGN.md,
+    /// règle 28) : chaque animation lit ce réglage et choisit sa variante.
+    pub reduce_motion: bool,
+}
+
+impl Global for Env {}
+
+impl Env {
+    pub fn detect() -> Env {
+        Env::from_regional(&tdj_platform::regional_settings())
+    }
+
+    pub fn from_regional(settings: &RegionalSettings) -> Env {
+        Env {
+            lang: Lang::from_tag(&settings.language),
+            reduce_motion: settings.reduce_motion,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tdj_core::platform::Weekday;
+
+    use super::*;
+
+    fn settings(language: &str, reduce_motion: bool) -> RegionalSettings {
+        RegionalSettings {
+            language: language.to_owned(),
+            first_weekday: Weekday::Monday,
+            reduce_motion,
+        }
+    }
+
+    #[test]
+    fn the_os_language_and_motion_setting_are_taken_as_they_are() {
+        let env = Env::from_regional(&settings("fr-CA", true));
+        assert_eq!(env.lang, Lang::Fr);
+        assert!(env.reduce_motion);
+        let env = Env::from_regional(&settings("de-DE", false));
+        assert_eq!(env.lang, Lang::En);
+        assert!(!env.reduce_motion);
+    }
+}

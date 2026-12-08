@@ -13,8 +13,11 @@ tdj-platform.workspace = true
 tdj-store.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
+fluent-bundle.workspace = true
+unic-langid.workspace = true
 
 [dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 
 [lints]
