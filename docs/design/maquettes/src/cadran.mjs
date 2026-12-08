@@ -140,8 +140,12 @@ export const toast = (T, message, { action = 'Annuler' } = {}) => h('div', { pos
 // la valeur exacte reste dans l'infobulle et dans le texte lu par un lecteur d'écran.
 // Par élément : today/current (accent), selected (jour affiché), hover et focus (planche Composants seulement).
 const FULL_DAY = { 'lun.': 'lundi', 'mar.': 'mardi', 'mer.': 'mercredi', 'jeu.': 'jeudi', 'ven.': 'vendredi', 'sam.': 'samedi', 'dim.': 'dimanche' };
-export function bars(T, items, { height = 140, ariaLabel, maxBarW = 64, compact = false, slots = 0, padStart = false } = {}) {
+// Dès qu'une colonne atteint 100 h, les valeurs s'écrivent en heures arrondies, sans unité, comme sur le graphique des douze mois ; sinon, au-dessus d'une barre de moins d'une minute : « < 1 min ».
+// `caption` (« Par jour, en heures ») est alors écrit au-dessus du graphique, à la place de la marge : rien ne se décale (voir `roundedHours`).
+export const roundedHours = (items, compact = false) => compact || items.some((d) => (d.min || 0) >= 6000);
+export function bars(T, items, { height = 140, ariaLabel, maxBarW = 64, compact = false, slots = 0, padStart = false, caption = '' } = {}) {
   const C = T.color;
+  const rounded = roundedHours(items, compact);
   const max = Math.max(60, ...items.map((d) => d.min || 0));
   const gap = compact ? T.space[1] : T.space[2];
   const colStyle = { flex: '1 1 0', minWidth: 0 };
@@ -151,7 +155,7 @@ export function bars(T, items, { height = 140, ariaLabel, maxBarW = 64, compact 
   const top = `${T.radius.sm}px ${T.radius.sm}px 0 0`;
   const cells = items.map((d) => {
     const hot = d.today || d.current;
-    const val = d.min === null ? '' : !compact ? dur(d.min) : d.min === 0 ? '0' : d.min < 30 ? `<${NB}1` : grp(Math.round(d.min / 60));
+    const val = d.min === null ? '' : !rounded ? (d.min > 0 && d.min < 1 ? `<${NB}1${NB}min` : dur(d.min)) : d.min === 0 ? '0' : d.min < 30 ? `<${NB}1` : grp(Math.round(d.min / 60));
     const fill = hot ? C.accent : C.dataBar;
     const barH = d.min ? Math.max(3, Math.round((d.min / max) * height)) : 0;
     // Jour affiché : même signe que dans le calendrier, 2 px de text_primary puis 1 px de fond autour de la teinte.
@@ -168,6 +172,7 @@ export function bars(T, items, { height = 140, ariaLabel, maxBarW = 64, compact 
     h('span', { whiteSpace: 'nowrap', padding: '2px 4px', borderRadius: T.radius.sm, ...(d.focus ? { boxShadow: focusRing(T) } : {}), ...text(T, 'caption', { fontWeight: strong ? 600 : 400, color: strong ? C.textPrimary : C.textTertiary }) }, t(d.d || d.w))); });
   const spoken = items.filter((d) => d.min !== null).map((d) => `${name(d)} : ${durAria(d.min)}${d.today ? ' (aujourd’hui)' : ''}${d.selected ? ' (jour affiché)' : ''}`).join(', ');
   return col({ gap: T.space[1] },
+    rounded && !compact && caption && h('span', { minHeight: 16, marginBottom: T.space[2], ...text(T, 'caption', { color: C.textTertiary }) }, t(caption)),
     h('div', { $: { role: 'img', 'aria-label': `${ariaLabel}. ${spoken}` }, display: 'flex', alignItems: 'flex-end', gap, height: height + 24, borderBottom: `1px solid ${C.borderStrong}` }, ...(padStart ? [...pad, ...cells] : [...cells, ...pad])),
     h('div', { $: { 'aria-hidden': 'true' }, display: 'flex', gap }, ...(padStart ? [...pad, ...labels] : [...labels, ...pad])));
 }
@@ -237,7 +242,7 @@ export function home(T, { playing = now.playing, empty = library.length === 0, t
     : [label(T, 'Aujourd’hui'), D(T, now.todayMin, T.type.hero, { optical: true }),
        // Trois lignes réservées : le graphique ne descend pas quand le premier jeu du jour arrive.
        h('div', { minHeight: 57 }, todayLines),
-       h('div', { marginTop: T.space[6] }, bars(T, now.weekDays, { ariaLabel: 'Temps de jeu par jour cette semaine' }))];
+       h('div', { marginTop: roundedHours(now.weekDays) ? 0 : T.space[6] }, bars(T, now.weekDays, { ariaLabel: 'Temps de jeu par jour cette semaine', caption: 'Par jour, en heures' }))];
   const right = empty
     ? [label(T, 'Cette semaine'), D(T, 0, T.type.display, { optical: true }),
        h('div', { minHeight: 18 }),
@@ -390,7 +395,7 @@ export function historyWeek(T) {
       twoCols(T,
         col({ ...LEFT, gap: T.space[5] },
           periodTotal(T, W.totalMin, compare(W.totalMin, W.prevMin, W.current ? 'que la semaine dernière à ce stade' : 'que la semaine précédente')),
-          bars(T, W.days, { ariaLabel: 'Temps de jeu par jour', maxBarW: 72 })),
+          bars(T, W.days, { ariaLabel: 'Temps de jeu par jour', maxBarW: 72, caption: 'Par jour, en heures' })),
         col({ ...RIGHT, gap: T.space[3] },
           label(T, W.selectedLabel),
           D(T, dayTotal, T.type.display, { optical: true }),

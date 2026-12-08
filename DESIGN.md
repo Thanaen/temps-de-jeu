@@ -21,7 +21,7 @@ Ce fichier rassemble ce que cinq tours de relecture, puis quatre tours sur les a
 
 ## Nombres et noms
 
-12. Une durée ne se coupe jamais, ne rétrécit jamais et ne s'arrondit pas. Seules exceptions, écrites au-dessus du graphique : les heures arrondies des douze mois, et des semaines ou jours dès 100 h ; et « < 1 min » au-dessus d'une barre de la semaine, faute de place (l'infobulle garde « moins de 1 min »).
+12. Une durée ne se coupe jamais, ne rétrécit jamais et ne s'arrondit pas. Deux exceptions, au-dessus des barres d'un graphique seulement : les heures arrondies (douze mois, et semaines ou jours dès 100 h) et « < 1 min » au-dessus d'une barre de la semaine, faute de place. L'infobulle garde la durée entière (« moins de 1 min »).
 13. C'est le nom qui cède : un nom de jeu se coupe par la fin, un nom de programme au milieu pour garder ce qui distingue deux exécutables. Le nom complet est en infobulle quand il est coupé.
 14. Rien n'est écrit pour une période d'avant le début du suivi : ni « 0 min », ni barre. Zéro veut dire « mesuré, et rien joué ».
 15. Les chiffres qui se comparent en colonne sont à chasse fixe.
