@@ -25,7 +25,7 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 
-use crate::windows_rules::filetime_to_timestamp;
+use crate::windows_rules::{adopted, filetime_to_timestamp};
 
 /// Un handle fermé à la fin de sa portée.
 struct Handle(HANDLE);
@@ -139,13 +139,23 @@ fn creation_time(process: HANDLE) -> Option<tdj_core::clock::Timestamp> {
     )
 }
 
+/// À qui est un processus.
+enum Owner {
+    /// Notre compte, ou adopté (voir [`adopted`]) : définitif tant que le
+    /// processus vit, même si son parent s'arrête.
+    Ours(ProcessInfo),
+    /// Compte illisible : un jeu lancé en administrateur protège son jeton.
+    /// Adopté dès qu'on le relie à l'un des nôtres.
+    Hidden(ProcessInfo),
+    /// Un autre compte, ou un processus qu'on n'a pas le droit d'ouvrir.
+    NotOurs,
+}
+
 /// Ce qu'on retient d'un processus déjà vu.
 struct Known {
     parent: u32,
     name: Vec<u16>,
-    /// `None` : processus d'un autre compte, ou qu'on n'a pas le droit
-    /// d'ouvrir.
-    info: Option<ProcessInfo>,
+    owner: Owner,
 }
 
 /// Les processus de l'utilisateur qui fait tourner l'agent (FR-055).
@@ -168,73 +178,99 @@ impl WindowsProcesses {
         })
     }
 
-    /// Ouvre un processus neuf.
-    fn open(&self, listed: &Listed) -> Opened {
+    /// Ouvre un processus neuf ; `None` pour un des nôtres dont le chemin
+    /// n'est pas encore lisible, à rouvrir au prochain sondage.
+    fn open(&self, listed: &Listed) -> Option<Owner> {
         // SAFETY : sans pointeur ; rend un handle ou NULL.
         let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, listed.pid) };
         let Some(process) = Handle::new(raw) else {
-            return Opened::NotOurs;
+            return Some(Owner::NotOurs);
         };
-        if user_of(process.0).as_deref() != Some(self.user.as_slice()) {
-            return Opened::NotOurs;
-        }
+        let hidden = match user_of(process.0) {
+            Some(user) if user == self.user => false,
+            Some(_) => return Some(Owner::NotOurs),
+            None => true,
+        };
         let Some(exe_path) = image_path(process.0) else {
-            return Opened::Retry;
+            // Un processus protégé du système ne se rouvre pas à chaque
+            // sondage.
+            return hidden.then_some(Owner::NotOurs);
         };
-        Opened::Ours(ProcessInfo {
+        let info = ProcessInfo {
             pid: listed.pid,
             parent_pid: (listed.parent != 0).then_some(listed.parent),
             exe_path,
             started_at: creation_time(process.0),
             steam_app_id: None,
             runs_under_wine: false,
+        };
+        Some(if hidden {
+            Owner::Hidden(info)
+        } else {
+            Owner::Ours(info)
         })
     }
-}
 
-enum Opened {
-    Ours(ProcessInfo),
-    /// Processus d'un autre compte, ou qu'on n'a pas le droit d'ouvrir.
-    NotOurs,
-    /// Le nôtre, mais son chemin n'est pas encore lisible : au prochain
-    /// sondage.
-    Retry,
-}
-
-impl ProcessSource for WindowsProcesses {
-    fn snapshot(&mut self) -> Vec<ProcessInfo> {
-        // Une liste refusée n'est pas « tout s'est arrêté » : on rend ce
-        // qu'on connaissait.
-        let Some(listed) = list() else {
-            return self.known.values().filter_map(|k| k.info.clone()).collect();
-        };
+    fn refresh(&mut self, listed: Vec<Listed>) {
         let mut known = HashMap::with_capacity(listed.len());
-        let mut processes = Vec::new();
         for entry in listed {
             let reused = self
                 .known
                 .remove(&entry.pid)
-                .filter(|k| k.parent == entry.parent && k.name == entry.name);
-            let info = match reused {
-                Some(k) => k.info,
-                None => match self.open(&entry) {
-                    Opened::Ours(info) => Some(info),
-                    Opened::NotOurs => None,
-                    Opened::Retry => continue,
-                },
+                .filter(|k| k.parent == entry.parent && k.name == entry.name)
+                .map(|k| k.owner);
+            let Some(owner) = reused.or_else(|| self.open(&entry)) else {
+                continue;
             };
-            processes.extend(info.clone());
             known.insert(
                 entry.pid,
                 Known {
                     parent: entry.parent,
                     name: entry.name,
-                    info,
+                    owner,
                 },
             );
         }
         self.known = known;
-        processes
+        self.adopt();
+    }
+
+    fn adopt(&mut self) {
+        let lineage = |pid: &u32, k: &Known, info: &ProcessInfo| (*pid, k.parent, info.started_at);
+        let mut ours = Vec::new();
+        let mut hidden = Vec::new();
+        for (pid, k) in &self.known {
+            match &k.owner {
+                Owner::Ours(info) => ours.push(lineage(pid, k, info)),
+                Owner::Hidden(info) => hidden.push(lineage(pid, k, info)),
+                Owner::NotOurs => {}
+            }
+        }
+        for pid in adopted(&ours, &hidden) {
+            if let Some(k) = self.known.get_mut(&pid) {
+                k.owner = match std::mem::replace(&mut k.owner, Owner::NotOurs) {
+                    Owner::Hidden(info) => Owner::Ours(info),
+                    other => other,
+                };
+            }
+        }
+    }
+}
+
+impl ProcessSource for WindowsProcesses {
+    fn snapshot(&mut self) -> Vec<ProcessInfo> {
+        // Une liste refusée n'est pas « tout s'est arrêté » : on garde ce
+        // qu'on connaissait.
+        if let Some(listed) = list() {
+            self.refresh(listed);
+        }
+        self.known
+            .values()
+            .filter_map(|k| match &k.owner {
+                Owner::Ours(info) => Some(info.clone()),
+                _ => None,
+            })
+            .collect()
     }
 }
 

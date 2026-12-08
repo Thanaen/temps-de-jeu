@@ -9,8 +9,15 @@ pub mod ipc;
 pub mod processes;
 pub mod spawn;
 
+#[cfg(target_os = "macos")]
+pub mod macos;
 #[cfg(windows)]
 pub mod windows;
+
+/// Règles des adaptateurs macOS sans appel système : testées sur les trois
+/// OS.
+#[cfg(any(target_os = "macos", test))]
+mod macos_rules;
 /// Règles des adaptateurs Windows sans appel système : testées sur les trois
 /// OS.
 #[cfg(any(windows, test))]
