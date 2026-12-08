@@ -31,6 +31,37 @@ windows-sys = { workspace = true, features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+gilrs.workspace = true
+block2.workspace = true
+objc2.workspace = true
+objc2-foundation = { workspace = true, features = [
+    "std",
+    "block2",
+    "NSArray",
+    "NSCalendar",
+    "NSError",
+    "NSLocale",
+    "NSNotification",
+    "NSOperation",
+    "NSString",
+] }
+objc2-app-kit = { workspace = true, features = [
+    "std",
+    "block2",
+    "libc",
+    "NSAccessibility",
+    "NSRunningApplication",
+    "NSWorkspace",
+] }
+objc2-core-graphics = { workspace = true, features = ["std", "CGEventSource", "CGEventTypes"] }
+objc2-service-management = { workspace = true, features = [
+    "std",
+    "objc2",
+    "objc2-foundation",
+    "SMAppService",
+] }
+
 [dev-dependencies]
 tempfile.workspace = true
 

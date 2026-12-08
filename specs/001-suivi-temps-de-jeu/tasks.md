@@ -100,12 +100,12 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 ### L09 · Adaptateurs Windows (issue #19)
 
 - [x] T030 [US1] `crates/platform/src/windows/` : processus du compte par Toolhelp et `PROCESS_QUERY_LIMITED_INFORMATION` (FR-055, FR-041), premier plan par `GetForegroundWindow` à chaque tick (sans titre, FR-042), plein écran par géométrie, `GetLastInputInfo`, manettes par XInput directement, `PowerRegisterSuspendResumeNotification`, démarrage automatique `Run` et détection `StartupApproved` (FR-001, FR-016), langue d'affichage et premier jour de la semaine ; choix expliqués dans les notes Windows de research.md R4, R5 et R6
-- [ ] T031 [US1] Vérifier sur machine réelle : manette vue en arrière-plan, stick qui dérive, désactivation depuis le Gestionnaire des tâches détectée ; consigner le résultat dans research.md
+- [ ] T031 [US1] Vérifier sur machine réelle : manette vue en arrière-plan, stick qui dérive, désactivation depuis le Gestionnaire des tâches détectée, jeu lancé en administrateur depuis un launcher compté ; consigner le résultat dans research.md
 
 ### L10 · Adaptateurs macOS (issue #20)
 
-- [ ] T032 [US1] `crates/platform/src/macos/` : processus, `NSWorkspace.frontmostApplication` et notification d'activation, `CGEventSourceSecondsSinceLastEventType`, manettes `gilrs`, notifications de veille, `SMAppService.mainApp` et son état, `firstWeekday`
-- [ ] T033 [US1] Vérifier sur machine réelle qu'aucune autorisation n'est demandée pour la manette ; sinon, refus traité par FR-056 ; consigner dans research.md
+- [x] T032 [US1] `crates/platform/src/macos/` : processus (`sysinfo`), `NSWorkspace.frontmostApplication`, `CGEventSourceSecondsSinceLastEventType`, manettes `gilrs`, notifications de veille de `NSWorkspace`, démarrage par un agent de lancement `SMAppService.agent(plistName:)` et son état, langue préférée, `firstWeekday` ; notes macOS de research.md R5, R6 et R10 (boucle du fil principal à faire tourner par l'agent, `.plist` à livrer avec le paquet)
+- [ ] T033 [US1] Vérifier sur machine réelle qu'aucune autorisation n'est demandée pour la manette ; sinon, que le refus laisse le clavier et la souris comptés (`gilrs` ne le signale pas) ; vérifier l'inscription de l'agent de lancement et sa désactivation dans Réglages Système ; vérifier aussi le premier plan et la veille une fois l'agent câblé (L12) ; consigner dans research.md
 
 ### L11 · Adaptateurs Linux (X11 et Wayland) (issue #21)
 

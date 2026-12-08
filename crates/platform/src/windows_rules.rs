@@ -1,6 +1,8 @@
 //! Règles des adaptateurs Windows qui ne dépendent pas du système : elles se
 //! testent sur les trois OS.
 
+use std::collections::{HashMap, HashSet};
+
 use tdj_core::clock::Timestamp;
 use tdj_core::platform::Weekday;
 
@@ -127,6 +129,40 @@ pub(crate) fn filetime_to_timestamp(filetime: u64) -> Option<Timestamp> {
     (millis > 0).then_some(Timestamp(millis))
 }
 
+/// Un processus vu par sa filiation : pid, pid du parent, heure de création.
+pub(crate) type Lineage = (u32, u32, Option<Timestamp>);
+
+/// Parmi les processus au compte illisible (`hidden`), ceux qu'on adopte :
+/// leur parent est à nous (`ours`) ou adopté, et il a été créé avant eux.
+/// Un jeu lancé en administrateur depuis un launcher a pour parent ce
+/// launcher.
+///
+/// Windows réutilise vite les pid, et garde celui d'un parent mort : celui
+/// de `winlogon` est un `smss` disparu au démarrage, dont un de nos
+/// processus peut reprendre le pid. Le parent né après l'enfant n'est donc
+/// pas le sien, et une heure inconnue ne prouve rien. L'appelant garde
+/// l'adoption tant que le processus vit, même si son parent s'arrête.
+pub(crate) fn adopted(ours: &[Lineage], hidden: &[Lineage]) -> HashSet<u32> {
+    let mut born: HashMap<u32, Timestamp> = ours
+        .iter()
+        .filter_map(|(pid, _, started)| Some((*pid, (*started)?)))
+        .collect();
+    let mut adopted = HashSet::new();
+    loop {
+        let before = adopted.len();
+        for (pid, parent, started) in hidden {
+            let Some(started) = *started else { continue };
+            if !adopted.contains(pid) && born.get(parent).is_some_and(|p| *p <= started) {
+                adopted.insert(*pid);
+                born.insert(*pid, started);
+            }
+        }
+        if adopted.len() == before {
+            return adopted;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,6 +252,37 @@ mod tests {
         assert_eq!(first_language(&list).as_deref(), Some("en-US"));
         assert_eq!(first_language(&[0, 0]), None);
         assert_eq!(first_language(&[]), None);
+    }
+
+    #[test]
+    fn elevated_games_launched_by_our_processes() {
+        let t = |s| Some(Timestamp(s));
+        // Explorateur (10) → launcher (20) → jeu élevé (30) → son
+        // sous-processus élevé (40), listé avant lui ; dwm (60) a pour
+        // parent winlogon (50), lui-même enfant d'un smss mort (2).
+        let ours = [(10, 1, t(100)), (20, 10, t(200))];
+        let hidden = [
+            (40, 30, t(400)),
+            (30, 20, t(300)),
+            (50, 2, t(50)),
+            (60, 50, t(60)),
+        ];
+        let mut owned: Vec<u32> = adopted(&ours, &hidden).into_iter().collect();
+        owned.sort_unstable();
+        assert_eq!(owned, [30, 40]);
+    }
+
+    /// Un de nos processus reprend le pid du smss mort, parent de
+    /// winlogon : il est né après lui, ce n'est pas son parent.
+    #[test]
+    fn a_reused_parent_pid_adopts_nothing() {
+        let t = |s| Some(Timestamp(s));
+        let ours = [(2, 10, t(900))];
+        let hidden = [(50, 2, t(50)), (60, 50, t(60))];
+        assert!(adopted(&ours, &hidden).is_empty());
+        // Sans heure de création, rien ne prouve la filiation.
+        assert!(adopted(&[(20, 10, None)], &[(30, 20, t(300))]).is_empty());
+        assert!(adopted(&[(20, 10, t(200))], &[(30, 20, None)]).is_empty());
     }
 
     #[test]

@@ -72,7 +72,7 @@ Emplacement : répertoire de données de l'utilisateur (`%LOCALAPPDATA%\Temps de
 
 **Alternatives écartées** : événements de création de processus (ETW ou WMI sous Windows demandent souvent des droits élevés ; le connecteur netlink de Linux demande `CAP_NET_ADMIN`) ; notifications `NSWorkspace` seules sous macOS (ne voient que les apps graphiques empaquetées).
 
-**Note Windows (L09)** : `sysinfo` n'est pas utilisé sous Windows. Il ouvre chaque processus avec `PROCESS_VM_READ` et lit le chemin de l'exécutable dans sa mémoire (`GetModuleFileNameExW`), ce que le paragraphe précédent exclut ; un jeu lancé en administrateur ou protégé par un anti-triche n'a alors pas de chemin. L'adaptateur Windows liste les processus par Toolhelp et n'ouvre chacun qu'avec `PROCESS_QUERY_LIMITED_INFORMATION` (chemin par `QueryFullProcessImageNameW`, création par `GetProcessTimes`, compte par le jeton) ; un processus n'est ouvert qu'une fois, à sa première apparition. `sysinfo` reste la source sous macOS et Linux, sans les threads, que Linux liste comme des processus.
+**Note Windows (L09)** : `sysinfo` n'est pas utilisé sous Windows. Il ouvre chaque processus avec `PROCESS_VM_READ` et lit le chemin de l'exécutable dans sa mémoire (`GetModuleFileNameExW`), ce que le paragraphe précédent exclut ; un jeu lancé en administrateur ou protégé par un anti-triche n'a alors pas de chemin. L'adaptateur Windows liste les processus par Toolhelp et n'ouvre chacun qu'avec `PROCESS_QUERY_LIMITED_INFORMATION` (chemin par `QueryFullProcessImageNameW`, création par `GetProcessTimes`, compte par le jeton) ; un processus n'est ouvert qu'une fois, à sa première apparition. Un jeu lancé en administrateur protège son jeton : son compte est illisible. Il est adopté si son parent est à nous et a été créé avant lui (le launcher qui l'a lancé), et le reste jusqu'à sa fin, même si ce parent s'arrête. La condition d'âge écarte les pid réutilisés : Windows garde le pid d'un parent mort (celui de `winlogon` est un `smss` disparu au démarrage), et un de nos processus peut le reprendre plus tard. Limite : un jeu élevé dont le lanceur s'arrête avant le sondage suivant (5 s) n'est pas relié ; à vérifier sur matériel (T031). `sysinfo` reste la source sous macOS et Linux, sans les threads, que Linux liste comme des processus.
 
 Le sondage est le premier secteur des passages performance. Si `sysinfo` coûte trop, l'implémentation passe aux API natives (`NtQuerySystemInformation`, `/proc`, `proc_listpids`) sans toucher au cœur.
 
@@ -97,6 +97,8 @@ Sous Wayland, il n'existe pas de protocole standard qui donne le processus au pr
 
 **Note Windows (L09)** : le trait `ForegroundSource` est lu par le cœur à chaque tick ; `GetForegroundWindow` y répond en un appel, sans thread ni boucle de messages. `SetWinEventHook` n'apporterait rien tant que l'agent sonde ; il reste l'option si l'agent devient piloté par les événements.
 
+**Note macOS (L10)** : `NSWorkspace` met `frontmostApplication` à jour et envoie ses notifications (veille, réveil) par la boucle d'événements du fil principal. L'agent doit la faire tourner ; c'est déjà le cas avec `tao` pour l'icône de la barre des menus (R10). À câbler au lot L12.
+
 **Plein écran** : sous Windows et X11, comparer le rectangle de la fenêtre au premier plan avec celui de son écran (géométrie, pas contenu) sert d'indice pour classer un programme inconnu (R8). Pas d'indice de ce type sous macOS (il faudrait l'autorisation d'accessibilité).
 
 ---
@@ -115,6 +117,8 @@ Sous Wayland, il n'existe pas de protocole standard qui donne le processus au pr
 | Linux Wayland, autres | protocole `ext-idle-notify-v1` | `gilrs` (evdev) |
 
 L'agent n'ouvre les manettes que pendant qu'un jeu tourne, pour ne pas réveiller le processus le reste du temps.
+
+**Note macOS (L10)** : `gilrs` reçoit les événements des manettes sur un fil qui attend sans sonder (boucle `CFRunLoop` d'IOKit), mais ne sait pas l'arrêter : il est créé à la première écoute et gardé, ses événements sont lus et ignorés hors écoute. Son retour de force est désactivé : il tourne sur un autre fil qui se réveille toutes les 50 ms, pour toujours. Une manette qui se branche compte comme une action, comme sous Windows. Si macOS refuse l'accès aux manettes, `gilrs` ne le signale pas : le clavier et la souris restent comptés (à vérifier sur matériel, T033). Ses filtres par défaut ignorent les petits mouvements d'un stick qui dérive.
 
 **Heure de la dernière action** : la plupart des systèmes donnent une durée d'inactivité, et non l'heure de l'action. Recalculée à chaque lecture, cette heure tremble de quelques millisecondes ; le suivi ne compte une nouvelle action qu'au-delà d'une seconde d'écart (`ACTION_JITTER`). Sous Windows, l'adaptateur garde en plus l'heure calculée tant que `GetLastInputInfo` rend la même action.
 
@@ -184,8 +188,10 @@ Les indices ne regardent que le système de fichiers autour de l'exécutable et 
 | OS | Inscription | Détection d'une désactivation |
 | --- | --- | --- |
 | Windows | valeur `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` | `HKCU\…\Explorer\StartupApproved\Run` marque l'entrée désactivée depuis le Gestionnaire des tâches |
-| macOS 13+ | `SMAppService.mainApp.register()` | `SMAppService.mainApp.status` vaut `notRegistered` ou `requiresApproval` |
+| macOS 13+ | agent de lancement `SMAppService.agent(plistName:)`, `.plist` livré dans `Contents/Library/LaunchAgents/` du paquet | `status` vaut `requiresApproval` (désactivé dans Réglages Système → Ouverture) |
 | Linux | fichier `~/.config/autostart/temps-de-jeu.desktop` ; portail `Background` sous Flatpak | fichier absent, `Hidden=true` ou `X-GNOME-Autostart-enabled=false` |
+
+**Note macOS (L10)** : `SMAppService.mainApp` relancerait l'app entière, fenêtre comprise, à chaque ouverture de session ; FR-001 demande l'agent seul, en arrière-plan. L'app inscrit donc un agent de lancement dont le `.plist` lance l'exécutable du paquet avec `--agent` (`BundleProgram`, `ProgramArguments`). Ce fichier est à livrer avec le paquet de l'app (lot d'empaquetage). Le système refuse d'inscrire un agent déjà inscrit ou désactivé par la personne : l'adaptateur n'inscrit que s'il ne l'est pas, pour que l'inscription à chaque lancement ne touche jamais au choix de la personne (FR-016). Après une mise à jour qui change le `.plist` ou l'exécutable, Apple demande de réinscrire l'agent : à faire seulement s'il est actif (`Enabled`), jamais s'il a été désactivé (lot d'empaquetage).
 
 L'inscription a lieu au premier lancement. Si l'utilisateur la désactive ensuite, l'app ne la réactive jamais d'elle-même (FR-016) : elle le signale dans sa fenêtre.
 
