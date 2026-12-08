@@ -55,6 +55,9 @@ pub fn text_link(
     let (rest, hover) = (colors.text_secondary, colors.text_primary);
     let label = SharedString::from(label);
     link(id, focus, background, colors, on_click)
+        // Le retrait du chevron rétrécit déjà la boîte à droite : sans marge
+        // négative de ce côté, le texte et le chevron restent à leur place.
+        .mr(px(0.))
         .aria_label(label.clone())
         .h(size::CONTROL_HEIGHT)
         .text_size(type_size::SMALL)
