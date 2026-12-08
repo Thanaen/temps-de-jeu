@@ -38,8 +38,9 @@ use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows_sys::Win32::UI::Input::XboxController::{XINPUT_STATE, XInputGetState};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DEVICE_NOTIFY_CALLBACK, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsZoomed,
-    PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
+    DEVICE_NOTIFY_CALLBACK, GWL_STYLE, GetForegroundWindow, GetWindowLongW, GetWindowRect,
+    GetWindowThreadProcessId, IsZoomed, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND,
+    SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW, WS_CAPTION,
 };
 use winreg::HKCU;
 
@@ -89,9 +90,14 @@ impl ForegroundSource for WindowsForeground {
         let Some(window) = foreground_window().filter(|w| window_pid(*w) == Some(pid)) else {
             return Some(false);
         };
-        // SAFETY : sans pointeur. Une fenêtre agrandie déborde de son écran
-        // sans être en plein écran.
-        if unsafe { IsZoomed(window) } != 0 {
+        // SAFETY : sans pointeur. Une fenêtre agrandie avec sa barre de titre
+        // déborde de son écran sans être en plein écran ; un jeu sans bordure
+        // agrandi, lui, n'a pas de barre de titre.
+        let titled_and_zoomed = unsafe {
+            IsZoomed(window) != 0
+                && (GetWindowLongW(window, GWL_STYLE) as u32) & WS_CAPTION == WS_CAPTION
+        };
+        if titled_and_zoomed {
             return Some(false);
         }
         let mut window_rect = RECT::default();
@@ -402,7 +408,7 @@ mod tests {
     impl Drop for Cleanup {
         fn drop(&mut self) {
             for key in [RUN_KEY, APPROVED_KEY] {
-                if let Ok((key, _)) = HKCU.create_subkey(key) {
+                if let Ok(key) = HKCU.open_subkey_with_flags(key, winreg::enums::KEY_SET_VALUE) {
                     let _ = key.delete_value(&self.0);
                 }
             }

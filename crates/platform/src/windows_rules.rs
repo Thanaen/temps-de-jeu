@@ -20,7 +20,11 @@ impl KeyboardInput {
         match self.last {
             Some((tick, at)) if tick == input_tick => at,
             _ => {
-                let idle = now_tick.wrapping_sub(input_tick);
+                // Une action « dans le futur » (compteurs lus dans le
+                // désordre) donnerait 49 jours d'inactivité : c'est maintenant.
+                let idle = Some(now_tick.wrapping_sub(input_tick))
+                    .filter(|idle| *idle <= i32::MAX as u32)
+                    .unwrap_or(0);
                 let at = Timestamp(now.0 - i64::from(idle));
                 self.last = Some((input_tick, at));
                 at
@@ -138,6 +142,12 @@ mod tests {
         assert_eq!(
             keyboard.at(15_000, 15_016, Timestamp(1_005_003)),
             Timestamp(1_004_987)
+        );
+        // Une action lue juste après le compteur.
+        let mut keyboard = KeyboardInput::default();
+        assert_eq!(
+            keyboard.at(10_016, 10_000, Timestamp(1_000_000)),
+            Timestamp(1_000_000)
         );
         // Au retour à zéro du compteur.
         let mut keyboard = KeyboardInput::default();

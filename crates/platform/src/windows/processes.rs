@@ -51,21 +51,26 @@ struct Listed {
     name: Vec<u16>,
 }
 
-fn list() -> Vec<Listed> {
+/// `None` si le système refuse la liste (mémoire insuffisante, par exemple).
+fn list() -> Option<Vec<Listed>> {
     // SAFETY : sans pointeur ; rend un handle ou INVALID_HANDLE_VALUE.
-    let Some(snapshot) = Handle::new(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) })
-    else {
-        return Vec::new();
-    };
+    let snapshot = Handle::new(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) })?;
     let mut entry = PROCESSENTRY32W {
         dwSize: size_of::<PROCESSENTRY32W>() as u32,
         ..Default::default()
     };
     let mut listed = Vec::new();
     // SAFETY : `entry` est local et sa taille est déclarée.
-    let mut more = unsafe { Process32FirstW(snapshot.0, &mut entry) } != 0;
+    if unsafe { Process32FirstW(snapshot.0, &mut entry) } == 0 {
+        return None;
+    }
+    let mut more = true;
     while more {
-        let len = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(0);
+        let len = entry
+            .szExeFile
+            .iter()
+            .position(|c| *c == 0)
+            .unwrap_or(entry.szExeFile.len());
         listed.push(Listed {
             pid: entry.th32ProcessID,
             parent: entry.th32ParentProcessID,
@@ -74,7 +79,7 @@ fn list() -> Vec<Listed> {
         // SAFETY : idem.
         more = unsafe { Process32NextW(snapshot.0, &mut entry) } != 0;
     }
-    listed
+    Some(listed)
 }
 
 /// Identifiant de sécurité (SID) du compte qui fait tourner un processus.
@@ -198,7 +203,11 @@ enum Opened {
 
 impl ProcessSource for WindowsProcesses {
     fn snapshot(&mut self) -> Vec<ProcessInfo> {
-        let listed = list();
+        // Une liste refusée n'est pas « tout s'est arrêté » : on rend ce
+        // qu'on connaissait.
+        let Some(listed) = list() else {
+            return self.known.values().filter_map(|k| k.info.clone()).collect();
+        };
         let mut known = HashMap::with_capacity(listed.len());
         let mut processes = Vec::new();
         for entry in listed {
