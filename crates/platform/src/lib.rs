@@ -5,7 +5,7 @@
 //! `tdj_core::platform`, un module par OS.
 
 pub mod ipc;
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 pub mod processes;
 pub mod spawn;
 

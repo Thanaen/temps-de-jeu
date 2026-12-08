@@ -1,9 +1,9 @@
-//! Processus du compte courant sous macOS et Linux (research.md R4) :
-//! `sysinfo`, en ne demandant que l'exécutable, le parent, l'utilisateur et
-//! l'heure de création, ce qu'affiche un gestionnaire de tâches (FR-041).
-//! Windows a sa propre source (`windows::WindowsProcesses`) : `sysinfo` y lit
-//! la mémoire des processus. Sous Linux, `linux::LinuxProcesses` complète
-//! cette base pour Wine, Proton et Steam (FR-057).
+//! Processus du compte courant sous macOS (research.md R4) : `sysinfo`, en
+//! ne demandant que l'exécutable, le parent, l'utilisateur et l'heure de
+//! création, ce qu'affiche un gestionnaire de tâches (FR-041). Windows a sa
+//! propre source (`windows::WindowsProcesses`) : `sysinfo` y lit la mémoire
+//! des processus. Linux aussi (`linux::LinuxProcesses`) : elle ne relit pas
+//! à chaque sondage les processus déjà vus (docs/perf/boucle-de-suivi.md).
 
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, Uid, UpdateKind};
 use tdj_core::clock::Timestamp;

@@ -17,7 +17,7 @@ Les choix et leurs alternatives sont détaillés dans [research.md](research.md)
 **Dépendances principales** :
 - Interface : `gpui-pre` et `gpui-component`, versions épinglées (R1).
 - Stockage : `rusqlite` (`bundled`), `rusqlite_migration` (R3).
-- Système : `sysinfo` (R4, macOS et Linux) ; `windows-sys` et `winreg` ; `objc2` et `objc2-app-kit` ; `x11rb`, `wayland-client`, `zbus` (R5, R6) ; `gilrs` (manettes, macOS et Linux ; XInput direct sous Windows, R6) ; `tray-icon` et `tao` (Windows, macOS), `ksni` (Linux) (R10).
+- Système : `sysinfo` (R4, macOS ; Linux lit `/proc` directement) ; `windows-sys` et `winreg` ; `objc2` et `objc2-app-kit` ; `x11rb`, `wayland-client`, `zbus` (R5, R6) ; `gilrs` (manettes, macOS et Linux ; XInput direct sous Windows, R6) ; `tray-icon` et `tao` (Windows, macOS), `ksni` (Linux) (R10).
 - Divers : `jiff` (heure locale), `keyvalues-parser` (Steam), `ureq` avec `rustls` (R11), `interprocess` (R12), `fluent-bundle` (R13), `serde`, `serde_json`, `csv`, `dirs`.
 
 **Stockage** : un fichier SQLite par utilisateur, mode WAL, un seul écrivain (l'agent) ; cache de jaquettes en fichiers à côté. Voir [data-model.md](data-model.md).
