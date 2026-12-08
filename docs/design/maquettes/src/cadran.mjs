@@ -130,7 +130,7 @@ export function shell(T, active, playing, ...content) {
 // Message d'annulation, ancré en bas de la fenêtre.
 // Sans action (« Toutes les données ont été effacées. »), le message n'a pas de bouton et ses marges sont égales.
 export const toast = (T, message, { action = 'Annuler' } = {}) => h('div', { position: 'absolute', left: 0, right: 0, bottom: T.space[6], pointerEvents: 'none' }, h('div', { display: 'flex', justifyContent: 'flex-start', ...container(`0 ${T.space[8]}px`) },
-  h('div', { $: { role: 'status' }, display: 'inline-flex', alignItems: 'center', gap: T.space[4], maxWidth: 480, minHeight: 50, boxSizing: 'border-box', padding: action ? `${T.space[2]}px ${T.space[2]}px ${T.space[2]}px ${T.space[4]}px` : `${T.space[2]}px ${T.space[4]}px`, background: T.color.bgRaised, border: `1px solid ${T.color.borderStrong}`, borderRadius: T.radius.md, boxShadow: `0 8px 24px ${T.mode === 'dark' ? 'rgba(0,0,0,0.45)' : 'rgba(16,19,22,0.14)'}`, pointerEvents: 'auto' },
+  h('div', { $: { role: 'status' }, display: 'inline-flex', alignItems: 'center', gap: T.space[4], maxWidth: 480, minHeight: 50, boxSizing: 'border-box', padding: action ? `${T.space[2]}px ${T.space[2]}px ${T.space[2]}px ${T.space[4]}px` : `${T.space[2]}px ${T.space[4]}px`, background: T.color.bgRaised, border: `1px solid ${T.color.borderStrong}`, borderRadius: T.radius.md, boxShadow: `0 8px 24px ${T.color.shadow}`, pointerEvents: 'auto' },
     h('span', text(T, 'small', { color: T.color.textPrimary, lineHeight: 1.4 }), t(message)), action && button(T, 'secondary', action))));
 
 // ── Graphique en barres (jours, semaines ou mois) ─────────────────────────

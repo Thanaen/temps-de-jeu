@@ -25,6 +25,8 @@ export const cadranDark = {
     dataBar: '#66717D', dataBarMuted: '#3A424A', dataTrack: '#23282E',
     heat: ['#0D0F11', '#333B43', '#4F5A65', '#7B8793', '#B4BDC6'],
     danger: '#FF7B6E', focusRing: '#F3F5F6',
+    // Ombre de ce qui flotte (infobulle, message d'annulation), en #RRGGBBAA.
+    shadow: '#00000073',
   },
   radius: { sm: 2, md: 6, lg: 10, cover: 4, full: 999 },
   type: { hero: 88, display: 40, h1: 24, title: 20, lead: 16, body: 14, small: 13, caption: 12 },
@@ -41,6 +43,7 @@ export const cadranLight = {
     dataBar: '#7F8892', dataBarMuted: '#C3C9D0', dataTrack: '#E1E4E8',
     heat: ['#F5F6F7', '#C9CFD6', '#A3ACB6', '#76818D', '#48525D'],
     danger: '#C6281C', focusRing: '#101316',
+    shadow: '#10131624',
   },
 };
 
