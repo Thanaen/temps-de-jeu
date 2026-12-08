@@ -1,0 +1,2 @@
+fr: La comparaison avec la semaine précédente « à ce stade » n'est plus faite contre une semaine suivie en partie, et une session en cours à l'heure de coupure n'y compte plus que pour la part de son temps actif écoulée.
+en: The "at this point" comparison with the previous week is no longer made against a partly tracked week, and a session running at the cutoff now only counts for the elapsed share of its active time.

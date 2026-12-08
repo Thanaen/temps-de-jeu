@@ -67,7 +67,7 @@ pub struct WeekStats {
     pub today_games: Vec<GameTotal>,
     pub week_games: Vec<GameTotal>,
     /// Temps de la semaine d'avant, arrêté au même jour et à la même heure
-    /// (FR-012) ; `None` si le suivi n'avait pas commencé à ce moment-là.
+    /// (FR-012) ; `None` si le suivi n'a pas commencé dès son premier jour.
     pub previous_stage: Option<Duration>,
 }
 
@@ -95,10 +95,14 @@ impl ReadStore {
         let today = now.date();
         let week = Week::containing(today, first_weekday);
         let tracking_start = self.tracking_start()?;
-        // Même jour, même heure, une semaine plus tôt.
-        let cutoff = now - 7.days();
+        // Même jour, même heure, une semaine plus tôt. Une semaine suivie
+        // en partie n'est pas comparée : ses jours d'avant le suivi
+        // compteraient pour zéro, alors que zéro veut dire « rien joué ».
+        let previous = week.weeks_before(1);
         let previous_stage = match tracking_start {
-            Some(start) if start <= cutoff => Some(self.stage_total(week.weeks_before(1), cutoff)?),
+            Some(start) if start.date() <= previous.first() => {
+                Some(self.stage_total(previous, now - 7.days())?)
+            }
             _ => None,
         };
         let stats = WeekStats {
@@ -155,13 +159,18 @@ impl ReadStore {
     }
 
     /// Temps actif de la semaine jusqu'à `until` (heure murale locale) : une
-    /// session en cours à cet instant n'est comptée que jusqu'à lui, et une
-    /// session commencée après n'est pas comptée (FR-012).
+    /// session commencée après n'est pas comptée, et une session en cours à
+    /// cet instant n'est comptée que jusqu'à lui, son temps actif étant
+    /// réparti linéairement sur sa durée (FR-012, data-model.md).
     fn stage_total(&self, week: Week, until: DateTime) -> Result<Duration> {
         let total: i64 = self.conn.query_row(
             &format!(
-                "SELECT COALESCE(SUM(MIN(s.active_ms,
-                                        MAX(0, ?3 - (s.started_at + s.utc_offset_min * 60000)))), 0)
+                "SELECT COALESCE(SUM(CASE
+                     WHEN ?3 >= s.ended_at + s.utc_offset_min * 60000 THEN s.active_ms
+                     WHEN ?3 <= s.started_at + s.utc_offset_min * 60000 THEN 0
+                     ELSE s.active_ms * (?3 - (s.started_at + s.utc_offset_min * 60000))
+                          / (s.ended_at - s.started_at)
+                   END), 0)
                  {COUNTED_FROM} AND s.local_date BETWEEN ?1 AND ?2"
             ),
             params![
