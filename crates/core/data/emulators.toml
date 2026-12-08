@@ -1,0 +1,89 @@
+# Émulateurs (research.md R8, règle 4) : un jeu émulé est compté sous le nom
+# de l'émulateur (FR-057). `id` est l'identifiant stable en base
+# (`game_source.external_id`). Exécutables comparés sans casse ; sous macOS,
+# le paquet .app.
+
+[[emulator]]
+id = "retroarch"
+name = "RetroArch"
+executables = ["retroarch.exe", "retroarch", "RetroArch.app"]
+
+[[emulator]]
+id = "dolphin"
+name = "Dolphin"
+executables = ["Dolphin.exe", "dolphin-emu", "dolphin-emu-nogui", "Dolphin.app"]
+
+[[emulator]]
+id = "pcsx2"
+name = "PCSX2"
+executables = ["pcsx2-qt.exe", "pcsx2-qtx64.exe", "pcsx2-qtx64-avx2.exe", "pcsx2-qt", "pcsx2", "PCSX2.app"]
+
+[[emulator]]
+id = "rpcs3"
+name = "RPCS3"
+executables = ["rpcs3.exe", "rpcs3", "RPCS3.app"]
+
+[[emulator]]
+id = "ryujinx"
+name = "Ryujinx"
+executables = ["Ryujinx.exe", "Ryujinx", "Ryujinx.Ava", "Ryujinx.app"]
+
+[[emulator]]
+id = "cemu"
+name = "Cemu"
+executables = ["Cemu.exe", "cemu", "Cemu", "Cemu.app"]
+
+[[emulator]]
+id = "duckstation"
+name = "DuckStation"
+executables = ["duckstation-qt-x64-ReleaseLTCG.exe", "duckstation-qt", "duckstation-nogui", "DuckStation.app"]
+
+[[emulator]]
+id = "ppsspp"
+name = "PPSSPP"
+executables = ["PPSSPPWindows64.exe", "PPSSPPWindows.exe", "PPSSPPSDL", "PPSSPPQt", "ppsspp", "PPSSPP.app", "PPSSPPSDL.app"]
+
+[[emulator]]
+id = "xemu"
+name = "Xemu"
+executables = ["xemu.exe", "xemu", "xemu.app"]
+
+[[emulator]]
+id = "xenia"
+name = "Xenia"
+executables = ["xenia.exe", "xenia_canary.exe"]
+
+[[emulator]]
+id = "melonds"
+name = "melonDS"
+executables = ["melonDS.exe", "melonDS", "melonDS.app"]
+
+[[emulator]]
+id = "mgba"
+name = "mGBA"
+executables = ["mGBA.exe", "mgba-qt", "mGBA.app"]
+
+[[emulator]]
+id = "azahar"
+name = "Azahar"
+executables = ["azahar.exe", "azahar", "Azahar.app", "lime3ds.exe", "lime3ds", "citra-qt.exe", "citra-qt"]
+
+[[emulator]]
+id = "flycast"
+name = "Flycast"
+executables = ["flycast.exe", "flycast", "Flycast.app"]
+
+[[emulator]]
+id = "scummvm"
+name = "ScummVM"
+executables = ["scummvm.exe", "scummvm", "ScummVM.app"]
+
+[[emulator]]
+id = "dosbox"
+name = "DOSBox"
+executables = ["DOSBox.exe", "dosbox", "dosbox-x", "dosbox-staging", "DOSBox Staging.app"]
+
+[[emulator]]
+id = "openemu"
+name = "OpenEmu"
+executables = ["OpenEmu.app"]

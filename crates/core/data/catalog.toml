@@ -1,0 +1,160 @@
+# Catalogue embarqué de jeux connus (research.md R8, règle 3), tiré du panel
+# de SC-001 (tests/panel/games.toml). Il reconnaît un jeu lancé hors de tout
+# launcher connu (exécutable copié, Wine, launcher illisible).
+#
+# `id` est l'identifiant stable du titre en base (`game_source.external_id`) :
+# il ne change pas quand on corrige le nom. Exécutables comparés sans casse ; sous macOS, le paquet .app. Les noms trop
+# génériques pour désigner un seul jeu n'y entrent pas : javaw.exe (toute
+# application Java), start_protected_game.exe (lanceur de l'anti-triche Easy
+# Anti-Cheat) et REDprelauncher.exe (plusieurs jeux CD Projekt Red). Ces jeux
+# restent reconnus par leur launcher (règle 2).
+
+[[game]]
+id = "hades"
+name = "Hades"
+executables = ["Hades.exe", "Hades.app"]
+
+[[game]]
+id = "stardew-valley"
+name = "Stardew Valley"
+executables = ["Stardew Valley.exe"]
+
+[[game]]
+id = "counter-strike-2"
+name = "Counter-Strike 2"
+executables = ["cs2.exe", "cs2"]
+
+[[game]]
+id = "elden-ring"
+name = "Elden Ring"
+executables = ["eldenring.exe"]
+
+[[game]]
+id = "baldurs-gate-3"
+name = "Baldur's Gate 3"
+executables = ["bg3.exe", "bg3_dx11.exe", "LariLauncher.exe", "Baldur's Gate 3.app"]
+
+[[game]]
+id = "fortnite"
+name = "Fortnite"
+executables = ["FortniteClient-Win64-Shipping.exe"]
+
+[[game]]
+id = "rocket-league"
+name = "Rocket League"
+executables = ["RocketLeague.exe"]
+
+[[game]]
+id = "alan-wake-2"
+name = "Alan Wake 2"
+executables = ["AlanWake2.exe"]
+
+[[game]]
+id = "hogwarts-legacy"
+name = "Hogwarts Legacy"
+executables = ["HogwartsLegacy.exe"]
+
+[[game]]
+id = "the-witcher-3-wild-hunt"
+name = "The Witcher 3: Wild Hunt"
+executables = ["witcher3.exe"]
+
+[[game]]
+id = "cyberpunk-2077"
+name = "Cyberpunk 2077"
+executables = ["Cyberpunk2077.exe", "Cyberpunk 2077.app"]
+
+[[game]]
+id = "disco-elysium"
+name = "Disco Elysium"
+executables = ["Disco Elysium.exe"]
+
+[[game]]
+id = "heroes-of-might-and-magic-3-complete"
+name = "Heroes of Might and Magic 3: Complete"
+executables = ["Heroes3.exe", "HD_Launcher.exe"]
+
+[[game]]
+id = "overwatch-2"
+name = "Overwatch 2"
+executables = ["Overwatch.exe"]
+
+[[game]]
+id = "diablo-iv"
+name = "Diablo IV"
+executables = ["Diablo IV.exe"]
+
+[[game]]
+id = "world-of-warcraft"
+name = "World of Warcraft"
+executables = ["Wow.exe"]
+
+[[game]]
+id = "the-sims-4"
+name = "The Sims 4"
+executables = ["TS4_x64.exe"]
+
+[[game]]
+id = "apex-legends"
+name = "Apex Legends"
+executables = ["r5apex.exe", "r5apex_dx12.exe"]
+
+[[game]]
+id = "it-takes-two"
+name = "It Takes Two"
+executables = ["ItTakesTwo.exe"]
+
+[[game]]
+id = "assassins-creed-valhalla"
+name = "Assassin's Creed Valhalla"
+executables = ["ACValhalla.exe"]
+
+[[game]]
+id = "far-cry-6"
+name = "Far Cry 6"
+executables = ["FarCry6.exe"]
+
+[[game]]
+id = "anno-1800"
+name = "Anno 1800"
+executables = ["Anno1800.exe"]
+
+[[game]]
+id = "osu"
+name = "osu!"
+executables = ["osu!.exe", "osu!"]
+
+[[game]]
+id = "league-of-legends"
+name = "League of Legends"
+executables = ["League of Legends.exe", "League of Legends.app"]
+
+[[game]]
+id = "terraria"
+name = "Terraria"
+executables = ["Terraria.bin.x86_64"]
+
+[[game]]
+id = "hollow-knight"
+name = "Hollow Knight"
+executables = ["hollow_knight.x86_64"]
+
+[[game]]
+id = "factorio"
+name = "Factorio"
+executables = ["factorio", "factorio.app"]
+
+[[game]]
+id = "death-stranding-directors-cut"
+name = "Death Stranding Director's Cut"
+executables = ["Death Stranding Director's Cut.app"]
+
+[[game]]
+id = "resident-evil-village"
+name = "Resident Evil Village"
+executables = ["Resident Evil Village.app"]
+
+[[game]]
+id = "lies-of-p"
+name = "Lies of P"
+executables = ["Lies of P.app"]

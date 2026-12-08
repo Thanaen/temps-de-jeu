@@ -52,7 +52,7 @@ Un exécutable, dans l'un de trois états.
 | Colonne | Type | Règle |
 | --- | --- | --- |
 | `id` | INTEGER PK | |
-| `identity` | TEXT NOT NULL UNIQUE | clé de reconnaissance : chemin normalisé de l'exécutable, ou `steam:<appid>` quand l'identifiant du launcher est connu |
+| `identity` | TEXT NOT NULL UNIQUE | clé de reconnaissance : chemin normalisé de l'exécutable, ou `steam:<appid>` quand l'identifiant du launcher est connu, sauf pour un exécutable de la liste d'exclusion (outils de Steam et de Wine), qui garde son chemin |
 | `display_name` | TEXT NOT NULL | nom de fichier lisible |
 | `state` | TEXT NOT NULL | `game`, `unrecognized`, `dismissed` |
 | `game_id` | INTEGER NULL → game.id | obligatoire si `state = game` ; NULL si `unrecognized` ; un programme `dismissed` le garde pendant le délai d'annulation, puis la purge le vide |

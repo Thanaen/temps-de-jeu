@@ -1,0 +1,90 @@
+# Programmes qui ne sont jamais des jeux (FR-004), même en plein écran
+# (research.md R8, règle 5). Rien n'est gardé sur eux (FR-042).
+#
+# Une ligne par exécutable : nom de fichier, ou paquet .app sous macOS,
+# comparé sans casse. L'exclusion vaut aussi sous le dossier d'un launcher :
+# OBS ou Blender installés par Steam restent des non-jeux.
+#
+# Seule exception, `runtime` : des machines virtuelles qui font tourner des
+# outils comme des jeux (Java pour IntelliJ ou pour Slay the Spire). Exclues
+# partout, sauf sous le dossier d'un jeu installé ou avec son identifiant
+# Steam (règle 2). Le corpus de SC-002 (tests/panel/non-games.toml) y est
+# repris en entier ; un test le vérifie.
+
+browser = [
+  "chrome.exe", "chrome", "google-chrome", "chromium", "chromium-browser", "Google Chrome.app",
+  "msedge.exe", "microsoft-edge", "Microsoft Edge.app",
+  "firefox.exe", "firefox", "firefox-bin", "Firefox.app",
+  "brave.exe", "brave", "Brave Browser.app",
+  "opera.exe", "opera", "Opera.app",
+  "vivaldi.exe", "vivaldi-bin", "Vivaldi.app",
+  "Safari.app", "Arc.app",
+]
+
+development = [
+  "Code.exe", "code", "Visual Studio Code.app",
+  "devenv.exe",
+  "idea64.exe", "idea", "idea.sh", "IntelliJ IDEA.app",
+  "rider64.exe", "rider", "Rider.app",
+  "pycharm64.exe", "pycharm", "PyCharm.app",
+  "clion64.exe", "clion", "CLion.app",
+  "WindowsTerminal.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "pwsh", "conhost.exe",
+  "gnome-terminal-server", "konsole", "kitty", "alacritty", "wezterm-gui", "xterm",
+  "Terminal.app", "iTerm.app", "Xcode.app",
+  "Unity.exe", "Unity", "Unity Hub.exe", "unityhub", "Unity.app", "Unity Hub.app",
+  "UnrealEditor.exe", "UnrealEditor", "UE4Editor.exe", "UnrealEditor.app",
+  "Godot.exe", "godot", "Godot.app",
+]
+
+office = [
+  "WINWORD.EXE", "EXCEL.EXE", "POWERPNT.EXE", "ONENOTE.EXE", "OUTLOOK.EXE", "olk.exe",
+  "Microsoft Word.app", "Microsoft Excel.app", "Microsoft PowerPoint.app", "Microsoft Outlook.app",
+  "soffice.exe", "soffice.bin", "soffice", "LibreOffice.app",
+  "Pages.app", "Keynote.app", "Numbers.app",
+  "Acrobat.exe", "AcroRd32.exe", "evince", "okular",
+]
+
+video = [
+  "vlc.exe", "vlc", "VLC.app",
+  "mpc-hc64.exe", "mpc-hc.exe", "mpc-be64.exe",
+  "mpv.exe", "mpv", "mpv.app",
+  "totem", "celluloid", "haruna", "smplayer",
+  "QuickTime Player.app", "IINA.app", "TV.app",
+  "Netflix.exe", "PotPlayerMini64.exe", "Kodi.exe", "kodi", "Kodi.app",
+]
+
+launcher = [
+  "steam.exe", "steamwebhelper.exe", "steam", "steamwebhelper", "steam_osx", "Steam.app",
+  "reaper", "pressure-vessel-wrap", "pv-bwrap", "srt-bwrap", "steamerrorreporter.exe",
+  "EpicGamesLauncher.exe", "EpicWebHelper.exe",
+  "GalaxyClient.exe", "GalaxyClient Helper.exe", "GOG Galaxy.app",
+  "Battle.net.exe", "Agent.exe", "Battle.net.app",
+  "EADesktop.exe", "EABackgroundService.exe", "Origin.exe",
+  "UbisoftConnect.exe", "upc.exe", "UplayWebCore.exe",
+  "RiotClientServices.exe", "RiotClientUx.exe",
+  "MinecraftLauncher.exe", "minecraft-launcher",
+  "lutris", "heroic", "Heroic.app",
+  "App Store.app",
+]
+
+runtime = [
+  "java", "java.exe", "javaw.exe",
+]
+
+other = [
+  "Discord.exe", "Discord", "discord", "Discord.app",
+  "obs64.exe", "obs", "OBS.app",
+  "Spotify.exe", "spotify", "Spotify.app",
+  "blender.exe", "blender", "Blender.app",
+  "explorer.exe", "dwm.exe", "ApplicationFrameHost.exe", "SearchHost.exe", "ShellExperienceHost.exe",
+  "wineserver", "winedevice.exe", "services.exe", "plugplay.exe", "rpcss.exe", "winedbg.exe", "start.exe",
+  "wine", "wine64", "wine-preloader", "wine64-preloader", "wineboot.exe", "svchost.exe", "rundll32.exe",
+  "tabtip.exe", "winemenubuilder.exe",
+  "wallpaper64.exe", "wallpaper32.exe", "webwallpaper32.exe", "LosslessScaling.exe",
+  "vrserver.exe", "vrmonitor.exe", "vrcompositor.exe", "vrdashboard.exe", "vrstartup.exe",
+  "vrserver", "vrmonitor", "vrcompositor",
+  "CrashReportClient.exe", "UnrealCEFSubProcess.exe", "EasyAntiCheat.exe", "EasyAntiCheat_EOS.exe",
+  "Finder.app", "System Settings.app",
+  "nautilus", "dolphin", "thunar",
+  "Teams.exe", "ms-teams.exe", "Slack.exe", "slack", "Slack.app", "zoom.exe", "zoom", "zoom.us.app",
+]

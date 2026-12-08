@@ -15,6 +15,9 @@ pub struct Timestamp(pub i64);
 pub struct ProcessInfo {
     pub pid: u32,
     pub parent_pid: Option<u32>,
+    /// Chemin de l'exécutable sur le système hôte. Pour un processus Wine
+    /// ou Proton, celui de l'exécutable Windows (`…/drive_c/…/Jeu.exe`), pas
+    /// celui de `wine64-preloader` : le classement (R8) en dépend.
     pub exe_path: PathBuf,
     /// Heure de création du processus, quand le système la donne : elle date
     /// le vrai début d'une session lancée entre deux sondages (FR-005).
@@ -87,6 +90,8 @@ pub trait Regional {
 ## Catalogues de launchers (`tdj-launchers`)
 
 Indépendants de l'OS en dehors des chemins par défaut : ils ne lisent que des fichiers (et le registre sous Windows, par une petite abstraction pour les tests).
+
+`InstalledGame` est défini dans `tdj_core::launcher`, parce que le classement (research.md R8, règle 2) le lit ; `tdj-launchers` le produit. Un catalogue ne déclare que des jeux : le catalogue Steam écarte les outils que Steam installe comme des applications (Proton, Steam Linux Runtime, Steamworks Common Redistributables), et, quand il peut lire leur type dans `appinfo.vdf`, les applications et outils qui ne sont pas des jeux. Les chemins (dossiers, exécutables) sont ceux du système hôte : sous Linux, un jeu Wine se déclare par son chemin Linux, pas par `Z:\…`.
 
 ```rust
 pub struct InstalledGame {

@@ -77,10 +77,10 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 ### L05 · Classement des programmes (issue #15)
 
-- [ ] T020 [P] [US1] Tests de classement par tableau dans `crates/core/tests/classify.rs` : chaque règle de research.md R8, dans l'ordre, et le corpus de faux positifs de l'issue #6 (SC-002)
-- [ ] T021 [US1] Fonction pure de classement dans `crates/core/src/classify.rs` : correction de l'utilisateur (`program.decided_by_user`), launcher, catalogue embarqué, émulateur (FR-057), exclusion (FR-004), indices de moteur et de plein écran, sinon ignoré ; rien n'est gardé pour un programme ignoré (FR-042)
-- [ ] T022 [P] [US1] Listes embarquées dans `crates/core/data/` : exclusions, émulateurs, catalogue de jeux connus tiré du panel de l'issue #6
-- [ ] T023 [US1] Regroupement d'un même titre vu par plusieurs sources (`game_source.external_id`, sinon nom normalisé) dans `crates/core/src/identity.rs` (FR-003)
+- [x] T020 [P] [US1] Tests de classement par tableau dans `crates/core/tests/classify.rs` : chaque règle de research.md R8, dans l'ordre, et le corpus de faux positifs de l'issue #6 (SC-002)
+- [x] T021 [US1] Fonction pure de classement dans `crates/core/src/classify.rs` : correction de l'utilisateur (`program.decided_by_user`), launcher, catalogue embarqué, émulateur (FR-057), exclusion (FR-004), indices de moteur et de plein écran, sinon ignoré ; rien n'est gardé pour un programme ignoré (FR-042)
+- [x] T022 [P] [US1] Listes embarquées dans `crates/core/data/` : exclusions, émulateurs, catalogue de jeux connus tiré du panel de l'issue #6
+- [x] T023 [US1] Regroupement d'un même titre vu par plusieurs sources (`game_source.external_id`, sinon nom normalisé) dans `crates/core/src/identity.rs` (FR-003)
 
 ### L06 · Catalogue Steam (trois OS, Proton) (issue #16)
 

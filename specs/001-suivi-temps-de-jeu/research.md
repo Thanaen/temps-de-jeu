@@ -150,6 +150,8 @@ Formats VDF lus avec `keyvalues-parser`. Chaque catalogue est testé avec des fi
 6. Indices de jeu (fichiers d'un moteur à côté de l'exécutable : `UnityPlayer.dll` ou dossier `*_Data`, `Engine/Binaries` d'Unreal, paquet Godot ; `steam_api64.dll` ; exécutable Windows lancé par Wine ; plein écran au premier plan pendant au moins 2 minutes) : non reconnu (FR-008).
 7. Sinon : ignoré.
 
+La liste d'exclusion (règle 5) est vérifiée avant la règle 2, et pas seulement après la règle 4 : un non-jeu installé par un launcher (OBS ou Blender sur Steam, Battle.net dans le préfixe Wine d'un jeu Lutris) ou un outil qui porte l'identifiant Steam d'un jeu (Proton, Steam Linux Runtime) reste un non-jeu (FR-004). Seule exception, les machines virtuelles comme Java : exclues partout (IntelliJ), sauf sous le dossier d'un jeu installé ou avec son identifiant Steam (Slay the Spire). Quand plusieurs dossiers d'installation contiennent l'exécutable, le plus précis l'emporte (un jeu dans le préfixe Wine d'un autre). Le catalogue, les émulateurs et les exclusions ne partagent aucun exécutable, donc cela ne change rien aux règles 3 et 4. Le catalogue et les émulateurs donnent à chaque titre un identifiant stable (`game_source.external_id`), indépendant de son nom affiché.
+
 Les indices ne regardent que le système de fichiers autour de l'exécutable et la géométrie de la fenêtre, jamais le processus lui-même (principe IV). Le temps d'un programme non reconnu est mesuré comme celui d'un jeu mais n'entre dans aucune stat tant que l'utilisateur n'a pas tranché.
 
 **Alternative écartée** : un modèle statistique de classification (opaque, contraire au principe II « honnête », et inutile tant que les règles tiennent SC-001 et SC-002).

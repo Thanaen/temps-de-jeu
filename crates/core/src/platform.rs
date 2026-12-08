@@ -17,6 +17,8 @@ use crate::clock::Timestamp;
 pub struct ProcessInfo {
     pub pid: u32,
     pub parent_pid: Option<u32>,
+    /// Chemin de l'exécutable sur le système hôte. Pour un processus Wine ou
+    /// Proton, celui de l'exécutable Windows, pas celui de `wine64-preloader`.
     pub exe_path: PathBuf,
     /// Heure de création du processus, quand le système la donne : elle date
     /// le début réel d'une session (FR-005) mieux que le sondage.
