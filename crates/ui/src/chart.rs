@@ -208,12 +208,7 @@ pub fn week_chart(days: &[ChartDay], i18n: &I18n, colors: &Colors) -> Div {
         .iter()
         .filter_map(|day| day.active.map(|a| day_text(day, a, i18n, true)))
         .collect();
-    let title = if rounded {
-        Text::HomeChartHours
-    } else {
-        Text::HomeChart
-    };
-    let description = format!("{}. {}", i18n.text(title), spoken.join(", "));
+    let description = format!("{}. {}", i18n.text(Text::HomeChart), spoken.join(", "));
     // La ligne « en heures » prend la place de la marge au-dessus du
     // graphique : rien ne descend quand un jour atteint 100 h (DESIGN.md,
     // règle 1).

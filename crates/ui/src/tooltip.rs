@@ -17,6 +17,7 @@ use gpui::{
     AnyView, App, AppContext as _, Bounds, BoxShadow, Context, Div, Font, FontFeatures, FontStyle,
     FontWeight, IntoElement, ParentElement as _, Pixels, Render, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, TextRun, Window, canvas, div, point, px,
+    relative,
 };
 
 use crate::appearance::Appearance;
@@ -74,14 +75,8 @@ const GAP: Pixels = px(4.);
 const WINDOW_MARGIN: Pixels = px(8.);
 const MAX_WIDTH: Pixels = px(360.);
 
-/// Largeur d'un texte sur une ligne, dans la fonte du texte.
-pub fn text_width(
-    window: &Window,
-    text: &SharedString,
-    size: Pixels,
-    weight: FontWeight,
-) -> Pixels {
-    let run = TextRun {
+fn text_run(text: &SharedString, weight: FontWeight) -> TextRun {
+    TextRun {
         len: text.len(),
         font: Font {
             family: font::TEXT.into(),
@@ -94,11 +89,40 @@ pub fn text_width(
         background_color: None,
         underline: None,
         strikethrough: None,
-    };
+    }
+}
+
+/// Largeur d'un texte sur une ligne, dans la fonte du texte.
+pub fn text_width(
+    window: &Window,
+    text: &SharedString,
+    size: Pixels,
+    weight: FontWeight,
+) -> Pixels {
     window
         .text_system()
-        .shape_line(text.clone(), size, &[run], None)
+        .shape_line(text.clone(), size, &[text_run(text, weight)], None)
         .width
+}
+
+/// Le nombre de lignes d'un texte coupé à `width`.
+fn wrapped_lines(window: &Window, text: &SharedString, size: Pixels, width: Pixels) -> usize {
+    window
+        .text_system()
+        .shape_text(
+            text.clone(),
+            size,
+            &[text_run(text, FontWeight::NORMAL)],
+            Some(width),
+            None,
+        )
+        .map(|lines| {
+            lines
+                .iter()
+                .map(|line| line.wrap_boundaries().len() + 1)
+                .sum()
+        })
+        .unwrap_or(1)
 }
 
 /// Donne à `element` une infobulle ancrée. `text` décide, au moment d'ouvrir
@@ -156,6 +180,17 @@ pub struct Tooltip {
     dy: Pixels,
 }
 
+/// Le haut du cadre : sous `floor_bottom`, ou, si le bas dépasserait la
+/// fenêtre moins sa marge, au-dessus de l'élément (bas = `element_top` - 4 px).
+fn top_of(floor_bottom: Pixels, element_top: Pixels, height: Pixels, window: Pixels) -> Pixels {
+    let below = floor_bottom + GAP;
+    if below + height > window - WINDOW_MARGIN {
+        element_top - GAP - height
+    } else {
+        below
+    }
+}
+
 impl Tooltip {
     fn placed(
         text: SharedString,
@@ -178,7 +213,17 @@ impl Tooltip {
         let left = left
             .min(viewport - WINDOW_MARGIN - width)
             .max(WINDOW_MARGIN);
-        let top = floor.bottom() + GAP;
+        // Elle reste dans la fenêtre : si le bas ne tient pas, elle se pose au
+        // -dessus de l'élément, à 4 px.
+        let lines = wrapped_lines(window, &text, type_size::SMALL, width - frame - px(1.));
+        let height =
+            type_size::SMALL * type_size::LINE_HEIGHT_TEXT * lines as f32 + space::S1 * 2. + px(2.);
+        let top = top_of(
+            floor.bottom(),
+            element.top(),
+            height,
+            window.viewport_size().height,
+        );
         // GPUI pose le point à 1 px du curseur.
         let origin = window.mouse_position() + point(px(1.), px(1.));
         Tooltip {
@@ -208,6 +253,7 @@ impl Render for Tooltip {
                 .text_color(colors.text_primary)
                 .font_family(font::TEXT)
                 .text_size(type_size::SMALL)
+                .line_height(relative(type_size::LINE_HEIGHT_TEXT))
                 .shadow(vec![BoxShadow {
                     color: colors.shadow.into(),
                     offset: point(px(0.), px(8.)),
@@ -217,5 +263,21 @@ impl Render for Tooltip {
                 }])
                 .child(self.text.clone()),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tooltip_goes_below_unless_it_would_leave_the_window() {
+        let (window, height) = (px(600.), px(40.));
+        // Sous l'élément, à 4 px.
+        assert_eq!(top_of(px(100.), px(80.), height, window), px(104.));
+        // Le bas touche la marge de 8 px : encore dessous.
+        assert_eq!(top_of(px(548.), px(520.), height, window), px(552.));
+        // Un pixel de plus : au-dessus de l'élément, son bas à 4 px du haut.
+        assert_eq!(top_of(px(549.), px(520.), height, window), px(476.));
     }
 }

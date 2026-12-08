@@ -6,21 +6,24 @@
 //! jeux les plus joués, ou le bloc « Tout est prêt » tant que rien n'a été
 //! mesuré : c'est le même écran à zéro, pas un autre écran (DESIGN.md, règle 5).
 //!
-//! Les agrégats sont relus à `data_changed`, à la minute (la comparaison « à ce
-//! stade » avance avec l'heure) et quand le jour tourne ; le temps du jour et
-//! de la semaine avance avec l'état en direct, sans requête.
+//! Les agrégats sont relus à `data_changed` et à chaque minute locale (la
+//! comparaison « à ce stade » avance avec l'heure, et minuit ouvre un nouveau
+//! jour, voire une nouvelle semaine) : un minuteur ponctuel, calé sur la
+//! prochaine minute et réarmé à chaque fois, tourne quel que soit l'état du
+//! flux, y compris sans jeu ni agent. Le temps du jour et de la semaine avance
+//! avec l'état en direct, sans requête.
 
 mod model;
 mod parts;
 #[cfg(test)]
 mod tests;
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     ClickEvent, Context, Entity, EventEmitter, FocusHandle, IntoElement, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, px,
 };
 use jiff::civil::DateTime;
 use tdj_store::WeekStats;
@@ -37,6 +40,7 @@ use crate::scroll::ScrollArea;
 use crate::tab::Screen;
 use crate::text::exposed;
 use crate::theme::{Colors, size, space, type_size};
+use crate::tooltip::{BoundsCell, measure};
 
 use model::{Compare, HomeView};
 use parts::{expander, label, rank_list, ready_card, today_lines};
@@ -58,12 +62,22 @@ pub struct Home {
     expanded: bool,
     expander_focus: FocusHandle,
     pub(crate) waiting_focus: FocusHandle,
+    /// Le réveil de la prochaine minute locale ; rien d'autre ne le réveille
+    /// hors session.
+    _minute: Task<()>,
 }
 
 impl EventEmitter<Screen> for Home {}
 
 fn minute_of(now: DateTime) -> DateTime {
     now.date().at(now.hour(), now.minute(), 0, 0)
+}
+
+/// Le temps jusqu'à la prochaine minute pleine de l'horloge locale, au moins
+/// une milliseconde pour ne pas tourner à vide si le réveil arrive en avance.
+fn until_next_minute(now: DateTime) -> Duration {
+    let into_minute = Duration::new(now.second() as u64, now.subsec_nanosecond() as u32);
+    (Duration::from_secs(60) - into_minute).max(Duration::from_millis(1))
 }
 
 impl Home {
@@ -87,6 +101,19 @@ impl Home {
             expanded: false,
             expander_focus: cx.focus_handle().tab_stop(true),
             waiting_focus: cx.focus_handle().tab_stop(true),
+            _minute: cx.spawn(async move |home, cx| {
+                loop {
+                    let wait = cx.update(|cx| until_next_minute(cx.global::<Clock>().now()));
+                    cx.background_executor().timer(wait).await;
+                    let alive = home.update(cx, |home, cx| {
+                        home.refresh(cx);
+                        cx.notify();
+                    });
+                    if alive.is_err() {
+                        break;
+                    }
+                }
+            }),
         };
         home.refresh(cx);
         home
@@ -149,6 +176,8 @@ impl Home {
     }
 
     fn left(view: &HomeView, i18n: &I18n, colors: &Colors) -> gpui::Div {
+        // Les infobulles des noms coupés passent sous les trois lignes.
+        let lines = BoundsCell::default();
         let mut column = div()
             .min_w_0()
             .flex()
@@ -165,8 +194,10 @@ impl Home {
             // premier jeu du jour arrive.
             .child(
                 div()
+                    .relative()
                     .min_h(px(57.))
-                    .child(today_lines(&view.today_games, i18n, colors)),
+                    .child(today_lines(&view.today_games, &lines, i18n, colors))
+                    .child(measure(&lines)),
             )
             .child(week_chart(&view.days, i18n, colors));
         let style = column.style();

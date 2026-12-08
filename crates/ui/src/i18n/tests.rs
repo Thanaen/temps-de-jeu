@@ -35,7 +35,7 @@ fn templates() -> Vec<Template<'static>> {
     vec![
         Template::LiveSince { time: "20:12" },
         Template::LiveSinceDate {
-            date: "13 oct.",
+            date: "13\u{a0}oct.",
             time: "10:16",
         },
         Template::LiveAria {
@@ -103,15 +103,18 @@ fn short_dates_are_written_in_the_language_of_the_app() {
     let fr = I18n::new(Lang::Fr);
     let en = I18n::new(Lang::En);
     let day = jiff::civil::date(2026, 10, 13);
-    assert_eq!(fr.date_short(day), "13 oct.");
+    assert_eq!(fr.date_short(day), "13\u{a0}oct.");
     assert_eq!(en.date_short(day), "Oct 13");
-    assert_eq!(fr.date_short(jiff::civil::date(2026, 1, 1)), "1er janv.");
+    assert_eq!(
+        fr.date_short(jiff::civil::date(2026, 1, 1)),
+        "1er\u{a0}janv."
+    );
     assert_eq!(
         fr.template(Template::LiveSinceDate {
-            date: "13 oct.",
+            date: "13\u{a0}oct.",
             time: "10:16"
         }),
-        "depuis le 13 oct., 10:16"
+        "depuis le\u{a0}13\u{a0}oct., 10:16"
     );
 }
 
@@ -119,13 +122,12 @@ fn short_dates_are_written_in_the_language_of_the_app() {
 fn unrecognized_programs_waiting_agree_in_both_languages() {
     let en = I18n::new(Lang::En);
     assert_eq!(
-        en.count(Counted::UnrecognizedWaiting, 1)
-            .replace('\u{a0}', "~"),
-        "1 unrecognized program needs an answer"
+        en.count(Counted::UnrecognizedWaiting, 1),
+        "1\u{a0}unrecognized program needs an answer"
     );
     assert_eq!(
         en.count(Counted::UnrecognizedWaiting, 3),
-        "3 unrecognized programs need an answer"
+        "3\u{a0}unrecognized programs need an answer"
     );
 }
 

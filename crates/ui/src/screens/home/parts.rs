@@ -17,6 +17,7 @@ use crate::monogram::monogram;
 use crate::name::{NameStyle, name_label};
 use crate::text::{exposed, small};
 use crate::theme::{Colors, radius, space, type_size};
+use crate::tooltip::BoundsCell;
 
 /// Étiquette d'une valeur (« Aujourd'hui »), lue avec elle.
 pub fn label(id: &'static str, text: String, colors: &Colors) -> Stateful<Div> {
@@ -43,7 +44,12 @@ fn spoken(game: &GameTotal, i18n: &I18n) -> SharedString {
 
 /// Jeux du jour sous le temps du jour : jusqu'à deux, puis « et N autres jeux ».
 /// Trois lignes sont réservées (DESIGN.md, règle 1) par l'appelant.
-pub fn today_lines(games: &[GameTotal], i18n: &I18n, colors: &Colors) -> Stateful<Div> {
+pub fn today_lines(
+    games: &[GameTotal],
+    below: &BoundsCell,
+    i18n: &I18n,
+    colors: &Colors,
+) -> Stateful<Div> {
     let shown = &games[..games.len().min(2)];
     let rest = games.len() - shown.len();
     let name = NameStyle {
@@ -59,7 +65,9 @@ pub fn today_lines(games: &[GameTotal], i18n: &I18n, colors: &Colors) -> Statefu
             .flex()
             .gap(space::S2)
             .min_w_0()
-            .child(name_label(("today-name", i), &game.name, name, None).flex_initial())
+            .child(
+                name_label(("today-name", i), &game.name, name, Some(below.clone())).flex_initial(),
+            )
             .child(
                 small(i18n.duration(game.active), colors.text_primary)
                     .flex_none()

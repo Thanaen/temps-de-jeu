@@ -57,7 +57,6 @@ message_ids! {
         HomeWeek => "home-week",
         HomeTop => "home-top",
         HomeChart => "home-chart",
-        HomeChartHours => "home-chart-hours",
         ChartHoursCaption => "chart-hours-caption",
         HomeNoGames => "home-no-games",
         HomeCollapse => "home-collapse",

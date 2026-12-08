@@ -38,7 +38,6 @@ home-today = Aujourd’hui
 home-week = Cette semaine
 home-top = Les plus joués
 home-chart = Temps de jeu par jour cette semaine
-home-chart-hours = Temps de jeu par jour cette semaine, en heures
 chart-hours-caption = Par jour, en heures
 home-today-games = Jeux joués aujourd’hui
 home-no-games = Aucun jeu lancé cette semaine pour l’instant.
@@ -58,12 +57,12 @@ others-week =
 
 # Écart avec la semaine d'avant, arrêtée au même jour et à la même heure.
 compare-same = Autant que la semaine dernière à ce stade
-compare-more = { $duration } de plus que la semaine dernière à ce stade
-compare-less = { $duration } de moins que la semaine dernière à ce stade
+compare-more = { $duration } de plus que la semaine dernière à ce stade
+compare-less = { $duration } de moins que la semaine dernière à ce stade
 
 # Premier lancement : le même écran, à zéro, et ce qui le remplira.
 ready-title = Tout est prêt
-ready-no-setup = Aucun réglage nécessaire.
+ready-no-setup = Aucun réglage nécessaire.
 ready-play = Lancer un jeu, comme d’habitude.
 ready-clock = Le temps de jeu s’affiche ici dans la minute, sans rien faire.
 ready-privacy = Les temps de jeu restent sur cet ordinateur.
@@ -77,7 +76,7 @@ unrecognized-waiting =
 # Bandeau « En cours », toujours présent.
 live-now = En cours
 live-since = depuis { $time }
-live-since-date = depuis le { $date }, { $time }
+live-since-date = depuis le { $date }, { $time }
 live-aria = En cours : { $game }, { $duration }, { $since }
 live-idle-title = Suivi actif
 live-idle-detail = Aucun jeu en cours
@@ -101,7 +100,7 @@ unrecognized-programs =
 signal-degraded = Mesure moins fine sur ce système
 signal-degraded-tip = Ce système n’indique pas quelle fenêtre est au premier plan. Le temps compte tant que le jeu tourne, hors périodes d’inactivité.
 signal-autostart = Lancement au démarrage désactivé
-signal-update = Version { $version } disponible
+signal-update = Version { $version } disponible
 
 # Dates : $weekday de 1 (lundi) à 7, $day, $month de 1 à 12.
 weekday-short =
@@ -118,7 +117,7 @@ date-short =
     { $day ->
         [1] 1er
        *[other] { $day }
-    } { $month ->
+    } { $month ->
         [1] janv.
         [2] févr.
         [3] mars

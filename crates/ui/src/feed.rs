@@ -5,8 +5,9 @@
 //! temps de la session passe sans requête : [`Feed::now`] y ajoute ce qui
 //! s'est écoulé depuis la réception, et pendant une session seulement, un
 //! minuteur à la seconde redessine pour que le bandeau avance. Hors session,
-//! rien ne tourne : chaque `live` (toutes les 10 secondes) suffit à voir
-//! passer minuit.
+//! ce minuteur ne tourne pas : le passage de la minute et de minuit ne dépend
+//! pas du flux (c'est le minuteur de l'accueil, qui tourne quel que soit l'état
+//! du flux).
 
 use std::time::{Duration, Instant};
 
@@ -176,7 +177,12 @@ impl Feed {
                     cx.background_executor().timer(SECOND).await;
                     let more = feed.update(cx, |feed, cx| {
                         cx.notify();
-                        feed.playing()
+                        let playing = feed.playing();
+                        if !playing {
+                            // La tâche finie ne reste pas dans le champ.
+                            feed.ticker = None;
+                        }
+                        playing
                     });
                     if !more.unwrap_or(false) {
                         break;

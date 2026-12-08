@@ -38,10 +38,9 @@ home-today = Today
 home-week = This week
 home-top = Most played
 home-chart = Play time per day this week
-home-chart-hours = Play time per day this week, in hours
 chart-hours-caption = Per day, in hours
 home-today-games = Games played today
-home-no-games = No game played this week yet.
+home-no-games = No games played this week yet.
 home-collapse = Show fewer
 
 others-today =
@@ -70,8 +69,8 @@ ready-privacy = Play time stays on this computer.
 
 unrecognized-waiting =
     { $count ->
-        [one] { $number } unrecognized program needs an answer
-       *[other] { $number } unrecognized programs need an answer
+        [one] { $number } unrecognized program needs an answer
+       *[other] { $number } unrecognized programs need an answer
     }
 
 # The "Now playing" strip, always there.
@@ -101,7 +100,7 @@ unrecognized-programs =
 signal-degraded = Less precise measurement on this system
 signal-degraded-tip = This system doesn't report which window is in front. Time counts while the game is running, except when idle.
 signal-autostart = Launch at startup turned off
-signal-update = Version { $version } available
+signal-update = Version { $version } available
 
 # Dates : $weekday from 1 (Monday) to 7, $day, $month from 1 to 12.
 weekday-short =

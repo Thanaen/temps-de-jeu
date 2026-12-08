@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::time::Duration;
 
 use async_channel::Sender;
 use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
@@ -101,6 +102,14 @@ impl Fixture {
                 rusqlite::params![id.0, active_ms],
             )
             .unwrap();
+    }
+
+    /// Le nombre de jeux de la semaine que l'accueil a lus.
+    fn week_games(&self, cx: &mut VisualTestContext) -> usize {
+        let home = self.shell.read_with(cx, |shell, _| shell.home.clone());
+        home.read_with(cx, |home, _| {
+            home.loaded_for_test().expect("lu").1.week_games.len()
+        })
     }
 
     /// Ce que l'accueil a lu : version des données et temps du jour.
@@ -369,4 +378,37 @@ fn a_session_in_progress_keeps_the_screen_alive_without_a_database(cx: &mut Test
     let (fixture, cx) = open(cx, SATURDAY_EVENING);
     fixture.send(cx, FeedEvent::Live(playing(SATURDAY_EVENING)));
     assert_eq!(screen(&fixture, cx), Screen::Tab(Tab::Home));
+}
+
+/// Un accueil laissé ouvert le dimanche soir, sans jeu et sans rien dire de
+/// l'agent, voit le lundi : l'accueil se réveille à la minute, seul.
+#[gpui::test]
+fn an_idle_home_turns_to_the_new_week_without_any_agent_message(cx: &mut TestAppContext) {
+    let (mut fixture, cx) = open(cx, "2026-12-06T23:59:50Z");
+    fixture.play("Astérie", "2026-12-05", 3_600_000);
+    fixture.send(
+        cx,
+        FeedEvent::Live(live(0, AutostartState::Enabled, "2026-12-06T23:59:50Z")),
+    );
+    fixture.send(cx, FeedEvent::DataChanged);
+    let (_, today, _) = fixture.home(cx);
+    assert_eq!(today.to_string(), "2026-12-06");
+    assert_eq!(fixture.week_games(cx), 1);
+    // Lundi 7 décembre, nouvelle semaine : l'agent n'envoie rien.
+    cx.update(|_, cx| cx.set_global(Clock::fixed(instant("2026-12-07T00:05:00Z"), TimeZone::UTC)));
+    cx.executor().advance_clock(Duration::from_secs(300));
+    cx.run_until_parked();
+    let (_, today, _) = fixture.home(cx);
+    assert_eq!(today.to_string(), "2026-12-07");
+    assert_eq!(fixture.week_games(cx), 0);
+}
+
+#[gpui::test]
+fn a_home_without_agent_still_turns_at_midnight(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx, "2026-12-06T23:59:50Z");
+    fixture.send(cx, FeedEvent::Closed(Loss::AgentGone));
+    cx.update(|_, cx| cx.set_global(Clock::fixed(instant("2026-12-07T00:05:00Z"), TimeZone::UTC)));
+    cx.executor().advance_clock(Duration::from_secs(300));
+    cx.run_until_parked();
+    assert_eq!(fixture.home(cx).1.to_string(), "2026-12-07");
 }
