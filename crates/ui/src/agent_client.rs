@@ -1,7 +1,9 @@
 //! Côté interface du socket local (T015, T016, contracts/ipc.md).
 //!
 //! L'interface se connecte à l'agent ; si personne ne répond, elle le lance
-//! et réessaie pendant 2 secondes (research.md R2).
+//! et réessaie pendant 2 secondes (research.md R2). Si la liaison se perd
+//! ensuite, elle retente de se connecter, sans relancer l'agent, à un
+//! intervalle qui s'allonge jusqu'à 10 secondes.
 
 use std::io;
 use std::thread;
@@ -26,8 +28,9 @@ impl AgentLink {
     /// Lit l'agent jusqu'à la fermeture du socket, et poste ce qui intéresse
     /// l'état en direct. Un message illisible est journalisé et ignoré : le
     /// suivant peut l'être, et l'agent n'est pas arrêté pour autant. La
-    /// fermeture est le dernier événement.
-    pub fn forward(self, events: &Sender<FeedEvent>) {
+    /// fermeture est postée en dernier. Rend `false` si plus personne
+    /// n'écoute `events`.
+    pub fn forward(self, events: &Sender<FeedEvent>) -> bool {
         // L'écriture reste ouverte : la fermer couperait la connexion.
         let (mut inbox, _outbox) = self.connection.split();
         loop {
@@ -36,7 +39,7 @@ impl AgentLink {
                     if let Some(event) = FeedEvent::of(message)
                         && events.send_blocking(event).is_err()
                     {
-                        return;
+                        return false;
                     }
                 }
                 Ok(None) => break,
@@ -49,30 +52,101 @@ impl AgentLink {
                 }
             }
         }
-        let _ = events.send_blocking(FeedEvent::Closed(Loss::AgentGone));
+        events
+            .send_blocking(FeedEvent::Closed(Loss::AgentGone))
+            .is_ok()
     }
 }
 
+/// Intervalle entre deux tentatives de connexion après une perte : il double
+/// de `first` (non nul) à `max`, et repart de `first` après une liaison qui
+/// a tenu au moins `max`.
+#[derive(Debug, Clone, Copy)]
+pub struct Retry {
+    pub first: Duration,
+    pub max: Duration,
+}
+
+impl Retry {
+    pub const DEFAULT: Retry = Retry {
+        first: Duration::from_secs(1),
+        max: Duration::from_secs(10),
+    };
+}
+
 /// Rejoint l'agent (en le lançant avec `launch` s'il ne répond pas), puis
-/// poste son état dans `events` jusqu'à la fermeture. À lancer dans son fil.
+/// poste son état dans `events`. À lancer dans son fil : il ne rend la main
+/// que quand plus personne n'écoute `events`, ou si l'agent parle un autre
+/// protocole.
 pub fn run(launch: impl FnOnce() -> io::Result<()>, app_version: &str, events: &Sender<FeedEvent>) {
-    let linked = tdj_store::data_dir()
-        .map_err(|e| eprintln!("temps-de-jeu : {e}"))
-        .map(|dir| {
-            let endpoint = tdj_platform::ipc::Endpoint::for_current_user(&dir);
-            connect_or_launch(&endpoint, app_version, launch, LAUNCH_WAIT)
-        });
-    match linked {
-        Ok(Ok(link)) => return link.forward(events),
-        Ok(Err(LinkError::ProtocolMismatch(agent))) => {
-            eprintln!("temps-de-jeu : {}", LinkError::ProtocolMismatch(agent));
-            let _ = events.send_blocking(FeedEvent::Closed(Loss::ProtocolMismatch));
+    match tdj_store::data_dir() {
+        Ok(dir) => {
+            let endpoint = Endpoint::for_current_user(&dir);
+            follow(&endpoint, app_version, launch, events, Retry::DEFAULT);
+        }
+        Err(e) => {
+            eprintln!("temps-de-jeu : {e}");
+            let _ = events.send_blocking(FeedEvent::Closed(Loss::AgentGone));
+        }
+    }
+}
+
+/// La boucle de [`run`] sur `endpoint`. Une perte n'est postée qu'une fois :
+/// les tentatives suivantes restent silencieuses jusqu'à la reconnexion, qui
+/// poste `DataChanged` (l'agent a pu écrire pendant la coupure).
+pub fn follow(
+    endpoint: &Endpoint,
+    app_version: &str,
+    launch: impl FnOnce() -> io::Result<()>,
+    events: &Sender<FeedEvent>,
+    retry: Retry,
+) {
+    let mut linked = connect_or_launch(endpoint, app_version, launch, LAUNCH_WAIT);
+    let mut lost = false;
+    let mut delay = retry.first;
+    loop {
+        match linked {
+            Ok(link) => {
+                if lost && events.send_blocking(FeedEvent::DataChanged).is_err() {
+                    return;
+                }
+                let linked_at = Instant::now();
+                if !link.forward(events) {
+                    return;
+                }
+                lost = true;
+                // Un agent qui accepte puis ferme aussitôt (il s'arrête) ne
+                // remet pas l'intervalle à sa plus courte valeur.
+                if linked_at.elapsed() >= retry.max {
+                    delay = retry.first;
+                }
+            }
+            Err(LinkError::ProtocolMismatch(agent)) => {
+                eprintln!("temps-de-jeu : {}", LinkError::ProtocolMismatch(agent));
+                let _ = events.send_blocking(FeedEvent::Closed(Loss::ProtocolMismatch));
+                return;
+            }
+            Err(e) if !lost => {
+                eprintln!("temps-de-jeu : {e}");
+                if events
+                    .send_blocking(FeedEvent::Closed(Loss::AgentGone))
+                    .is_err()
+                {
+                    return;
+                }
+                lost = true;
+            }
+            Err(_) => {}
+        }
+        if events.is_closed() {
             return;
         }
-        Ok(Err(e)) => eprintln!("temps-de-jeu : {e}"),
-        Err(()) => {}
+        thread::sleep(delay);
+        delay = (delay * 2).min(retry.max);
+        linked = Connection::connect(endpoint)
+            .map_err(LinkError::Unreachable)
+            .and_then(|connection| handshake(connection, app_version));
     }
-    let _ = events.send_blocking(FeedEvent::Closed(Loss::AgentGone));
 }
 
 #[derive(Debug)]
@@ -245,6 +319,101 @@ mod tests {
         agent.join().unwrap();
     }
 
+    /// Agent qui accepte une connexion, envoie un `live`, puis s'en va.
+    fn short_lived_agent(endpoint: &Endpoint, today_active_ms: i64) -> thread::JoinHandle<()> {
+        let server = Server::bind(endpoint).unwrap();
+        thread::spawn(move || {
+            let mut conn = server.accept().unwrap();
+            let hello = Hello {
+                protocol: PROTOCOL_VERSION,
+                app_version: "agent".into(),
+            };
+            conn.hello::<UiMessage>(&hello).unwrap();
+            conn.send(&AgentMessage::Live(live(today_active_ms)))
+                .unwrap();
+        })
+    }
+
+    /// Le prochain événement, ou un échec au bout de 10 s plutôt qu'un test
+    /// qui ne finit jamais.
+    fn next_event(inbox: &async_channel::Receiver<FeedEvent>) -> FeedEvent {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Ok(event) = inbox.try_recv() {
+                return event;
+            }
+            assert!(Instant::now() < deadline, "aucun événement en 10 s");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    const QUICK: Retry = Retry {
+        first: Duration::from_millis(20),
+        max: Duration::from_millis(80),
+    };
+
+    #[test]
+    fn a_lost_agent_is_reached_again_when_it_comes_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = endpoint(&dir, "comeback");
+        let first = short_lived_agent(&endpoint, 1_000);
+        let (events, inbox) = async_channel::unbounded();
+        let follower = {
+            let endpoint = endpoint.clone();
+            thread::spawn(move || {
+                follow(
+                    &endpoint,
+                    "ui",
+                    || panic!("pas de lancement"),
+                    &events,
+                    QUICK,
+                );
+            })
+        };
+        let next = || next_event(&inbox);
+        assert!(matches!(next(), FeedEvent::Live(l) if l.today_active_ms == 1_000));
+        assert!(matches!(next(), FeedEvent::Closed(Loss::AgentGone)));
+        first.join().unwrap();
+        // Plusieurs tentatives échouent sans rien poster, puis l'agent revient.
+        thread::sleep(QUICK.max * 3);
+        assert!(inbox.is_empty());
+        let second = short_lived_agent(&endpoint, 2_000);
+        assert!(matches!(next(), FeedEvent::DataChanged));
+        assert!(matches!(next(), FeedEvent::Live(l) if l.today_active_ms == 2_000));
+        assert!(matches!(next(), FeedEvent::Closed(Loss::AgentGone)));
+        second.join().unwrap();
+        // Plus personne n'écoute : le fil s'arrête.
+        drop(inbox);
+        follower.join().unwrap();
+    }
+
+    #[test]
+    fn an_agent_absent_at_launch_is_reached_later_without_launching_it_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = endpoint(&dir, "late");
+        let (events, inbox) = async_channel::unbounded();
+        let follower = {
+            let endpoint = endpoint.clone();
+            thread::spawn(move || {
+                // Un lancement qui ne fait rien : l'agent n'ouvre pas son socket à temps.
+                follow(&endpoint, "ui", || Ok(()), &events, QUICK);
+            })
+        };
+        assert!(matches!(
+            next_event(&inbox),
+            FeedEvent::Closed(Loss::AgentGone)
+        ));
+        let agent = short_lived_agent(&endpoint, 3_000);
+        assert!(matches!(next_event(&inbox), FeedEvent::DataChanged));
+        assert!(matches!(
+            next_event(&inbox),
+            FeedEvent::Live(l) if l.today_active_ms == 3_000
+        ));
+        agent.join().unwrap();
+        drop(inbox);
+        follower.join().unwrap();
+    }
+
     fn live(today_active_ms: i64) -> Live {
         Live {
             now: 0,
@@ -282,7 +451,7 @@ mod tests {
         let link =
             connect_or_launch(&endpoint, "ui", || panic!("pas de lancement"), LAUNCH_WAIT).unwrap();
         let (events, inbox) = async_channel::unbounded();
-        link.forward(&events);
+        assert!(link.forward(&events));
         agent.join().unwrap();
         let received: Vec<_> = std::iter::from_fn(|| inbox.try_recv().ok()).collect();
         assert!(
