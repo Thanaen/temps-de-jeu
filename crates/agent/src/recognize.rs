@@ -140,19 +140,24 @@ impl Recognizer {
         let stale = self.stale.contains(&identity);
         let cached = self.cache.get(&identity);
         let tracked = matches!(cached, Some(Decision::Track(_)));
-        match cached {
-            Some(Decision::Track(_)) if !stale => return Some(identity),
-            Some(Decision::Ignore) => return None,
-            Some(Decision::Pending) if !stale && fullscreen_for < FULLSCREEN_HINT => return None,
-            _ => {}
-        }
-        let new = cached.is_none();
-        if new
+        // Un jeu Steam installé depuis la dernière lecture manque aux
+        // catalogues : ils sont relus, au plus une fois par minute, tant que
+        // le programme n'est pas suivi.
+        let reload = !tracked
             && info
                 .steam_app_id
                 .is_some_and(|id| !self.knows_steam_app(id))
-            && mono.since(self.loaded_at) >= CATALOG_RELOAD_MIN
-        {
+            && mono.since(self.loaded_at) >= CATALOG_RELOAD_MIN;
+        match cached {
+            Some(Decision::Track(_)) if !stale => return Some(identity),
+            Some(Decision::Ignore) => return None,
+            Some(Decision::Pending) if !stale && !reload && fullscreen_for < FULLSCREEN_HINT => {
+                return None;
+            }
+            _ => {}
+        }
+        let new = cached.is_none();
+        if reload {
             self.reload(mono);
         }
         match self.examine(store, &identity, info, new, fullscreen_for, wall) {

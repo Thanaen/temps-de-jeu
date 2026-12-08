@@ -291,6 +291,27 @@ fn catalogs_are_not_reloaded_more_than_once_a_minute() {
     assert_eq!(program_state(&fx), ("unrecognized".into(), None));
 }
 
+/// Vu trop tôt pour relire les catalogues, un jeu Steam en attente les fait
+/// relire au sondage suivant passé la minute, sans attendre les 15 minutes.
+#[test]
+fn a_pending_steam_game_reloads_the_catalogs_once_the_minute_is_past() {
+    let steam = FakeSteam::default();
+    let mut fx = Fixture::new(vec![Box::new(steam.clone())]);
+    steam.0.lock().unwrap().push(hades_on_steam());
+    let mut hades = process(1, "/jeux/steamapps/common/Hades/Hades2");
+    hades.steam_app_id = Some(1145360);
+
+    assert_eq!(
+        fx.key_at(&hades, NO_FULLSCREEN, Duration::from_secs(30)),
+        None
+    );
+    assert_eq!(
+        fx.key_at(&hades, NO_FULLSCREEN, Duration::from_secs(61))
+            .as_deref(),
+        Some("steam:1145360")
+    );
+}
+
 /// Écrit comme non reconnu faute de mieux, un programme que les catalogues
 /// reconnaissent ensuite devient un jeu, sans l'avis de l'utilisateur.
 #[test]
