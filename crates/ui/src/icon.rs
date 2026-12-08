@@ -1,0 +1,42 @@
+//! Icônes au trait des maquettes (24 × 24, style Lucide, licence ISC),
+//! teintées par la couleur du texte.
+
+use gpui::{Pixels, Rgba, Styled as _, Svg, svg};
+
+#[derive(Debug, Clone, Copy)]
+pub enum Icon {
+    ChevronRight,
+    ChevronDown,
+    ChevronUp,
+    Play,
+    Clock,
+    Lock,
+    Help,
+    Gamepad,
+}
+
+impl Icon {
+    fn data(self) -> &'static [u8] {
+        match self {
+            Icon::ChevronRight => include_bytes!("../assets/icons/chevron-right.svg"),
+            Icon::ChevronDown => include_bytes!("../assets/icons/chevron-down.svg"),
+            Icon::ChevronUp => include_bytes!("../assets/icons/chevron-up.svg"),
+            Icon::Play => include_bytes!("../assets/icons/play.svg"),
+            Icon::Clock => include_bytes!("../assets/icons/clock.svg"),
+            Icon::Lock => include_bytes!("../assets/icons/lock.svg"),
+            Icon::Help => include_bytes!("../assets/icons/help.svg"),
+            Icon::Gamepad => include_bytes!("../assets/icons/gamepad.svg"),
+        }
+    }
+
+    /// L'icône, de côté `size` et de la couleur `color` : GPUI ne reprend pas
+    /// celle du texte qui l'entoure. Décorative : elle ne porte aucun nom, le
+    /// texte à côté dit tout (DESIGN.md, règle 21).
+    pub fn element(self, size: Pixels, color: Rgba) -> Svg {
+        svg()
+            .data(self.data())
+            .size(size)
+            .flex_none()
+            .text_color(color)
+    }
+}

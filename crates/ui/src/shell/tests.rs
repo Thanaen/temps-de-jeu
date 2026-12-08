@@ -14,6 +14,8 @@ fn open(cx: &mut TestAppContext) -> (gpui::Entity<Shell>, &mut VisualTestContext
                 first_weekday: Weekday::Monday,
                 reduce_motion: false,
             },
+            std::sync::mpsc::channel().1,
+            None,
         );
     });
     cx.add_window_view(Shell::new)

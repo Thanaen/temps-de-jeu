@@ -49,7 +49,48 @@ message_ids! {
         TabHistory => "tab-history",
         TabGames => "tab-games",
         TabSettings => "tab-settings",
+        UnrecognizedTitle => "unrecognized-title",
         DurationUnderMinute => "duration-spoken-under-minute",
+        HomeToday => "home-today",
+        HomeWeek => "home-week",
+        HomeTop => "home-top",
+        HomeChart => "home-chart",
+        HomeNoGames => "home-no-games",
+        HomeCollapse => "home-collapse",
+        CompareSame => "compare-same",
+        ReadyTitle => "ready-title",
+        ReadyNoSetup => "ready-no-setup",
+        ReadyPlay => "ready-play",
+        ReadyClock => "ready-clock",
+        ReadyPrivacy => "ready-privacy",
+        ReadyAria => "ready-aria",
+        LiveNow => "live-now",
+        LiveIdleTitle => "live-idle-title",
+        LiveIdleDetail => "live-idle-detail",
+        LiveIdleAria => "live-idle-aria",
+        LiveLost => "live-lost",
+        DurationLessThan => "duration-less-than",
+        SignalDegraded => "signal-degraded",
+        SignalDegradedTip => "signal-degraded-tip",
+        SignalAutostart => "signal-autostart",
+        ChartUnderMinute => "chart-under-minute",
+    }
+}
+
+message_ids! {
+    /// Un texte à paramètres nommés, que l'appelant fournit déjà écrits
+    /// (durée, heure, nom) : voir [`I18n::template`].
+    Template {
+        LiveSince => "live-since",
+        LiveAria => "live-aria",
+        CompareMore => "compare-more",
+        CompareLess => "compare-less",
+        UpdateAvailable => "signal-update",
+        DateLong => "date-long",
+        WeekdayShort => "weekday-short",
+        ChartDay => "chart-day",
+        ChartDayToday => "chart-day-today",
+        NamedDuration => "named-duration",
     }
 }
 
@@ -58,6 +99,10 @@ message_ids! {
     /// la variable de [`Counted::variable`] et écrit `$number`.
     Counted {
         GamesCount => "games-count",
+        OthersToday => "others-today",
+        OthersWeek => "others-week",
+        UnrecognizedPrograms => "unrecognized-programs",
+        UnrecognizedWaiting => "unrecognized-waiting",
         SpokenHours => "duration-spoken-hours",
         SpokenMinutes => "duration-spoken-minutes",
     }
@@ -67,7 +112,11 @@ impl Counted {
     /// Nom de la variable que le sélecteur du message lit.
     const fn variable(self) -> &'static str {
         match self {
-            Counted::GamesCount => "count",
+            Counted::GamesCount
+            | Counted::OthersToday
+            | Counted::OthersWeek
+            | Counted::UnrecognizedPrograms
+            | Counted::UnrecognizedWaiting => "count",
             Counted::SpokenHours => "hours",
             Counted::SpokenMinutes => "minutes",
         }
@@ -100,6 +149,43 @@ impl I18n {
 
     pub fn text(&self, message: Text) -> String {
         self.format(message.id(), None)
+    }
+
+    /// Un texte à paramètres nommés. Les valeurs arrivent déjà écrites : les
+    /// durées par [`tdj_core::format`], les noms tels que la base les donne.
+    pub fn template(&self, message: Template, args: &[(&'static str, &str)]) -> String {
+        let mut fluent = FluentArgs::new();
+        for (name, value) in args {
+            fluent.set(*name, value.to_string());
+        }
+        self.format(message.id(), Some(&fluent))
+    }
+
+    /// Un nombre de la langue de l'app (« 1 240 », « 1,240 »).
+    pub fn number(&self, value: u64) -> String {
+        number(value, self.lang)
+    }
+
+    pub fn lang(&self) -> Lang {
+        self.lang
+    }
+
+    /// Un jour du calendrier, en toutes lettres : « vendredi 4 décembre ».
+    pub fn date_long(&self, day: jiff::civil::Date) -> String {
+        let weekday = i64::from(day.weekday().to_monday_one_offset());
+        let (number, month) = (i64::from(day.day()), i64::from(day.month()));
+        let mut args = FluentArgs::new();
+        args.set("weekday", weekday);
+        args.set("day", number);
+        args.set("month", month);
+        self.format(Template::DateLong.id(), Some(&args))
+    }
+
+    /// Le jour de la semaine, abrégé : « lun. », « Mon ».
+    pub fn weekday_short(&self, day: jiff::civil::Date) -> String {
+        let mut args = FluentArgs::new();
+        args.set("weekday", i64::from(day.weekday().to_monday_one_offset()));
+        self.format(Template::WeekdayShort.id(), Some(&args))
     }
 
     /// Un texte accordé : « 0 jeu », « 1 jeu », « 2 jeux ».
@@ -174,7 +260,12 @@ mod tests {
     fn declared_ids() -> BTreeSet<String> {
         let texts = Text::ALL.iter().map(|m| m.id());
         let counted = Counted::ALL.iter().map(|m| m.id());
-        texts.chain(counted).map(str::to_owned).collect()
+        let templates = Template::ALL.iter().map(|m| m.id());
+        texts
+            .chain(counted)
+            .chain(templates)
+            .map(str::to_owned)
+            .collect()
     }
 
     #[test]
@@ -193,6 +284,22 @@ mod tests {
                 i18n.bundle
                     .format_pattern(pattern.value().unwrap(), None, &mut errors);
                 assert!(errors.is_empty(), "{message:?} en {lang:?} : {errors:?}");
+            }
+            let day = jiff::civil::date(2026, 12, 1);
+            assert!(!i18n.date_long(day).is_empty());
+            assert!(!i18n.weekday_short(day).is_empty());
+            for message in Template::ALL {
+                // Tous les paramètres que les messages connaissent ; `format`
+                // vérifie qu'aucun ne manque (`debug_assert!`).
+                let args = [
+                    "game", "duration", "time", "date", "version", "name", "weekday", "day",
+                    "month",
+                ];
+                let args: Vec<_> = args.iter().map(|name| (*name, "1")).collect();
+                assert!(
+                    !i18n.template(*message, &args).is_empty(),
+                    "{message:?} en {lang:?}"
+                );
             }
             for message in Counted::ALL {
                 // `format` vérifie l'absence d'erreur (`debug_assert!`).

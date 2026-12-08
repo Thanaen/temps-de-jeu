@@ -6,20 +6,21 @@ use gpui::{App, Div, FontWeight, ParentElement as _, SharedString, Styled as _, 
 
 use crate::appearance::Appearance;
 use crate::i18n::I18n;
+use crate::i18n::Text;
 use crate::scroll::ScrollArea;
-use crate::tab::Tab;
 use crate::theme::{size, space, type_size};
 
 pub struct Placeholder {
-    tab: Tab,
+    title: Text,
     scroll: ScrollArea,
 }
 
 impl Placeholder {
-    pub fn new(tab: Tab) -> Placeholder {
+    /// `id` distingue la barre de défilement de cet écran de celles des autres.
+    pub fn new(id: usize, title: Text) -> Placeholder {
         Placeholder {
-            tab,
-            scroll: ScrollArea::new(("screen", tab.index())),
+            title,
+            scroll: ScrollArea::new(("screen", id)),
         }
     }
 
@@ -40,7 +41,7 @@ impl Placeholder {
 
     pub fn render(&self, cx: &App) -> Div {
         let colors = Appearance::colors(cx);
-        let title = SharedString::from(cx.global::<I18n>().text(self.tab.msg()));
+        let title = SharedString::from(cx.global::<I18n>().text(self.title));
         self.scroll.render(
             &colors,
             div()
