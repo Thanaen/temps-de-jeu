@@ -5,6 +5,7 @@
 
 pub mod classify;
 pub mod clock;
+pub mod format;
 pub mod identity;
 pub mod launcher;
 pub mod model;
