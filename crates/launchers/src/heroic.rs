@@ -11,7 +11,7 @@
 //! - ajoutés à la main : `sideload_apps/library.json` (`games` :
 //!   `app_name`, `title`, `install.executable`). Heroic leur donne pour
 //!   dossier celui de l'exécutable, souvent `/usr/bin` ou `/Applications` :
-//!   seul l'exécutable est déclaré, s'il n'en lance pas un autre
+//!   seul l'exécutable (ou le paquet `.app`) est déclaré, s'il n'en lance pas un autre
 //!   (`flatpak`, un shell). Un jeu de navigateur n'en a pas et n'est pas
 //!   rendu.
 //!
@@ -237,12 +237,21 @@ fn sideloaded(root: &Path) -> Vec<InstalledGame> {
         .filter_map(|game| {
             let executable = launcher_executable(None, game.install.executable.as_deref()?)
                 .filter(|exe| !is_generic_runner(exe))?;
+            // Sous macOS, Heroic garde le paquet `.app`, qui est un dossier.
+            let bundle = executable
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("app"));
+            let (install_dirs, executables) = if bundle {
+                (vec![executable], Vec::new())
+            } else {
+                (Vec::new(), vec![executable])
+            };
             Some(InstalledGame {
                 launcher: Launcher::Heroic,
                 external_id: game.app_name,
                 name: game.title.trim().to_owned(),
-                install_dirs: Vec::new(),
-                executables: vec![executable],
+                install_dirs,
+                executables,
             })
         })
         .collect()

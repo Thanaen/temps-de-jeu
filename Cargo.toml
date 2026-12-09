@@ -39,6 +39,8 @@ objc2-service-management = { version = "0.3", default-features = false }
 windows-sys = "0.101"
 toml = "1.2"
 plist = "1.10"
+# Configuration des jeux de Lutris, écrite par PyYAML (lignes repliées, échappements).
+serde_norway = "0.9"
 # Réseau (research.md R11) : client bloquant, TLS par rustls avec `ring`,
 # déjà compilé pour GPUI (aws-lc-rs demanderait CMake et un second moteur).
 # Certificats racines du système, comme GPUI : un proxy d'entreprise qui

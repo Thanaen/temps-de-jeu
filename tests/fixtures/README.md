@@ -31,9 +31,11 @@ anonymisées et corrige le code si le format réel diffère.
 - `lutris/` : `pga.sql`, la table `games` de `pga.db` (colonnes de
   `lutris/database/schema.py`), en SQL pour rester lisible, dont les tests
   font une base ; et `games/<configpath>.yml`, la configuration de chaque
-  jeu, où Lutris écrit l'exécutable (`game: exe:`). Un jeu natif, un jeu
-  Wine, un jeu désinstallé, un jeu lancé par Steam, un jeu ajouté à la main,
-  un launcher Wine et un jeu importé dans son préfixe, et deux jeux natifs
+  jeu, où Lutris écrit l'exécutable (`game: exe:`), écrite par PyYAML comme
+  le fait Lutris (`safe_dump`, lignes longues repliées, accents échappés).
+  Un jeu natif, un jeu Wine, un jeu désinstallé, un jeu lancé par Steam, un
+  jeu ajouté à la main, un launcher Wine avec un jeu importé (même
+  configuration) et un jeu installé sous son dossier, et deux jeux natifs
   dans un même dossier.
 - `heroic/` : un dossier de configuration de Heroic (types de
   `src/common/types` de Heroic) : un jeu Epic et son contenu additionnel, deux

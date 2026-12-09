@@ -42,7 +42,7 @@ fn game(id: &str, name: &str, dir: Option<&str>, exe: &str) -> InstalledGame {
 fn installed_games_with_their_configured_executable() {
     let dir = tempfile::tempdir().unwrap();
     let games = Lutris::new(vec![install(&dir)]).installed_games().unwrap();
-    let portail = "/home/joueur/Games/portail-bleu/drive_c/Program Files (x86)";
+    let portail = "/home/joueur/Games/portail-bleu/drive_c/Program Files (x86)/Portail Bleu";
     assert_eq!(
         games,
         [
@@ -52,11 +52,11 @@ fn installed_games_with_their_configured_executable() {
                 Some("/home/joueur/Games/forge-lointaine"),
                 "/home/joueur/Games/forge-lointaine/forge.x86_64"
             ),
-            // Le préfixe Wine n'est pas déclaré, le dossier du jeu l'est.
+            // Un jeu Wine : son exécutable, pas son préfixe.
             game(
                 "brumes-de-givre",
                 "Brumes de Givre",
-                Some("/home/joueur/Games/brumes-de-givre/drive_c/Program Files/Brumes"),
+                None,
                 "/home/joueur/Games/brumes-de-givre/drive_c/Program Files/Brumes/brumes.exe"
             ),
             game(
@@ -65,19 +65,9 @@ fn installed_games_with_their_configured_executable() {
                 None,
                 "/opt/carte-mystere/carte"
             ),
-            game(
-                "portail-bleu",
-                "Portail Bleu",
-                Some(&format!("{portail}/Portail Bleu")),
-                &format!("{portail}/Portail Bleu/Portail Bleu Launcher.exe")
-            ),
-            game(
-                "tour-de-garde",
-                "Tour de Garde",
-                Some(&format!("{portail}/Tour de Garde/_retail_")),
-                &format!("{portail}/Tour de Garde/_retail_/TourDeGarde.exe")
-            ),
-            // Un dossier partagé n'est à aucun des deux.
+            // Le launcher et le jeu importé de lui déclarent le même
+            // exécutable : ni l'un ni l'autre ne le garde. Un dossier partagé
+            // n'est à aucun des deux jeux natifs.
             game(
                 "duo-nord",
                 "Duo Nord",
@@ -90,15 +80,18 @@ fn installed_games_with_their_configured_executable() {
                 None,
                 "/home/joueur/Games/duo/sud/sud.sh"
             ),
+            // Ligne repliée et caractères échappés par PyYAML.
+            game(
+                "ville-engloutie",
+                "La Ville Engloutie de l'Été",
+                None,
+                &format!("{portail}/jeux/La Ville Engloutie de l'Été/bin/ville.exe")
+            ),
         ]
     );
 }
 
-#[test]
-fn a_game_in_a_launcher_prefix_keeps_its_own_name() {
-    let dir = tempfile::tempdir().unwrap();
-    let games = Lutris::new(vec![install(&dir)]).installed_games().unwrap();
-    let exe = "/home/joueur/Games/portail-bleu/drive_c/Program Files (x86)/Tour de Garde/_retail_/TourDeGarde.exe";
+fn verdict(games: &[InstalledGame], exe: &str) -> Verdict {
     let mut info = process(1, exe);
     info.runs_under_wine = true;
     let candidate = Candidate {
@@ -107,13 +100,26 @@ fn a_game_in_a_launcher_prefix_keeps_its_own_name() {
         siblings: &[],
         fullscreen_for: Duration::ZERO,
     };
-    match classify(&candidate, &games, Lists::embedded()) {
+    classify(&candidate, games, Lists::embedded())
+}
+
+#[test]
+fn a_launcher_does_not_name_the_games_under_its_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let games = Lutris::new(vec![install(&dir)]).installed_games().unwrap();
+    let jeux = "/home/joueur/Games/portail-bleu/drive_c/Program Files (x86)/Portail Bleu/jeux";
+    match verdict(
+        &games,
+        &format!("{jeux}/La Ville Engloutie de l'Été/bin/ville.exe"),
+    ) {
         Verdict::Game(title) => {
-            assert_eq!(title.name, "Tour de Garde");
+            assert_eq!(title.name, "La Ville Engloutie de l'Été");
             assert_eq!(title.source, SourceKind::Launcher(Launcher::Lutris));
         }
         other => panic!("{other:?}"),
     }
+    let other = verdict(&games, &format!("{jeux}/Tour de Garde/TourDeGarde.exe"));
+    assert!(!matches!(other, Verdict::Game(_)), "{other:?}");
 }
 
 #[test]
@@ -144,7 +150,7 @@ fn the_first_installation_wins() {
     let games = Lutris::new(vec![install(&first), flatpak])
         .installed_games()
         .unwrap();
-    assert_eq!(games.len(), 7);
+    assert_eq!(games.len(), 6);
     assert_eq!(
         games[0].executables,
         [PathBuf::from(

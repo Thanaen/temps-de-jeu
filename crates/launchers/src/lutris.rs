@@ -5,10 +5,11 @@
 //! `exe` de la section `game`), absolu ou relatif au dossier. Le temps déjà
 //! joué (`playtime`) est compté en heures.
 //!
-//! Le dossier d'un jeu Windows est son préfixe Wine, qui peut contenir
-//! d'autres jeux (un launcher installé par Lutris, puis ses jeux) : il n'est
-//! pas déclaré, seul le dossier de l'exécutable l'est. Un dossier que deux
-//! jeux partagent (jeux importés d'un launcher) n'est pas déclaré non plus.
+//! Un jeu Windows ne déclare que son exécutable : son dossier est un préfixe
+//! Wine, que partagent un launcher installé par Lutris et ses jeux, et le
+//! dossier du launcher contient souvent ces jeux (Ubisoft Connect, Steam
+//! pour Windows). Un exécutable ou un dossier que deux jeux déclarent (les
+//! jeux importés d'un launcher reprennent sa configuration) n'est à aucun.
 //! Les jeux que Lutris lance par Steam (`runner = 'steam'`) restent à Steam.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags};
+use serde::Deserialize;
 use tdj_core::launcher::{InstalledGame, PriorPlaytime};
 use tdj_core::model::Launcher;
 
@@ -115,20 +117,29 @@ impl LauncherCatalog for Lutris {
     }
 
     fn installed_games(&self) -> Result<Vec<InstalledGame>, CatalogError> {
-        let rows = self.rows()?;
-        let mut sharing: BTreeMap<PathBuf, usize> = BTreeMap::new();
-        for (row, _) in &rows {
-            if let Some(dir) = &row.directory {
-                *sharing.entry(dir.clone()).or_default() += 1;
-            }
-        }
-        let games: Vec<InstalledGame> = rows
+        let mut games: Vec<InstalledGame> = self
+            .rows()?
             .into_iter()
-            .filter_map(|(row, install)| {
-                let shared = row.directory.as_ref().is_some_and(|d| sharing[d] > 1);
-                row.game(install, shared)
-            })
+            .map(|(row, install)| row.game(install))
             .collect();
+        let shared = |paths: Vec<&PathBuf>| {
+            let mut count: BTreeMap<&PathBuf, usize> = BTreeMap::new();
+            for path in paths {
+                *count.entry(path).or_default() += 1;
+            }
+            count
+                .into_iter()
+                .filter(|(_, n)| *n > 1)
+                .map(|(path, _)| path.clone())
+                .collect::<BTreeSet<PathBuf>>()
+        };
+        let shared_exes = shared(games.iter().flat_map(|g| &g.executables).collect());
+        let shared_dirs = shared(games.iter().flat_map(|g| &g.install_dirs).collect());
+        for game in &mut games {
+            game.executables.retain(|exe| !shared_exes.contains(exe));
+            game.install_dirs.retain(|dir| !shared_dirs.contains(dir));
+        }
+        games.retain(|g| !g.executables.is_empty() || !g.install_dirs.is_empty());
         if games.is_empty() {
             return Err(CatalogError::NotInstalled);
         }
@@ -162,37 +173,35 @@ struct Row {
 }
 
 impl Row {
-    fn game(self, install: &Install, shared: bool) -> Option<InstalledGame> {
+    fn game(self, install: &Install) -> InstalledGame {
         let executable = self
             .configpath
             .as_deref()
             .and_then(|config| configured_exe(install, config))
-            .and_then(|exe| launcher_executable(self.directory.as_deref(), &exe))
+            .and_then(|exe| {
+                let exe = expand_home(PathBuf::from(exe.trim()));
+                launcher_executable(self.directory.as_deref(), &exe.to_string_lossy())
+            })
             .filter(|exe| !is_generic_runner(exe));
-        let install_dir = if self.runner == "wine" {
-            executable
-                .as_deref()
-                .and_then(Path::parent)
-                .filter(|parent| {
-                    self.directory
-                        .as_deref()
-                        .is_some_and(|dir| parent.starts_with(dir) && *parent != dir)
-                })
-                .map(Path::to_path_buf)
-        } else {
-            self.directory.filter(|_| !shared)
-        };
-        if install_dir.is_none() && executable.is_none() {
-            return None;
-        }
-        Some(InstalledGame {
+        let install_dir = self.directory.filter(|_| self.runner != "wine");
+        InstalledGame {
             launcher: Launcher::Lutris,
             external_id: self.slug,
             name: self.name,
             install_dirs: install_dir.into_iter().collect(),
             executables: executable.into_iter().collect(),
-        })
+        }
     }
+}
+
+#[derive(Deserialize)]
+struct GameConfig {
+    game: Option<GameSection>,
+}
+
+#[derive(Deserialize)]
+struct GameSection {
+    exe: Option<String>,
 }
 
 /// `exe` de la section `game` de `games/<config>.yml`, dans le premier
@@ -204,38 +213,9 @@ fn configured_exe(install: &Install, config: &str) -> Option<String> {
     }
     install.game_configs.iter().find_map(|dir| {
         let text = std::fs::read_to_string(dir.join(format!("{config}.yml"))).ok()?;
-        game_exe(&text)
+        let config: GameConfig = serde_norway::from_str(&text).ok()?;
+        config.game?.exe.filter(|exe| !exe.trim().is_empty())
     })
-}
-
-/// La valeur de `exe` dans la section `game` d'une configuration de jeu
-/// Lutris, telle que l'écrit PyYAML : une clé par ligne, valeur simple ou
-/// entre guillemets.
-fn game_exe(yaml: &str) -> Option<String> {
-    let mut in_game = false;
-    for line in yaml.lines() {
-        if line.trim().is_empty() || line.trim_start().starts_with('#') {
-            continue;
-        }
-        if !line.starts_with([' ', '\t']) {
-            in_game = line.trim_end() == "game:";
-            continue;
-        }
-        if in_game && let Some(value) = line.trim_start().strip_prefix("exe:") {
-            return Some(unquote(value.trim())).filter(|v| !v.is_empty());
-        }
-    }
-    None
-}
-
-fn unquote(value: &str) -> String {
-    if let Some(inner) = value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')) {
-        inner.replace("''", "'")
-    } else if let Some(inner) = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')) {
-        inner.replace("\\\"", "\"").replace("\\\\", "\\")
-    } else {
-        value.to_owned()
-    }
 }
 
 /// `~` en tête de chemin, comme Lutris le développe.
@@ -291,24 +271,4 @@ fn read(db: &Path) -> Result<Vec<Row>, CatalogError> {
         found.extend(parsed.ok());
     }
     Ok(found)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn exe_of_the_game_section_only() {
-        let yaml = "game:\n  args: -windowed\n  exe: 'drive_c/Program Files/L''Archipel/a.exe'\n  prefix: /home/j/Games/a\nsystem:\n  exe: /usr/bin/faux\n";
-        assert_eq!(
-            game_exe(yaml).as_deref(),
-            Some("drive_c/Program Files/L'Archipel/a.exe")
-        );
-        assert_eq!(game_exe("system:\n  exe: /usr/bin/faux\n"), None);
-        assert_eq!(
-            game_exe("game:\n  exe: \"/opt/jeu/jeu\"\n").as_deref(),
-            Some("/opt/jeu/jeu")
-        );
-        assert_eq!(game_exe("game:\n  exe: ''\n"), None);
-    }
 }
