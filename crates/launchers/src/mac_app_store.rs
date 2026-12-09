@@ -25,15 +25,11 @@ impl MacAppStore {
         MacAppStore { folders }
     }
 
-    /// Sous macOS, `/Applications`, où l'App Store installe ; ailleurs,
-    /// aucun.
+    /// `/Applications`, où l'App Store installe.
     pub fn system() -> MacAppStore {
-        let folders = if cfg!(target_os = "macos") {
-            vec![PathBuf::from("/Applications")]
-        } else {
-            Vec::new()
-        };
-        MacAppStore { folders }
+        MacAppStore {
+            folders: vec![PathBuf::from("/Applications")],
+        }
     }
 }
 

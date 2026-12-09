@@ -1,91 +1,165 @@
-//! Catalogue Lutris (T029) sur `tests/fixtures/lutris/pga.sql` (T028).
+//! Catalogue Lutris (T029) sur `tests/fixtures/lutris/` (T028).
 
 use std::path::PathBuf;
 use std::time::Duration;
 
+use tdj_core::classify::{Candidate, Lists, Verdict, classify};
 use tdj_core::launcher::{InstalledGame, PriorPlaytime};
-use tdj_core::model::Launcher;
-use tdj_launchers::lutris::Lutris;
+use tdj_core::model::{Launcher, SourceKind};
+use tdj_core::testing::process;
+use tdj_launchers::lutris::{Install, Lutris};
 use tdj_launchers::{CatalogError, LauncherCatalog};
 
-/// Une `pga.db` faite à partir du fixture, dans un dossier temporaire.
-fn database(dir: &tempfile::TempDir) -> PathBuf {
-    let sql = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/lutris/pga.sql");
-    let path = dir.path().join("pga.db");
-    rusqlite::Connection::open(&path)
+fn fixtures() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/lutris")
+}
+
+/// Une installation dont la `pga.db` est faite à partir du fixture, dans un
+/// dossier temporaire.
+fn install(dir: &tempfile::TempDir) -> Install {
+    let database = dir.path().join("pga.db");
+    rusqlite::Connection::open(&database)
         .unwrap()
-        .execute_batch(&std::fs::read_to_string(sql).unwrap())
+        .execute_batch(&std::fs::read_to_string(fixtures().join("pga.sql")).unwrap())
         .unwrap();
-    path
+    Install {
+        database,
+        game_configs: vec![dir.path().join("absent"), fixtures().join("games")],
+    }
+}
+
+fn game(id: &str, name: &str, dir: Option<&str>, exe: &str) -> InstalledGame {
+    InstalledGame {
+        launcher: Launcher::Lutris,
+        external_id: id.to_owned(),
+        name: name.to_owned(),
+        install_dirs: dir.map(PathBuf::from).into_iter().collect(),
+        executables: vec![PathBuf::from(exe)],
+    }
 }
 
 #[test]
-fn installed_games_but_not_those_of_steam() {
+fn installed_games_with_their_configured_executable() {
     let dir = tempfile::tempdir().unwrap();
-    let games = Lutris::new(vec![database(&dir)]).installed_games().unwrap();
-    let forge = PathBuf::from("/home/joueur/Games/forge-lointaine");
-    let brumes = PathBuf::from("/home/joueur/Games/brumes-de-givre");
+    let games = Lutris::new(vec![install(&dir)]).installed_games().unwrap();
+    let portail = "/home/joueur/Games/portail-bleu/drive_c/Program Files (x86)";
     assert_eq!(
         games,
         [
-            InstalledGame {
-                launcher: Launcher::Lutris,
-                external_id: "forge-lointaine".to_owned(),
-                name: "Forge Lointaine".to_owned(),
-                install_dirs: vec![forge.clone()],
-                executables: vec![forge.join("forge.x86_64")],
-            },
-            InstalledGame {
-                launcher: Launcher::Lutris,
-                external_id: "brumes-de-givre".to_owned(),
-                name: "Brumes de Givre".to_owned(),
-                install_dirs: vec![brumes.clone()],
-                executables: vec![brumes.join("drive_c/Program Files/Brumes/brumes.exe")],
-            },
-            InstalledGame {
-                launcher: Launcher::Lutris,
-                external_id: "carte-mystere".to_owned(),
-                name: "Carte Mystère".to_owned(),
-                install_dirs: Vec::new(),
-                executables: vec![PathBuf::from("/opt/carte-mystere/carte")],
-            },
+            game(
+                "forge-lointaine",
+                "Forge Lointaine",
+                Some("/home/joueur/Games/forge-lointaine"),
+                "/home/joueur/Games/forge-lointaine/forge.x86_64"
+            ),
+            // Le préfixe Wine n'est pas déclaré, le dossier du jeu l'est.
+            game(
+                "brumes-de-givre",
+                "Brumes de Givre",
+                Some("/home/joueur/Games/brumes-de-givre/drive_c/Program Files/Brumes"),
+                "/home/joueur/Games/brumes-de-givre/drive_c/Program Files/Brumes/brumes.exe"
+            ),
+            game(
+                "carte-mystere",
+                "Carte Mystère",
+                None,
+                "/opt/carte-mystere/carte"
+            ),
+            game(
+                "portail-bleu",
+                "Portail Bleu",
+                Some(&format!("{portail}/Portail Bleu")),
+                &format!("{portail}/Portail Bleu/Portail Bleu Launcher.exe")
+            ),
+            game(
+                "tour-de-garde",
+                "Tour de Garde",
+                Some(&format!("{portail}/Tour de Garde/_retail_")),
+                &format!("{portail}/Tour de Garde/_retail_/TourDeGarde.exe")
+            ),
+            // Un dossier partagé n'est à aucun des deux.
+            game(
+                "duo-nord",
+                "Duo Nord",
+                None,
+                "/home/joueur/Games/duo/nord/nord.sh"
+            ),
+            game(
+                "duo-sud",
+                "Duo Sud",
+                None,
+                "/home/joueur/Games/duo/sud/sud.sh"
+            ),
         ]
     );
+}
+
+#[test]
+fn a_game_in_a_launcher_prefix_keeps_its_own_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let games = Lutris::new(vec![install(&dir)]).installed_games().unwrap();
+    let exe = "/home/joueur/Games/portail-bleu/drive_c/Program Files (x86)/Tour de Garde/_retail_/TourDeGarde.exe";
+    let mut info = process(1, exe);
+    info.runs_under_wine = true;
+    let candidate = Candidate {
+        process: &info,
+        correction: None,
+        siblings: &[],
+        fullscreen_for: Duration::ZERO,
+    };
+    match classify(&candidate, &games, Lists::embedded()) {
+        Verdict::Game(title) => {
+            assert_eq!(title.name, "Tour de Garde");
+            assert_eq!(title.source, SourceKind::Launcher(Launcher::Lutris));
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]
 fn playtime_in_hours_of_installed_games() {
     let dir = tempfile::tempdir().unwrap();
-    let times = Lutris::new(vec![database(&dir)]).prior_playtime().unwrap();
+    let times = Lutris::new(vec![install(&dir)]).prior_playtime().unwrap();
+    let time = |id: &str, secs| PriorPlaytime {
+        launcher: Launcher::Lutris,
+        external_id: id.to_owned(),
+        total: Duration::from_secs(secs),
+    };
     assert_eq!(
         times,
         [
-            PriorPlaytime {
-                launcher: Launcher::Lutris,
-                external_id: "forge-lointaine".to_owned(),
-                total: Duration::from_secs(45_000),
-            },
-            PriorPlaytime {
-                launcher: Launcher::Lutris,
-                external_id: "brumes-de-givre".to_owned(),
-                total: Duration::from_secs(900),
-            },
+            time("forge-lointaine", 45_000),
+            time("brumes-de-givre", 900),
+            time("portail-bleu", 3_600),
         ]
     );
 }
 
 #[test]
-fn a_game_in_two_databases_counts_once() {
+fn the_first_installation_wins() {
     let first = tempfile::tempdir().unwrap();
     let second = tempfile::tempdir().unwrap();
-    let lutris = Lutris::new(vec![database(&first), database(&second)]);
-    assert_eq!(lutris.installed_games().unwrap().len(), 3);
+    let mut flatpak = install(&second);
+    flatpak.game_configs = Vec::new();
+    let games = Lutris::new(vec![install(&first), flatpak])
+        .installed_games()
+        .unwrap();
+    assert_eq!(games.len(), 7);
+    assert_eq!(
+        games[0].executables,
+        [PathBuf::from(
+            "/home/joueur/Games/forge-lointaine/forge.x86_64"
+        )]
+    );
 }
 
 #[test]
 fn without_its_database_lutris_is_not_installed() {
     let dir = tempfile::tempdir().unwrap();
-    let lutris = Lutris::new(vec![dir.path().join("pga.db")]);
+    let lutris = Lutris::new(vec![Install {
+        database: dir.path().join("pga.db"),
+        game_configs: Vec::new(),
+    }]);
     assert!(matches!(
         lutris.installed_games(),
         Err(CatalogError::NotInstalled)
@@ -95,8 +169,14 @@ fn without_its_database_lutris_is_not_installed() {
 #[test]
 fn a_damaged_database_is_a_format_error() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("pga.db");
-    std::fs::write(&path, "pas une base SQLite").unwrap();
-    let games = Lutris::new(vec![path]).installed_games();
-    assert!(matches!(games, Err(CatalogError::Format { .. })));
+    let database = dir.path().join("pga.db");
+    std::fs::write(&database, "pas une base SQLite").unwrap();
+    let lutris = Lutris::new(vec![Install {
+        database,
+        game_configs: Vec::new(),
+    }]);
+    assert!(matches!(
+        lutris.installed_games(),
+        Err(CatalogError::Format { .. })
+    ));
 }

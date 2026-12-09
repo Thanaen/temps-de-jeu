@@ -46,18 +46,24 @@ fn epic_gog_and_sideloaded_games_without_extras() {
                 "/home/joueur/Games/Heroic/Archipel",
                 None,
             ),
-            game(
-                "xk2Pq9ZtR1",
-                "Petit Jeu Maison",
-                "/home/joueur/Jeux/petit-jeu",
-                Some("/home/joueur/Jeux/petit-jeu/petit-jeu.sh"),
-            ),
+            // Ajouté à la main : son exécutable seulement.
+            InstalledGame {
+                install_dirs: Vec::new(),
+                ..game(
+                    "xk2Pq9ZtR1",
+                    "Petit Jeu Maison",
+                    "",
+                    Some("/home/joueur/Jeux/petit-jeu/petit-jeu.sh"),
+                )
+            },
         ]
     );
 }
 
+/// Ni le temps d'un jeu Amazon, que le catalogue ne lit pas, ni un temps
+/// nul.
 #[test]
-fn playtime_in_minutes() {
+fn playtime_in_minutes_of_listed_games() {
     let times = Heroic::new(vec![fixtures()]).prior_playtime().unwrap();
     assert_eq!(
         times,
@@ -77,17 +83,20 @@ fn a_game_seen_in_two_folders_counts_once() {
 }
 
 #[test]
-fn empty_or_damaged_files_say_nothing() {
+fn empty_or_damaged_files_list_no_game() {
     let dir = tempfile::tempdir().unwrap();
     let legendary = dir.path().join("legendaryConfig/legendary");
     std::fs::create_dir_all(&legendary).unwrap();
     std::fs::write(legendary.join("installed.json"), "null").unwrap();
     std::fs::create_dir_all(dir.path().join("gog_store")).unwrap();
     std::fs::write(dir.path().join("gog_store/installed.json"), "{ abîmé").unwrap();
-    let games = Heroic::new(vec![dir.path().to_owned()])
+    // Un autre dossier lisible n'en est pas caché.
+    let games = Heroic::new(vec![dir.path().to_owned(), fixtures()])
         .installed_games()
         .unwrap();
-    assert_eq!(games, []);
+    assert_eq!(games.len(), 4);
+    let alone = Heroic::new(vec![dir.path().to_owned()]).installed_games();
+    assert!(matches!(alone, Err(CatalogError::NotInstalled)));
 }
 
 #[test]

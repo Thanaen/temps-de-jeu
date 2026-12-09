@@ -12,7 +12,7 @@ use serde::Deserialize;
 use tdj_core::launcher::InstalledGame;
 use tdj_core::model::Launcher;
 
-use crate::{CatalogError, LauncherCatalog, installer_path};
+use crate::{CatalogError, LauncherCatalog, installer_path, launcher_executable};
 
 #[derive(Debug, Clone)]
 pub struct Epic {
@@ -95,9 +95,7 @@ fn game(path: &Path) -> Option<InstalledGame> {
         return None;
     }
     let install = installer_path(&manifest.install_location)?;
-    let executables = Some(manifest.launch_executable.trim())
-        .filter(|exe| !exe.is_empty())
-        .map(|exe| install.join(exe))
+    let executables = launcher_executable(Some(&install), &manifest.launch_executable)
         .into_iter()
         .collect();
     Some(InstalledGame {

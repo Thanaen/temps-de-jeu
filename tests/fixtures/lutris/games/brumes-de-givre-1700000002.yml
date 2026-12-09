@@ -1,0 +1,6 @@
+game:
+  args: -windowed
+  exe: drive_c/Program Files/Brumes/brumes.exe
+  prefix: /home/joueur/Games/brumes-de-givre
+wine:
+  version: lutris-GE-Proton8-26-x86_64

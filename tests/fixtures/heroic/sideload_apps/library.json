@@ -24,6 +24,31 @@
       "is_installed": true,
       "browserUrl": "https://example.org/jeu",
       "canRunOffline": false
+    },
+    {
+      "runner": "sideload",
+      "app_name": "Fp4kRt",
+      "title": "Jeu Flatpak",
+      "install": {
+        "executable": "/usr/bin/flatpak",
+        "platform": "linux",
+        "is_dlc": false
+      },
+      "folder_name": "/usr/bin",
+      "is_installed": true,
+      "canRunOffline": true
+    },
+    {
+      "runner": "sideload",
+      "app_name": "Gn8Ux2",
+      "title": "Jeu retiré",
+      "install": {
+        "executable": "/home/joueur/Jeux/retire/retire",
+        "platform": "linux",
+        "is_dlc": false
+      },
+      "folder_name": "/home/joueur/Jeux/retire",
+      "is_installed": false
     }
   ]
 }

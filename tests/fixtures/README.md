@@ -28,15 +28,19 @@ anonymisées et corrige le code si le format réel diffère.
 - `ubisoft/installs.reg` : deux jeux sous
   `HKLM\SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs`, l'un nommé par son
   entrée `Uplay Install <id>`, l'autre sans, nommé par son dossier.
-- `lutris/pga.sql` : la table `games` de `pga.db` (colonnes de
-  `lutris/database/schema.py`), en SQL pour rester lisible ; les tests en
-  font une base. Un jeu natif, un jeu Wine (exécutable relatif au préfixe),
-  un jeu désinstallé, un jeu lancé par Steam et un jeu sans dossier.
+- `lutris/` : `pga.sql`, la table `games` de `pga.db` (colonnes de
+  `lutris/database/schema.py`), en SQL pour rester lisible, dont les tests
+  font une base ; et `games/<configpath>.yml`, la configuration de chaque
+  jeu, où Lutris écrit l'exécutable (`game: exe:`). Un jeu natif, un jeu
+  Wine, un jeu désinstallé, un jeu lancé par Steam, un jeu ajouté à la main,
+  un launcher Wine et un jeu importé dans son préfixe, et deux jeux natifs
+  dans un même dossier.
 - `heroic/` : un dossier de configuration de Heroic (types de
   `src/common/types` de Heroic) : un jeu Epic et son contenu additionnel, deux
-  jeux GOG dont un absent de la bibliothèque (nommé par son dossier), un jeu
-  ajouté à la main et un jeu de navigateur, et le temps joué
-  (`store/timestamp.json`, en minutes).
+  jeux GOG dont un absent de la bibliothèque (nommé par son dossier), des
+  jeux ajoutés à la main (un jeu, un jeu de navigateur, un jeu lancé par
+  `flatpak`, un jeu désinstallé), et le temps joué (`store/timestamp.json`,
+  en minutes), dont celui d'un jeu Amazon que le catalogue ne lit pas.
 - `mac_app_store/` : deux `Info.plist`, un jeu
   (`public.app-category.puzzle-games`) et une application de bureautique ;
   les tests en font des `.app`, avec ou sans reçu `_MASReceipt`.
