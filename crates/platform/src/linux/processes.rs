@@ -1,5 +1,15 @@
-//! Processus du compte sous Linux (research.md R4, FR-057) : ceux de
-//! [`SystemProcesses`], complétés pour Wine, Proton et Steam.
+//! Processus du compte sous Linux (research.md R4, FR-057), lus dans
+//! `/proc` et complétés pour Wine, Proton et Steam.
+//!
+//! Un processus est lu une fois, à sa première apparition : son
+//! exécutable, son parent et son heure de création. Aux sondages suivants,
+//! la liste de `/proc` suffit : l'inode du dossier `/proc/<pid>` change si
+//! le pid est réutilisé (docs/perf/boucle-de-suivi.md). Il peut aussi
+//! changer sans cela, quand le noyau vide son cache : le processus est
+//! alors relu, sans autre effet. Le parent est donc
+//! celui de la première apparition, ce qui suffit à remonter jusqu'au
+//! `reaper` de Steam : la chaîne est complète à ce moment-là, et
+//! l'identifiant Steam trouvé est gardé.
 //!
 //! Comme un gestionnaire de tâches, l'agent lit la ligne de commande de
 //! deux sortes de processus seulement, une fois chacun :
@@ -11,6 +21,7 @@
 //!   héritent.
 
 use std::collections::HashMap;
+use std::os::unix::fs::{DirEntryExt as _, MetadataExt as _};
 use std::path::{Path, PathBuf};
 
 use tdj_core::clock::Timestamp;
@@ -18,7 +29,33 @@ use tdj_core::launcher::steam_app_id_from_cmdline;
 use tdj_core::platform::{ProcessInfo, ProcessSource};
 
 use crate::linux_rules::{WineProgram, is_steam_reaper, is_wine_loader, wine_path, wine_program};
-use crate::processes::SystemProcesses;
+
+/// Tics d'horloge par seconde des champs de `/proc/<pid>/stat` : `USER_HZ`,
+/// 100 sur x86-64 et ARM64 (ABI fixe, quel que soit `CONFIG_HZ`).
+const USER_HZ: u64 = 100;
+
+/// `kthreadd`, parent de tous les threads du noyau.
+const KTHREADD: u32 = 2;
+
+/// Ce qu'un sondage sait d'un pid, et l'inode de son dossier `/proc/<pid>`
+/// quand il l'a lu.
+#[derive(Debug)]
+struct Seen {
+    inode: u64,
+    state: Read,
+}
+
+#[derive(Debug)]
+enum Read {
+    /// Un processus du compte, avec son exécutable.
+    Ours(ProcessInfo),
+    /// Le processus d'un autre compte, ou un thread du noyau : il ne
+    /// deviendra pas un des nôtres.
+    Foreign,
+    /// Du compte, mais exécutable illisible pour l'instant (zombie, sortie
+    /// en cours) : relu au sondage suivant.
+    Unreadable,
+}
 
 /// Ce qu'on sait de plus d'un processus, lu à sa première apparition.
 #[derive(Debug, Clone)]
@@ -32,20 +69,105 @@ enum Extra {
 
 /// Les processus de l'utilisateur qui fait tourner l'agent (FR-055).
 pub struct LinuxProcesses {
-    system: SystemProcesses,
+    /// Propriétaire de `/proc/self` : le compte de l'agent.
+    uid: u32,
+    /// Démarrage de la machine, en secondes depuis l'époque (`btime`).
+    boot: Option<u64>,
+    seen: HashMap<u32, Seen>,
     /// Par pid et heure de création, pour ne pas confondre un pid réutilisé.
     extras: HashMap<(u32, Option<Timestamp>), Extra>,
     home: Option<PathBuf>,
+    /// Pids lus au dernier sondage : le garde-fou de la lecture unique.
+    #[cfg(test)]
+    read_last: Vec<u32>,
 }
 
 impl LinuxProcesses {
     /// `None` si le compte de l'agent ne peut pas être lu.
     pub fn new() -> Option<LinuxProcesses> {
         Some(LinuxProcesses {
-            system: SystemProcesses::new()?,
+            uid: std::fs::metadata("/proc/self").ok()?.uid(),
+            boot: boot_time(),
+            seen: HashMap::new(),
             extras: HashMap::new(),
             home: dirs::home_dir(),
+            #[cfg(test)]
+            read_last: Vec::new(),
         })
+    }
+
+    /// Les processus du compte : la liste de `/proc`, et la lecture de ceux
+    /// qui n'y étaient pas au sondage d'avant.
+    fn scan(&mut self) -> Vec<ProcessInfo> {
+        #[cfg(test)]
+        self.read_last.clear();
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return Vec::new();
+        };
+        let mut seen = HashMap::with_capacity(self.seen.len());
+        for entry in entries.flatten() {
+            let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.parse().ok())
+            else {
+                continue;
+            };
+            // L'inode vient de la liste elle-même, sans appel de plus.
+            let inode = entry.ino();
+            let state = match self.seen.remove(&pid) {
+                Some(known) if known.inode == inode && !matches!(known.state, Read::Unreadable) => {
+                    known.state
+                }
+                _ => self.read(pid),
+            };
+            seen.insert(pid, Seen { inode, state });
+        }
+        self.seen = seen;
+        self.seen
+            .values()
+            .filter_map(|seen| match &seen.state {
+                Read::Ours(info) => Some(info.clone()),
+                Read::Foreign | Read::Unreadable => None,
+            })
+            .collect()
+    }
+
+    /// Ce que montre un gestionnaire de tâches (FR-041) : le compte,
+    /// l'exécutable, le parent et l'heure de création.
+    fn read(&mut self, pid: u32) -> Read {
+        #[cfg(test)]
+        self.read_last.push(pid);
+        let dir = PathBuf::from(format!("/proc/{pid}"));
+        match std::fs::metadata(&dir) {
+            Ok(meta) if meta.uid() == self.uid => {}
+            // Disparu entre la liste et la lecture : la prochaine liste le dira.
+            Err(_) => return Read::Unreadable,
+            Ok(_) => return Read::Foreign,
+        }
+        let Some((parent, ticks)) = std::fs::read(dir.join("stat"))
+            .ok()
+            .as_deref()
+            .and_then(parent_and_start)
+        else {
+            return Read::Unreadable;
+        };
+        // Les threads du noyau (`kthreadd`, pid 2, et ses enfants) n'auront
+        // jamais d'exécutable : un agent lancé en root ne les relit pas.
+        if pid == KTHREADD || parent == KTHREADD {
+            return Read::Foreign;
+        }
+        match std::fs::read_link(dir.join("exe")) {
+            Ok(exe_path) if !exe_path.as_os_str().is_empty() => Read::Ours(ProcessInfo {
+                pid,
+                parent_pid: (parent != 0).then_some(parent),
+                exe_path,
+                started_at: started_at(self.boot, ticks),
+                steam_app_id: None,
+                runs_under_wine: false,
+            }),
+            _ => Read::Unreadable,
+        }
     }
 
     fn extra(&self, process: &ProcessInfo) -> Extra {
@@ -77,7 +199,7 @@ impl LinuxProcesses {
 
 impl ProcessSource for LinuxProcesses {
     fn snapshot(&mut self) -> Vec<ProcessInfo> {
-        let mut processes = self.system.snapshot();
+        let mut processes = self.scan();
         let extras: Vec<Extra> = processes
             .iter()
             .map(|process| {
@@ -101,7 +223,20 @@ impl ProcessSource for LinuxProcesses {
             })
             .collect();
         for (process, extra) in processes.iter_mut().zip(&extras) {
-            process.steam_app_id = steam_ancestor(process.parent_pid, &lineage);
+            if process.steam_app_id.is_none() {
+                process.steam_app_id = steam_ancestor(process.parent_pid, &lineage);
+                // Gardé : le parent lu une fois peut disparaître ensuite.
+                if let (
+                    Some(app_id),
+                    Some(Seen {
+                        state: Read::Ours(info),
+                        ..
+                    }),
+                ) = (process.steam_app_id, self.seen.get_mut(&process.pid))
+                {
+                    info.steam_app_id = Some(app_id);
+                }
+            }
             if let Extra::Wine(exe) = extra {
                 process.runs_under_wine = true;
                 if let Some(exe) = exe {
@@ -116,6 +251,38 @@ impl ProcessSource for LinuxProcesses {
             .collect();
         processes
     }
+}
+
+/// Parent et heure de création (en tics depuis le démarrage) de
+/// `/proc/<pid>/stat`. Le nom du programme, entre parenthèses, peut en
+/// contenir, et n'est pas forcément de l'UTF-8 (coupé à 15 octets) : les
+/// champs se comptent après la dernière, et ne sont que des nombres.
+fn parent_and_start(stat: &[u8]) -> Option<(u32, u64)> {
+    let after = &stat[stat.iter().rposition(|byte| *byte == b')')? + 1..];
+    let fields: Vec<&str> = std::str::from_utf8(after)
+        .ok()?
+        .split_whitespace()
+        .collect();
+    // Champs 4 (ppid) et 22 (starttime) de proc(5), comptés après `state` (3).
+    Some((fields.get(1)?.parse().ok()?, fields.get(19)?.parse().ok()?))
+}
+
+/// `btime` de `/proc/stat`.
+fn boot_time() -> Option<u64> {
+    std::fs::read_to_string("/proc/stat")
+        .ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix("btime "))?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// À la seconde, comme `ps` : démarrage de la machine et tics depuis.
+fn started_at(boot: Option<u64>, ticks: u64) -> Option<Timestamp> {
+    let seconds = boot?.checked_add(ticks / USER_HZ)?;
+    let millis = i64::try_from(seconds).ok()?.checked_mul(1000)?;
+    Some(Timestamp(millis))
 }
 
 /// Identifiant Steam du plus proche `reaper` parmi les ancêtres.
@@ -218,7 +385,7 @@ mod tests {
 
     fn find(source: &mut LinuxProcesses, wanted: impl Fn(&ProcessInfo) -> bool) -> ProcessInfo {
         // Le temps que le processus apparaisse ; et pas avant son `exec`,
-        // dont `sysinfo` ne relit pas l'exécutable.
+        // après lequel l'exécutable n'est pas relu.
         std::thread::sleep(std::time::Duration::from_millis(200));
         for _ in 0..100 {
             if let Some(found) = source.snapshot().into_iter().find(&wanted) {
@@ -272,8 +439,53 @@ mod tests {
     }
 
     #[test]
+    fn a_process_is_read_once_then_only_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = copy_of("/bin/sh", dir.path(), "programme");
+        let sleeper = Sleeper::spawn(std::process::Command::new(&program).args(["-c", "read x"]));
+        let pid = sleeper.0.id();
+        let mut source = LinuxProcesses::new().unwrap();
+        let first = find(&mut source, |p| p.pid == pid);
+        assert!(source.read_last.contains(&pid));
+        // Garde-fou : au sondage suivant, ni lecture du processus, ni
+        // changement de ce qu'il en est dit.
+        let again = source.snapshot().into_iter().find(|p| p.pid == pid);
+        assert!(!source.read_last.contains(&pid));
+        let again = again.expect("toujours là");
+        assert_eq!(
+            (again.exe_path, again.parent_pid, again.started_at),
+            (first.exe_path, first.parent_pid, first.started_at)
+        );
+        assert_eq!(again.parent_pid, Some(std::process::id()));
+        // Parti : il quitte la liste.
+        drop(sleeper);
+        assert!(!source.snapshot().iter().any(|p| p.pid == pid));
+    }
+
+    #[test]
+    fn parent_and_start_are_counted_after_the_last_parenthesis() {
+        let stat =
+            b"4242 (a) b (c)) S 17 4242 4242 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 98765 0 0";
+        assert_eq!(parent_and_start(stat), Some((17, 98_765)));
+        assert_eq!(parent_and_start(b"4242 (court) S 17"), None);
+        // Un nom coupé au milieu d'un caractère : pas de l'UTF-8.
+        let mut cut = b"4243 (aventure_\xc3".to_vec();
+        cut.extend_from_slice(b") S 1 4243 4243 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 555 0 0");
+        assert_eq!(parent_and_start(&cut), Some((1, 555)));
+    }
+
+    #[test]
+    fn creation_is_the_boot_plus_the_ticks_to_the_second() {
+        assert_eq!(
+            started_at(Some(1_700_000_000), 12_345),
+            Some(Timestamp(1_700_000_123_000))
+        );
+        assert_eq!(started_at(None, 12_345), None);
+    }
+
+    #[test]
     fn the_agent_is_not_a_wine_process() {
-        let mut source = LinuxProcesses::new().expect("sysinfo");
+        let mut source = LinuxProcesses::new().expect("/proc");
         let own = std::process::id();
         let me = source
             .snapshot()

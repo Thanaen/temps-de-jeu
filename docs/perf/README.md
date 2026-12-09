@@ -8,4 +8,4 @@ Budget de référence : le suivi en arrière-plan, fenêtre fermée, consomme en
 
 | Secteur | Document | Résultat |
 | --- | --- | --- |
-| *(aucun chantier pour l'instant)* | | |
+| Boucle de suivi en arrière-plan (Linux) | [boucle-de-suivi.md](boucle-de-suivi.md) | CPU divisé par 6 (0,13 % → 0,021 % d'un cœur avec un jeu ouvert), lectures du système divisées par plus de 1 000 |

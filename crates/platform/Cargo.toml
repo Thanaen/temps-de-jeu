@@ -12,9 +12,6 @@ tdj-core.workspace = true
 interprocess.workspace = true
 serde.workspace = true
 
-[target.'cfg(not(windows))'.dependencies]
-sysinfo.workspace = true
-
 [target.'cfg(windows)'.dependencies]
 winreg.workspace = true
 windows-sys = { workspace = true, features = [
@@ -35,6 +32,7 @@ windows-sys = { workspace = true, features = [
 gilrs.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
+sysinfo.workspace = true
 block2.workspace = true
 objc2.workspace = true
 objc2-foundation = { workspace = true, features = [
