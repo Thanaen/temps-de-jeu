@@ -28,6 +28,10 @@ pub const DATABASE_FILE: &str = "temps-de-jeu.db";
 /// Variable d'environnement qui remplace le dossier de données (tests, mesures).
 pub const DATA_DIR_ENV: &str = "TDJ_DATA_DIR";
 
+/// Clé du réglage « Accès à Internet » dans `setting`, comme `set_setting`
+/// la nomme (contracts/ipc.md).
+const INTERNET_ACCESS: &str = "internet_access";
+
 static MIGRATIONS: LazyLock<Migrations<'static>> =
     LazyLock::new(|| Migrations::new(vec![M::up(include_str!("migrations/0001_initial.sql"))]));
 
@@ -142,14 +146,27 @@ impl Store {
         Ok((closed, purged))
     }
 
-    /// Valeur d'un réglage de l'utilisateur (table `setting`).
-    pub fn setting(&self, key: &str) -> Result<Option<String>> {
-        Ok(self
+    /// Réglage « Accès à Internet » (FR-036) : actif tant qu'il n'a pas été
+    /// coupé.
+    pub fn internet_access(&self) -> Result<bool> {
+        let value: Option<String> = self
             .conn
-            .query_row("SELECT value FROM setting WHERE key = ?1", [key], |row| {
-                row.get(0)
-            })
-            .optional()?)
+            .query_row(
+                "SELECT value FROM setting WHERE key = ?1",
+                [INTERNET_ACCESS],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(value.as_deref() != Some("0"))
+    }
+
+    pub fn set_internet_access(&self, on: bool) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO setting (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            params![INTERNET_ACCESS, if on { "1" } else { "0" }],
+        )?;
+        Ok(())
     }
 
     /// Valeur d'une clé d'`app_state`.
@@ -214,6 +231,17 @@ mod tests {
     #[test]
     fn migrations_are_valid() {
         MIGRATIONS.validate().unwrap();
+    }
+
+    #[test]
+    fn internet_access_is_on_until_turned_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("t.db")).unwrap();
+        assert!(store.internet_access().unwrap());
+        store.set_internet_access(false).unwrap();
+        assert!(!store.internet_access().unwrap());
+        store.set_internet_access(true).unwrap();
+        assert!(store.internet_access().unwrap());
     }
 
     #[test]

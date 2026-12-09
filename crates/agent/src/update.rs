@@ -6,16 +6,13 @@
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
-use tdj_net::update::{Fetched, newer};
+use tdj_net::update::Fetched;
 use tdj_store::Store;
 
 use crate::report;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
-/// Réglage « Accès à Internet » (table `setting`) : coupé à `0`, actif
-/// sinon, ligne absente comprise. L'écran Réglages l'écrira (L19).
-const INTERNET_ACCESS: &str = "internet_access";
 /// Début de la dernière requête, en millisecondes : une requête ratée compte.
 const CHECKED_AT: &str = "update_checked_at";
 const ETAG: &str = "update_etag";
@@ -29,6 +26,9 @@ pub struct Updates {
     current: &'static str,
     fetch: Fetch,
     pending: Option<Receiver<Result<Fetched, String>>>,
+    /// Gardé ici aussi : une écriture ratée en base ne doit pas faire
+    /// repartir une requête à chaque sondage.
+    checked_at: Option<i64>,
     latest: Option<String>,
 }
 
@@ -39,16 +39,22 @@ impl Updates {
             current,
             fetch,
             pending: None,
+            checked_at: read(store, CHECKED_AT).and_then(|at| at.parse().ok()),
             latest: read(store, LATEST),
         }
     }
 
-    /// GitHub Releases, par `tdj_net`, ou l'adresse de `TDJ_UPDATE_URL`.
+    /// GitHub Releases, par `tdj_net`. Dans un build de débogage,
+    /// `TDJ_UPDATE_URL` remplace l'adresse.
     pub fn github() -> Fetch {
         let url = std::env::var(tdj_net::update::URL_ENV)
-            .unwrap_or_else(|_| tdj_net::update::LATEST_RELEASE.to_owned());
+            .ok()
+            .filter(|_| cfg!(debug_assertions))
+            .unwrap_or_else(|| tdj_net::update::LATEST_RELEASE.to_owned());
+        let client = tdj_net::Client::new();
         Arc::new(move |etag| {
-            tdj_net::update::latest_release(&url, etag.as_deref()).map_err(|e| e.to_string())
+            tdj_net::update::latest_release(&client, &url, etag.as_deref())
+                .map_err(|e| e.to_string())
         })
     }
 
@@ -62,15 +68,19 @@ impl Updates {
                     self.keep(store, answer);
                 }
                 Err(TryRecvError::Empty) => {}
-                Err(TryRecvError::Disconnected) => self.pending = None,
+                Err(TryRecvError::Disconnected) => {
+                    self.pending = None;
+                    report("vérification de mise à jour : interrompue");
+                }
             }
             return;
         }
-        if !internet_access(store) || !due(read(store, CHECKED_AT), now_ms) {
+        if !due(self.checked_at, now_ms) || !internet_access(store) {
             return;
         }
         // Noté avant la requête : un agent relancé entre-temps n'en refait
         // pas une le même jour.
+        self.checked_at = Some(now_ms);
         write(store, CHECKED_AT, &now_ms.to_string());
         let (answer, pending) = mpsc::channel();
         let (fetch, etag) = (Arc::clone(&self.fetch), read(store, ETAG));
@@ -81,20 +91,21 @@ impl Updates {
     }
 
     fn keep(&mut self, store: &Store, answer: Result<Fetched, String>) {
-        match answer {
-            Ok(Fetched::NotModified) => {}
-            Ok(Fetched::Latest { tag, etag }) => {
-                write(store, LATEST, &tag);
-                write(store, ETAG, etag.as_deref().unwrap_or(""));
-                self.latest = Some(tag);
+        let (latest, etag) = match answer {
+            Ok(Fetched::NotModified) => return,
+            Ok(Fetched::Latest { tag, etag }) => (Some(tag), etag),
+            Ok(Fetched::NoRelease) => (None, None),
+            Err(e) => {
+                report(format!("vérification de mise à jour : {e}"));
+                return;
             }
-            Ok(Fetched::NoRelease) => {
-                write(store, LATEST, "");
-                write(store, ETAG, "");
-                self.latest = None;
-            }
-            Err(e) => report(format!("vérification de mise à jour : {e}")),
+        };
+        // L'`ETag` ne part en base qu'avec sa version : seul, il ferait
+        // garder par les réponses 304 une version qui n'y est pas.
+        if write(store, LATEST, latest.as_deref().unwrap_or("")) {
+            write(store, ETAG, etag.as_deref().unwrap_or(""));
         }
+        self.latest = latest;
     }
 
     /// La version à signaler dans la fenêtre, plus récente que l'app.
@@ -113,28 +124,57 @@ fn read(store: &Store, key: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-fn write(store: &Store, key: &str, value: &str) {
-    if let Err(e) = store.set_app_state(key, value) {
-        report(format!("écriture de {key} : {e}"));
-    }
+fn write(store: &Store, key: &str, value: &str) -> bool {
+    store
+        .set_app_state(key, value)
+        .inspect_err(|e| report(format!("écriture de {key} : {e}")))
+        .is_ok()
 }
 
+/// Illisible, le réglage vaut coupé : pas de requête sur un doute.
 fn internet_access(store: &Store) -> bool {
-    match store.setting(INTERNET_ACCESS) {
-        Ok(value) => value.as_deref() != Some("0"),
-        Err(e) => {
-            report(format!("lecture de {INTERNET_ACCESS} : {e}"));
-            false
-        }
-    }
+    store
+        .internet_access()
+        .inspect_err(|e| report(format!("lecture de l'accès à Internet : {e}")))
+        .unwrap_or(false)
 }
 
 /// Un jour depuis la dernière requête, ou une horloge revenue en arrière.
-fn due(checked_at: Option<String>, now_ms: i64) -> bool {
-    match checked_at.and_then(|at| at.parse::<i64>().ok()) {
-        Some(at) => now_ms - at >= DAY_MS || now_ms < at,
-        None => true,
+fn due(checked_at: Option<i64>, now_ms: i64) -> bool {
+    checked_at.is_none_or(|at| now_ms - at >= DAY_MS || now_ms < at)
+}
+
+/// La version d'une étiquette de GitHub (`v1.2.0` → `1.2.0`), si elle est
+/// plus récente que `current`. Une étiquette illisible ou de pré-version
+/// (`-beta.1`) n'est jamais plus récente ; une version publiée l'est d'une
+/// pré-version de même numéro.
+fn newer(current: &str, tag: &str) -> Option<String> {
+    let version = tag.strip_prefix('v').unwrap_or(tag);
+    let (theirs, false) = parse(version)? else {
+        return None;
+    };
+    let (ours, ours_pre) = parse(current)?;
+    (theirs > ours || (theirs == ours && ours_pre)).then(|| version.to_owned())
+}
+
+/// `majeur.mineur.correctif`, les nombres manquants à zéro, et s'il s'agit
+/// d'une pré-version. Des métadonnées (`+abc`) ne comptent pas.
+fn parse(version: &str) -> Option<([u64; 3], bool)> {
+    let version = version.split('+').next()?;
+    let (core, pre) = match version.split_once('-') {
+        Some((core, _)) => (core, true),
+        None => (version, false),
+    };
+    let mut parts = core.split('.');
+    let mut out = [0; 3];
+    for (i, slot) in out.iter_mut().enumerate() {
+        match parts.next() {
+            Some(part) => *slot = part.parse().ok()?,
+            None if i > 0 => break,
+            None => return None,
+        }
     }
+    parts.next().is_none().then_some((out, pre))
 }
 
 #[cfg(test)]

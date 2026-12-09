@@ -7531,6 +7531,7 @@ version = "0.1.0"
 dependencies = [
  "tdj-agent",
  "tdj-core",
+ "tdj-net",
  "tdj-platform",
  "tdj-ui",
  "tempfile",

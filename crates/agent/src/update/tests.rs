@@ -109,13 +109,7 @@ fn an_app_already_up_to_date_signals_nothing() {
 #[test]
 fn internet_access_off_means_no_request() {
     let (_dir, store) = store();
-    store
-        .connection()
-        .execute(
-            "INSERT INTO setting (key, value) VALUES ('internet_access', '0')",
-            [],
-        )
-        .unwrap();
+    store.set_internet_access(false).unwrap();
     let fake = fake(latest("v0.2.0", "\"e1\""));
     let mut updates = Updates::new(&store, "0.1.0", Arc::clone(&fake.fetch));
     settle(&mut updates, &store, 0);
@@ -125,8 +119,42 @@ fn internet_access_off_means_no_request() {
 
 #[test]
 fn a_clock_turned_back_does_not_block_the_check() {
-    assert!(due(Some((10 * HOUR_MS).to_string()), HOUR_MS));
-    assert!(!due(Some(HOUR_MS.to_string()), 10 * HOUR_MS));
+    assert!(due(Some(10 * HOUR_MS), HOUR_MS));
+    assert!(!due(Some(HOUR_MS), 10 * HOUR_MS));
     assert!(due(None, 0));
-    assert!(due(Some("illisible".to_owned()), 0));
+}
+
+/// Une base qui refuse d'écrire n'ouvre pas la porte à une requête par
+/// sondage.
+#[test]
+fn a_failed_write_still_waits_a_day() {
+    let (_dir, store) = store();
+    store
+        .connection()
+        .execute_batch(
+            "CREATE TRIGGER no_write BEFORE INSERT ON app_state
+             BEGIN SELECT RAISE(ABORT, 'lecture seule'); END;",
+        )
+        .unwrap();
+    let fake = fake(Ok(Fetched::NotModified));
+    let mut updates = Updates::new(&store, "0.1.0", Arc::clone(&fake.fetch));
+    settle(&mut updates, &store, 0);
+    settle(&mut updates, &store, HOUR_MS);
+    settle(&mut updates, &store, 2 * HOUR_MS);
+    assert_eq!(fake.asked.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn only_a_higher_release_is_newer() {
+    assert_eq!(newer("0.1.0", "v0.2.0").as_deref(), Some("0.2.0"));
+    assert_eq!(newer("0.1.0", "1.0").as_deref(), Some("1.0"));
+    assert_eq!(newer("0.9.9", "v0.10.0").as_deref(), Some("0.10.0"));
+    assert_eq!(newer("0.2.0-beta.1", "v0.2.0").as_deref(), Some("0.2.0"));
+    assert_eq!(newer("0.1.0", "v0.1.0+build.7"), None);
+    assert_eq!(newer("0.1.0", "v0.1.0"), None);
+    assert_eq!(newer("0.2.0", "v0.1.9"), None);
+    assert_eq!(newer("0.1.0", "v0.2.0-beta.1"), None);
+    for unreadable in ["", "v", "nightly", "v1.2.3.4", "v1..2", "v-1.0.0"] {
+        assert_eq!(newer("0.1.0", unreadable), None, "{unreadable:?}");
+    }
 }

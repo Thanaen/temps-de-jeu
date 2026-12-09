@@ -5,6 +5,11 @@ use std::thread;
 
 use super::*;
 
+/// Sans proxy : le serveur de test est local, quel que soit `HTTPS_PROXY`.
+fn client() -> Client {
+    Client::with_proxy(None)
+}
+
 /// Un serveur local qui sert `response` à une seule requête et rend ce
 /// qu'il a reçu.
 fn serve(response: &str) -> (String, mpsc::Receiver<Vec<String>>) {
@@ -57,7 +62,7 @@ fn header_names(request: &[String]) -> Vec<String> {
 fn the_latest_release_and_its_etag() {
     let body = r#"{"tag_name":"v1.2.0","name":"Temps de Jeu 1.2.0","assets":[]}"#;
     let (url, request) = serve(&ok(body, "\"abc\""));
-    let fetched = latest_release(&url, None).unwrap();
+    let fetched = latest_release(&client(), &url, None).unwrap();
     assert_eq!(
         fetched,
         Fetched::Latest {
@@ -75,7 +80,7 @@ fn the_latest_release_and_its_etag() {
 fn the_request_carries_nothing_about_the_user() {
     let (url, request) = serve(&bare("304 Not Modified"));
     assert_eq!(
-        latest_release(&url, Some("\"abc\"")).unwrap(),
+        latest_release(&client(), &url, Some("\"abc\"")).unwrap(),
         Fetched::NotModified
     );
     let request = request.recv().unwrap();
@@ -96,22 +101,28 @@ fn the_request_carries_nothing_about_the_user() {
 #[test]
 fn no_release_yet() {
     let (url, _request) = serve(&bare("404 Not Found"));
-    assert_eq!(latest_release(&url, None).unwrap(), Fetched::NoRelease);
+    assert_eq!(
+        latest_release(&client(), &url, None).unwrap(),
+        Fetched::NoRelease
+    );
 }
 
 #[test]
 fn a_refusal_is_an_error() {
     let (url, _request) = serve(&bare("403 Forbidden"));
     assert!(matches!(
-        latest_release(&url, None),
-        Err(ureq::Error::StatusCode(403))
+        latest_release(&client(), &url, None),
+        Err(Error::Status(403))
     ));
 }
 
 #[test]
 fn an_unreadable_body_is_an_error() {
     let (url, _request) = serve(&ok("<html>", "\"x\""));
-    assert!(latest_release(&url, None).is_err());
+    assert!(matches!(
+        latest_release(&client(), &url, None),
+        Err(Error::Body(_))
+    ));
 }
 
 #[test]
@@ -119,18 +130,8 @@ fn nobody_listening_is_an_error() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
     drop(listener);
-    assert!(latest_release(&url, None).is_err());
-}
-
-#[test]
-fn only_a_higher_version_is_newer() {
-    assert_eq!(newer("0.1.0", "v0.2.0").as_deref(), Some("0.2.0"));
-    assert_eq!(newer("0.1.0", "1.0").as_deref(), Some("1.0"));
-    assert_eq!(newer("0.9.9", "v0.10.0").as_deref(), Some("0.10.0"));
-    assert_eq!(newer("0.1.0", "v0.1.0"), None);
-    assert_eq!(newer("0.2.0", "v0.1.9"), None);
-    assert_eq!(newer("0.1.0", "v0.1.0-beta.1"), None);
-    for unreadable in ["", "v", "nightly", "v1.2.3.4", "v1..2", "v-1.0.0"] {
-        assert_eq!(newer("0.1.0", unreadable), None, "{unreadable:?}");
-    }
+    assert!(matches!(
+        latest_release(&client(), &url, None),
+        Err(Error::Http(_))
+    ));
 }
