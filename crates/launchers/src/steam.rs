@@ -19,6 +19,8 @@ use keyvalues_parser::{Obj, Value};
 use tdj_core::launcher::{InstalledGame, PriorPlaytime};
 use tdj_core::model::Launcher;
 
+use crate::registry::{Registry as _, SystemRegistry};
+use crate::uninstall::dir;
 use crate::vdf::{self, get_obj, get_str};
 use crate::{CatalogError, LauncherCatalog};
 
@@ -34,13 +36,17 @@ impl Steam {
         Steam { roots }
     }
 
-    /// Les emplacements par défaut de Steam sur ce système. Sous Windows, le
-    /// chemin choisi à l'installation se lit dans le registre : ce sera fait
-    /// avec les autres launchers Windows (lot L07) ; en attendant, les deux
+    /// Les emplacements de Steam sur ce système. Sous Windows, le dossier
+    /// choisi à l'installation (`SteamPath` dans le registre), puis les deux
     /// dossiers par défaut.
     pub fn system() -> Steam {
         let mut roots = Vec::new();
         if cfg!(windows) {
+            roots.extend(
+                SystemRegistry
+                    .string(r"HKCU\Software\Valve\Steam", "SteamPath")
+                    .and_then(|path| dir(&path)),
+            );
             roots.push(PathBuf::from(r"C:\Program Files (x86)\Steam"));
             roots.push(PathBuf::from(r"C:\Program Files\Steam"));
         } else {

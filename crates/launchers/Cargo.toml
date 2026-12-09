@@ -11,6 +11,11 @@ repository.workspace = true
 tdj-core.workspace = true
 dirs.workspace = true
 keyvalues-parser.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+winreg.workspace = true
 
 [dev-dependencies]
 tdj-core = { workspace = true, features = ["testing"] }

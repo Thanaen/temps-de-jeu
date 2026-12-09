@@ -158,6 +158,8 @@ Formats VDF lus avec `keyvalues-parser`. Chaque catalogue est testé avec des fi
 
 **À vérifier sur matériel** : l'emplacement exact des données des launchers EA et Battle.net, qui changent souvent ; à défaut, ils tombent dans les règles générales (R8) et le panel de SC-001 le mesurera.
 
+*Mise en œuvre (T026, T027)* : le registre passe par `crates/launchers/src/registry.rs` (`HKLM\…`, `HKCU\…`, valeurs texte ; vide hors Windows ; un export `.reg` dans les tests). Battle.net : entrées de désinstallation retirées par `Blizzard Uninstaller.exe`, identifiant tiré de `--uid=`. EA : entrées d'éditeur « Electronic Arts », sauf l'app EA elle-même et les jeux EA installés par Steam (`Steam App <id>`, `steam://`). Ubisoft : nom tiré de l'entrée `Uplay Install <id>`, à défaut du dossier. Epic : les contenus additionnels, les installations interrompues et ce qui n'est pas de catégorie `games` (Unreal Engine) sont écartés. GOG : les entrées qui dépendent d'un autre jeu (`dependsOn`) sont écartées. Seul Steam connaît en local le temps déjà joué ; celui de GOG Galaxy (`galaxy-2.0.db`) n'est pas encore importé. Sous Windows, Steam se cherche d'abord dans `HKCU\Software\Valve\Steam\SteamPath`. Les formats sont reconstitués d'après leur description publique : T075a les vérifie sur un vrai Windows.
+
 **Hors liste minimale** : l'app Xbox et le Game Pass (choix par défaut de la PR #2, à confirmer par le mainteneur). Leurs jeux sont des paquets protégés dans `WindowsApps` ; ils restent détectables par les règles générales si l'exécutable est visible.
 
 ---

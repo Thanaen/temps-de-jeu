@@ -1,0 +1,13 @@
+Windows Registry Editor Version 5.00
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs\4311]
+"InstallDir"="C:/Program Files (x86)/Ubisoft/Ubisoft Game Launcher/games/Les Rives d'Argent/"
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs\5595]
+"InstallDir"="D:/Ubisoft/Cap Horizon/"
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Uplay Install 4311]
+"DisplayName"="Les Rives d'Argent"
+"InstallLocation"="C:\\Program Files (x86)\\Ubisoft\\Ubisoft Game Launcher\\games\\Les Rives d'Argent"
+"Publisher"="Ubisoft"
+"UninstallString"="\"C:\\Program Files (x86)\\Ubisoft\\Ubisoft Game Launcher\\Uplay.exe\" uplay://uninstall/4311"

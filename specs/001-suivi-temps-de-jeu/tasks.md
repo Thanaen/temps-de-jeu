@@ -89,8 +89,8 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 ### L07 · Catalogues Windows : Epic, GOG, Battle.net, EA, Ubisoft (issue #17)
 
-- [ ] T026 [P] [US1] Fichiers et extraits de registre anonymisés dans `tests/fixtures/{epic,gog,battlenet,ea,ubisoft}/`, et petite abstraction du registre pour les tests dans `crates/launchers/src/registry.rs`
-- [ ] T027 [US1] Modules `crates/launchers/src/{epic,gog,battlenet,ea,ubisoft}.rs` (research.md R7) ; confirmer sur machine réelle les emplacements EA et Battle.net et corriger research.md s'ils diffèrent
+- [x] T026 [P] [US1] Fichiers et extraits de registre anonymisés dans `tests/fixtures/{epic,gog,battlenet,ea,ubisoft}/`, et petite abstraction du registre pour les tests dans `crates/launchers/src/registry.rs` (reconstitués d'après le format public avec des jeux fictifs ; copies réelles anonymisées en L28)
+- [x] T027 [US1] Modules `crates/launchers/src/{epic,gog,battlenet,ea,ubisoft}.rs` (research.md R7) ; confirmer sur machine réelle les emplacements EA et Battle.net et corriger research.md s'ils diffèrent (la confirmation sur machine réelle passe en L28, avec les copies réelles des fichiers)
 
 ### L08 · Catalogues Linux et macOS : Lutris, Heroic, App Store (issue #18)
 
@@ -239,6 +239,7 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 ### L28 · Mesure du panel de détection
 
+- [ ] T075a Sur un vrai Windows, exporter le registre et les manifestes des launchers de T026 (Epic, GOG, Battle.net, EA, Ubisoft), remplacer les fichiers reconstitués par des copies anonymisées, et corriger les catalogues et research.md R7 si le format réel diffère (en particulier EA et Battle.net)
 - [ ] T075 Outil `crates/launchers/examples/panel.rs` qui rejoue le panel et le corpus de l'issue #6 et sort le taux de jeux bien nommés et la liste des faux positifs (SC-001, SC-002)
 
 ### Avant la version

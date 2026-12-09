@@ -1,9 +1,9 @@
 //! Catalogues des launchers (contracts/platform.md, research.md R7).
 //!
 //! Chaque launcher a son module, qui lit des fichiers locaux et rend les
-//! jeux installés et le temps déjà joué (types de `tdj_core::launcher`). Ils ne touchent ni au réseau ni aux processus. Un
-//! launcher absent ou illisible rend une erreur que l'appelant ignore sans
-//! message (FR-032).
+//! jeux installés et le temps déjà joué (types de `tdj_core::launcher`). Ils
+//! ne touchent ni au réseau ni aux processus. Un launcher absent ou
+//! illisible rend une erreur que l'appelant ignore sans message (FR-032).
 
 use std::fmt;
 use std::io;
@@ -12,7 +12,14 @@ use std::path::PathBuf;
 use tdj_core::launcher::{InstalledGame, PriorPlaytime};
 use tdj_core::model::Launcher;
 
+pub mod battlenet;
+pub mod ea;
+pub mod epic;
+pub mod gog;
+pub mod registry;
 pub mod steam;
+pub mod ubisoft;
+mod uninstall;
 mod vdf;
 
 /// Pourquoi un catalogue n'a rien rendu.
@@ -56,4 +63,17 @@ pub trait LauncherCatalog {
     /// Temps connu du launcher, pour l'import unique du premier lancement
     /// (FR-032).
     fn prior_playtime(&self) -> Result<Vec<PriorPlaytime>, CatalogError>;
+}
+
+/// Les catalogues des launchers de ce système.
+pub fn system_catalogs() -> Vec<Box<dyn LauncherCatalog>> {
+    let mut catalogs: Vec<Box<dyn LauncherCatalog>> = vec![Box::new(steam::Steam::system())];
+    if cfg!(windows) {
+        catalogs.push(Box::new(epic::Epic::system()));
+        catalogs.push(Box::new(gog::Gog::system()));
+        catalogs.push(Box::new(battlenet::BattleNet::system()));
+        catalogs.push(Box::new(ea::Ea::system()));
+        catalogs.push(Box::new(ubisoft::Ubisoft::system()));
+    }
+    catalogs
 }
