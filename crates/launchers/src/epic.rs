@@ -9,11 +9,10 @@
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
-use tdj_core::launcher::{InstalledGame, PriorPlaytime};
+use tdj_core::launcher::InstalledGame;
 use tdj_core::model::Launcher;
 
-use crate::uninstall::dir;
-use crate::{CatalogError, LauncherCatalog};
+use crate::{CatalogError, LauncherCatalog, installer_path};
 
 #[derive(Debug, Clone)]
 pub struct Epic {
@@ -28,11 +27,10 @@ impl Epic {
         }
     }
 
-    /// Sous Windows, d'après `%ProgramData%` ; ailleurs, aucun.
+    /// D'après `%ProgramData%`, qui n'existe que sous Windows.
     pub fn system() -> Epic {
-        let program_data = std::env::var_os("ProgramData").filter(|_| cfg!(windows));
         Epic {
-            manifests: program_data
+            manifests: std::env::var_os("ProgramData")
                 .map(|dir| PathBuf::from(dir).join(r"Epic\EpicGamesLauncher\Data\Manifests")),
         }
     }
@@ -74,17 +72,17 @@ impl LauncherCatalog for Epic {
             .collect();
         paths.sort();
         // Un manifeste illisible ne cache pas les autres jeux.
-        Ok(paths.iter().filter_map(|path| game(path)).collect())
-    }
-
-    fn prior_playtime(&self) -> Result<Vec<PriorPlaytime>, CatalogError> {
-        Ok(Vec::new())
+        let games: Vec<InstalledGame> = paths.iter().filter_map(|path| game(path)).collect();
+        if games.is_empty() {
+            return Err(CatalogError::NotInstalled);
+        }
+        Ok(games)
     }
 }
 
 fn game(path: &Path) -> Option<InstalledGame> {
     let text = std::fs::read_to_string(path).ok()?;
-    let manifest: Manifest = serde_json::from_str(&text).ok()?;
+    let manifest: Manifest = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
     let extra = manifest
         .main_game_app_name
         .as_deref()
@@ -96,7 +94,7 @@ fn game(path: &Path) -> Option<InstalledGame> {
     if manifest.incomplete || extra || not_a_game || manifest.display_name.trim().is_empty() {
         return None;
     }
-    let install = dir(&manifest.install_location)?;
+    let install = installer_path(&manifest.install_location)?;
     let executables = Some(manifest.launch_executable.trim())
         .filter(|exe| !exe.is_empty())
         .map(|exe| install.join(exe))

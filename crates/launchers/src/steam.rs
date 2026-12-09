@@ -19,10 +19,9 @@ use keyvalues_parser::{Obj, Value};
 use tdj_core::launcher::{InstalledGame, PriorPlaytime};
 use tdj_core::model::Launcher;
 
-use crate::registry::{Registry as _, SystemRegistry};
-use crate::uninstall::dir;
+use crate::registry::{Registry, SystemRegistry};
 use crate::vdf::{self, get_obj, get_str};
-use crate::{CatalogError, LauncherCatalog};
+use crate::{CatalogError, LauncherCatalog, installer_path};
 
 /// Steam, lu depuis une ou plusieurs racines d'installation.
 #[derive(Debug, Clone)]
@@ -42,11 +41,7 @@ impl Steam {
     pub fn system() -> Steam {
         let mut roots = Vec::new();
         if cfg!(windows) {
-            roots.extend(
-                SystemRegistry
-                    .string(r"HKCU\Software\Valve\Steam", "SteamPath")
-                    .and_then(|path| dir(&path)),
-            );
+            roots.extend(registered_root(&SystemRegistry));
             roots.push(PathBuf::from(r"C:\Program Files (x86)\Steam"));
             roots.push(PathBuf::from(r"C:\Program Files\Steam"));
         } else {
@@ -67,6 +62,14 @@ impl Steam {
             .iter()
             .filter(|root| root.join("steamapps").is_dir())
     }
+}
+
+/// Le dossier choisi à l'installation de Steam sous Windows, que Steam
+/// écrit en minuscules avec des `/`.
+pub fn registered_root(registry: &dyn Registry) -> Option<PathBuf> {
+    registry
+        .string(r"HKCU\Software\Valve\Steam", "SteamPath")
+        .and_then(|path| installer_path(&path))
 }
 
 impl LauncherCatalog for Steam {

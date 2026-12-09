@@ -239,7 +239,7 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 ### L28 · Mesure du panel de détection
 
-- [ ] T075a Sur un vrai Windows, exporter le registre et les manifestes des launchers de T026 (Epic, GOG, Battle.net, EA, Ubisoft), remplacer les fichiers reconstitués par des copies anonymisées, et corriger les catalogues et research.md R7 si le format réel diffère (en particulier EA et Battle.net)
+- [ ] T075a Sur un vrai Windows, exporter le registre et les manifestes des launchers de T026 (Epic, GOG, Battle.net, EA, Ubisoft), remplacer les fichiers reconstitués par des copies anonymisées, et corriger les catalogues et research.md R7 si le format réel diffère (en particulier EA et Battle.net : vérifier aussi que l'anti-triche d'EA n'est pas pris pour un jeu, et l'encodage des manifestes d'Epic)
 - [ ] T075 Outil `crates/launchers/examples/panel.rs` qui rejoue le panel et le corpus de l'issue #6 et sort le taux de jeux bien nommés et la liste des faux positifs (SC-001, SC-002)
 
 ### Avant la version

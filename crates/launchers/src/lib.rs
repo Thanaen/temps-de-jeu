@@ -1,9 +1,10 @@
 //! Catalogues des launchers (contracts/platform.md, research.md R7).
 //!
-//! Chaque launcher a son module, qui lit des fichiers locaux et rend les
-//! jeux installés et le temps déjà joué (types de `tdj_core::launcher`). Ils
-//! ne touchent ni au réseau ni aux processus. Un launcher absent ou
-//! illisible rend une erreur que l'appelant ignore sans message (FR-032).
+//! Chaque launcher a son module, qui lit ses fichiers locaux ou, sous
+//! Windows, le registre, et rend les jeux installés et le temps déjà joué
+//! (types de `tdj_core::launcher`). Ils ne touchent ni au réseau ni aux
+//! processus. Un launcher absent ou illisible rend une erreur que
+//! l'appelant ignore sans message (FR-032).
 
 use std::fmt;
 use std::io;
@@ -18,6 +19,8 @@ pub mod epic;
 pub mod gog;
 pub mod registry;
 pub mod steam;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 pub mod ubisoft;
 mod uninstall;
 mod vdf;
@@ -25,7 +28,7 @@ mod vdf;
 /// Pourquoi un catalogue n'a rien rendu.
 #[derive(Debug)]
 pub enum CatalogError {
-    /// Le launcher n'est pas installé : aucun de ses fichiers n'existe.
+    /// Le launcher n'est pas installé, ou aucun jeu n'y est inscrit.
     NotInstalled,
     /// Un fichier attendu n'a pas pu être lu.
     Io { path: PathBuf, source: io::Error },
@@ -61,19 +64,30 @@ pub trait LauncherCatalog {
     /// message (FR-032).
     fn installed_games(&self) -> Result<Vec<InstalledGame>, CatalogError>;
     /// Temps connu du launcher, pour l'import unique du premier lancement
-    /// (FR-032).
-    fn prior_playtime(&self) -> Result<Vec<PriorPlaytime>, CatalogError>;
+    /// (FR-032). Par défaut, aucun.
+    fn prior_playtime(&self) -> Result<Vec<PriorPlaytime>, CatalogError> {
+        Ok(Vec::new())
+    }
 }
 
-/// Les catalogues des launchers de ce système.
+/// Les catalogues des launchers de ce système. L'ordre compte : quand deux
+/// launchers déclarent le même dossier (un jeu Ubisoft acheté sur Steam),
+/// le premier l'emporte, donc les boutiques avant les launchers d'éditeur.
 pub fn system_catalogs() -> Vec<Box<dyn LauncherCatalog>> {
     let mut catalogs: Vec<Box<dyn LauncherCatalog>> = vec![Box::new(steam::Steam::system())];
     if cfg!(windows) {
         catalogs.push(Box::new(epic::Epic::system()));
-        catalogs.push(Box::new(gog::Gog::system()));
-        catalogs.push(Box::new(battlenet::BattleNet::system()));
-        catalogs.push(Box::new(ea::Ea::system()));
-        catalogs.push(Box::new(ubisoft::Ubisoft::system()));
+        catalogs.push(Box::new(gog::CATALOG));
+        catalogs.push(Box::new(battlenet::CATALOG));
+        catalogs.push(Box::new(ea::CATALOG));
+        catalogs.push(Box::new(ubisoft::CATALOG));
     }
     catalogs
+}
+
+/// Un chemin tel que l'écrivent les installeurs : entre guillemets ou non,
+/// avec ou sans séparateur final. Vide, il n'en est pas un.
+fn installer_path(text: &str) -> Option<PathBuf> {
+    let text = text.trim().trim_matches('"').trim_end_matches(['/', '\\']);
+    (!text.is_empty()).then(|| PathBuf::from(text))
 }

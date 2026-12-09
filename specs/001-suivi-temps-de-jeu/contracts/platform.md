@@ -120,11 +120,21 @@ pub trait LauncherCatalog {
     /// Erreur de lecture = launcher absent ou illisible : ignoré sans message (FR-032).
     fn installed_games(&self) -> Result<Vec<InstalledGame>, CatalogError>;
     /// Temps connu du launcher, pour l'import unique du premier lancement (FR-032).
-    fn prior_playtime(&self) -> Result<Vec<PriorPlaytime>, CatalogError>;
+    /// Par défaut, aucun.
+    fn prior_playtime(&self) -> Result<Vec<PriorPlaytime>, CatalogError> { Ok(Vec::new()) }
 }
+
+/// Les catalogues de ce système, dans l'ordre où ils se départagent.
+pub fn system_catalogs() -> Vec<Box<dyn LauncherCatalog>>;
 ```
 
-Steam (`steam.rs`) : `Steam::system()` cherche les dossiers par défaut des trois OS (sous Linux : `~/.local/share/Steam`, `~/.steam/steam`, Flatpak, Snap) ; la clé de registre `SteamPath` arrive avec l'abstraction du registre (L07). Les bibliothèques viennent de `steamapps/libraryfolders.vdf` (format actuel et ancien format), avec les chemins que Steam y écrit, puis la racine elle-même, lue même si ce fichier est absent ou abîmé ; les jeux viennent des `appmanifest_*.acf` complètement installés (bit 4 de `StateFlags`) ; une bibliothèque absente ou un manifeste illisible est sauté, et un jeu vu deux fois n'est rendu qu'une fois. Le temps connu vient de `userdata/<compte>/config/localconfig.vdf` (minutes) du compte `MostRecent` de `config/loginusers.vdf`, sur la première racine qui en a un ; il peut compter des applis qui ne sont pas des jeux, et l'import ne garde que les jeux connus.
+`system_catalogs` rend Steam partout, puis sous Windows Epic, GOG, Battle.net, EA et Ubisoft Connect. Quand deux catalogues déclarent le même dossier (Ubisoft Connect inscrit aussi les jeux Ubisoft achetés sur Steam ou Epic), le classement donne le jeu au premier : les boutiques passent avant les launchers d'éditeur.
+
+Steam (`steam.rs`) : `Steam::system()` cherche les dossiers par défaut des trois OS (sous Linux : `~/.local/share/Steam`, `~/.steam/steam`, Flatpak, Snap) ; sous Windows, il lit d'abord le dossier choisi à l'installation (`SteamPath` sous `HKCU\Software\Valve\Steam`, `steam::registered_root`).
+
+Epic (`epic.rs`) lit les manifestes `*.item` de `%ProgramData%\Epic\EpicGamesLauncher\Data\Manifests`. GOG, Battle.net, EA et Ubisoft Connect lisent le registre à travers le trait `registry::Registry` (`SystemRegistry` sous Windows, vide ailleurs ; `testing::RegFile`, un export `.reg`, dans les tests) : chacun expose `games(&dyn Registry)` et un `CATALOG` qui n'est pas installé quand il ne trouve aucun jeu. Le détail des clés lues est dans research.md R7.
+
+Les bibliothèques viennent de `steamapps/libraryfolders.vdf` (format actuel et ancien format), avec les chemins que Steam y écrit, puis la racine elle-même, lue même si ce fichier est absent ou abîmé ; les jeux viennent des `appmanifest_*.acf` complètement installés (bit 4 de `StateFlags`) ; une bibliothèque absente ou un manifeste illisible est sauté, et un jeu vu deux fois n'est rendu qu'une fois. Le temps connu vient de `userdata/<compte>/config/localconfig.vdf` (minutes) du compte `MostRecent` de `config/loginusers.vdf`, sur la première racine qui en a un ; il peut compter des applis qui ne sont pas des jeux, et l'import ne garde que les jeux connus.
 
 Sous Linux, l'identifiant Steam d'un processus, natif ou Proton, se lit dans la ligne de commande du processus `reaper` dont il descend (`AppId=N` avant `--`) ; la variable `SteamAppId` n'est pas lue, il faudrait l'environnement de tous les processus. Cette lecture est dans `tdj_core::launcher` (`steam_app_id_from_cmdline`), pour que l'adaptateur Linux de `tdj-platform` remplisse `ProcessInfo::steam_app_id` sans dépendre des catalogues.
 

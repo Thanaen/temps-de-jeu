@@ -296,6 +296,36 @@ fn rule_2_the_most_specific_install_dir_wins() {
 }
 
 #[test]
+fn rule_2_the_first_launcher_keeps_a_shared_install_dir() {
+    // Ubisoft Connect inscrit aussi, dans le dossier de Steam, les jeux
+    // Ubisoft achetés sur Steam ; Steam vient avant lui.
+    let steam = installed(
+        Launcher::Steam,
+        "812140",
+        "Assassin's Creed Odyssey",
+        r"C:\Program Files (x86)\Steam\steamapps\common\Assassin's Creed Odyssey",
+    );
+    let ubisoft = installed(
+        Launcher::Ubisoft,
+        "5059",
+        "Assassin's Creed Odyssey",
+        "c:/program files (x86)/steam/steamapps/common/Assassin's Creed Odyssey",
+    );
+    let mut case = Case::new(
+        r"C:\Program Files (x86)\Steam\steamapps\common\Assassin's Creed Odyssey\ACOdyssey.exe",
+    );
+    case.installed = vec![steam, ubisoft];
+    assert_eq!(
+        case.verdict(),
+        game(
+            "Assassin's Creed Odyssey",
+            SourceKind::Launcher(Launcher::Steam),
+            "812140"
+        )
+    );
+}
+
+#[test]
 fn steam_tools_that_run_all_day_are_not_games() {
     for exe in ["wallpaper64.exe", "LosslessScaling.exe", "vrserver.exe"] {
         let case =

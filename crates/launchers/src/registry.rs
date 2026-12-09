@@ -1,6 +1,12 @@
 //! Le registre de Windows, vu par les catalogues (T026) : des clés nommées
 //! `HKLM\…` ou `HKCU\…`, leurs sous-clés et leurs valeurs texte. Hors
-//! Windows, il est vide. Les tests le remplacent par un export `.reg`.
+//! Windows, il est vide. Les tests le remplacent par un export `.reg`
+//! (`testing::RegFile`).
+
+use tdj_core::launcher::InstalledGame;
+use tdj_core::model::Launcher;
+
+use crate::{CatalogError, LauncherCatalog};
 
 /// Ce que les catalogues lisent du registre.
 pub trait Registry {
@@ -53,71 +59,33 @@ impl Registry for SystemRegistry {
     }
 }
 
-/// Un export `.reg` de l'Éditeur du Registre, enregistré en UTF-8 : les
-/// valeurs texte seulement. Comme le registre, il ignore la casse des noms.
-#[cfg(test)]
-#[derive(Debug, Default)]
-pub struct RegFile {
-    /// Par chemin en minuscules : le chemin tel qu'écrit, et ses valeurs
-    /// (nom en minuscules, texte).
-    keys: std::collections::BTreeMap<String, (String, Vec<(String, String)>)>,
+/// Un launcher qui inscrit ses jeux dans le registre : il n'est pas
+/// installé quand il n'y en inscrit aucun.
+#[derive(Debug, Clone, Copy)]
+pub struct RegistryCatalog {
+    launcher: Launcher,
+    games: fn(&dyn Registry) -> Vec<InstalledGame>,
 }
 
-#[cfg(test)]
-impl RegFile {
-    pub fn parse(text: &str) -> RegFile {
-        let mut file = RegFile::default();
-        let mut current = None;
-        for line in text.lines().map(str::trim) {
-            if let Some(key) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-                let key = key.replacen("HKEY_LOCAL_MACHINE", "HKLM", 1).replacen(
-                    "HKEY_CURRENT_USER",
-                    "HKCU",
-                    1,
-                );
-                let folded = key.to_lowercase();
-                file.keys
-                    .entry(folded.clone())
-                    .or_insert_with(|| (key, Vec::new()));
-                current = Some(folded);
-            } else if let (Some(key), Some((name, value))) = (&current, line.split_once("\"=\"")) {
-                let name = name.trim_start_matches('"').to_lowercase();
-                let value = value
-                    .strip_suffix('"')
-                    .unwrap_or(value)
-                    .replace("\\\\", "\\")
-                    .replace("\\\"", "\"");
-                if let Some((_, values)) = file.keys.get_mut(key) {
-                    values.push((name, value));
-                }
-            }
+impl RegistryCatalog {
+    pub(crate) const fn new(
+        launcher: Launcher,
+        games: fn(&dyn Registry) -> Vec<InstalledGame>,
+    ) -> RegistryCatalog {
+        RegistryCatalog { launcher, games }
+    }
+}
+
+impl LauncherCatalog for RegistryCatalog {
+    fn launcher(&self) -> Launcher {
+        self.launcher
+    }
+
+    fn installed_games(&self) -> Result<Vec<InstalledGame>, CatalogError> {
+        let games = (self.games)(&SystemRegistry);
+        if games.is_empty() {
+            return Err(CatalogError::NotInstalled);
         }
-        file
-    }
-}
-
-#[cfg(test)]
-impl Registry for RegFile {
-    fn subkeys(&self, key: &str) -> Vec<String> {
-        let depth = key.split('\\').count();
-        let prefix = format!("{}\\", key.to_lowercase());
-        let mut names: Vec<String> = self
-            .keys
-            .iter()
-            .filter(|(folded, _)| folded.starts_with(&prefix))
-            .filter_map(|(_, (path, _))| path.split('\\').nth(depth).map(str::to_owned))
-            .collect();
-        names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-        names
-    }
-
-    fn string(&self, key: &str, name: &str) -> Option<String> {
-        let name = name.to_lowercase();
-        self.keys
-            .get(&key.to_lowercase())?
-            .1
-            .iter()
-            .find(|(n, _)| *n == name)
-            .map(|(_, v)| v.clone())
+        Ok(games)
     }
 }

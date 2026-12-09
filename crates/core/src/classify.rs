@@ -7,6 +7,7 @@
 //! les launchers déclarent. Les règles s'appliquent dans l'ordre de R8 et la
 //! première qui conclut l'emporte.
 
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -289,7 +290,9 @@ fn launcher_title(game: &InstalledGame) -> Title {
 
 /// Le jeu installé auquel appartient l'exécutable : celui qui le déclare,
 /// sinon celui dont le dossier d'installation le contient au plus près (un
-/// préfixe Wine qui en contient un autre ne l'emporte pas sur lui).
+/// préfixe Wine qui en contient un autre ne l'emporte pas sur lui). Entre
+/// deux launchers qui déclarent le même dossier, le premier de la liste
+/// l'emporte (`tdj_launchers::system_catalogs` en fixe l'ordre).
 fn owner<'g>(installed: &'g [InstalledGame], exe: &ExePath<'_>) -> Option<&'g InstalledGame> {
     let declared = installed.iter().find(|game| {
         game.executables.iter().any(|known| {
@@ -311,7 +314,7 @@ fn owner<'g>(installed: &'g [InstalledGame], exe: &ExePath<'_>) -> Option<&'g In
                     .max()
                     .map(|depth| (depth, game))
             })
-            .max_by_key(|(depth, _)| *depth)
+            .min_by_key(|(depth, _)| Reverse(*depth))
             .map(|(_, game)| game)
     })
 }

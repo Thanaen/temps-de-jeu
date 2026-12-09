@@ -7442,6 +7442,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tdj-core",
+ "tdj-launchers",
  "tempfile",
  "winreg",
 ]
