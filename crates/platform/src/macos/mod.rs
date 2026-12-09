@@ -290,12 +290,9 @@ impl Activity {
 }
 
 /// L'icône de la zone de notification dans le repère de son écran, en
-/// points depuis son coin haut gauche, et l'identifiant de cet écran
-/// (`CGDirectDisplayID`, celui de GPUI) : le popover s'y ouvre. `None` hors
+/// points depuis son coin haut gauche : le popover s'y ouvre. `None` hors
 /// du fil principal ou sans fenêtre pour l'icône.
-pub fn status_item_anchor(
-    item: &objc2_app_kit::NSStatusItem,
-) -> Option<(crate::popover::Rect, u32)> {
+pub fn status_item_anchor(item: &objc2_app_kit::NSStatusItem) -> Option<crate::popover::Anchor> {
     use objc2_foundation::NSNumber;
 
     let mtm = objc2::MainThreadMarker::new()?;
@@ -308,13 +305,13 @@ pub fn status_item_anchor(
     let id = number.downcast_ref::<NSNumber>()?.unsignedIntValue();
     // AppKit compte les y depuis le bas de l'écran principal.
     let top = frame.origin.y + frame.size.height;
-    let rect = crate::popover::Rect {
+    let icon = crate::popover::Rect {
         x: icon.origin.x - frame.origin.x,
         y: top - (icon.origin.y + icon.size.height),
         width: icon.size.width,
         height: icon.size.height,
     };
-    Some((rect, id))
+    Some(crate::popover::Anchor::OnDisplay { display: id, icon })
 }
 
 /// VoiceOver est actif : il presse l'icône sans clic, et seul le menu natif

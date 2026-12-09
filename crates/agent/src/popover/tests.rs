@@ -22,6 +22,18 @@ fn a_double_click_does_not_close_what_it_opened() {
     assert_eq!(popovers.click(at(t, 2000)), Click::Close);
 }
 
+/// Sous Windows, chaque relâcher d'un double-clic arrive en clic.
+#[test]
+fn a_double_click_does_not_reopen_what_it_closed() {
+    let t = Instant::now();
+    let mut popovers = Popovers::default();
+    assert_eq!(popovers.click(t), Click::Open(0));
+    assert_eq!(popovers.click(at(t, 2000)), Click::Close);
+    assert_eq!(popovers.click(at(t, 2150)), Click::Nothing);
+    assert_eq!(popovers.click(at(t, 2300)), Click::Nothing);
+    assert_eq!(popovers.click(at(t, 4000)), Click::Open(1));
+}
+
 #[test]
 fn the_click_that_took_the_focus_away_does_not_reopen() {
     let t = Instant::now();
@@ -57,15 +69,15 @@ fn a_late_report_of_an_old_popover_does_not_close_the_new_one() {
 }
 
 #[test]
-fn two_slow_openings_in_a_row_hand_over_to_the_native_menu_once() {
+fn two_slow_openings_in_a_row_hand_over_to_the_native_menu() {
     let mut popovers = Popovers::default();
     let slow = |id| Report::Shown {
         id,
         after: Duration::from_millis(450),
     };
-    assert!(!popovers.report(slow(0)));
-    assert!(popovers.report(slow(1)));
-    assert!(!popovers.report(slow(2)));
+    popovers.report(slow(0));
+    assert!(!popovers.native());
+    popovers.report(slow(1));
     assert!(popovers.native());
 }
 
@@ -78,7 +90,7 @@ fn a_quick_opening_resets_the_count() {
     };
     popovers.report(after(450));
     popovers.report(after(120));
-    assert!(!popovers.report(after(450)));
+    popovers.report(after(450));
     assert!(!popovers.native());
 }
 
@@ -91,23 +103,10 @@ fn popovers_that_never_show_count_as_slow() {
         at: t,
         shown: false,
     };
-    assert!(!popovers.report(crashed(0)));
-    assert!(popovers.report(crashed(1)));
-}
-
-#[test]
-fn with_the_native_menu_a_click_only_closes_an_open_popover() {
-    let t = Instant::now();
-    let mut popovers = Popovers::default();
-    assert_eq!(popovers.click(t), Click::Open(0));
-    let slow = |id| Report::Shown {
-        id,
-        after: Duration::from_millis(450),
-    };
-    popovers.report(slow(7));
-    popovers.report(slow(0));
-    assert_eq!(popovers.click(at(t, 2000)), Click::Close);
-    assert_eq!(popovers.click(at(t, 4000)), Click::Nothing);
+    popovers.report(crashed(0));
+    assert!(!popovers.native());
+    popovers.report(crashed(1));
+    assert!(popovers.native());
 }
 
 fn monitor(x: f64, y: f64, width: f64, height: f64, scale: f64) -> Monitor {
@@ -157,6 +156,7 @@ mod launched {
 
     use super::*;
     use crate::inbox::{self, Inbox};
+    use tdj_platform::popover::Anchor;
 
     /// Écrire un script pendant qu'un autre test lance un processus le
     /// rendrait inexécutable un instant (ETXTBSY) : un test à la fois.
@@ -191,21 +191,16 @@ mod launched {
         let dir = tempfile::tempdir().unwrap();
         let exe = fake(&dir, "0", SHOWN);
         let (doorbell, inbox) = inbox::channel(|| {});
-        let mut launcher = Launcher::new(doorbell);
+        let mut launcher = Launcher::new(Some(exe), doorbell);
         let args = PopoverArgs {
-            anchor: Some(icon(1500., 1044., 24.)),
-            display: None,
-            playing: true,
+            anchor: Some(Anchor::Desktop(icon(1500., 1044., 24.))),
         };
         let t = Instant::now();
-        launcher.click(&exe, args, t);
+        launcher.click(args, t);
         assert!(matches!(next(&inbox), Report::Shown { id: 0, .. }));
         let written = fs::read_to_string(dir.path().join("args")).unwrap();
-        assert_eq!(
-            written.trim(),
-            "--popover --anchor 1500,1044,24,24 --playing"
-        );
-        launcher.click(&exe, args, t + Duration::from_secs(2));
+        assert_eq!(written.trim(), "--popover --anchor 1500,1044,24,24");
+        launcher.click(args, t + Duration::from_secs(2));
         assert!(matches!(
             next(&inbox),
             Report::Exited {
@@ -224,12 +219,26 @@ mod launched {
         let dir = tempfile::tempdir().unwrap();
         let exe = fake(&dir, "0", "autre-chose");
         let (doorbell, inbox) = inbox::channel(|| {});
-        let mut launcher = Launcher::new(doorbell);
+        let mut launcher = Launcher::new(Some(exe), doorbell);
         let t = Instant::now();
-        launcher.click(&exe, PopoverArgs::default(), t);
-        launcher.click(&exe, PopoverArgs::default(), t + Duration::from_secs(2));
+        launcher.click(PopoverArgs::default(), t);
+        launcher.click(PopoverArgs::default(), t + Duration::from_secs(2));
         let report = next(&inbox);
         assert!(matches!(report, Report::Exited { shown: false, .. }));
-        assert!(!launcher.report(report));
+        launcher.report(report);
+        assert!(!launcher.native());
     }
+}
+
+/// Une app introuvable ne laisse pas le clic principal sans effet : le menu
+/// natif prend le relais.
+#[test]
+fn openings_that_cannot_start_hand_over_to_the_native_menu() {
+    let (doorbell, _inbox) = crate::inbox::channel(|| {});
+    let mut launcher = Launcher::new(None, doorbell);
+    let t = Instant::now();
+    launcher.click(PopoverArgs::default(), t);
+    assert!(!launcher.native());
+    launcher.click(PopoverArgs::default(), at(t, 2000));
+    assert!(launcher.native());
 }

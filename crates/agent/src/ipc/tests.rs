@@ -210,3 +210,17 @@ fn a_stalled_interface_catches_up_when_it_reads_again() {
         assert_eq!(next(&mut ui), AgentMessage::DataChanged);
     }
 }
+
+/// Une interface d'une autre version peut encore arrêter l'agent.
+#[test]
+fn quit_crosses_protocol_versions() {
+    let fx = Fixture::new();
+    let mut ui = Connection::connect(&fx.endpoint).unwrap();
+    let other = Hello {
+        protocol: PROTOCOL_VERSION + 1,
+        app_version: "ui".to_owned(),
+    };
+    ui.hello::<AgentMessage>(&other).unwrap();
+    ui.send(&UiMessage::Quit { request_id: 3 }).unwrap();
+    assert!(fx.next_command().is_quit());
+}

@@ -116,9 +116,8 @@ impl Popover {
         let clock = cx.global::<Clock>();
         let now = self.feed.read(cx).now(Instant::now(), clock);
         let today = clock.now();
-        let live_today = now.live().is_some_and(|live| live.on == Some(today.date()));
         self.stored = None;
-        if matches!(now, FeedNow::Waiting) || live_today {
+        if matches!(now, FeedNow::Waiting) || live_today(&now, clock).is_some() {
             return;
         }
         let first_weekday = cx.global::<Env>().first_weekday;
@@ -233,17 +232,20 @@ fn today(
     colors: &Colors,
 ) -> Option<AnyElement> {
     let style = DurationStyle::lead(colors, FontWeight::NORMAL);
-    let live = now
-        .live()
-        .filter(|live| live.on == Some(clock.now().date()))
-        .map(|live| Duration::from_millis(live.today_active_ms.max(0).unsigned_abs()));
-    match (live.or(stored), now) {
+    match (live_today(now, clock).or(stored), now) {
         (Some(today), _) => Some(duration("popover-today", today, &style, i18n).into_any_element()),
         (None, FeedNow::Waiting) => None,
         (None, _) => Some(
             small(i18n.text(Text::PopoverTodayUnknown), colors.text_secondary).into_any_element(),
         ),
     }
+}
+
+/// Le temps du jour selon l'agent, s'il parle bien d'aujourd'hui.
+fn live_today(now: &FeedNow, clock: &Clock) -> Option<Duration> {
+    now.live()
+        .filter(|live| live.on == Some(clock.now().date()))
+        .map(|live| Duration::from_millis(live.today_active_ms.max(0).unsigned_abs()))
 }
 
 /// Le bloc du haut : la session en cours, sinon l'état du suivi, avec ce
@@ -287,7 +289,10 @@ fn state(now: &FeedNow, clock: &Clock, env: &Env, i18n: &I18n, colors: &Colors) 
             Text::PopoverMismatchDetail,
             Text::LiveMismatchAria,
         ),
-        FeedNow::Lost { .. } => resting(
+        FeedNow::Lost {
+            loss: Loss::AgentGone,
+            ..
+        } => resting(
             lost_dot(colors),
             Text::LiveLostTitle,
             Text::PopoverLostDetail,

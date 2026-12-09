@@ -200,8 +200,9 @@ impl Tray {
         // Sous Linux, le clic principal ouvre l'app ; sous Windows et macOS,
         // il ouvre le popover, au relâcher comme les icônes de Windows, à
         // l'appui comme les menus de macOS, Contrôle-clic mis à part. Le
-        // menu vient du clic secondaire, et du principal quand `left.menu`. Un gestionnaire est posé partout : sans lui, les
-        // survols s'entassent dans une file que personne ne lit.
+        // menu vient du clic secondaire, et du principal quand `left.menu`.
+        // Un gestionnaire est posé partout : sans lui, les survols
+        // s'entassent dans une file que personne ne lit.
         #[cfg(target_os = "linux")]
         TrayIconEvent::set_event_handler(Some(|event: TrayIconEvent| {
             if let TrayIconEvent::Click {
@@ -308,12 +309,14 @@ impl Tray {
         self.shown = Some(lines);
     }
 
-    /// Le clic principal montre le menu natif, à la place du popover trop
-    /// lent à s'ouvrir.
+    /// Le clic principal montre le menu natif tant que `slow` : le popover
+    /// est trop lent à s'ouvrir, ou ne s'ouvre pas.
     #[cfg(any(windows, target_os = "macos"))]
-    pub fn native_menu(&mut self) {
-        self.left.slow = true;
-        self.sync_left();
+    pub fn set_slow(&mut self, slow: bool) {
+        if slow != self.left.slow {
+            self.left.slow = slow;
+            self.sync_left();
+        }
     }
 
     /// VoiceOver presse l'icône sans clic : seul le menu natif lui répond.
@@ -327,10 +330,9 @@ impl Tray {
         }
     }
 
-    /// L'icône dans le repère de son écran, et cet écran : le popover s'y
-    /// ouvre.
+    /// L'icône dans le repère de son écran : le popover s'y ouvre.
     #[cfg(target_os = "macos")]
-    pub fn anchor(&self) -> Option<(tdj_platform::popover::Rect, u32)> {
+    pub fn anchor(&self) -> Option<tdj_platform::popover::Anchor> {
         let item = self.icon.ns_status_item()?;
         tdj_platform::macos::status_item_anchor(&item)
     }

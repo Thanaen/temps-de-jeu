@@ -19,7 +19,8 @@ pub enum Input {
 /// Dépose une entrée et réveille la boucle. Sous Windows et macOS, la boucle
 /// attend dans celle de `tao`, que seul un événement réveille ; ailleurs elle
 /// attend sur la file elle-même et la sonnette ne fait rien.
-/// Le popover a sa propre file, réveillée par la même sonnette.
+/// Le popover a sa propre file (`Doorbell<popover::Event>`), qui réveille la
+/// même boucle.
 pub struct Doorbell<T = Input> {
     queue: Sender<T>,
     ring: Arc<dyn Fn() + Send + Sync>,

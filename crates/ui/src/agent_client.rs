@@ -159,8 +159,8 @@ pub fn stop_agent(app_version: &str) -> Result<(), String> {
 /// « Quitter et arrêter le suivi » : demande à l'agent de s'arrêter, sur une
 /// connexion à part, et attend sa réponse, le tout au plus `wait`. Partir
 /// sans réponse pourrait couper la commande en route (tubes nommés sous
-/// Windows). La version du protocole ne compte pas : `quit` est dans toutes,
-/// et c'est le moyen d'arrêter un agent d'une autre version.
+/// Windows). La version du protocole ne compte pas : un agent d'une autre
+/// version accepte encore `quit` (contracts/ipc.md).
 pub fn quit(endpoint: &Endpoint, app_version: &str, wait: Duration) -> Result<(), LinkError> {
     let (done, answered) = std::sync::mpsc::channel();
     let (endpoint, app_version) = (endpoint.clone(), app_version.to_owned());

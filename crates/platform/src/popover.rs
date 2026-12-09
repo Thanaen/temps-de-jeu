@@ -6,7 +6,6 @@
 pub const POPOVER_ARG: &str = "--popover";
 const ANCHOR_ARG: &str = "--anchor";
 const DISPLAY_ARG: &str = "--display";
-const PLAYING_ARG: &str = "--playing";
 
 /// Ce que le popover écrit, seul sur sa ligne, à sa première image : l'agent
 /// mesure ainsi son délai d'apparition.
@@ -21,38 +20,44 @@ pub struct Rect {
     pub height: f64,
 }
 
+/// L'icône de la zone de notification, en pixels logiques.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Anchor {
+    /// Dans le repère du bureau entier (Windows).
+    Desktop(Rect),
+    /// Dans le repère de son écran, tel que le système le nomme
+    /// (`CGDirectDisplayID`, macOS).
+    OnDisplay { display: u32, icon: Rect },
+}
+
 /// Ce que l'agent dit au popover en le lançant.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct PopoverArgs {
-    /// L'icône, en pixels logiques : relatifs à l'écran `display` quand il
-    /// est donné (macOS, où chaque écran a son repère), au bureau entier
-    /// sinon (Windows).
-    pub anchor: Option<Rect>,
-    /// L'écran de l'icône, tel que le système le nomme (`CGDirectDisplayID`).
-    pub display: Option<u32>,
-    /// Une session est en cours au clic.
-    pub playing: bool,
+    /// Sans ancre, le popover s'ouvre dans le coin de la zone de
+    /// notification.
+    pub anchor: Option<Anchor>,
 }
 
 impl PopoverArgs {
     pub fn to_args(&self) -> Vec<String> {
         let mut args = vec![POPOVER_ARG.to_owned()];
-        if let Some(r) = self.anchor {
-            args.push(ANCHOR_ARG.to_owned());
-            args.push(format!("{},{},{},{}", r.x, r.y, r.width, r.height));
-        }
-        if let Some(display) = self.display {
-            args.push(DISPLAY_ARG.to_owned());
-            args.push(display.to_string());
-        }
-        if self.playing {
-            args.push(PLAYING_ARG.to_owned());
+        let rect = |r: Rect| format!("{},{},{},{}", r.x, r.y, r.width, r.height);
+        match self.anchor {
+            None => {}
+            Some(Anchor::Desktop(icon)) => args.extend([ANCHOR_ARG.to_owned(), rect(icon)]),
+            Some(Anchor::OnDisplay { display, icon }) => args.extend([
+                ANCHOR_ARG.to_owned(),
+                rect(icon),
+                DISPLAY_ARG.to_owned(),
+                display.to_string(),
+            ]),
         }
         args
     }
 
-    /// `None` sans `--popover`. Une valeur illisible est ignorée : le
-    /// popover s'ouvre quand même, dans le coin de la zone de notification.
+    /// `None` sans `--popover`. Une valeur illisible fait perdre l'ancre :
+    /// le popover s'ouvre quand même, dans le coin de la zone de
+    /// notification.
     pub fn parse(args: &[String]) -> Option<PopoverArgs> {
         if !args.iter().any(|arg| arg == POPOVER_ARG) {
             return None;
@@ -62,11 +67,16 @@ impl PopoverArgs {
                 .position(|arg| arg == name)
                 .and_then(|i| args.get(i + 1))
         };
-        Some(PopoverArgs {
-            anchor: value(ANCHOR_ARG).and_then(|text| rect(text)),
-            display: value(DISPLAY_ARG).and_then(|text| text.parse().ok()),
-            playing: args.iter().any(|arg| arg == PLAYING_ARG),
-        })
+        let icon = value(ANCHOR_ARG).and_then(|text| rect(text));
+        let anchor = match value(DISPLAY_ARG) {
+            None => icon.map(Anchor::Desktop),
+            Some(text) => {
+                let display = text.parse().ok();
+                icon.zip(display)
+                    .map(|(icon, display)| Anchor::OnDisplay { display, icon })
+            }
+        };
+        Some(PopoverArgs { anchor })
     }
 }
 

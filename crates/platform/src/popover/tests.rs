@@ -6,17 +6,24 @@ fn strings(args: &[&str]) -> Vec<String> {
 
 #[test]
 fn the_agent_arguments_read_back() {
-    let sent = PopoverArgs {
-        anchor: Some(Rect {
-            x: -1290.5,
-            y: 1044.,
-            width: 24.,
-            height: 24.,
-        }),
-        display: Some(69_733_378),
-        playing: true,
+    let icon = Rect {
+        x: -1290.5,
+        y: 1044.,
+        width: 24.,
+        height: 24.,
     };
-    assert_eq!(PopoverArgs::parse(&sent.to_args()), Some(sent));
+    for anchor in [
+        Anchor::Desktop(icon),
+        Anchor::OnDisplay {
+            display: 69_733_378,
+            icon,
+        },
+    ] {
+        let sent = PopoverArgs {
+            anchor: Some(anchor),
+        };
+        assert_eq!(PopoverArgs::parse(&sent.to_args()), Some(sent));
+    }
     let bare = PopoverArgs::default();
     assert_eq!(bare.to_args(), [POPOVER_ARG]);
     assert_eq!(PopoverArgs::parse(&bare.to_args()), Some(bare));
@@ -42,7 +49,12 @@ fn an_unreadable_value_is_dropped() {
         let args = PopoverArgs::parse(&strings(&["--popover", "--anchor", anchor])).unwrap();
         assert_eq!(args.anchor, None, "{anchor:?}");
     }
-    let args =
-        PopoverArgs::parse(&strings(&["--popover", "--display", "écran", "--anchor"])).unwrap();
-    assert_eq!(args, PopoverArgs::default());
+    for args in [
+        ["--popover", "--display", "écran", "--anchor", "1,2,3,4"],
+        ["--popover", "--display", "7", "--anchor", "1,2"],
+        ["--popover", "--display", "7", "--display", "7"],
+    ] {
+        let args = PopoverArgs::parse(&strings(&args)).unwrap();
+        assert_eq!(args, PopoverArgs::default(), "{args:?}");
+    }
 }

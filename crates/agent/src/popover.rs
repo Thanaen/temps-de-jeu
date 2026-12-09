@@ -11,7 +11,7 @@
 //! suivent chaque popover lui rapportent par sa file ([`Report`]).
 
 use std::io::{BufRead as _, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -86,22 +86,20 @@ pub struct Popovers {
 
 impl Popovers {
     pub fn click(&mut self, now: Instant) -> Click {
-        let last = std::mem::take(&mut self.last);
-        if self.native() {
-            // Le menu natif s'ouvre seul ; un popover resté ouvert se ferme.
-            return match last {
-                Last::Open { .. } => Click::Close,
-                _ => Click::Nothing,
-            };
-        }
         let recent = |at: Instant| now.saturating_duration_since(at) < SAME_CLICK;
-        match last {
+        match std::mem::take(&mut self.last) {
             Last::Open { id, at } if recent(at) => {
                 self.last = Last::Open { id, at };
                 Click::Nothing
             }
-            Last::Open { .. } => Click::Close,
-            Last::Closed { at } if recent(at) => Click::Nothing,
+            Last::Open { .. } => {
+                self.last = Last::Closed { at: now };
+                Click::Close
+            }
+            Last::Closed { at } if recent(at) => {
+                self.last = Last::Closed { at };
+                Click::Nothing
+            }
             Last::None | Last::Closed { .. } => {
                 let id = self.next_id;
                 self.next_id += 1;
@@ -111,10 +109,7 @@ impl Popovers {
         }
     }
 
-    /// Prend un rapport ; `true` quand le menu natif prend la place du
-    /// popover, une seule fois.
-    pub fn report(&mut self, report: Report) -> bool {
-        let was_native = self.native();
+    pub fn report(&mut self, report: Report) {
         match report {
             Report::Shown { after, .. } => {
                 self.slow = if after > SLOW { self.slow + 1 } else { 0 };
@@ -129,10 +124,9 @@ impl Popovers {
                 }
             }
         }
-        self.native() && !was_native
     }
 
-    /// Le clic principal montre le menu natif.
+    /// Le clic principal doit montrer le menu natif.
     pub fn native(&self) -> bool {
         self.slow >= SLOW_IN_A_ROW
     }
@@ -141,6 +135,8 @@ impl Popovers {
 /// Les popovers lancés : l'état, l'entrée du dernier, et la file où leurs
 /// fils rapportent.
 pub struct Launcher {
+    /// L'exécutable de l'app ; sans lui, chaque ouverture rate.
+    exe: Option<PathBuf>,
     state: Popovers,
     /// La fermer ferme le popover.
     stdin: Option<ChildStdin>,
@@ -148,37 +144,48 @@ pub struct Launcher {
 }
 
 impl Launcher {
-    pub fn new(reports: Doorbell<Event>) -> Launcher {
+    pub fn new(exe: Option<PathBuf>, reports: Doorbell<Event>) -> Launcher {
         Launcher {
+            exe,
             state: Popovers::default(),
             stdin: None,
             reports,
         }
     }
 
-    /// Ouvre ou ferme le popover au clic. `exe` : l'exécutable de l'app.
-    pub fn click(&mut self, exe: &Path, args: PopoverArgs, now: Instant) {
+    /// Ouvre ou ferme le popover au clic.
+    pub fn click(&mut self, args: PopoverArgs, now: Instant) {
         match self.state.click(now) {
             Click::Nothing => {}
             Click::Close => self.stdin = None,
-            Click::Open(id) => match self.spawn(exe, args, id) {
-                Ok(stdin) => self.stdin = Some(stdin),
-                Err(e) => {
-                    report(format!("ouverture du popover : {e}"));
-                    let at = Instant::now();
-                    self.state.report(Report::Exited {
-                        id,
-                        at,
-                        shown: false,
-                    });
+            Click::Open(id) => {
+                let spawned = match &self.exe {
+                    Some(exe) => self.spawn(exe, args, id),
+                    None => Err(std::io::Error::other("exécutable de l'app inconnu")),
+                };
+                match spawned {
+                    Ok(stdin) => self.stdin = Some(stdin),
+                    Err(e) => {
+                        report(format!("ouverture du popover : {e}"));
+                        let at = Instant::now();
+                        self.state.report(Report::Exited {
+                            id,
+                            at,
+                            shown: false,
+                        });
+                    }
                 }
-            },
+            }
         }
     }
 
-    /// Voir [`Popovers::report`].
-    pub fn report(&mut self, report: Report) -> bool {
-        self.state.report(report)
+    pub fn report(&mut self, report: Report) {
+        self.state.report(report);
+    }
+
+    /// Voir [`Popovers::native`].
+    pub fn native(&self) -> bool {
+        self.state.native()
     }
 
     fn spawn(&self, exe: &Path, args: PopoverArgs, id: u64) -> std::io::Result<ChildStdin> {
@@ -218,9 +225,9 @@ impl Launcher {
 /// Un écran, en pixels physiques du bureau, et son échelle (Windows).
 #[cfg(any(windows, test))]
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Monitor {
-    pub frame: Rect,
-    pub scale: f64,
+struct Monitor {
+    frame: Rect,
+    scale: f64,
 }
 
 /// L'icône que `tray-icon` donne en pixels physiques du bureau, en pixels
@@ -228,7 +235,7 @@ pub struct Monitor {
 /// sous Windows. Sans écran trouvé, l'échelle 1. (Sous macOS, l'agent lit
 /// la place de l'icône à AppKit : `tdj_platform::macos::status_item_anchor`.)
 #[cfg(any(windows, test))]
-pub fn anchor(icon: Rect, monitors: &[Monitor]) -> Rect {
+fn anchor(icon: Rect, monitors: &[Monitor]) -> Rect {
     let (cx, cy) = (icon.x + icon.width / 2., icon.y + icon.height / 2.);
     let scale = monitors
         .iter()
@@ -243,6 +250,33 @@ pub fn anchor(icon: Rect, monitors: &[Monitor]) -> Rect {
         width: icon.width / scale,
         height: icon.height / scale,
     }
+}
+
+/// L'icône cliquée, que `tray-icon` donne en pixels physiques, dans le
+/// repère de GPUI (Windows).
+#[cfg(windows)]
+pub fn desktop_anchor(
+    icon: tray_icon::Rect,
+    monitors: impl Iterator<Item = tao::monitor::MonitorHandle>,
+) -> tdj_platform::popover::Anchor {
+    let monitors: Vec<Monitor> = monitors
+        .map(|m| Monitor {
+            frame: Rect {
+                x: f64::from(m.position().x),
+                y: f64::from(m.position().y),
+                width: f64::from(m.size().width),
+                height: f64::from(m.size().height),
+            },
+            scale: m.scale_factor(),
+        })
+        .collect();
+    let icon = Rect {
+        x: icon.position.x,
+        y: icon.position.y,
+        width: f64::from(icon.size.width),
+        height: f64::from(icon.size.height),
+    };
+    tdj_platform::popover::Anchor::Desktop(anchor(icon, &monitors))
 }
 
 #[cfg(test)]

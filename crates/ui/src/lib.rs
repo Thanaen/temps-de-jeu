@@ -49,7 +49,7 @@ use gpui::{
 };
 
 use feed::{Feed, FeedEvent, FeedHandle};
-use tdj_platform::popover::{PopoverArgs, SHOWN};
+use tdj_platform::popover::{Anchor, PopoverArgs, SHOWN};
 
 pub use env::Env;
 pub use shell::Shell;
@@ -137,23 +137,26 @@ pub fn run_popover(args: PopoverArgs) {
         })
         .detach();
         let area = size(screens::popover::WIDTH, screens::popover::HEIGHT);
-        let anchor = args.anchor.map(placement::bounds);
         let displays = cx.displays();
-        let display = match args.display {
-            // macOS : l'écran nommé, l'icône dans son repère.
-            Some(id) => displays
-                .iter()
-                .find(|display| display.id() == gpui::DisplayId::new(u64::from(id)))
-                .cloned(),
-            // Windows : l'icône dans le repère du bureau.
-            None => anchor.and_then(|anchor| {
-                displays
+        let (display, anchor) = match args.anchor {
+            // Windows : l'écran qui contient l'icône, dans le repère du bureau.
+            Some(Anchor::Desktop(icon)) => {
+                let icon = placement::bounds(icon);
+                let display = displays
                     .iter()
-                    .find(|display| display.bounds().contains(&anchor.center()))
-                    .cloned()
-            }),
-        }
-        .or_else(|| cx.primary_display());
+                    .find(|display| display.bounds().contains(&icon.center()))
+                    .cloned();
+                (display, Some(icon))
+            }
+            // macOS : l'écran nommé, l'icône dans son repère.
+            Some(Anchor::OnDisplay { display, icon }) => {
+                let id = gpui::DisplayId::new(u64::from(display));
+                let display = displays.iter().find(|d| d.id() == id).cloned();
+                (display, Some(placement::bounds(icon)))
+            }
+            None => (None, None),
+        };
+        let display = display.or_else(|| cx.primary_display());
         let visible = display.as_ref().map_or(
             Bounds::new(gpui::point(px(0.), px(0.)), size(px(1280.), px(800.))),
             |display| display.visible_bounds(),

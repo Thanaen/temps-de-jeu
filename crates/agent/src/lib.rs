@@ -224,13 +224,16 @@ fn follow(agent: SystemAgent, server: Arc<Server>, app_version: &'static str, te
         let _ = proxy.send_event(());
     });
     let mut running = Running::new(agent, server, app_version, &doorbell);
-    // Le popover a sa file, réveillée de la même façon : clics sur l'icône
-    // et rapports des popovers lancés.
+    // Le popover a sa propre file, qui réveille la même boucle : clics sur
+    // l'icône et rapports des popovers lancés.
     let proxy = event_loop.create_proxy();
     let (clicks, popovers) = inbox::channel(move || {
         let _ = proxy.send_event(());
     });
-    let mut launcher = popover::Launcher::new(clicks.clone());
+    let exe = std::env::current_exe()
+        .inspect_err(|e| report(format!("exécutable de l'app : {e}")))
+        .ok();
+    let mut launcher = popover::Launcher::new(exe, clicks.clone());
     let mut tray = Some((texts, doorbell, clicks));
     event_loop.run_return(move |event, target, control_flow| match event {
         // L'icône se pose une fois la boucle lancée.
@@ -252,21 +255,24 @@ fn follow(agent: SystemAgent, server: Arc<Server>, app_version: &'static str, te
             }
             while let Some(event) = popovers.take() {
                 match event {
-                    popover::Event::Click(rect) => {
-                        let args = popover_args(&running, rect, target);
-                        match std::env::current_exe() {
-                            Ok(exe) => launcher.click(&exe, args, Instant::now()),
-                            Err(e) => report(format!("ouverture du popover : {e}")),
-                        }
+                    popover::Event::Click(icon) => {
+                        #[cfg(windows)]
+                        let anchor =
+                            Some(popover::desktop_anchor(icon, target.available_monitors()));
+                        #[cfg(target_os = "macos")]
+                        let anchor = {
+                            // AppKit sait mieux où est l'icône, et sur quel écran.
+                            let _ = (icon, target);
+                            running.tray.as_ref().and_then(Tray::anchor)
+                        };
+                        let args = tdj_platform::popover::PopoverArgs { anchor };
+                        launcher.click(args, Instant::now());
                     }
-                    popover::Event::Report(done) => {
-                        if launcher.report(done)
-                            && let Some(tray) = &mut running.tray
-                        {
-                            tray.native_menu();
-                        }
-                    }
+                    popover::Event::Report(done) => launcher.report(done),
                 }
+            }
+            if let Some(tray) = &mut running.tray {
+                tray.set_slow(launcher.native());
             }
             while let Some(input) = inbox.take() {
                 if running.handle(input) == Flow::Stop {
@@ -281,59 +287,4 @@ fn follow(agent: SystemAgent, server: Arc<Server>, app_version: &'static str, te
         Event::LoopDestroyed => running.stop(),
         _ => {}
     });
-}
-
-/// Ce que l'agent dit au popover : où est l'icône, et s'il y a une session.
-/// Sous Windows, d'après le clic et les écrans de `tao` ; sous macOS,
-/// d'après AppKit, qui connaît l'écran de l'icône.
-#[cfg(any(windows, target_os = "macos"))]
-fn popover_args(
-    running: &Running,
-    rect: tray_icon::Rect,
-    target: &tao::event_loop::EventLoopWindowTarget<()>,
-) -> tdj_platform::popover::PopoverArgs {
-    let playing = running.agent.live().current.is_some();
-    #[cfg(target_os = "macos")]
-    {
-        let _ = (rect, target);
-        let (anchor, display) = running
-            .tray
-            .as_ref()
-            .and_then(Tray::anchor)
-            .map_or((None, None), |(anchor, display)| {
-                (Some(anchor), Some(display))
-            });
-        tdj_platform::popover::PopoverArgs {
-            anchor,
-            display,
-            playing,
-        }
-    }
-    #[cfg(windows)]
-    {
-        use tdj_platform::popover::Rect;
-        let monitors: Vec<popover::Monitor> = target
-            .available_monitors()
-            .map(|m| popover::Monitor {
-                frame: Rect {
-                    x: f64::from(m.position().x),
-                    y: f64::from(m.position().y),
-                    width: f64::from(m.size().width),
-                    height: f64::from(m.size().height),
-                },
-                scale: m.scale_factor(),
-            })
-            .collect();
-        let icon = Rect {
-            x: rect.position.x,
-            y: rect.position.y,
-            width: f64::from(rect.size.width),
-            height: f64::from(rect.size.height),
-        };
-        tdj_platform::popover::PopoverArgs {
-            anchor: Some(popover::anchor(icon, &monitors)),
-            display: None,
-            playing,
-        }
-    }
 }
