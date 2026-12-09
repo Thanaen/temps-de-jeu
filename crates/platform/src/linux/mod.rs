@@ -2,7 +2,8 @@
 //! R4, R5, R6, R9, R10). Les règles sans appel système sont dans
 //! [`crate::linux_rules`].
 //!
-//! Le premier plan n'est connu que sous X11 ; sous Wayland, la mesure est
+//! Le premier plan vient du serveur X : sous Wayland, celui de XWayland ne
+//! connaît que ses propres fenêtres, et la mesure des autres programmes est
 //! dégradée (FR-056). L'inactivité vient du serveur X, du compositeur
 //! Wayland (`ext-idle-notify-v1`) ou du bureau par D-Bus (GNOME, KDE).
 //!
@@ -32,7 +33,7 @@ use tdj_core::platform::{
 use crate::gamepads::Gamepads;
 use crate::linux_rules::{
     Session, autostart_entry, autostart_state, desktop_exec, desktop_file_name, kde_animations_off,
-    language, session,
+    language, session, xwayland_serves,
 };
 use x11::{Active, X11Link};
 
@@ -46,12 +47,16 @@ fn current_session() -> Session {
     )
 }
 
-/// Fenêtre active sous X11, lue à chaque sondage (deux allers-retours avec
-/// le serveur, research.md R5). Sous Wayland, inconnue (FR-056).
+/// Fenêtre active selon le serveur X, lue à chaque sondage (deux
+/// allers-retours, research.md R5). Sous Wayland, ce serveur est XWayland.
 #[derive(Debug)]
 pub struct LinuxForeground {
     session: Session,
     x11: X11Link,
+    /// Sous Wayland, XWayland sert déjà `DISPLAY`. Sans cette vérification,
+    /// la première connexion le ferait démarrer (GNOME le lance à la
+    /// demande). Une fois ouverte, la connexion le garde en vie.
+    xwayland_running: fn() -> bool,
 }
 
 impl Default for LinuxForeground {
@@ -66,23 +71,54 @@ impl LinuxForeground {
         LinuxForeground {
             session: current_session(),
             x11: X11Link::default(),
+            xwayland_running,
         }
     }
 
     fn active(&mut self) -> Active {
         match self.session {
             Session::X11 => self.x11.active(),
-            Session::Wayland | Session::Unknown => Active::Unknown,
+            // Sans XWayland, aucune fenêtre X n'existe.
+            Session::Wayland if !self.x11.is_open() && !(self.xwayland_running)() => {
+                Active::Nothing
+            }
+            Session::Wayland => self.x11.active(),
+            Session::Unknown => Active::Unknown,
         }
+    }
+
+    /// Clients de XWayland, aucun sans connexion.
+    fn xwayland_clients(&mut self) -> Foreground {
+        if !self.x11.is_open() {
+            return Foreground::NativeWayland {
+                xwayland_clients: Vec::new(),
+            };
+        }
+        self.x11
+            .client_pids()
+            .map_or(Foreground::Unknown, |xwayland_clients| {
+                Foreground::NativeWayland { xwayland_clients }
+            })
     }
 }
 
 impl ForegroundSource for LinuxForeground {
     fn current(&mut self) -> Foreground {
-        match self.active() {
-            Active::Window { pid, .. } => Foreground::Process(pid),
-            Active::Nothing => Foreground::Other,
-            Active::Unknown => Foreground::Unknown,
+        match (self.session, self.active()) {
+            (_, Active::Window { pid, .. }) => Foreground::Process(pid),
+            // XWayland ne connaît que ses fenêtres : quand aucune n'a le
+            // focus, une fenêtre Wayland native l'a, ou aucune (vérifié sous
+            // Mutter 46, research.md R5).
+            (Session::Wayland, Active::Nothing) => self.xwayland_clients(),
+            // Propriété absente : Mutter tant qu'aucune fenêtre X n'a eu le
+            // focus, ou un gestionnaire qui ne la publie pas. Aucun client
+            // n'est alors sûr d'être en arrière-plan ; un jeu reste dégradé
+            // tant qu'il n'a pas été vu au premier plan.
+            (Session::Wayland, Active::Unmanaged) => Foreground::NativeWayland {
+                xwayland_clients: Vec::new(),
+            },
+            (_, Active::Nothing | Active::Unmanaged) => Foreground::Other,
+            (_, Active::Unknown) => Foreground::Unknown,
         }
     }
 
@@ -90,10 +126,34 @@ impl ForegroundSource for LinuxForeground {
     fn is_fullscreen(&mut self, pid: u32) -> Option<bool> {
         match self.active() {
             Active::Window { id, pid: active } if active == pid => self.x11.fullscreen(id),
-            Active::Window { .. } | Active::Nothing => Some(false),
+            Active::Window { .. } | Active::Nothing | Active::Unmanaged => Some(false),
             Active::Unknown => None,
         }
     }
+}
+
+/// Un processus `Xwayland` de ce compte qui sert `DISPLAY` (`/proc`, sans
+/// connexion). Celui de gamescope en sert un autre.
+fn xwayland_running() -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    let Some(display) = std::env::var("DISPLAY").ok() else {
+        return false;
+    };
+    let Ok(me) = std::fs::metadata("/proc/self") else {
+        return false;
+    };
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.bytes().all(|b| b.is_ascii_digit()))
+            && entry.metadata().is_ok_and(|meta| meta.uid() == me.uid())
+            && std::fs::read(entry.path().join("cmdline"))
+                .is_ok_and(|cmdline| xwayland_serves(&cmdline, &display))
+    })
 }
 
 /// Dernière action au clavier ou à la souris (serveur X, compositeur

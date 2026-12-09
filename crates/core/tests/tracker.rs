@@ -502,6 +502,80 @@ fn unknown_foreground_counts_and_degrades() {
     assert_near(session.active(), secs(600), POLL_ACTIVE);
 }
 
+/// Wayland (research.md R5) : une fenêtre Wayland native a le focus. Le jeu
+/// XWayland sait qu'il ne l'a pas ; le jeu Wayland natif est compté, en
+/// mesure dégradée.
+#[test]
+fn a_native_wayland_window_only_degrades_native_wayland_games() {
+    let mut run = Run::new(T0);
+    let native_window = Event::Foreground(Foreground::NativeWayland {
+        xwayland_clients: vec![1],
+    });
+    run.game(0, 1, "Hades")
+        .game(0, 2, "Balatro")
+        .on(0, Event::Foreground(Foreground::Process(1)))
+        .on(300, native_window)
+        .inputs(0, 600, 30)
+        .on(600, Event::Stop(1))
+        .on(600, Event::Stop(2))
+        .until(700);
+
+    let xwayland = run.only("Hades");
+    assert_eq!(xwayland.precision, Precision::Full);
+    assert_near(xwayland.active(), secs(300), POLL_ACTIVE);
+    let native = run.only("Balatro");
+    assert_eq!(native.precision, Precision::Degraded);
+    assert_near(native.active(), secs(300), POLL_ACTIVE);
+}
+
+/// Un jeu XWayland lancé depuis une fenêtre Wayland native n'est client de
+/// XWayland qu'une fois sa fenêtre ouverte : la session reste en pleine
+/// précision (research.md R5).
+#[test]
+fn an_xwayland_game_is_not_degraded_before_its_window_opens() {
+    let mut run = Run::new(T0);
+    run.on(
+        0,
+        Event::Foreground(Foreground::NativeWayland {
+            xwayland_clients: Vec::new(),
+        }),
+    )
+    .game(0, 7, "Hades")
+    // Le jeu a fait démarrer XWayland ; Mutter ne publie la fenêtre active
+    // qu'au premier focus X : aucun client n'est sûr d'être derrière.
+    .on(
+        10,
+        Event::Foreground(Foreground::NativeWayland {
+            xwayland_clients: Vec::new(),
+        }),
+    )
+    .on(20, Event::Foreground(Foreground::Process(7)))
+    .inputs(0, 600, 30)
+    .on(600, Event::Stop(7))
+    .until(700);
+
+    let session = run.only("Hades");
+    assert_eq!(session.precision, Precision::Full);
+    assert_near(session.active(), secs(600), POLL_ACTIVE);
+}
+
+/// FR-056 : un premier plan devenu illisible (serveur X perdu) dégrade la
+/// session, même si le jeu a déjà été vu au premier plan.
+#[test]
+fn a_lost_foreground_degrades_even_after_the_game_was_seen() {
+    let mut run = Run::new(T0);
+    run.game(0, 7, "Hades")
+        .on(0, Event::Foreground(Foreground::Process(7)))
+        .on(60, Event::Foreground(Foreground::Unknown))
+        .inputs(0, 600, 30)
+        .on(600, Event::Stop(7))
+        .until(700);
+
+    let session = run.only("Hades");
+    assert_eq!(session.precision, Precision::Degraded);
+    assert_near(session.active(), secs(600), POLL_ACTIVE);
+}
+
 /// FR-056 : sans mesure de l'activité, tout le premier plan compte et la
 /// mesure est dégradée, même si l'activité redevient lisible.
 #[test]

@@ -337,9 +337,41 @@ impl IdleNotice {
     }
 }
 
+/// La ligne de commande (`/proc/<pid>/cmdline`) d'un serveur XWayland qui
+/// sert `display` (`:0`, `:0.0`, `unix:0`). Celle d'un zombie est vide.
+pub(crate) fn xwayland_serves(cmdline: &[u8], display: &str) -> bool {
+    let Some(number) = display
+        .rsplit_once(':')
+        .map(|(_, screen)| screen.split('.').next().unwrap_or(screen))
+    else {
+        return false;
+    };
+    let mut args = cmdline.split(|b| *b == 0);
+    let is_xwayland = args
+        .next()
+        .is_some_and(|program| program.rsplit(|b| *b == b'/').next() == Some(b"Xwayland"));
+    is_xwayland
+        && args.any(|arg| arg.strip_prefix(b":") == Some(number.as_bytes()) && !number.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xwayland_server() {
+        let mutter = b"/usr/bin/Xwayland\0:0\0-rootless\0-noreset\0-listenfd\0-initfd\0";
+        assert!(xwayland_serves(mutter, ":0"));
+        assert!(xwayland_serves(mutter, ":0.0"));
+        assert!(xwayland_serves(mutter, "unix:0"));
+        // Le XWayland de gamescope sert un autre écran.
+        assert!(!xwayland_serves(b"Xwayland\0:2\0-rootless\0", ":0"));
+        assert!(!xwayland_serves(b"Xwayland\0:10\0", ":1"));
+        // Un zombie n'a plus de ligne de commande.
+        assert!(!xwayland_serves(b"", ":0"));
+        assert!(!xwayland_serves(b"/usr/bin/Xorg\0:0\0", ":0"));
+        assert!(!xwayland_serves(mutter, ""));
+    }
 
     #[test]
     fn session_type() {

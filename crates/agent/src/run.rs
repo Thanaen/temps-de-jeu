@@ -16,7 +16,7 @@ use tdj_core::platform::{
     PowerEvents, ProcessSource,
 };
 use tdj_core::protocol::{CurrentSession, Live};
-use tdj_core::tracker::{Measure, Observation, Probe, ProgramKey, Tracker, TrackerEvent};
+use tdj_core::tracker::{Measure, Observation, Probe, ProgramKey, Tracker, TrackerEvent, pids};
 use tdj_launchers::LauncherCatalog;
 use tdj_store::{GameName, NewSession, SessionProgress, Store};
 
@@ -163,9 +163,15 @@ where
     /// Dernière observation : précision de la mesure, et plein écran au
     /// premier plan.
     fn watch(&mut self, observation: &Observation) {
-        self.foreground = observation.foreground;
+        self.foreground = observation.foreground.clone();
+        // Sous Wayland, seuls les programmes qui n'ont pas de fenêtre
+        // XWayland rendent la mesure moins fine (research.md R5).
         self.degraded = observation.foreground == Foreground::Unknown
-            || observation.last_input == LastInput::Unavailable;
+            || observation.last_input == LastInput::Unavailable
+            || observation
+                .running
+                .values()
+                .any(|processes| observation.foreground.holds(pids(processes)).is_none());
         self.fullscreen = match observation.foreground {
             Foreground::Process(pid) if self.probe.foreground.is_fullscreen(pid) == Some(true) => {
                 match self.fullscreen {
@@ -344,8 +350,7 @@ where
             .filter(|(_, open)| open.game.is_some())
             .filter_map(|(key, open)| Some((open, self.tracker.measure(key, now)?)))
             .max_by_key(|(open, measure)| {
-                let in_front = matches!(self.foreground,
-                    Foreground::Process(pid) if open.pids.contains(&pid));
+                let in_front = self.foreground.holds(open.pids.iter().copied()) == Some(true);
                 (in_front, measure.active_ms)
             })?;
         let GameName { id, name } = self.names.get(&open.game?)?.clone();

@@ -285,7 +285,7 @@ pub struct FakeForeground(World);
 
 impl ForegroundSource for FakeForeground {
     fn current(&mut self) -> Foreground {
-        self.0.state().foreground
+        self.0.state().foreground.clone()
     }
 
     fn is_fullscreen(&mut self, pid: u32) -> Option<bool> {
