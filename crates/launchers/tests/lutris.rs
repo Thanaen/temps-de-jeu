@@ -28,13 +28,18 @@ fn install(dir: &tempfile::TempDir) -> Install {
     }
 }
 
-fn game(id: &str, name: &str, dir: Option<&str>, exe: &str) -> InstalledGame {
+/// `rel` sous `dir`, joint comme le fait le catalogue (séparateur de l'OS).
+fn under(dir: &str, rel: &str) -> PathBuf {
+    PathBuf::from(dir).join(rel)
+}
+
+fn game(id: &str, name: &str, dir: Option<&str>, exe: PathBuf) -> InstalledGame {
     InstalledGame {
         launcher: Launcher::Lutris,
         external_id: id.to_owned(),
         name: name.to_owned(),
         install_dirs: dir.map(PathBuf::from).into_iter().collect(),
-        executables: vec![PathBuf::from(exe)],
+        executables: vec![exe],
     }
 }
 
@@ -42,7 +47,6 @@ fn game(id: &str, name: &str, dir: Option<&str>, exe: &str) -> InstalledGame {
 fn installed_games_with_their_configured_executable() {
     let dir = tempfile::tempdir().unwrap();
     let games = Lutris::new(vec![install(&dir)]).installed_games().unwrap();
-    let portail = "/home/joueur/Games/portail-bleu/drive_c/Program Files (x86)/Portail Bleu";
     assert_eq!(
         games,
         [
@@ -50,20 +54,23 @@ fn installed_games_with_their_configured_executable() {
                 "forge-lointaine",
                 "Forge Lointaine",
                 Some("/home/joueur/Games/forge-lointaine"),
-                "/home/joueur/Games/forge-lointaine/forge.x86_64"
+                under("/home/joueur/Games/forge-lointaine", "forge.x86_64")
             ),
             // Un jeu Wine : son exécutable, pas son préfixe.
             game(
                 "brumes-de-givre",
                 "Brumes de Givre",
                 None,
-                "/home/joueur/Games/brumes-de-givre/drive_c/Program Files/Brumes/brumes.exe"
+                under(
+                    "/home/joueur/Games/brumes-de-givre",
+                    "drive_c/Program Files/Brumes/brumes.exe"
+                )
             ),
             game(
                 "carte-mystere",
                 "Carte Mystère",
                 None,
-                "/opt/carte-mystere/carte"
+                PathBuf::from("/opt/carte-mystere/carte")
             ),
             // Le launcher et le jeu importé de lui déclarent le même
             // exécutable : ni l'un ni l'autre ne le garde. Un dossier partagé
@@ -72,20 +79,23 @@ fn installed_games_with_their_configured_executable() {
                 "duo-nord",
                 "Duo Nord",
                 None,
-                "/home/joueur/Games/duo/nord/nord.sh"
+                under("/home/joueur/Games/duo", "nord/nord.sh")
             ),
             game(
                 "duo-sud",
                 "Duo Sud",
                 None,
-                "/home/joueur/Games/duo/sud/sud.sh"
+                under("/home/joueur/Games/duo", "sud/sud.sh")
             ),
             // Ligne repliée et caractères échappés par PyYAML.
             game(
                 "ville-engloutie",
                 "La Ville Engloutie de l'Été",
                 None,
-                &format!("{portail}/jeux/La Ville Engloutie de l'Été/bin/ville.exe")
+                under(
+                    "/home/joueur/Games/portail-bleu",
+                    "drive_c/Program Files (x86)/Portail Bleu/jeux/La Ville Engloutie de l'Été/bin/ville.exe"
+                )
             ),
         ]
     );
@@ -153,9 +163,7 @@ fn the_first_installation_wins() {
     assert_eq!(games.len(), 6);
     assert_eq!(
         games[0].executables,
-        [PathBuf::from(
-            "/home/joueur/Games/forge-lointaine/forge.x86_64"
-        )]
+        [under("/home/joueur/Games/forge-lointaine", "forge.x86_64")]
     );
 }
 

@@ -12,13 +12,13 @@ fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/heroic")
 }
 
-fn game(id: &str, name: &str, dir: &str, executable: Option<&str>) -> InstalledGame {
+fn game(id: &str, name: &str, dir: &str, executable: Option<PathBuf>) -> InstalledGame {
     InstalledGame {
         launcher: Launcher::Heroic,
         external_id: id.to_owned(),
         name: name.to_owned(),
         install_dirs: vec![PathBuf::from(dir)],
-        executables: executable.map(PathBuf::from).into_iter().collect(),
+        executables: executable.into_iter().collect(),
     }
 }
 
@@ -32,7 +32,10 @@ fn epic_gog_and_sideloaded_games_without_extras() {
                 "Marelle",
                 "Marelle des Cimes",
                 "/home/joueur/Games/Heroic/Marelle",
-                Some("/home/joueur/Games/Heroic/Marelle/Marelle/Binaries/Win64/Marelle.exe"),
+                Some(
+                    PathBuf::from("/home/joueur/Games/Heroic/Marelle")
+                        .join("Marelle/Binaries/Win64/Marelle.exe")
+                ),
             ),
             game(
                 "1453375253",
@@ -53,7 +56,7 @@ fn epic_gog_and_sideloaded_games_without_extras() {
                     "xk2Pq9ZtR1",
                     "Petit Jeu Maison",
                     "",
-                    Some("/home/joueur/Jeux/petit-jeu/petit-jeu.sh"),
+                    Some(PathBuf::from("/home/joueur/Jeux/petit-jeu/petit-jeu.sh")),
                 )
             },
         ]

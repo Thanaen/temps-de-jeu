@@ -110,7 +110,8 @@ fn launcher_executable(dir: Option<&Path>, exe: &str) -> Option<PathBuf> {
     let exe = installer_path(exe)?;
     match dir {
         Some(dir) => Some(dir.join(exe)),
-        None => exe.is_absolute().then_some(exe),
+        // `has_root` : un chemin d'un autre OS (tests) compte aussi.
+        None => exe.has_root().then_some(exe),
     }
 }
 
