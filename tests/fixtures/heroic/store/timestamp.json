@@ -1,0 +1,17 @@
+{
+  "Marelle": {
+    "firstPlayed": "2026-10-01T18:00:00.000Z",
+    "lastPlayed": "2026-12-08T21:30:00.000Z",
+    "totalPlayed": 754
+  },
+  "1453375253": {
+    "firstPlayed": "2026-11-20T19:00:00.000Z",
+    "lastPlayed": "2026-11-20T19:00:30.000Z",
+    "totalPlayed": 0
+  },
+  "amzn1.adg.product.0000": {
+    "firstPlayed": "2026-09-01T18:00:00.000Z",
+    "lastPlayed": "2026-09-02T18:00:00.000Z",
+    "totalPlayed": 120
+  }
+}

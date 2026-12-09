@@ -1,0 +1,30 @@
+{
+  "Marelle": {
+    "app_name": "Marelle",
+    "base_urls": [],
+    "can_run_offline": true,
+    "egl_guid": "",
+    "executable": "Marelle/Binaries/Win64/Marelle.exe",
+    "install_path": "/home/joueur/Games/Heroic/Marelle",
+    "install_size": 1234567890,
+    "install_tags": [],
+    "is_dlc": false,
+    "launch_parameters": "",
+    "needs_verification": false,
+    "platform": "Windows",
+    "prereq_info": null,
+    "requires_ot": false,
+    "title": "Marelle des Cimes",
+    "version": "1.0.2"
+  },
+  "MarelleCostumes": {
+    "app_name": "MarelleCostumes",
+    "executable": "",
+    "install_path": "/home/joueur/Games/Heroic/Marelle",
+    "install_size": 0,
+    "is_dlc": true,
+    "platform": "Windows",
+    "title": "Marelle des Cimes : costumes",
+    "version": "1.0"
+  }
+}

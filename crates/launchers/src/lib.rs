@@ -8,7 +8,7 @@
 
 use std::fmt;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use tdj_core::launcher::{InstalledGame, PriorPlaytime};
 use tdj_core::model::Launcher;
@@ -17,6 +17,9 @@ pub mod battlenet;
 pub mod ea;
 pub mod epic;
 pub mod gog;
+pub mod heroic;
+pub mod lutris;
+pub mod mac_app_store;
 pub mod registry;
 pub mod steam;
 #[cfg(any(test, feature = "testing"))]
@@ -74,7 +77,16 @@ pub trait LauncherCatalog {
 /// launchers déclarent le même dossier (un jeu Ubisoft acheté sur Steam),
 /// le premier l'emporte, donc les boutiques avant les launchers d'éditeur.
 pub fn system_catalogs() -> Vec<Box<dyn LauncherCatalog>> {
-    let mut catalogs: Vec<Box<dyn LauncherCatalog>> = vec![Box::new(steam::Steam::system())];
+    let mut catalogs: Vec<Box<dyn LauncherCatalog>> = vec![
+        Box::new(steam::Steam::system()),
+        Box::new(heroic::Heroic::system()),
+    ];
+    if cfg!(all(unix, not(target_os = "macos"))) {
+        catalogs.push(Box::new(lutris::Lutris::system()));
+    }
+    if cfg!(target_os = "macos") {
+        catalogs.push(Box::new(mac_app_store::MacAppStore::system()));
+    }
     if cfg!(windows) {
         catalogs.push(Box::new(epic::Epic::system()));
         catalogs.push(Box::new(gog::CATALOG));
@@ -90,4 +102,43 @@ pub fn system_catalogs() -> Vec<Box<dyn LauncherCatalog>> {
 fn installer_path(text: &str) -> Option<PathBuf> {
     let text = text.trim().trim_matches('"').trim_end_matches(['/', '\\']);
     (!text.is_empty()).then(|| PathBuf::from(text))
+}
+
+/// L'exécutable qu'un launcher déclare : absolu, ou relatif au dossier du
+/// jeu quand il en a un.
+fn launcher_executable(dir: Option<&Path>, exe: &str) -> Option<PathBuf> {
+    let exe = installer_path(exe)?;
+    match dir {
+        Some(dir) => Some(dir.join(exe)),
+        // `has_root` : un chemin d'un autre OS (tests) compte aussi.
+        None => exe.has_root().then_some(exe),
+    }
+}
+
+/// Un exécutable qui lance autre chose (un jeu Flatpak, un script) : le
+/// déclarer ferait compter comme ce jeu tout ce qu'il lance d'autre. Un jeu
+/// ajouté à la main dans Heroic ou Lutris le désigne parfois.
+fn is_generic_runner(exe: &Path) -> bool {
+    const RUNNERS: [&str; 17] = [
+        "flatpak",
+        "snap",
+        "env",
+        "sh",
+        "bash",
+        "dash",
+        "zsh",
+        "python",
+        "python3",
+        "java",
+        "wine",
+        "wine64",
+        "proton",
+        "umu-run",
+        "gamescope",
+        "gamemoderun",
+        "xdg-open",
+    ];
+    exe.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| RUNNERS.contains(&name.to_ascii_lowercase().as_str()))
 }

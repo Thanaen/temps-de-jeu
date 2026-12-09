@@ -1,0 +1,21 @@
+{
+  "games": [
+    {
+      "runner": "gog",
+      "app_name": "1453375253",
+      "title": "Lanterne Rouge",
+      "is_installed": true,
+      "install": {}
+    },
+    {
+      "runner": "gog",
+      "app_name": "1999999999",
+      "title": "Jeu possédé, pas installé",
+      "is_installed": false,
+      "install": {}
+    }
+  ],
+  "__timestamp": {
+    "games": "Wed Dec 09 2026 18:00:00 GMT+0100"
+  }
+}

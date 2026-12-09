@@ -1,0 +1,4 @@
+game:
+  exe: forge.x86_64
+system:
+  disable_runtime: false

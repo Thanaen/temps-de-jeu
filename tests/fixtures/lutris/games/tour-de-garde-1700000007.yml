@@ -1,0 +1,4 @@
+game:
+  args: --launch-product=tdg
+  exe: drive_c/Program Files (x86)/Portail Bleu/Portail Bleu Launcher.exe
+  prefix: /home/joueur/Games/portail-bleu
