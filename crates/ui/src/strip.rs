@@ -69,7 +69,7 @@ pub(crate) fn lost_dot(colors: &Colors) -> Div {
 }
 
 /// Un texte du bandeau : sur une ligne, jamais coupé.
-fn line(text: impl Into<SharedString>, weight: FontWeight, color: gpui::Rgba) -> Div {
+pub(crate) fn line(text: impl Into<SharedString>, weight: FontWeight, color: gpui::Rgba) -> Div {
     small(text, color)
         .flex_none()
         .whitespace_nowrap()
@@ -78,7 +78,7 @@ fn line(text: impl Into<SharedString>, weight: FontWeight, color: gpui::Rgba) ->
 
 /// « depuis 20:12 » pour une session d'aujourd'hui, « depuis le 13 oct.,
 /// 10:16 » pour une session commencée un autre jour.
-pub(crate) fn since(started: DateTime, today: DateTime, i18n: &I18n) -> String {
+fn since(started: DateTime, today: DateTime, i18n: &I18n) -> String {
     let time = clock_time(started);
     if started.date() == today.date() {
         i18n.template(Template::LiveSince { time: &time })
@@ -88,6 +88,37 @@ pub(crate) fn since(started: DateTime, today: DateTime, i18n: &I18n) -> String {
             date: &date,
             time: &time,
         })
+    }
+}
+
+/// Ce qui s'écrit d'une session en cours, dans le bandeau comme dans le
+/// popover de la zone de notification.
+pub(crate) struct SessionText {
+    pub active: Duration,
+    /// « depuis 20:12 ».
+    pub since: String,
+    /// Ce que lit un lecteur d'écran.
+    pub aria: String,
+}
+
+impl SessionText {
+    pub fn of(current: &CurrentSession, clock: &Clock, i18n: &I18n) -> SessionText {
+        let active = Duration::from_millis(current.active_ms.max(0).unsigned_abs());
+        let since = clock
+            .local(current.session_started_at)
+            .map(|started| since(started, clock.now(), i18n))
+            .unwrap_or_default();
+        let spoken = i18n.duration_spoken(active);
+        let aria = i18n.template(Template::LiveAria {
+            game: &current.name,
+            duration: &spoken,
+            since: &since,
+        });
+        SessionText {
+            active,
+            since,
+            aria,
+        }
     }
 }
 
@@ -211,17 +242,11 @@ fn playing(
     colors: &Colors,
     below: &BoundsCell,
 ) -> (Div, Option<String>) {
-    let active = Duration::from_millis(current.active_ms.max(0) as u64);
-    let since = clock
-        .local(current.session_started_at)
-        .map(|started| since(started, clock.now(), i18n))
-        .unwrap_or_default();
-    let spoken = i18n.duration_spoken(active);
-    let label = i18n.template(Template::LiveAria {
-        game: &current.name,
-        duration: &spoken,
-        since: &since,
-    });
+    let SessionText {
+        active,
+        since,
+        aria: label,
+    } = SessionText::of(current, clock, i18n);
     let name = NameStyle {
         size: type_size::LEAD,
         weight: FontWeight::SEMIBOLD,

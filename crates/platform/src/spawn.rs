@@ -10,16 +10,6 @@ use std::process::{Child, Command, Stdio};
 /// lancement par l'interface comme au démarrage de l'ordinateur.
 pub const AGENT_ARG: &str = "--agent";
 
-/// Argument qui fait de l'exécutable de l'app le popover de la zone de
-/// notification, lancé par l'agent au clic sur l'icône.
-pub const POPOVER_ARG: &str = "--popover";
-
-/// Place de l'icône, pour le popover : `x,y,largeur,hauteur`, en pixels logiques.
-pub const ANCHOR_ARG: &str = "--anchor";
-
-/// Une session est en cours à l'ouverture du popover.
-pub const PLAYING_ARG: &str = "--playing";
-
 /// Lance `exe` avec `args`, sans console ni entrées-sorties partagées, dans
 /// son propre groupe de processus : fermer l'interface ou son terminal ne
 /// l'arrête pas.
@@ -52,6 +42,11 @@ where
     let mut child = command.spawn()?;
     std::thread::spawn(move || child.wait());
     Ok(())
+}
+
+/// Ouvre la fenêtre de l'app : l'exécutable courant, sans argument, détaché.
+pub fn open_app() -> io::Result<()> {
+    spawn_detached(&std::env::current_exe()?, std::iter::empty::<&str>())
 }
 
 /// Lance `command`, que son parent garde : sans console sous Windows, où

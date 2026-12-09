@@ -17,6 +17,10 @@ fn icon(x: f32, y: f32) -> Bounds<Pixels> {
     }
 }
 
+fn place_at(anchor: Bounds<Pixels>, size: Size<Pixels>, visible: Bounds<Pixels>) -> Point<Pixels> {
+    place(anchor, size, visible).origin
+}
+
 const POPOVER: Size<Pixels> = Size {
     width: px(312.),
     height: px(222.),
@@ -24,7 +28,7 @@ const POPOVER: Size<Pixels> = Size {
 
 #[test]
 fn taskbar_at_the_bottom_puts_the_popover_above_the_icon() {
-    let at = place(icon(1500., 1044.), POPOVER, screen());
+    let at = place_at(icon(1500., 1044.), POPOVER, screen());
     assert_eq!(at, point(px(1356.), px(1032. - 8. - 222.)));
 }
 
@@ -34,13 +38,13 @@ fn menu_bar_at_the_top_puts_the_popover_under_the_icon() {
         origin: point(px(0.), px(25.)),
         size: size(px(1440.), px(875.)),
     };
-    let at = place(icon(1200., 0.), POPOVER, visible);
+    let at = place_at(icon(1200., 0.), POPOVER, visible);
     assert_eq!(at, point(px(1056.), px(25. + 8.)));
 }
 
 #[test]
 fn an_icon_in_the_corner_keeps_the_popover_on_screen() {
-    let at = place(icon(1900., 1044.), POPOVER, screen());
+    let at = place_at(icon(1900., 1044.), POPOVER, screen());
     assert_eq!(at.x, px(1920. - 8. - 312.));
 }
 
@@ -50,7 +54,7 @@ fn a_second_screen_on_the_left_has_negative_coordinates() {
         origin: point(px(-1280.), px(0.)),
         size: size(px(1280.), px(984.)),
     };
-    let at = place(icon(-100., 990.), POPOVER, visible);
+    let at = place_at(icon(-100., 990.), POPOVER, visible);
     assert_eq!(at, point(px(-8. - 312.), px(984. - 8. - 222.)));
 }
 
@@ -60,12 +64,15 @@ fn a_screen_smaller_than_the_popover_shows_its_top_left() {
         origin: point(px(0.), px(0.)),
         size: size(px(200.), px(100.)),
     };
-    assert_eq!(place(icon(100., 90.), POPOVER, tiny), point(px(8.), px(8.)));
+    assert_eq!(
+        place_at(icon(100., 90.), POPOVER, tiny),
+        point(px(8.), px(8.))
+    );
 }
 
 #[test]
 fn without_an_icon_the_popover_goes_to_the_tray_corner() {
-    let at = place(corner(screen()), POPOVER, screen());
+    let at = place_at(corner(screen()), POPOVER, screen());
     if cfg!(target_os = "macos") {
         assert_eq!(at, point(px(1600.), px(8.)));
     } else {
@@ -74,31 +81,24 @@ fn without_an_icon_the_popover_goes_to_the_tray_corner() {
 }
 
 #[test]
-fn the_agent_anchor_reads_back() {
-    assert_eq!(
-        parse_anchor("1500,1044.5,24,24"),
-        Some(Bounds {
-            origin: point(px(1500.), px(1044.5)),
-            size: size(px(24.), px(24.)),
-        })
-    );
-    assert_eq!(
-        parse_anchor("-1290, 990, 24, 24").map(|b| b.origin.x),
-        Some(px(-1290.))
-    );
+fn the_side_follows_the_icon_not_the_clamp() {
+    assert!(place(icon(1500., 1044.), POPOVER, screen()).above);
+    assert!(!place(icon(1500., 0.), POPOVER, screen()).above);
 }
 
 #[test]
-fn an_unreadable_anchor_is_none() {
-    for text in [
-        "",
-        "1,2,3",
-        "1,2,3,4,5",
-        "a,b,c,d",
-        "1,2,-3,4",
-        "NaN,0,1,1",
-        "inf,0,1,1",
-    ] {
-        assert_eq!(parse_anchor(text), None, "{text:?}");
-    }
+fn agent_rectangles_become_gpui_bounds() {
+    let rect = tdj_platform::popover::Rect {
+        x: -1290.5,
+        y: 1044.,
+        width: 24.,
+        height: 24.,
+    };
+    assert_eq!(
+        bounds(rect),
+        Bounds {
+            origin: point(px(-1290.5), px(1044.)),
+            size: size(px(24.), px(24.)),
+        }
+    );
 }

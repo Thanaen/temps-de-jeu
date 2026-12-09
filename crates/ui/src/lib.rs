@@ -44,14 +44,14 @@ use std::path::PathBuf;
 
 use async_channel::Receiver;
 use gpui::{
-    App, AppContext as _, Bounds, Pixels, Size, TitlebarOptions, WindowBackgroundAppearance,
-    WindowBounds, WindowKind, WindowOptions, px, size,
+    App, AppContext as _, Bounds, Size, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
+    WindowKind, WindowOptions, px, size,
 };
 
 use feed::{Feed, FeedEvent, FeedHandle};
+use tdj_platform::popover::{PopoverArgs, SHOWN};
 
 pub use env::Env;
-pub use placement::parse_anchor;
 pub use shell::Shell;
 pub use tab::{Screen, Tab};
 
@@ -106,21 +106,12 @@ pub fn run(launch_agent: impl FnOnce() -> std::io::Result<()> + Send + 'static) 
     });
 }
 
-/// Ce que le popover écrit sur sa sortie quand il est à l'écran : l'agent
-/// qui l'a lancé mesure ainsi son délai d'apparition (research.md R2).
-pub const POPOVER_SHOWN: &str = "shown";
-
 /// Le popover de la zone de notification (T049), lancé par l'agent au clic
-/// sur l'icône avec `anchor`, l'icône en pixels logiques, et `playing`, une
-/// session en cours, pour s'ouvrir tout de suite à la bonne hauteur. Il suit
-/// l'agent sans jamais le lancer, et se ferme quand il perd le focus, à
-/// Échap, après une action, ou quand son entrée standard se ferme : l'agent
-/// la tient ouverte tant qu'il veut le popover.
-pub fn run_popover(
-    anchor: Option<Bounds<Pixels>>,
-    playing: bool,
-    open_app: impl Fn() -> std::io::Result<()> + 'static,
-) {
+/// sur l'icône. Il suit l'agent sans jamais le lancer, et se ferme quand il
+/// perd le focus, à Échap, après une action, ou quand son entrée standard se
+/// ferme : l'agent la tient ouverte tant qu'il veut le popover. Lancé à la
+/// main, il lui faut donc une entrée qui reste ouverte.
+pub fn run_popover(args: PopoverArgs) {
     let (events_tx, events) = async_channel::unbounded();
     std::thread::spawn(move || {
         // L'agent a lancé le popover : s'il ne répond pas, il s'est arrêté
@@ -145,31 +136,33 @@ pub fn run_popover(
             cx.update(|cx| cx.quit());
         })
         .detach();
-        let shape = if playing {
-            screens::popover::Shape::Playing
-        } else {
-            screens::popover::Shape::Resting
-        };
-        let area = size(screens::popover::WIDTH, shape.height());
+        let area = size(screens::popover::WIDTH, screens::popover::HEIGHT);
+        let anchor = args.anchor.map(placement::bounds);
         let displays = cx.displays();
-        let display = anchor
-            .and_then(|anchor| {
+        let display = match args.display {
+            // macOS : l'écran nommé, l'icône dans son repère.
+            Some(id) => displays
+                .iter()
+                .find(|display| display.id() == gpui::DisplayId::new(u64::from(id)))
+                .cloned(),
+            // Windows : l'icône dans le repère du bureau.
+            None => anchor.and_then(|anchor| {
                 displays
                     .iter()
                     .find(|display| display.bounds().contains(&anchor.center()))
                     .cloned()
-            })
-            .or_else(|| cx.primary_display());
+            }),
+        }
+        .or_else(|| cx.primary_display());
         let visible = display.as_ref().map_or(
             Bounds::new(gpui::point(px(0.), px(0.)), size(px(1280.), px(800.))),
             |display| display.visible_bounds(),
         );
         let anchor = anchor.unwrap_or_else(|| placement::corner(visible));
-        let bounds = Bounds::new(placement::place(anchor, area, visible), area);
-        let above = bounds.bottom() <= anchor.top();
+        let placement = placement::place(anchor, area, visible);
         let actions = screens::popover::Actions {
-            open_app: Box::new(move || {
-                if let Err(e) = open_app() {
+            open_app: Box::new(|| {
+                if let Err(e) = tdj_platform::spawn::open_app() {
                     eprintln!("temps-de-jeu : ouverture de l'app : {e}");
                 }
             }),
@@ -181,7 +174,7 @@ pub fn run_popover(
         };
         cx.open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(placement.origin, area))),
                 titlebar: None,
                 kind: WindowKind::PopUp,
                 is_movable: false,
@@ -196,9 +189,9 @@ pub fn run_popover(
                 window.on_next_frame(|_, _| {
                     use std::io::Write as _;
                     let mut out = std::io::stdout();
-                    let _ = writeln!(out, "{POPOVER_SHOWN}").and_then(|()| out.flush());
+                    let _ = writeln!(out, "{SHOWN}").and_then(|()| out.flush());
                 });
-                cx.new(|cx| screens::popover::Popover::new(actions, shape, above, window, cx))
+                cx.new(|cx| screens::popover::Popover::new(actions, placement.above, window, cx))
             },
         )
         .expect("ouverture du popover");

@@ -7,37 +7,45 @@ use gpui::{Bounds, Pixels, Point, Size, point, px};
 /// de l'écran.
 const GAP: Pixels = px(8.);
 
-/// L'icône telle que l'agent la passe en argument : `x,y,largeur,hauteur`,
-/// en pixels logiques de l'écran. `None` si le texte ne se lit pas.
-pub fn parse_anchor(text: &str) -> Option<Bounds<Pixels>> {
-    let mut numbers = text.split(',').map(|n| n.trim().parse::<f32>().ok());
-    let mut next = || numbers.next().flatten().filter(|n| n.is_finite());
-    let (x, y, width, height) = (next()?, next()?, next()?, next()?);
-    if numbers.next().is_some() || width < 0. || height < 0. {
-        return None;
-    }
-    Some(Bounds {
-        origin: point(px(x), px(y)),
-        size: gpui::size(px(width), px(height)),
-    })
+/// Où va le popover.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placement {
+    /// Coin haut gauche de la fenêtre.
+    pub origin: Point<Pixels>,
+    /// Au-dessus de l'icône : le panneau se colle au bas de la fenêtre.
+    pub above: bool,
 }
 
-/// Coin haut gauche d'un popover de taille `size` près de `anchor`, dans
-/// `visible` (la zone utile de l'écran, sans barre des tâches ni barre des
-/// menus). Centré sous ou sur l'icône : au-dessus quand elle est dans la
-/// moitié basse de l'écran (barre des tâches en bas), dessous sinon. Il ne
-/// sort jamais de `visible`, quitte à ne plus être centré.
-pub fn place(anchor: Bounds<Pixels>, size: Size<Pixels>, visible: Bounds<Pixels>) -> Point<Pixels> {
+/// Un popover de taille `size` près de `anchor`, dans `visible` (la zone
+/// utile de l'écran, sans barre des tâches ni barre des menus). Centré sous
+/// ou sur l'icône : au-dessus quand elle est dans la moitié basse de l'écran
+/// (barre des tâches en bas), dessous sinon. Il ne sort jamais de `visible`,
+/// quitte à ne plus être centré.
+pub fn place(anchor: Bounds<Pixels>, size: Size<Pixels>, visible: Bounds<Pixels>) -> Placement {
     let x = anchor.center().x - size.width / 2.;
-    let y = if anchor.center().y > visible.center().y {
+    let above = anchor.center().y > visible.center().y;
+    let y = if above {
         anchor.top() - GAP - size.height
     } else {
         anchor.bottom() + GAP
     };
-    point(
-        clamp(x, visible.left() + GAP, visible.right() - GAP - size.width),
-        clamp(y, visible.top() + GAP, visible.bottom() - GAP - size.height),
-    )
+    Placement {
+        origin: point(
+            clamp(x, visible.left() + GAP, visible.right() - GAP - size.width),
+            clamp(y, visible.top() + GAP, visible.bottom() - GAP - size.height),
+        ),
+        above,
+    }
+}
+
+/// Un rectangle de l'agent en pixels de GPUI.
+pub fn bounds(rect: tdj_platform::popover::Rect) -> Bounds<Pixels> {
+    // Des coordonnées d'écran : un f32 les tient.
+    let px = |v: f64| px(v as f32);
+    Bounds {
+        origin: point(px(rect.x), px(rect.y)),
+        size: gpui::size(px(rect.width), px(rect.height)),
+    }
 }
 
 /// Sans icône connue, le coin où vit la zone de notification : en haut à

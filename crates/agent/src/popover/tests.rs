@@ -1,69 +1,151 @@
 use super::*;
 
-const HERE: Anchor = Anchor {
-    x: 1500.,
-    y: 1044.,
-    width: 24.,
-    height: 24.,
-};
+fn at(base: Instant, ms: u64) -> Instant {
+    base + Duration::from_millis(ms)
+}
 
 #[test]
-fn a_click_opens_then_closes_the_popover() {
-    let now = Instant::now();
-    assert_eq!(click(None, now), Click::Open);
-    assert_eq!(click(Some(None), now), Click::Close);
+fn a_click_opens_and_the_next_one_closes() {
+    let t = Instant::now();
+    let mut popovers = Popovers::default();
+    assert_eq!(popovers.click(t), Click::Open(0));
+    assert_eq!(popovers.click(at(t, 2000)), Click::Close);
+    assert_eq!(popovers.click(at(t, 4000)), Click::Open(1));
+}
+
+#[test]
+fn a_double_click_does_not_close_what_it_opened() {
+    let t = Instant::now();
+    let mut popovers = Popovers::default();
+    assert_eq!(popovers.click(t), Click::Open(0));
+    assert_eq!(popovers.click(at(t, 200)), Click::Nothing);
+    assert_eq!(popovers.click(at(t, 2000)), Click::Close);
 }
 
 #[test]
 fn the_click_that_took_the_focus_away_does_not_reopen() {
-    let exited = Instant::now();
-    assert_eq!(
-        click(Some(Some(exited)), exited + Duration::from_millis(120)),
-        Click::Nothing
-    );
-    assert_eq!(
-        click(Some(Some(exited)), exited + Duration::from_secs(2)),
-        Click::Open
-    );
+    let t = Instant::now();
+    let mut popovers = Popovers::default();
+    assert_eq!(popovers.click(t), Click::Open(0));
+    let shown = Report::Shown {
+        id: 0,
+        after: Duration::from_millis(150),
+    };
+    popovers.report(shown);
+    popovers.report(Report::Exited {
+        id: 0,
+        at: at(t, 3000),
+        shown: true,
+    });
+    assert_eq!(popovers.click(at(t, 3100)), Click::Nothing);
+    assert_eq!(popovers.click(at(t, 6000)), Click::Open(1));
+}
+
+#[test]
+fn a_late_report_of_an_old_popover_does_not_close_the_new_one() {
+    let t = Instant::now();
+    let mut popovers = Popovers::default();
+    popovers.click(t);
+    popovers.click(at(t, 1000));
+    assert_eq!(popovers.click(at(t, 2000)), Click::Open(1));
+    popovers.report(Report::Exited {
+        id: 0,
+        at: at(t, 2100),
+        shown: true,
+    });
+    assert_eq!(popovers.click(at(t, 4000)), Click::Close);
+}
+
+#[test]
+fn two_slow_openings_in_a_row_hand_over_to_the_native_menu_once() {
+    let mut popovers = Popovers::default();
+    let slow = |id| Report::Shown {
+        id,
+        after: Duration::from_millis(450),
+    };
+    assert!(!popovers.report(slow(0)));
+    assert!(popovers.report(slow(1)));
+    assert!(!popovers.report(slow(2)));
+    assert!(popovers.native());
+}
+
+#[test]
+fn a_quick_opening_resets_the_count() {
+    let mut popovers = Popovers::default();
+    let after = |ms| Report::Shown {
+        id: 0,
+        after: Duration::from_millis(ms),
+    };
+    popovers.report(after(450));
+    popovers.report(after(120));
+    assert!(!popovers.report(after(450)));
+    assert!(!popovers.native());
+}
+
+#[test]
+fn popovers_that_never_show_count_as_slow() {
+    let t = Instant::now();
+    let mut popovers = Popovers::default();
+    let crashed = |id| Report::Exited {
+        id,
+        at: t,
+        shown: false,
+    };
+    assert!(!popovers.report(crashed(0)));
+    assert!(popovers.report(crashed(1)));
+}
+
+#[test]
+fn with_the_native_menu_a_click_only_closes_an_open_popover() {
+    let t = Instant::now();
+    let mut popovers = Popovers::default();
+    assert_eq!(popovers.click(t), Click::Open(0));
+    let slow = |id| Report::Shown {
+        id,
+        after: Duration::from_millis(450),
+    };
+    popovers.report(slow(7));
+    popovers.report(slow(0));
+    assert_eq!(popovers.click(at(t, 2000)), Click::Close);
+    assert_eq!(popovers.click(at(t, 4000)), Click::Nothing);
+}
+
+fn monitor(x: f64, y: f64, width: f64, height: f64, scale: f64) -> Monitor {
+    Monitor {
+        frame: Rect {
+            x,
+            y,
+            width,
+            height,
+        },
+        scale,
+    }
+}
+
+fn icon(x: f64, y: f64, side: f64) -> Rect {
+    Rect {
+        x,
+        y,
+        width: side,
+        height: side,
+    }
 }
 
 #[test]
 fn the_icon_takes_the_scale_of_its_screen() {
     let screens = [
-        Monitor {
-            x: 0.,
-            y: 0.,
-            width: 3840.,
-            height: 2160.,
-            scale: 2.,
-        },
-        Monitor {
-            x: 3840.,
-            y: 0.,
-            width: 1920.,
-            height: 1080.,
-            scale: 1.,
-        },
+        monitor(0., 0., 3840., 2160., 2.),
+        monitor(3840., 0., 1920., 1080., 1.),
     ];
-    let hidpi = Anchor::of(3000., 2100., 48., 48., &screens);
     assert_eq!(
-        hidpi,
-        Anchor {
-            x: 1500.,
-            y: 1050.,
-            width: 24.,
-            height: 24.
-        }
+        anchor(icon(3000., 2100., 48.), &screens),
+        icon(1500., 1050., 24.)
     );
-    let plain = Anchor::of(5700., 1050., 24., 24., &screens);
-    assert_eq!(plain.x, 5700.);
-    assert_eq!(Anchor::of(-100., 0., 24., 24., &screens).x, -100.);
-}
-
-#[test]
-fn the_anchor_argument_is_four_numbers() {
-    assert_eq!(HERE.arg(), "1500,1044,24,24");
-    assert_eq!(Anchor { x: 12.5, ..HERE }.arg(), "12.5,1044,24,24");
+    assert_eq!(
+        anchor(icon(5700., 1050., 24.), &screens),
+        icon(5700., 1050., 24.)
+    );
+    assert_eq!(anchor(icon(-100., 0., 24.), &screens), icon(-100., 0., 24.));
 }
 
 /// Les popovers lancés, avec un script pour exécutable.
@@ -72,66 +154,82 @@ mod launched {
     use std::fs;
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::PathBuf;
-    use std::thread;
 
     use super::*;
+    use crate::inbox::{self, Inbox};
 
-    /// Un faux popover : dit qu'il est à l'écran après `delay`, note ses
-    /// arguments, puis attend la fermeture de son entrée.
-    fn fake(dir: &tempfile::TempDir, delay: &str) -> PathBuf {
+    /// Écrire un script pendant qu'un autre test lance un processus le
+    /// rendrait inexécutable un instant (ETXTBSY) : un test à la fois.
+    static FORKS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Un faux popover : écrit `line` après `delay`, note ses arguments,
+    /// puis attend la fermeture de son entrée.
+    fn fake(dir: &tempfile::TempDir, delay: &str, line: &str) -> PathBuf {
         let exe = dir.path().join("popover");
         let args = dir.path().join("args");
-        fs::write(
-            &exe,
-            format!(
-                "#!/bin/sh\necho \"$@\" >> '{}'\nsleep {delay}\necho shown\ncat > /dev/null\n",
-                args.display()
-            ),
-        )
-        .unwrap();
+        let script = format!(
+            "#!/bin/sh\necho \"$@\" >> '{}'\nsleep {delay}\necho {line}\ncat > /dev/null\n",
+            args.display()
+        );
+        fs::write(&exe, script).unwrap();
         fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
         exe
     }
 
-    fn wait_until(what: &str, done: impl Fn() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !done() {
-            assert!(Instant::now() < deadline, "{what}");
-            thread::sleep(Duration::from_millis(10));
+    fn next(inbox: &Inbox<Event>) -> Report {
+        match inbox.wait(Duration::from_secs(5)) {
+            Some(Event::Report(report)) => report,
+            other => panic!("attendu : un rapport, reçu {other:?}"),
         }
     }
 
     #[test]
-    fn a_second_click_closes_the_launched_popover() {
+    fn a_launched_popover_reports_and_closes_with_its_input() {
+        let _forks = FORKS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
-        let exe = fake(&dir, "0");
-        let mut popover = Popover::default();
-        popover.click(&exe, HERE, true, Instant::now());
-        let args = dir.path().join("args");
-        wait_until("lancé", || args.exists());
+        let exe = fake(&dir, "0", SHOWN);
+        let (doorbell, inbox) = inbox::channel(|| {});
+        let mut launcher = Launcher::new(doorbell);
+        let args = PopoverArgs {
+            anchor: Some(icon(1500., 1044., 24.)),
+            display: None,
+            playing: true,
+        };
+        let t = Instant::now();
+        launcher.click(&exe, args, t);
+        assert!(matches!(next(&inbox), Report::Shown { id: 0, .. }));
+        let written = fs::read_to_string(dir.path().join("args")).unwrap();
         assert_eq!(
-            fs::read_to_string(&args).unwrap().trim(),
+            written.trim(),
             "--popover --anchor 1500,1044,24,24 --playing"
         );
-        let exited = Arc::clone(&popover.shown.as_ref().unwrap().exited);
-        popover.click(&exe, HERE, true, Instant::now());
-        assert!(popover.shown.is_none());
-        wait_until("fermé par son entrée", || lock(&exited).is_some());
-        assert!(!popover.too_slow());
+        launcher.click(&exe, args, t + Duration::from_secs(2));
+        assert!(matches!(
+            next(&inbox),
+            Report::Exited {
+                id: 0,
+                shown: true,
+                ..
+            }
+        ));
     }
 
     #[test]
-    fn two_slow_openings_in_a_row_hand_over_to_the_native_menu() {
+    fn a_popover_that_never_says_shown_counts_as_failed() {
+        let _forks = FORKS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
-        let exe = fake(&dir, "0.4");
-        let mut popover = Popover::default();
-        for opened in 1..=2 {
-            popover.click(&exe, HERE, false, Instant::now());
-            let exited = Arc::clone(&popover.shown.as_ref().unwrap().exited);
-            wait_until("mesuré", || popover.slow.load(Ordering::Relaxed) == opened);
-            popover.click(&exe, HERE, false, Instant::now());
-            wait_until("fermé", || lock(&exited).is_some());
-        }
-        assert!(popover.too_slow());
+        let exe = fake(&dir, "0", "autre-chose");
+        let (doorbell, inbox) = inbox::channel(|| {});
+        let mut launcher = Launcher::new(doorbell);
+        let t = Instant::now();
+        launcher.click(&exe, PopoverArgs::default(), t);
+        launcher.click(&exe, PopoverArgs::default(), t + Duration::from_secs(2));
+        let report = next(&inbox);
+        assert!(matches!(report, Report::Exited { shown: false, .. }));
+        assert!(!launcher.report(report));
     }
 }

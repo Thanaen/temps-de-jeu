@@ -14,23 +14,29 @@ pub enum Input {
     Command(Command),
     /// « Quitter et arrêter le suivi », depuis le menu de l'icône.
     Quit,
-    /// Clic principal sur l'icône, à cet endroit : le popover (T049).
-    #[cfg(any(windows, target_os = "macos"))]
-    TrayClick(tray_icon::Rect),
 }
 
 /// Dépose une entrée et réveille la boucle. Sous Windows et macOS, la boucle
 /// attend dans celle de `tao`, que seul un événement réveille ; ailleurs elle
 /// attend sur la file elle-même et la sonnette ne fait rien.
-#[derive(Clone)]
-pub struct Doorbell {
-    queue: Sender<Input>,
+/// Le popover a sa propre file, réveillée par la même sonnette.
+pub struct Doorbell<T = Input> {
+    queue: Sender<T>,
     ring: Arc<dyn Fn() + Send + Sync>,
 }
 
-impl Doorbell {
+impl<T> Clone for Doorbell<T> {
+    fn clone(&self) -> Self {
+        Doorbell {
+            queue: self.queue.clone(),
+            ring: Arc::clone(&self.ring),
+        }
+    }
+}
+
+impl<T> Doorbell<T> {
     /// `false` quand la boucle s'est arrêtée.
-    pub fn post(&self, input: Input) -> bool {
+    pub fn post(&self, input: T) -> bool {
         let posted = self.queue.send(input).is_ok();
         if posted {
             (self.ring)();
@@ -39,12 +45,12 @@ impl Doorbell {
     }
 }
 
-pub struct Inbox(Receiver<Input>);
+pub struct Inbox<T = Input>(Receiver<T>);
 
-impl Inbox {
+impl<T> Inbox<T> {
     /// Attend la prochaine entrée, au plus `timeout`.
     #[cfg(any(test, not(any(windows, target_os = "macos"))))]
-    pub fn wait(&self, timeout: std::time::Duration) -> Option<Input> {
+    pub fn wait(&self, timeout: std::time::Duration) -> Option<T> {
         use std::sync::mpsc::RecvTimeoutError;
 
         match self.0.recv_timeout(timeout) {
@@ -60,12 +66,12 @@ impl Inbox {
 
     /// L'entrée suivante si elle est déjà là.
     #[cfg(any(windows, target_os = "macos"))]
-    pub fn take(&self) -> Option<Input> {
+    pub fn take(&self) -> Option<T> {
         self.0.try_recv().ok()
     }
 }
 
-pub fn channel(ring: impl Fn() + Send + Sync + 'static) -> (Doorbell, Inbox) {
+pub fn channel<T>(ring: impl Fn() + Send + Sync + 'static) -> (Doorbell<T>, Inbox<T>) {
     let (queue, inbox) = mpsc::channel();
     (
         Doorbell {

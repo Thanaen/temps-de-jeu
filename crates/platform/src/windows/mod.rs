@@ -458,4 +458,3 @@ mod tests {
         assert!(settings.language.contains('-'), "{}", settings.language);
     }
 }
-

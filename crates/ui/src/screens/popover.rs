@@ -3,8 +3,14 @@
 //! l'icône sous Windows et macOS. Le jeu en cours et sa durée, le temps du
 //! jour, « Ouvrir Temps de Jeu » et « Quitter et arrêter le suivi ».
 //!
-//! Il se ferme quand il perd le focus, à Échap, et quand l'agent qui l'a
-//! lancé ferme son entrée standard (second clic sur l'icône, agent arrêté).
+//! Il se ferme quand il perd le focus, à Échap, après une action, et quand
+//! l'agent qui l'a lancé ferme son entrée standard (second clic sur l'icône,
+//! agent arrêté).
+//!
+//! La fenêtre a la hauteur du popover en jeu, et le panneau s'y colle du côté
+//! de l'icône sur un fond transparent : une session qui commence ou finit
+//! popover ouvert change le panneau, jamais la fenêtre, que GPUI ne sait
+//! agrandir que depuis un coin.
 
 use std::time::{Duration, Instant};
 
@@ -22,10 +28,10 @@ use crate::duration::{DurationStyle, duration};
 use crate::env::Env;
 use crate::feed::{Feed, FeedHandle, FeedNow, Loss};
 use crate::focus::focus_ring;
-use crate::i18n::{I18n, Template, Text};
+use crate::i18n::{I18n, Text};
 use crate::monogram::monogram;
 use crate::name::{NameStyle, name_label};
-use crate::strip::{idle_dot, live_dot, lost_dot, since};
+use crate::strip::{SessionText, idle_dot, line, live_dot, lost_dot};
 use crate::text::small;
 use crate::theme::{Colors, font, radius, size, space, type_size};
 
@@ -35,39 +41,11 @@ actions!(popover, [Dismiss]);
 /// « depuis » suit le nom de près.
 const NAME_LINE_HEIGHT: f32 = 1.25;
 
-/// Largeur du popover, bord compris (planche : 312 px).
+/// Taille de la fenêtre : la largeur de la planche, et la hauteur du panneau
+/// en jeu, le plus haut, mesurée sur le rendu (la planche fait 227 px à
+/// l'arrondi des interlignes près).
 pub const WIDTH: Pixels = px(312.);
-
-/// Ce que montre le bloc du haut, qui fixe la hauteur du popover : la fenêtre
-/// ne se mesure pas sur son contenu.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Shape {
-    /// L'état du suivi, sur une ligne.
-    Resting,
-    /// Une session : « En cours », puis le jeu avec son monogramme.
-    Playing,
-}
-
-impl Shape {
-    /// `None` tant que l'agent n'a rien dit : la forme reste celle que
-    /// l'agent a donnée au lancement.
-    pub fn of(now: &FeedNow) -> Option<Shape> {
-        match now {
-            FeedNow::Waiting => None,
-            FeedNow::Live(live) if live.current.is_some() => Some(Shape::Playing),
-            FeedNow::Live(_) | FeedNow::Lost { .. } => Some(Shape::Resting),
-        }
-    }
-
-    /// Hauteurs mesurées sur le rendu, bords compris : la planche fait
-    /// 227 px en jeu, à l'arrondi des interlignes près.
-    pub fn height(self) -> Pixels {
-        match self {
-            Shape::Resting => px(168.),
-            Shape::Playing => px(228.),
-        }
-    }
-}
+pub const HEIGHT: Pixels = px(228.);
 
 /// Ce que font les deux lignes du bas. Sortis de l'écran : l'ouverture lance
 /// un processus, l'arrêt parle à l'agent.
@@ -85,28 +63,27 @@ pub struct Popover {
     /// La fenêtre a eu le focus une fois : avant, perdre le focus ne veut
     /// rien dire (elle s'ouvre).
     was_active: bool,
-    /// Ce que la fenêtre a la hauteur de montrer.
-    shape: Shape,
-    /// Le popover est au-dessus de l'icône : grandir le ferait passer sous
-    /// la barre des tâches.
+    /// Le popover est au-dessus de l'icône : le panneau se colle en bas de
+    /// la fenêtre.
     above: bool,
-    /// L'agent a donné un premier état.
-    heard: bool,
+    /// Le temps du jour écrit en base, lu quand l'état en direct ne le donne
+    /// pas : agent injoignable, ou dernier état d'un autre jour.
+    stored: Option<Duration>,
 }
 
 impl Popover {
-    /// `shape` : ce que la fenêtre, déjà ouverte, a la hauteur de montrer ;
-    /// `above` : elle est au-dessus de l'icône.
     pub fn new(
         actions: Actions,
-        shape: Shape,
         above: bool,
         window: &mut Window,
         cx: &mut Context<Popover>,
     ) -> Popover {
         let feed = cx.global::<FeedHandle>().0.clone();
-        cx.observe(&feed, |_: &mut Popover, _, cx| cx.notify())
-            .detach();
+        cx.observe(&feed, |popover: &mut Popover, _, cx| {
+            popover.read_stored(cx);
+            cx.notify();
+        })
+        .detach();
         cx.observe_window_activation(window, |popover, window, cx| {
             if window.is_window_active() {
                 popover.was_active = true;
@@ -124,14 +101,34 @@ impl Popover {
             quit_focus: cx.focus_handle().tab_stop(true),
             actions,
             was_active: false,
-            shape,
             above,
-            heard: false,
+            stored: None,
         }
     }
 
     pub fn bind_keys(cx: &mut App) {
         cx.bind_keys([gpui::KeyBinding::new("escape", Dismiss, None)]);
+    }
+
+    /// Relit le temps du jour en base quand l'état en direct ne le donne
+    /// pas, une fois par état reçu.
+    fn read_stored(&mut self, cx: &mut Context<Popover>) {
+        let clock = cx.global::<Clock>();
+        let now = self.feed.read(cx).now(Instant::now(), clock);
+        let today = clock.now();
+        let live_today = now.live().is_some_and(|live| live.on == Some(today.date()));
+        self.stored = None;
+        if matches!(now, FeedNow::Waiting) || live_today {
+            return;
+        }
+        let first_weekday = cx.global::<Env>().first_weekday;
+        self.stored = cx
+            .global::<Database>()
+            .read(|store| store.week_stats(today, first_weekday))
+            .map(|stats| {
+                let day = stats.days.iter().find(|day| day.date == stats.today);
+                day.map_or(Duration::ZERO, |day| day.active)
+            });
     }
 
     fn open(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Popover>) {
@@ -146,48 +143,14 @@ impl Popover {
 }
 
 impl Render for Popover {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Popover>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Popover>) -> impl IntoElement {
         let colors = Appearance::colors(cx);
         let env = *cx.global::<Env>();
-        let now = self.feed.read(cx).now(Instant::now(), cx.global::<Clock>());
-        // Une session commence ou finit popover ouvert, ou l'agent s'arrête :
-        // la fenêtre suit, depuis son coin haut gauche. Au-dessus de l'icône,
-        // elle passerait sous la barre des tâches ou laisserait un vide : elle
-        // se ferme, un nouveau clic la rouvre à la bonne taille. Sauf au
-        // premier état reçu, que le popover doit montrer : l'agent a donné
-        // la forme au lancement, un écart y est rare (une session finie entre
-        // le clic et la réponse, une version d'agent différente).
-        if let Some(shape) = Shape::of(&now) {
-            let first = !std::mem::replace(&mut self.heard, true);
-            if shape != self.shape {
-                if self.above && !first {
-                    cx.quit();
-                } else {
-                    self.shape = shape;
-                    window.resize(gpui::size(WIDTH, shape.height()));
-                }
-            }
-        }
-        let stored = matches!(now, FeedNow::Lost { .. })
-            .then(|| stored_today(cx))
-            .flatten();
-        let i18n = cx.global::<I18n>();
         let clock = cx.global::<Clock>();
-        let today = today(&now, stored, clock, i18n, &colors);
-        div()
-            .id("popover")
-            .track_focus(&self.focus)
-            .key_context("Popover")
-            .on_action(cx.listener(|_, _: &Dismiss, _, cx| cx.quit()))
-            .on_action(cx.listener(|_, _: &crate::shell::FocusNext, window, cx| {
-                window.focus_next(cx);
-            }))
-            .on_action(
-                cx.listener(|_, _: &crate::shell::FocusPrevious, window, cx| {
-                    window.focus_prev(cx);
-                }),
-            )
-            .size_full()
+        let i18n = cx.global::<I18n>();
+        let now = self.feed.read(cx).now(Instant::now(), clock);
+        let today = today(&now, self.stored, clock, i18n, &colors);
+        let panel = div()
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -195,10 +158,6 @@ impl Render for Popover {
             .bg(colors.bg_raised)
             .border_1()
             .border_color(colors.border_strong)
-            .font_family(font::TEXT)
-            .text_size(type_size::BODY)
-            .line_height(relative(type_size::LINE_HEIGHT_TEXT))
-            .text_color(colors.text_primary)
             .child(state(&now, clock, &env, i18n, &colors))
             .child(
                 div()
@@ -233,25 +192,39 @@ impl Render for Popover {
                         &colors,
                         cx.listener(Popover::stop),
                     )),
+            );
+        let root = div()
+            .id("popover")
+            .track_focus(&self.focus)
+            .key_context("Popover")
+            .on_action(cx.listener(|_, _: &Dismiss, _, cx| cx.quit()))
+            .on_action(cx.listener(|_, _: &crate::shell::FocusNext, window, cx| {
+                window.focus_next(cx);
+            }))
+            .on_action(
+                cx.listener(|_, _: &crate::shell::FocusPrevious, window, cx| {
+                    window.focus_prev(cx);
+                }),
             )
+            .size_full()
+            .flex()
+            .flex_col()
+            .font_family(font::TEXT)
+            .text_size(type_size::BODY)
+            .line_height(relative(type_size::LINE_HEIGHT_TEXT))
+            .text_color(colors.text_primary);
+        if self.above {
+            root.justify_end().child(panel)
+        } else {
+            root.child(panel)
+        }
     }
 }
 
-/// Le temps du jour écrit en base, comme l'accueil le compte sans l'agent.
-fn stored_today(cx: &App) -> Option<Duration> {
-    let now = cx.global::<Clock>().now();
-    let first_weekday = cx.global::<Env>().first_weekday;
-    let stats = cx
-        .global::<Database>()
-        .read(|store| store.week_stats(now, first_weekday))?;
-    let today = stats.days.iter().find(|day| day.date == stats.today);
-    Some(today.map_or(Duration::ZERO, |day| day.active))
-}
-
-/// Le temps du jour, celui du dernier état s'il est d'aujourd'hui. Sans
-/// liaison avec l'agent, celui de la base (`stored`) ; sans base, il n'est
-/// pas connu : ni zéro, qui dirait « rien joué » (DESIGN.md, règle 14), ni
-/// rien du tout tant que l'agent n'a pas répondu.
+/// Le temps du jour : celui du dernier état s'il est d'aujourd'hui, sinon
+/// celui de la base (`stored`) ; sans l'un ni l'autre, il n'est pas connu :
+/// ni zéro, qui dirait « rien joué » (DESIGN.md, règle 14), ni rien du tout
+/// tant que l'agent n'a pas répondu.
 fn today(
     now: &FeedNow,
     stored: Option<Duration>,
@@ -260,23 +233,16 @@ fn today(
     colors: &Colors,
 ) -> Option<AnyElement> {
     let style = DurationStyle::lead(colors, FontWeight::NORMAL);
-    match now {
-        FeedNow::Live(live) => {
-            let ms = if live.on == Some(clock.now().date()) {
-                live.today_active_ms
-            } else {
-                0
-            };
-            let today = Duration::from_millis(ms.max(0).unsigned_abs());
-            Some(duration("popover-today", today, &style, i18n).into_any_element())
-        }
-        FeedNow::Lost { .. } if let Some(stored) = stored => {
-            Some(duration("popover-today", stored, &style, i18n).into_any_element())
-        }
-        FeedNow::Lost { .. } => Some(
+    let live = now
+        .live()
+        .filter(|live| live.on == Some(clock.now().date()))
+        .map(|live| Duration::from_millis(live.today_active_ms.max(0).unsigned_abs()));
+    match (live.or(stored), now) {
+        (Some(today), _) => Some(duration("popover-today", today, &style, i18n).into_any_element()),
+        (None, FeedNow::Waiting) => None,
+        (None, _) => Some(
             small(i18n.text(Text::PopoverTodayUnknown), colors.text_secondary).into_any_element(),
         ),
-        FeedNow::Waiting => None,
     }
 }
 
@@ -351,17 +317,11 @@ fn playing(
     i18n: &I18n,
     colors: &Colors,
 ) -> (Div, Option<String>) {
-    let active = Duration::from_millis(current.active_ms.max(0).unsigned_abs());
-    let since = clock
-        .local(current.session_started_at)
-        .map(|started| since(started, clock.now(), i18n))
-        .unwrap_or_default();
-    let spoken = i18n.duration_spoken(active);
-    let aria = i18n.template(Template::LiveAria {
-        game: &current.name,
-        duration: &spoken,
-        since: &since,
-    });
+    let SessionText {
+        active,
+        since,
+        aria,
+    } = SessionText::of(current, clock, i18n);
     let name = NameStyle {
         size: type_size::LEAD,
         weight: FontWeight::SEMIBOLD,
@@ -412,14 +372,6 @@ fn playing(
                 ))),
         );
     (block, Some(aria))
-}
-
-/// Un texte d'une ligne, jamais coupé.
-fn line(text: impl Into<SharedString>, weight: FontWeight, color: gpui::Rgba) -> Div {
-    small(text, color)
-        .flex_none()
-        .whitespace_nowrap()
-        .font_weight(weight)
 }
 
 /// Une ligne d'action, comme une entrée de menu : 32 px de haut, fond au

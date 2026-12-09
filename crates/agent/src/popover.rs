@@ -2,133 +2,189 @@
 //! lance `temps-de-jeu --popover` près de l'icône et lui tient l'entrée
 //! standard ouverte. Un second clic la ferme, ce qui ferme le popover.
 //!
-//! Le popover écrit une ligne quand il est à l'écran : l'agent mesure ainsi
-//! son délai d'apparition. Deux ouvertures de suite au-delà de [`SLOW`], et
-//! le clic principal montre le menu natif à la place (research.md R2).
+//! Le popover écrit [`SHOWN`] quand il est à l'écran : l'agent mesure ainsi
+//! son délai d'apparition. Deux ouvertures de suite au-delà de [`SLOW`], ou
+//! ratées, et le clic principal montre le menu natif à la place
+//! (research.md R2).
+//!
+//! Tout l'état vit sur le fil de la boucle ([`Popovers`]) ; les fils qui
+//! suivent chaque popover lui rapportent par sa file ([`Report`]).
 
 use std::io::{BufRead as _, BufReader};
 use std::path::Path;
 use std::process::{ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use tdj_platform::spawn::{ANCHOR_ARG, PLAYING_ARG, POPOVER_ARG};
+#[cfg(any(windows, test))]
+use tdj_platform::popover::Rect;
+use tdj_platform::popover::{PopoverArgs, SHOWN};
 
+use crate::inbox::Doorbell;
 use crate::report;
 
 /// Délai d'apparition acceptable (research.md R2).
 pub const SLOW: Duration = Duration::from_millis(300);
 
-/// Ouvertures lentes de suite après lesquelles le menu natif remplace le
-/// popover : une seule peut venir d'un disque encore froid.
+/// Ouvertures lentes ou ratées de suite après lesquelles le menu natif
+/// remplace le popover : une seule peut venir d'un disque encore froid.
 const SLOW_IN_A_ROW: u32 = 2;
 
-/// Un clic qui suit de si près la fermeture du popover est celui qui l'a
-/// fermé : sous Windows, appuyer sur la barre des tâches lui retire le focus
-/// avant que le clic n'arrive à l'agent.
+/// Un clic qui suit de si près l'ouverture ou la fermeture du popover en
+/// fait partie : le second relâcher d'un double-clic, ou le clic qui lui a
+/// retiré le focus (sous Windows, appuyer sur la barre des tâches le fait
+/// avant que le clic n'arrive à l'agent).
 const SAME_CLICK: Duration = Duration::from_millis(500);
 
-/// Un écran, en pixels physiques, et son échelle.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Monitor {
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
-    pub scale: f64,
+/// Ce qui arrive à la file du popover.
+#[derive(Debug)]
+pub enum Event {
+    /// Clic principal sur l'icône, à cet endroit, en pixels physiques.
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+    Click(tray_icon::Rect),
+    Report(Report),
 }
 
-/// L'icône en pixels logiques de l'écran qui la porte, ceux du popover.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Anchor {
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
-}
-
-impl Anchor {
-    /// L'icône que `tray-icon` donne en pixels physiques (`x`, `y`,
-    /// `width`, `height`), ramenée à l'échelle de l'écran qui contient son
-    /// centre ; sans écran trouvé, l'échelle 1.
-    pub fn of(x: f64, y: f64, width: f64, height: f64, monitors: &[Monitor]) -> Anchor {
-        let (cx, cy) = (x + width / 2., y + height / 2.);
-        let scale = monitors
-            .iter()
-            .find(|m| cx >= m.x && cx < m.x + m.width && cy >= m.y && cy < m.y + m.height)
-            .map_or(1., |m| m.scale);
-        Anchor {
-            x: x / scale,
-            y: y / scale,
-            width: width / scale,
-            height: height / scale,
-        }
-    }
-
-    /// L'argument que lit le popover.
-    pub fn arg(&self) -> String {
-        format!("{},{},{},{}", self.x, self.y, self.width, self.height)
-    }
+/// Ce que le fil qui suit un popover rapporte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Report {
+    /// Le popover `id` est à l'écran, `after` son lancement.
+    Shown { id: u64, after: Duration },
+    /// Le popover `id` s'est fermé à `at`, en ayant été à l'écran ou non.
+    Exited { id: u64, at: Instant, shown: bool },
 }
 
 /// Ce que fait un clic sur l'icône.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Click {
-    Open,
+    Open(u64),
     Close,
-    /// Le clic a déjà fermé le popover en lui retirant le focus.
     Nothing,
 }
 
-/// `shown` : le popover lancé au dernier clic, s'il y en a un, avec l'heure
-/// où il s'est fermé de lui-même, s'il l'a fait.
-pub fn click(shown: Option<Option<Instant>>, now: Instant) -> Click {
-    match shown {
-        None => Click::Open,
-        Some(None) => Click::Close,
-        Some(Some(exited)) if now.saturating_duration_since(exited) < SAME_CLICK => Click::Nothing,
-        Some(Some(_)) => Click::Open,
-    }
+#[derive(Debug, Default)]
+enum Last {
+    #[default]
+    None,
+    Open {
+        id: u64,
+        at: Instant,
+    },
+    Closed {
+        at: Instant,
+    },
 }
 
-/// Le popover lancé au dernier clic.
-struct Shown {
-    /// La fermer ferme le popover.
-    _stdin: ChildStdin,
-    /// Il s'est fermé de lui-même, à cette heure.
-    exited: Arc<Mutex<Option<Instant>>>,
+/// L'état du popover, sans processus : ce que décident chaque clic et chaque
+/// rapport.
+#[derive(Debug, Default)]
+pub struct Popovers {
+    last: Last,
+    next_id: u64,
+    /// Ouvertures lentes ou ratées de suite.
+    slow: u32,
 }
 
-#[derive(Default)]
-pub struct Popover {
-    shown: Option<Shown>,
-    /// Ouvertures lentes de suite, tous popovers confondus.
-    slow: Arc<AtomicU32>,
-}
-
-impl Popover {
-    /// Ouvre ou ferme le popover au clic. `exe` : l'exécutable de l'app.
-    pub fn click(&mut self, exe: &Path, anchor: Anchor, playing: bool, now: Instant) {
-        let shown = self.shown.take().map(|shown| *lock(&shown.exited));
-        if click(shown, now) == Click::Open {
-            match self.spawn(exe, anchor, playing) {
-                Ok(shown) => self.shown = Some(shown),
-                Err(e) => report(format!("ouverture du popover : {e}")),
+impl Popovers {
+    pub fn click(&mut self, now: Instant) -> Click {
+        let last = std::mem::take(&mut self.last);
+        if self.native() {
+            // Le menu natif s'ouvre seul ; un popover resté ouvert se ferme.
+            return match last {
+                Last::Open { .. } => Click::Close,
+                _ => Click::Nothing,
+            };
+        }
+        let recent = |at: Instant| now.saturating_duration_since(at) < SAME_CLICK;
+        match last {
+            Last::Open { id, at } if recent(at) => {
+                self.last = Last::Open { id, at };
+                Click::Nothing
+            }
+            Last::Open { .. } => Click::Close,
+            Last::Closed { at } if recent(at) => Click::Nothing,
+            Last::None | Last::Closed { .. } => {
+                let id = self.next_id;
+                self.next_id += 1;
+                self.last = Last::Open { id, at: now };
+                Click::Open(id)
             }
         }
     }
 
-    /// Les ouvertures sont trop lentes : le menu natif prend la place.
-    pub fn too_slow(&self) -> bool {
-        self.slow.load(Ordering::Relaxed) >= SLOW_IN_A_ROW
+    /// Prend un rapport ; `true` quand le menu natif prend la place du
+    /// popover, une seule fois.
+    pub fn report(&mut self, report: Report) -> bool {
+        let was_native = self.native();
+        match report {
+            Report::Shown { after, .. } => {
+                self.slow = if after > SLOW { self.slow + 1 } else { 0 };
+            }
+            Report::Exited { id, at, shown } => {
+                if matches!(self.last, Last::Open { id: open, .. } if open == id) {
+                    self.last = Last::Closed { at };
+                }
+                // Fermé sans jamais être à l'écran : planté, ou trop lent.
+                if !shown {
+                    self.slow += 1;
+                }
+            }
+        }
+        self.native() && !was_native
     }
 
-    fn spawn(&self, exe: &Path, anchor: Anchor, playing: bool) -> std::io::Result<Shown> {
+    /// Le clic principal montre le menu natif.
+    pub fn native(&self) -> bool {
+        self.slow >= SLOW_IN_A_ROW
+    }
+}
+
+/// Les popovers lancés : l'état, l'entrée du dernier, et la file où leurs
+/// fils rapportent.
+pub struct Launcher {
+    state: Popovers,
+    /// La fermer ferme le popover.
+    stdin: Option<ChildStdin>,
+    reports: Doorbell<Event>,
+}
+
+impl Launcher {
+    pub fn new(reports: Doorbell<Event>) -> Launcher {
+        Launcher {
+            state: Popovers::default(),
+            stdin: None,
+            reports,
+        }
+    }
+
+    /// Ouvre ou ferme le popover au clic. `exe` : l'exécutable de l'app.
+    pub fn click(&mut self, exe: &Path, args: PopoverArgs, now: Instant) {
+        match self.state.click(now) {
+            Click::Nothing => {}
+            Click::Close => self.stdin = None,
+            Click::Open(id) => match self.spawn(exe, args, id) {
+                Ok(stdin) => self.stdin = Some(stdin),
+                Err(e) => {
+                    report(format!("ouverture du popover : {e}"));
+                    let at = Instant::now();
+                    self.state.report(Report::Exited {
+                        id,
+                        at,
+                        shown: false,
+                    });
+                }
+            },
+        }
+    }
+
+    /// Voir [`Popovers::report`].
+    pub fn report(&mut self, report: Report) -> bool {
+        self.state.report(report)
+    }
+
+    fn spawn(&self, exe: &Path, args: PopoverArgs, id: u64) -> std::io::Result<ChildStdin> {
         let mut command = Command::new(exe);
         command
-            .args([POPOVER_ARG, ANCHOR_ARG, &anchor.arg()])
-            .args(playing.then_some(PLAYING_ARG))
+            .args(args.to_args())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -137,32 +193,56 @@ impl Popover {
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             unreachable!("entrée et sortie demandées en tubes");
         };
-        let exited = Arc::new(Mutex::new(None));
-        let (slow, done) = (Arc::clone(&self.slow), Arc::clone(&exited));
+        let reports = self.reports.clone();
         std::thread::spawn(move || {
+            let mut stdout = BufReader::new(stdout);
             let mut line = String::new();
-            if BufReader::new(stdout)
-                .read_line(&mut line)
-                .is_ok_and(|n| n > 0)
-            {
-                if started.elapsed() > SLOW {
-                    slow.fetch_add(1, Ordering::Relaxed);
-                } else {
-                    slow.store(0, Ordering::Relaxed);
-                }
+            let shown = stdout.read_line(&mut line).is_ok() && line.trim_end() == SHOWN;
+            if shown {
+                let after = started.elapsed();
+                reports.post(Event::Report(Report::Shown { id, after }));
             }
+            // La suite de la sortie est lue jusqu'au bout sur un autre fil :
+            // fermée, elle ferait échouer une écriture du popover ; attendue
+            // ici, elle retiendrait le rapport de fermeture tant qu'une app
+            // ouverte depuis le popover en garde une copie (Windows).
+            std::thread::spawn(move || std::io::copy(&mut stdout, &mut std::io::sink()));
             let _ = child.wait();
-            *lock(&done) = Some(Instant::now());
+            let at = Instant::now();
+            reports.post(Event::Report(Report::Exited { id, at, shown }));
         });
-        Ok(Shown {
-            _stdin: stdin,
-            exited,
-        })
+        Ok(stdin)
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+/// Un écran, en pixels physiques du bureau, et son échelle (Windows).
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Monitor {
+    pub frame: Rect,
+    pub scale: f64,
+}
+
+/// L'icône que `tray-icon` donne en pixels physiques du bureau, en pixels
+/// logiques à l'échelle de l'écran qui contient son centre, ceux de GPUI
+/// sous Windows. Sans écran trouvé, l'échelle 1. (Sous macOS, l'agent lit
+/// la place de l'icône à AppKit : `tdj_platform::macos::status_item_anchor`.)
+#[cfg(any(windows, test))]
+pub fn anchor(icon: Rect, monitors: &[Monitor]) -> Rect {
+    let (cx, cy) = (icon.x + icon.width / 2., icon.y + icon.height / 2.);
+    let scale = monitors
+        .iter()
+        .find(|m| {
+            let f = m.frame;
+            cx >= f.x && cx < f.x + f.width && cy >= f.y && cy < f.y + f.height
+        })
+        .map_or(1., |m| m.scale);
+    Rect {
+        x: icon.x / scale,
+        y: icon.y / scale,
+        width: icon.width / scale,
+        height: icon.height / scale,
+    }
 }
 
 #[cfg(test)]

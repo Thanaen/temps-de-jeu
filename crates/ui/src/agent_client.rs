@@ -157,28 +157,37 @@ pub fn stop_agent(app_version: &str) -> Result<(), String> {
 }
 
 /// « Quitter et arrêter le suivi » : demande à l'agent de s'arrêter, sur une
-/// connexion à part, et attend sa réponse au plus `wait`. L'agent répond
-/// avant de fermer le socket ; partir sans l'attendre pourrait couper la
-/// commande en route (tubes nommés sous Windows).
+/// connexion à part, et attend sa réponse, le tout au plus `wait`. Partir
+/// sans réponse pourrait couper la commande en route (tubes nommés sous
+/// Windows). La version du protocole ne compte pas : `quit` est dans toutes,
+/// et c'est le moyen d'arrêter un agent d'une autre version.
 pub fn quit(endpoint: &Endpoint, app_version: &str, wait: Duration) -> Result<(), LinkError> {
-    let connection = Connection::connect(endpoint).map_err(LinkError::Unreachable)?;
-    let AgentLink { mut connection, .. } = handshake(connection, app_version)?;
-    connection
-        .send(&UiMessage::Quit { request_id: 1 })
-        .map_err(LinkError::Handshake)?;
     let (done, answered) = std::sync::mpsc::channel();
+    let (endpoint, app_version) = (endpoint.clone(), app_version.to_owned());
     thread::spawn(move || {
-        // L'état en direct peut passer avant la réponse ; la fermeture du
-        // socket vaut réponse.
-        while let Ok(Some(message)) = connection.recv::<AgentMessage>() {
-            if matches!(message, AgentMessage::Result(_)) {
-                break;
+        let asked = (|| {
+            let mut connection = Connection::connect(&endpoint).map_err(LinkError::Unreachable)?;
+            connection
+                .hello::<AgentMessage>(&Hello::current(&app_version))
+                .map_err(LinkError::Handshake)?;
+            connection
+                .send(&UiMessage::Quit { request_id: 1 })
+                .map_err(LinkError::Handshake)?;
+            // L'état en direct peut passer avant la réponse ; la fermeture
+            // du socket vaut réponse.
+            while let Ok(Some(message)) = connection.recv::<AgentMessage>() {
+                if matches!(message, AgentMessage::Result(_)) {
+                    break;
+                }
             }
-        }
-        let _ = done.send(());
+            Ok(())
+        })();
+        let _ = done.send(asked);
     });
-    let _ = answered.recv_timeout(wait);
-    Ok(())
+    answered.recv_timeout(wait).unwrap_or_else(|_| {
+        let late = io::Error::new(io::ErrorKind::TimedOut, "pas de réponse de l'agent");
+        Err(LinkError::Unreachable(late))
+    })
 }
 
 #[derive(Debug)]
