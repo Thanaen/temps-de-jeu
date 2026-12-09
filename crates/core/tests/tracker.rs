@@ -551,6 +551,23 @@ fn an_xwayland_game_is_not_degraded_before_its_window_opens() {
     assert_near(session.active(), secs(600), POLL_ACTIVE);
 }
 
+/// FR-056 : un premier plan devenu illisible (serveur X perdu) dégrade la
+/// session, même si le jeu a déjà été vu au premier plan.
+#[test]
+fn a_lost_foreground_degrades_even_after_the_game_was_seen() {
+    let mut run = Run::new(T0);
+    run.game(0, 7, "Hades")
+        .on(0, Event::Foreground(Foreground::Process(7)))
+        .on(60, Event::Foreground(Foreground::Unknown))
+        .inputs(0, 600, 30)
+        .on(600, Event::Stop(7))
+        .until(700);
+
+    let session = run.only("Hades");
+    assert_eq!(session.precision, Precision::Degraded);
+    assert_near(session.active(), secs(600), POLL_ACTIVE);
+}
+
 /// FR-056 : sans mesure de l'activité, tout le premier plan compte et la
 /// mesure est dégradée, même si l'activité redevient lisible.
 #[test]

@@ -64,9 +64,9 @@ impl Foreground {
         }
     }
 
-    /// La source voit une fenêtre de ce programme. Un premier plan inconnu
-    /// pour lui plus tôt venait d'avant cette fenêtre : un jeu XWayland qui
-    /// démarre n'est pas encore client de XWayland (research.md R5).
+    /// La source voit ce programme : au premier plan, ou client de XWayland.
+    /// S'il n'était pas client plus tôt, il n'avait pas encore de fenêtre :
+    /// un jeu XWayland qui démarre (research.md R5).
     pub fn shows(&self, mut pids: impl Iterator<Item = u32>) -> bool {
         match self {
             Foreground::Process(front) => pids.any(|pid| pid == *front),

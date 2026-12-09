@@ -107,18 +107,22 @@ struct Session {
     pending: Duration,
     /// L'activité n'a pas pu être lue à un sondage (FR-056).
     input_lost: bool,
-    /// Le premier plan de ce programme n'a pas pu être lu à un sondage.
+    /// Le premier plan n'a pas pu être lu à un sondage (FR-056).
+    front_unknown: bool,
+    /// Sous Wayland, le programme n'était pas client de XWayland à un
+    /// sondage : jeu Wayland natif, ou jeu XWayland avant sa fenêtre.
     front_guessed: bool,
-    /// La source du premier plan a vu une fenêtre du programme.
+    /// La source du premier plan a vu le programme comme client X.
     window_seen: bool,
     last_checkpoint: Monotonic,
 }
 
 impl Session {
-    /// Un premier plan inconnu ne dégrade que le programme dont aucune
-    /// fenêtre n'a été vue : sinon, il venait d'avant sa fenêtre.
+    /// Un programme qui n'était pas client de XWayland ne dégrade la mesure
+    /// que s'il ne l'est jamais devenu : sinon, il n'avait pas encore de
+    /// fenêtre (research.md R5).
     fn precision(&self) -> Precision {
-        if self.input_lost || (self.front_guessed && !self.window_seen) {
+        if self.input_lost || self.front_unknown || (self.front_guessed && !self.window_seen) {
             Precision::Degraded
         } else {
             Precision::Full
@@ -127,7 +131,12 @@ impl Session {
 
     fn see(&mut self, foreground: &Foreground, processes: &[RunningProcess], input_known: bool) {
         self.input_lost |= !input_known;
-        self.front_guessed |= foreground.holds(pids(processes)).is_none();
+        if foreground.holds(pids(processes)).is_none() {
+            match foreground {
+                Foreground::Unknown => self.front_unknown = true,
+                _ => self.front_guessed = true,
+            }
+        }
         self.window_seen |= foreground.shows(pids(processes));
     }
 
@@ -381,6 +390,7 @@ impl Tracker {
                 active: Duration::ZERO,
                 pending: Duration::ZERO,
                 input_lost: false,
+                front_unknown: false,
                 front_guessed: false,
                 window_seen: false,
                 last_checkpoint: obs.mono,
