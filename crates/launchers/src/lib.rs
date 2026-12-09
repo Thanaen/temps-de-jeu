@@ -17,6 +17,9 @@ pub mod battlenet;
 pub mod ea;
 pub mod epic;
 pub mod gog;
+pub mod heroic;
+pub mod lutris;
+pub mod mac_app_store;
 pub mod registry;
 pub mod steam;
 #[cfg(any(test, feature = "testing"))]
@@ -74,7 +77,16 @@ pub trait LauncherCatalog {
 /// launchers déclarent le même dossier (un jeu Ubisoft acheté sur Steam),
 /// le premier l'emporte, donc les boutiques avant les launchers d'éditeur.
 pub fn system_catalogs() -> Vec<Box<dyn LauncherCatalog>> {
-    let mut catalogs: Vec<Box<dyn LauncherCatalog>> = vec![Box::new(steam::Steam::system())];
+    let mut catalogs: Vec<Box<dyn LauncherCatalog>> = vec![
+        Box::new(steam::Steam::system()),
+        Box::new(heroic::Heroic::system()),
+    ];
+    if cfg!(all(unix, not(target_os = "macos"))) {
+        catalogs.push(Box::new(lutris::Lutris::system()));
+    }
+    if cfg!(target_os = "macos") {
+        catalogs.push(Box::new(mac_app_store::MacAppStore::system()));
+    }
     if cfg!(windows) {
         catalogs.push(Box::new(epic::Epic::system()));
         catalogs.push(Box::new(gog::CATALOG));

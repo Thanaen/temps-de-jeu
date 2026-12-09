@@ -1,0 +1,27 @@
+{
+  "installed": [
+    {
+      "platform": "linux",
+      "executable": "",
+      "install_path": "/home/joueur/Games/Heroic/Lanterne Rouge",
+      "install_size": "2.1 GiB",
+      "is_dlc": false,
+      "version": "1.4",
+      "appName": "1453375253",
+      "installedDLCs": [],
+      "language": "fr-FR",
+      "versionEtag": "\"0f1e2d\"",
+      "buildId": "5678"
+    },
+    {
+      "platform": "windows",
+      "executable": "",
+      "install_path": "/home/joueur/Games/Heroic/Archipel",
+      "install_size": "800 MiB",
+      "is_dlc": false,
+      "version": "2.0",
+      "appName": "1207666000",
+      "language": "fr-FR"
+    }
+  ]
+}

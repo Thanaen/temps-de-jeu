@@ -94,8 +94,8 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 ### L08 · Catalogues Linux et macOS : Lutris, Heroic, App Store (issue #18)
 
-- [ ] T028 [P] [US1] Fichiers anonymisés dans `tests/fixtures/{lutris,heroic,mac_app_store}/` (une `pga.db` minimale, les JSON de Heroic, un `Info.plist`)
-- [ ] T029 [US1] Modules `crates/launchers/src/{lutris,heroic,mac_app_store}.rs` (research.md R7)
+- [x] T028 [P] [US1] Fichiers anonymisés dans `tests/fixtures/{lutris,heroic,mac_app_store}/` (une `pga.db` minimale, écrite en SQL dans `pga.sql` et créée par les tests, les JSON de Heroic, un `Info.plist`)
+- [x] T029 [US1] Modules `crates/launchers/src/{lutris,heroic,mac_app_store}.rs` (research.md R7)
 
 ### L09 · Adaptateurs Windows (issue #19)
 
@@ -239,7 +239,7 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 ### L28 · Mesure du panel de détection
 
-- [ ] T075a Sur un vrai Windows, exporter le registre et les manifestes des launchers de T026 (Epic, GOG, Battle.net, EA, Ubisoft), remplacer les fichiers reconstitués par des copies anonymisées, et corriger les catalogues et research.md R7 si le format réel diffère (en particulier EA et Battle.net : vérifier aussi que l'anti-triche d'EA n'est pas pris pour un jeu, et l'encodage des manifestes d'Epic)
+- [ ] T075a Sur un vrai Windows, exporter le registre et les manifestes des launchers de T026 (Epic, GOG, Battle.net, EA, Ubisoft), puis, sous Linux et macOS, les fichiers de Lutris, Heroic et de l'App Store (T028), remplacer les fichiers reconstitués par des copies anonymisées, et corriger les catalogues et research.md R7 si le format réel diffère (en particulier EA et Battle.net : vérifier aussi que l'anti-triche d'EA n'est pas pris pour un jeu, et l'encodage des manifestes d'Epic)
 - [ ] T075 Outil `crates/launchers/examples/panel.rs` qui rejoue le panel et le corpus de l'issue #6 et sort le taux de jeux bien nommés et la liste des faux positifs (SC-001, SC-002)
 
 ### Avant la version

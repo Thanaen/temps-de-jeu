@@ -1,0 +1,29 @@
+{
+  "games": [
+    {
+      "runner": "sideload",
+      "app_name": "xk2Pq9ZtR1",
+      "title": "Petit Jeu Maison",
+      "install": {
+        "executable": "/home/joueur/Jeux/petit-jeu/petit-jeu.sh",
+        "platform": "linux",
+        "is_dlc": false
+      },
+      "folder_name": "/home/joueur/Jeux/petit-jeu",
+      "is_installed": true,
+      "canRunOffline": true
+    },
+    {
+      "runner": "sideload",
+      "app_name": "Wb7Lm3",
+      "title": "Jeu dans le navigateur",
+      "install": {
+        "platform": "Browser",
+        "is_dlc": false
+      },
+      "is_installed": true,
+      "browserUrl": "https://example.org/jeu",
+      "canRunOffline": false
+    }
+  ]
+}

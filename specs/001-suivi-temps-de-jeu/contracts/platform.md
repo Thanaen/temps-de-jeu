@@ -128,7 +128,7 @@ pub trait LauncherCatalog {
 pub fn system_catalogs() -> Vec<Box<dyn LauncherCatalog>>;
 ```
 
-`system_catalogs` rend Steam partout, puis sous Windows Epic, GOG, Battle.net, EA et Ubisoft Connect. Quand deux catalogues déclarent le même dossier (Ubisoft Connect inscrit aussi les jeux Ubisoft achetés sur Steam ou Epic), le classement donne le jeu au premier : les boutiques passent avant les launchers d'éditeur.
+`system_catalogs` rend Steam et Heroic partout, Lutris sous Linux, l'App Store sous macOS, puis sous Windows Epic, GOG, Battle.net, EA et Ubisoft Connect. Quand deux catalogues déclarent le même dossier (Ubisoft Connect inscrit aussi les jeux Ubisoft achetés sur Steam ou Epic), le classement donne le jeu au premier : les boutiques passent avant les launchers d'éditeur.
 
 Steam (`steam.rs`) : `Steam::system()` cherche les dossiers par défaut des trois OS (sous Linux : `~/.local/share/Steam`, `~/.steam/steam`, Flatpak, Snap) ; sous Windows, il lit d'abord le dossier choisi à l'installation (`SteamPath` sous `HKCU\Software\Valve\Steam`, `steam::registered_root`).
 

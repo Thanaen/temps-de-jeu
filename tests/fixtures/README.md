@@ -28,3 +28,15 @@ anonymisées et corrige le code si le format réel diffère.
 - `ubisoft/installs.reg` : deux jeux sous
   `HKLM\SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs`, l'un nommé par son
   entrée `Uplay Install <id>`, l'autre sans, nommé par son dossier.
+- `lutris/pga.sql` : la table `games` de `pga.db` (colonnes de
+  `lutris/database/schema.py`), en SQL pour rester lisible ; les tests en
+  font une base. Un jeu natif, un jeu Wine (exécutable relatif au préfixe),
+  un jeu désinstallé, un jeu lancé par Steam et un jeu sans dossier.
+- `heroic/` : un dossier de configuration de Heroic (types de
+  `src/common/types` de Heroic) : un jeu Epic et son contenu additionnel, deux
+  jeux GOG dont un absent de la bibliothèque (nommé par son dossier), un jeu
+  ajouté à la main et un jeu de navigateur, et le temps joué
+  (`store/timestamp.json`, en minutes).
+- `mac_app_store/` : deux `Info.plist`, un jeu
+  (`public.app-category.puzzle-games`) et une application de bureautique ;
+  les tests en font des `.app`, avec ou sans reçu `_MASReceipt`.
