@@ -17,7 +17,6 @@
 use std::io;
 use std::ptr::NonNull;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use objc2::rc::{Retained, autoreleasepool};
@@ -27,8 +26,7 @@ use objc2_app_kit::{
 };
 use objc2_core_graphics::{CGEventSource, CGEventSourceStateID, CGEventType};
 use objc2_foundation::{
-    NSCalendar, NSDate, NSLocale, NSNotification, NSNotificationCenter, NSObjectProtocol,
-    NSRunLoop, NSString,
+    NSCalendar, NSLocale, NSNotification, NSNotificationCenter, NSObjectProtocol, NSString,
 };
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
 use tdj_core::clock::{Clock, SystemClock};
@@ -271,35 +269,9 @@ impl Regional for MacRegional {
     }
 }
 
-/// Laisse tourner la boucle d'événements du fil principal pendant `duration`.
-/// `NSWorkspace` n'y met à jour l'app au premier plan, et n'y rend les
-/// notifications de veille, que sous cette boucle : l'agent l'appelle entre
-/// deux sondages (lot L15 : la boucle de `tao` la remplacera).
-///
-/// Sans source à servir, `runUntilDate` rend la main tout de suite : on
-/// dort le reste, pour ne pas tourner à vide.
-pub fn run_loop_for(duration: Duration) {
-    let start = Instant::now();
-    autoreleasepool(|_| {
-        NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(
-            duration.as_secs_f64(),
-        ));
-    });
-    std::thread::sleep(duration.saturating_sub(start.elapsed()));
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn run_loop_lasts_the_asked_time() {
-        let start = Instant::now();
-        run_loop_for(Duration::from_millis(50));
-        let elapsed = start.elapsed();
-        assert!(elapsed >= Duration::from_millis(45), "{elapsed:?}");
-        assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
-    }
 
     #[test]
     fn foreground_answers() {

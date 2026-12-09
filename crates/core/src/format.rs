@@ -76,3 +76,17 @@ pub fn number(value: u64, lang: Lang) -> String {
     }
     out
 }
+
+/// Durée écrite, comme l'écran l'affiche : « 2 h 05 », « 41 min », « moins
+/// de 1 min », « 0 min ». `less_than` (« moins de ») est le seul mot : il vient
+/// du catalogue de textes, et une durée n'a pas d'autre texte.
+pub fn duration_text(duration: Duration, lang: Lang, less_than: &str) -> String {
+    match DurationParts::of(duration) {
+        DurationParts::Zero => format!("0{NBSP}min"),
+        DurationParts::UnderMinute => format!("{less_than} 1{NBSP}min"),
+        DurationParts::Minutes(minutes) => format!("{minutes}{NBSP}min"),
+        DurationParts::HoursMinutes { hours, minutes } => {
+            format!("{}{NBSP}h{NBSP}{minutes:02}", number(hours, lang))
+        }
+    }
+}

@@ -143,7 +143,7 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 ### L15 · Zone de notification et popover (issue #25)
 
-- [ ] T048 [US2] Icône dans l'agent : `tray-icon` avec la boucle `tao` sous Windows et macOS, `ksni` sous Linux, rien sans zone de notification, dans `crates/agent/src/tray.rs` (FR-014)
+- [x] T048 [US2] Icône dans l'agent : `tray-icon` avec la boucle `tao` sous Windows et macOS, `ksni` sous Linux, rien sans zone de notification, dans `crates/agent/src/tray.rs` (FR-014)
 - [ ] T049 [US2] Popover dessiné par l'app (`temps-de-jeu --popover`) dans `crates/ui/src/screens/popover.rs` : jeu en cours et sa durée, temps du jour, Ouvrir, « Quitter et arrêter le suivi » ; mesurer le délai d'apparition à froid, menu natif de repli au-delà de 300 ms (research.md R2)
 
 ### L16 · Vérification de mise à jour (issue #26)

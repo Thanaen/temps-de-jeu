@@ -167,3 +167,9 @@ named-duration = { $name } : { $duration }
 
 # Écran des programmes non reconnus, en attendant son contenu.
 unrecognized-title = Programmes non reconnus
+
+# Zone de notification : menu de l'icône (lu aussi par l'agent) et popover.
+tray-open = Ouvrir Temps de Jeu
+tray-quit = Quitter et arrêter le suivi
+tray-idle = Suivi actif : aucun jeu en cours
+tray-playing = En cours : { $name }, { $duration }
