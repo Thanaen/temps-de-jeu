@@ -1,8 +1,9 @@
 //! Agent de Temps de Jeu (research.md R2) : `temps-de-jeu --agent`.
 //!
 //! Il tient le socket local, qui fait de lui l'instance unique, sonde les
-//! processus, classe les programmes, suit les sessions, les écrit en base et
-//! pousse l'état en direct à l'interface connectée.
+//! processus, classe les programmes, suit les sessions, les écrit en base,
+//! pousse l'état en direct à l'interface connectée et tient l'icône de la
+//! zone de notification.
 
 use std::fmt::Display;
 use std::process::ExitCode;
@@ -10,13 +11,20 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use jiff::tz::TimeZone;
+use tdj_core::format::Lang;
 use tdj_platform::ipc::{BindError, Endpoint, Server};
 use tdj_store::Store;
 
+use inbox::{Doorbell, Input};
+use system::SystemAgent;
+use tray::{Texts, Tray};
+
+mod inbox;
 mod ipc;
 mod recognize;
 mod run;
 mod system;
+mod tray;
 
 pub use run::{Agent, Tick};
 
@@ -55,61 +63,181 @@ pub fn run(app_version: &'static str) -> ExitCode {
     }
 }
 
-/// La boucle de l'agent, sur le fil appelant : les sources du système n'en
-/// sortent pas. Un sondage, la publication de l'état, puis l'attente des
-/// commandes de l'interface jusqu'au sondage suivant. `quit` clôt les
-/// sessions et rend la main.
+/// Ouvre la base et les sources du système, puis suit sur le fil appelant :
+/// les sources du système n'en sortent pas.
 fn track(server: Arc<Server>, app_version: &'static str) -> Result<(), String> {
     let store = Store::open(&tdj_store::database_path().map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     let (probe, autostart) = system::sources()?;
     let catalogs: Vec<Box<dyn tdj_launchers::LauncherCatalog>> =
         vec![Box::new(tdj_launchers::steam::Steam::system())];
-    let mut agent = Agent::start(probe, autostart, store, catalogs, TimeZone::system())
+    let agent = Agent::start(probe, autostart, store, catalogs, TimeZone::system())
         .map_err(|e| e.to_string())?;
-    let mut service = ipc::Service::start(Arc::clone(&server), app_version);
+    let texts = Texts::new(Lang::from_tag(&tdj_platform::regional_settings().language));
+    follow(agent, server, app_version, texts);
+    Ok(())
+}
 
-    loop {
-        let tick = agent.tick();
-        service.publish(agent.live(), tick.wrote, Instant::now());
-        let due = Instant::now() + tick.next;
-        while let Some(command) = wait_for_command(&service, due) {
-            if let Some(reply) = command.answer() {
-                service.reply(command.from, reply);
-            }
-            if command.is_quit() {
-                agent.stop();
-                service.close();
-                server.release();
-                return Ok(());
-            }
+/// Ce que fait la boucle d'une entrée.
+#[derive(Debug, PartialEq, Eq)]
+enum Flow {
+    Continue,
+    Stop,
+}
+
+/// L'agent en marche : un sondage, la publication de l'état, puis l'attente
+/// des commandes de l'interface et du menu de l'icône jusqu'au sondage
+/// suivant (`due`).
+struct Running {
+    agent: SystemAgent,
+    server: Arc<Server>,
+    service: ipc::Service,
+    /// `None` sans zone de notification.
+    tray: Option<Tray>,
+    due: Instant,
+    stopped: bool,
+}
+
+impl Running {
+    fn new(
+        agent: SystemAgent,
+        server: Arc<Server>,
+        app_version: &'static str,
+        doorbell: &Doorbell,
+    ) -> Running {
+        let service = ipc::Service::start(Arc::clone(&server), app_version, doorbell.clone());
+        Running {
+            agent,
+            server,
+            service,
+            tray: None,
+            due: Instant::now(),
+            stopped: false,
         }
+    }
+
+    /// Pose l'icône, déjà à jour de l'état en direct.
+    fn show_tray(&mut self, texts: Texts, doorbell: Doorbell) {
+        self.tray = Tray::new(texts, doorbell);
+        if let Some(tray) = &mut self.tray {
+            tray.show(&self.agent.live());
+        }
+    }
+
+    fn tick(&mut self) {
+        let tick = self.agent.tick();
+        let live = self.agent.live();
+        if let Some(tray) = &mut self.tray {
+            tray.show(&live);
+        }
+        let now = Instant::now();
+        self.service.publish(live, tick.wrote, now);
+        self.due = now + tick.next;
+    }
+
+    fn handle(&mut self, input: Input) -> Flow {
+        let quit = match input {
+            Input::Command(command) => {
+                if let Some(reply) = command.answer() {
+                    self.service.reply(command.from, reply);
+                }
+                command.is_quit()
+            }
+            Input::Quit => true,
+        };
+        if quit {
+            self.stop();
+            Flow::Stop
+        } else {
+            Flow::Continue
+        }
+    }
+
+    /// Clôt les sessions sur leur vraie mesure et libère le socket, une seule
+    /// fois.
+    fn stop(&mut self) {
+        if std::mem::replace(&mut self.stopped, true) {
+            return;
+        }
+        self.agent.stop();
+        self.service.close();
+        self.server.release();
     }
 }
 
-/// Attend la prochaine commande de l'interface jusqu'à `due`.
-#[cfg(not(target_os = "macos"))]
-fn wait_for_command(service: &ipc::Service, due: Instant) -> Option<ipc::Command> {
-    service.next_command(due.saturating_duration_since(Instant::now()))
+/// Sans boucle d'événements à faire tourner, l'attente se fait sur la file
+/// des entrées.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn follow(agent: SystemAgent, server: Arc<Server>, app_version: &'static str, texts: Texts) {
+    let (doorbell, inbox) = inbox::channel(|| {});
+    let mut running = Running::new(agent, server, app_version, &doorbell);
+    running.tick();
+    // L'icône après le premier sondage : son inscription auprès de l'hôte
+    // de la zone de notification peut se faire attendre à l'ouverture de
+    // session.
+    running.show_tray(texts, doorbell);
+    loop {
+        while let Some(input) = inbox.wait(running.due.saturating_duration_since(Instant::now())) {
+            if running.handle(input) == Flow::Stop {
+                return;
+            }
+        }
+        running.tick();
+    }
 }
 
-/// Sous macOS, `NSWorkspace` ne met à jour le premier plan et ne rend la
-/// veille que sous la boucle d'événements du fil principal : on l'y laisse
-/// tourner par tranches, entre deux lectures des commandes. Le lot L15 la
-/// confiera à celle de `tao`.
-#[cfg(target_os = "macos")]
-fn wait_for_command(service: &ipc::Service, due: Instant) -> Option<ipc::Command> {
-    use std::time::Duration;
+/// Sous Windows et macOS, l'icône vit dans la boucle d'événements de `tao`,
+/// sur le fil principal ; sous macOS, `NSWorkspace` n'y met à jour le
+/// premier plan et n'y rend la veille que sous elle. Les entrées la
+/// réveillent par un événement vide.
+#[cfg(any(windows, target_os = "macos"))]
+fn follow(agent: SystemAgent, server: Arc<Server>, app_version: &'static str, texts: Texts) {
+    use tao::event::{Event, StartCause};
+    use tao::event_loop::{ControlFlow, EventLoopBuilder};
+    use tao::platform::run_return::EventLoopExtRunReturn as _;
 
-    const SLICE: Duration = Duration::from_millis(100);
-    loop {
-        if let Some(command) = service.next_command(Duration::ZERO) {
-            return Some(command);
+    let mut event_loop = EventLoopBuilder::<()>::with_user_event().build();
+    // Ni Dock ni menu d'app, l'agent ne prend pas le premier plan en
+    // démarrant, et l'App Nap ne retarde pas ses sondages : un sondage
+    // en retard passerait pour une mise en veille et couperait les sessions.
+    #[cfg(target_os = "macos")]
+    let _on_time = {
+        use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS as _};
+        event_loop.set_activation_policy(ActivationPolicy::Accessory);
+        event_loop.set_activate_ignoring_other_apps(false);
+        tdj_platform::macos::Activity::begin("Suivi du temps de jeu")
+    };
+    let proxy = event_loop.create_proxy();
+    let (doorbell, inbox) = inbox::channel(move || {
+        let _ = proxy.send_event(());
+    });
+    let mut running = Running::new(agent, server, app_version, &doorbell);
+    let mut tray = Some((texts, doorbell));
+    event_loop.run_return(move |event, _, control_flow| match event {
+        // L'icône se pose une fois la boucle lancée.
+        Event::NewEvents(StartCause::Init) => {
+            if let Some((texts, doorbell)) = tray.take() {
+                running.show_tray(texts, doorbell);
+            }
         }
-        let left = due.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return None;
+        // Lancer l'app quand l'agent tourne déjà peut réveiller l'agent
+        // plutôt qu'ouvrir une fenêtre (macOS).
+        Event::Reopen { .. } => tray::open_app(),
+        Event::MainEventsCleared => {
+            if Instant::now() >= running.due {
+                running.tick();
+            }
+            while let Some(input) = inbox.take() {
+                if running.handle(input) == Flow::Stop {
+                    *control_flow = ControlFlow::Exit;
+                    return;
+                }
+            }
+            *control_flow = ControlFlow::WaitUntil(running.due);
         }
-        tdj_platform::macos::run_loop_for(left.min(SLICE));
-    }
+        // Fermeture de session ou arrêt de l'ordinateur : le système met fin
+        // à la boucle, les sessions se closent sur leur vraie mesure.
+        Event::LoopDestroyed => running.stop(),
+        _ => {}
+    });
 }

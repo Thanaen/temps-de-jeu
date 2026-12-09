@@ -43,9 +43,8 @@ objc2-foundation = { workspace = true, features = [
     "NSError",
     "NSLocale",
     "NSNotification",
-    "NSDate",
     "NSOperation",
-    "NSRunLoop",
+    "NSProcessInfo",
     "NSString",
 ] }
 objc2-app-kit = { workspace = true, features = [

@@ -10,7 +10,7 @@ use std::time::Duration;
 use fluent_bundle::{FluentArgs, FluentBundle, FluentResource};
 use gpui::Global;
 use jiff::civil::Date;
-use tdj_core::format::{DurationParts, Lang, NBSP, number};
+use tdj_core::format::{DurationParts, Lang, duration_text, number};
 use unic_langid::LanguageIdentifier;
 
 const FR: &str = include_str!("../locales/fr/main.ftl");
@@ -80,6 +80,9 @@ message_ids! {
         SignalDegraded => "signal-degraded",
         SignalDegradedTip => "signal-degraded-tip",
         SignalAutostart => "signal-autostart",
+        TrayOpen => "tray-open",
+        TrayQuit => "tray-quit",
+        TrayIdle => "tray-idle",
     }
 }
 
@@ -165,6 +168,12 @@ pub enum Template<'a> {
         name: &'a str,
         duration: &'a str,
     },
+    /// Le jeu en cours dans le menu de la zone de notification (lu aussi par
+    /// l'agent) et le popover.
+    TrayPlaying {
+        name: &'a str,
+        duration: &'a str,
+    },
 }
 
 impl<'a> Template<'a> {
@@ -181,6 +190,7 @@ impl<'a> Template<'a> {
         "chart-day",
         "chart-day-today",
         "named-duration",
+        "tray-playing",
     ];
 
     const fn id(self) -> &'static str {
@@ -194,6 +204,7 @@ impl<'a> Template<'a> {
             Template::ChartDay { .. } => "chart-day",
             Template::ChartDayToday { .. } => "chart-day-today",
             Template::NamedDuration { .. } => "named-duration",
+            Template::TrayPlaying { .. } => "tray-playing",
         }
     }
 
@@ -223,7 +234,8 @@ impl<'a> Template<'a> {
                 set("date", date);
                 set("duration", duration);
             }
-            Template::NamedDuration { name, duration } => {
+            Template::NamedDuration { name, duration }
+            | Template::TrayPlaying { name, duration } => {
                 set("name", name);
                 set("duration", duration);
             }
@@ -307,16 +319,7 @@ impl I18n {
     /// de 1 min », « 0 min ». Seul « moins de » est un mot de catalogue : une
     /// durée n'a pas d'autre texte.
     pub fn duration(&self, duration: Duration) -> String {
-        match DurationParts::of(duration) {
-            DurationParts::Zero => format!("0{NBSP}min"),
-            DurationParts::UnderMinute => {
-                format!("{} 1{NBSP}min", self.text(Text::DurationLessThan))
-            }
-            DurationParts::Minutes(minutes) => format!("{minutes}{NBSP}min"),
-            DurationParts::HoursMinutes { hours, minutes } => {
-                format!("{}{NBSP}h{NBSP}{minutes:02}", number(hours, self.lang))
-            }
-        }
+        duration_text(duration, self.lang, &self.text(Text::DurationLessThan))
     }
 
     /// Durée lue par un lecteur d'écran : « 1 heure 24 minutes », « moins

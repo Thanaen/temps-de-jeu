@@ -3,7 +3,8 @@
 //! Chaque connexion a un fil qui lit et un fil qui écrit : la boucle de suivi
 //! ne touche jamais un socket. Elle publie l'état en direct dans un
 //! [`Service`], qui le met dans la file d'écriture de chaque interface
-//! connectée, et lui demande les commandes reçues.
+//! connectée ; les commandes reçues lui arrivent par sa sonnette
+//! ([`Doorbell`]).
 //!
 //! Ces files ne sont pas bornées : une interface figée rattrape son retard
 //! quand elle relit (un `live` toutes les 10 secondes, quelques Ko par
@@ -11,7 +12,7 @@
 //! plus à écrire (l'autre bout a disparu) ou que son fil de lecture finit.
 
 use std::collections::BTreeMap;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -21,6 +22,7 @@ use tdj_core::protocol::{
 };
 use tdj_platform::ipc::{Connection, Server};
 
+use crate::inbox::{Doorbell, Input};
 use crate::report;
 
 /// Pendant une session, `live` repart au moins à cette cadence (contracts/ipc.md).
@@ -91,17 +93,16 @@ impl Hub {
 /// Ce que la boucle de suivi tient du socket.
 pub struct Service {
     hub: Arc<Mutex<Hub>>,
-    commands: Receiver<Command>,
     writers_done: Receiver<()>,
     /// Dernier `live` envoyé, et quand.
     last_sent: Option<(Live, Instant)>,
 }
 
 impl Service {
-    /// Accepte les connexions de l'interface, chacune sur ses fils.
-    pub fn start(server: Arc<Server>, app_version: &'static str) -> Service {
+    /// Accepte les connexions de l'interface, chacune sur ses fils, et
+    /// dépose leurs commandes avec `doorbell`.
+    pub fn start(server: Arc<Server>, app_version: &'static str, doorbell: Doorbell) -> Service {
         let hub = Arc::new(Mutex::new(Hub::default()));
-        let (commands_tx, commands) = mpsc::channel();
         let (done_tx, writers_done) = mpsc::channel();
         let accepting = Arc::clone(&hub);
         thread::spawn(move || {
@@ -109,7 +110,7 @@ impl Service {
                 match server.accept() {
                     Ok(conn) => {
                         let (hub, commands, done) =
-                            (Arc::clone(&accepting), commands_tx.clone(), done_tx.clone());
+                            (Arc::clone(&accepting), doorbell.clone(), done_tx.clone());
                         thread::spawn(move || serve(conn, app_version, hub, &commands, &done));
                     }
                     Err(e) => report(format!("connexion refusée : {e}")),
@@ -118,7 +119,6 @@ impl Service {
         });
         Service {
             hub,
-            commands,
             writers_done,
             last_sent: None,
         }
@@ -148,19 +148,6 @@ impl Service {
         }
     }
 
-    /// Attend la prochaine commande, au plus `timeout`.
-    pub fn next_command(&self, timeout: Duration) -> Option<Command> {
-        match self.commands.recv_timeout(timeout) {
-            Ok(command) => Some(command),
-            Err(RecvTimeoutError::Timeout) => None,
-            // Plus personne n'écoute : le suivi continue, au rythme du sondage.
-            Err(RecvTimeoutError::Disconnected) => {
-                thread::sleep(timeout);
-                None
-            }
-        }
-    }
-
     /// Répond sur la connexion d'où vient une commande, si elle vit encore.
     pub fn reply(&self, to: ConnectionId, message: AgentMessage) {
         let mut hub = lock(&self.hub);
@@ -173,7 +160,7 @@ impl Service {
 
     /// Avant l'arrêt : laisse partir les messages en attente, sans attendre
     /// plus d'une seconde une interface qui ne lit plus.
-    pub fn close(self) {
+    pub fn close(&self) {
         let writers = {
             let mut hub = lock(&self.hub);
             // Sans file à leur bout, les fils d'écriture s'arrêtent une fois
@@ -215,7 +202,7 @@ fn serve(
     mut conn: Connection,
     app_version: &str,
     hub: Arc<Mutex<Hub>>,
-    commands: &Sender<Command>,
+    doorbell: &Doorbell,
     done: &Sender<()>,
 ) {
     let theirs = match conn.hello::<UiMessage>(&Hello::current(app_version)) {
@@ -264,7 +251,7 @@ fn serve(
     loop {
         match inbox.recv::<UiMessage>() {
             Ok(Some(message)) => {
-                if commands.send(Command { from: id, message }).is_err() {
+                if !doorbell.post(Input::Command(Command { from: id, message })) {
                     break;
                 }
             }

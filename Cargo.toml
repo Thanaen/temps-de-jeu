@@ -45,6 +45,8 @@ futures-lite = "2"
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 libc = "0.2"
+tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
+tao = { version = "0.38", default-features = false }
 # Interface : textes et langue de l'OS (research.md R13).
 fluent-bundle = "0.16"
 fluent-syntax = "0.12"

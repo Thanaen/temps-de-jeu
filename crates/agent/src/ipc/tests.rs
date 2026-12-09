@@ -6,6 +6,8 @@ use tdj_core::platform::AutostartState;
 use tdj_core::protocol::CurrentSession;
 use tdj_platform::ipc::Endpoint;
 
+use crate::inbox::{self, Inbox};
+
 use super::*;
 
 /// Un nom de tube par test : les tests tournent en parallèle dans le même
@@ -44,6 +46,7 @@ struct Fixture {
     _dir: tempfile::TempDir,
     endpoint: Endpoint,
     service: Service,
+    inbox: Inbox,
 }
 
 impl Fixture {
@@ -51,11 +54,20 @@ impl Fixture {
         let dir = tempfile::tempdir().unwrap();
         let endpoint = endpoint(dir.path());
         let server = Arc::new(Server::bind(&endpoint).unwrap());
-        let service = Service::start(server, "test");
+        let (doorbell, inbox) = inbox::channel(|| {});
+        let service = Service::start(server, "test", doorbell);
         Fixture {
             _dir: dir,
             endpoint,
             service,
+            inbox,
+        }
+    }
+
+    fn next_command(&self) -> Command {
+        match self.inbox.wait(Duration::from_secs(5)) {
+            Some(Input::Command(command)) => command,
+            other => panic!("commande attendue : {other:?}"),
         }
     }
 
@@ -75,7 +87,7 @@ fn next(conn: &mut Connection) -> AgentMessage {
 /// la révèle.
 fn registered(fx: &Fixture, conn: &mut Connection) -> ConnectionId {
     conn.send(&UiMessage::Quit { request_id: 0 }).unwrap();
-    let command = fx.service.next_command(Duration::from_secs(5)).unwrap();
+    let command = fx.next_command();
     assert!(command.is_quit());
     command.from
 }
@@ -159,7 +171,7 @@ fn commands_are_answered_on_their_own_connection() {
         confirmed: tdj_core::protocol::Confirmed,
     })
     .unwrap();
-    let command = fx.service.next_command(Duration::from_secs(5)).unwrap();
+    let command = fx.next_command();
     assert!(!command.is_quit());
     fx.service.reply(command.from, command.answer().unwrap());
     assert_eq!(
@@ -176,7 +188,7 @@ fn close_lets_the_last_reply_out() {
     let fx = Fixture::new();
     let mut ui = fx.connect();
     ui.send(&UiMessage::Quit { request_id: 7 }).unwrap();
-    let command = fx.service.next_command(Duration::from_secs(5)).unwrap();
+    let command = fx.next_command();
     fx.service.reply(command.from, command.answer().unwrap());
     fx.service.close();
     assert!(matches!(next(&mut ui), AgentMessage::Result(r) if r.request_id == 7));

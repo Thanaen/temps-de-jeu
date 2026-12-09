@@ -13,6 +13,10 @@ tdj-launchers.workspace = true
 tdj-platform.workspace = true
 tdj-store.workspace = true
 jiff.workspace = true
+tray-icon.workspace = true
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+tao.workspace = true
 
 [dev-dependencies]
 tdj-core = { workspace = true, features = ["testing"] }

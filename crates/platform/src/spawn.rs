@@ -37,6 +37,9 @@ where
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    // Le processus vit sa vie : on ne l'attend pas.
-    command.spawn().map(drop)
+    // Le processus vit sa vie ; un fil l'attend seulement pour qu'il ne
+    // reste pas en zombie une fois fini, l'agent lançant des interfaces.
+    let mut child = command.spawn()?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }

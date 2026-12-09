@@ -3,6 +3,8 @@ use std::collections::BTreeSet;
 use fluent_bundle::FluentResource;
 use fluent_syntax::ast::Entry;
 
+use tdj_core::format::NBSP;
+
 use super::*;
 
 /// Identifiants des messages d'un catalogue, lus dans son arbre syntaxique.
@@ -55,6 +57,10 @@ fn templates() -> Vec<Template<'static>> {
             duration: "1 h 00",
         },
         Template::NamedDuration {
+            name: "Astérie",
+            duration: "1 h 00",
+        },
+        Template::TrayPlaying {
             name: "Astérie",
             duration: "1 h 00",
         },
