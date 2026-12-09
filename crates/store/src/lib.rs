@@ -142,6 +142,16 @@ impl Store {
         Ok((closed, purged))
     }
 
+    /// Valeur d'un réglage de l'utilisateur (table `setting`).
+    pub fn setting(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM setting WHERE key = ?1", [key], |row| {
+                row.get(0)
+            })
+            .optional()?)
+    }
+
     /// Valeur d'une clé d'`app_state`.
     pub fn app_state(&self, key: &str) -> Result<Option<String>> {
         Ok(self

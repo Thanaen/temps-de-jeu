@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 tdj-core.workspace = true
 tdj-launchers.workspace = true
+tdj-net.workspace = true
 tdj-platform.workspace = true
 tdj-store.workspace = true
 jiff.workspace = true

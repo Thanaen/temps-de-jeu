@@ -13,6 +13,7 @@ repository = "https://github.com/Thanaen/temps-de-jeu"
 tdj-agent = { path = "crates/agent" }
 tdj-core = { path = "crates/core" }
 tdj-launchers = { path = "crates/launchers" }
+tdj-net = { path = "crates/net" }
 tdj-platform = { path = "crates/platform" }
 tdj-store = { path = "crates/store" }
 tdj-ui = { path = "crates/ui" }
@@ -37,6 +38,13 @@ objc2-core-graphics = { version = "0.3", default-features = false }
 objc2-service-management = { version = "0.3", default-features = false }
 windows-sys = "0.101"
 toml = "1.2"
+# Réseau (research.md R11) : client bloquant, TLS par rustls avec `ring`,
+# déjà compilé pour GPUI (aws-lc-rs demanderait CMake et un second moteur).
+# Certificats racines du système, comme GPUI : un proxy d'entreprise qui
+# inspecte TLS y a son autorité.
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "gzip"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
 # Linux : versions déjà tirées par GPUI, pour ne pas les compiler deux fois.
 x11rb = "0.13"
 # Sans la fonction `tokio` : voir crates/platform/src/linux/mod.rs.

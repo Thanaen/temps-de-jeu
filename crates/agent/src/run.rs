@@ -325,9 +325,14 @@ where
                 Precision::Full
             },
             autostart: self.autostart.state(),
-            // Les mises à jour arrivent avec le lot qui les vérifie.
+            // La boucle le remplit (`update.rs`) : l'agent ne va pas sur
+            // Internet.
             update_available: None,
         }
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.store
     }
 
     /// La session d'un jeu dont un processus a le premier plan, sinon celle

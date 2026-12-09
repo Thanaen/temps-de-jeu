@@ -17,6 +17,8 @@ fn agent_command(data_dir: &Path, endpoint: &Endpoint) -> Command {
         .arg("--agent")
         .env("TDJ_DATA_DIR", data_dir)
         .env(ENDPOINT_ENV, endpoint.as_os_str())
+        // Pas de requête vers GitHub pendant les tests : personne n'écoute ici.
+        .env("TDJ_UPDATE_URL", "http://127.0.0.1:9/")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

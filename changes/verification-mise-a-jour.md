@@ -1,0 +1,2 @@
+fr: Une fois par jour au plus, l'app regarde si une nouvelle version est publiée et le signale dans sa fenêtre, sans notification. La requête ne contient aucune donnée d'usage ni identifiant, et n'a pas lieu quand l'accès à Internet est coupé.
+en: At most once a day, the app checks whether a new version has been released and shows it in its window, never as a notification. The request carries no usage data or identifier, and is not made when Internet access is turned off.
