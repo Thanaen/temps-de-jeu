@@ -90,18 +90,30 @@ impl X11 {
     /// processus de l'hôte. `None` pour un client distant ou un serveur sans
     /// X-Resource 1.2 : on se rabat alors sur `_NET_WM_PID`.
     fn client_pid(&self, window: Window) -> Option<u32> {
+        self.local_pids(window)?.first().copied()
+    }
+
+    /// Pids des clients locaux du serveur, vus comme par
+    /// [`X11::client_pid`].
+    fn client_pids(&self) -> Option<Vec<u32>> {
+        // Le client 0 désigne tous les clients.
+        self.local_pids(0)
+    }
+
+    fn local_pids(&self, client: u32) -> Option<Vec<u32>> {
         let spec = ClientIdSpec {
-            client: window,
+            client,
             mask: ClientIdMask::LOCAL_CLIENT_PID,
         };
         let reply = self.conn.res_query_client_ids(&[spec]).ok()?.reply().ok()?;
-        reply
-            .ids
-            .iter()
-            .find(|id| id.spec.mask == ClientIdMask::LOCAL_CLIENT_PID)?
-            .value
-            .first()
-            .copied()
+        Some(
+            reply
+                .ids
+                .iter()
+                .filter(|id| id.spec.mask == ClientIdMask::LOCAL_CLIENT_PID)
+                .filter_map(|id| id.value.first().copied())
+                .collect(),
+        )
     }
 
     /// `_NET_WM_STATE_FULLSCREEN`, que pose le gestionnaire de fenêtres.
@@ -160,6 +172,14 @@ impl X11Link {
             self.x11 = None;
         }
         active
+    }
+
+    pub(super) fn is_open(&self) -> bool {
+        self.x11.is_some()
+    }
+
+    pub(super) fn client_pids(&mut self) -> Option<Vec<u32>> {
+        self.ask(X11::client_pids)
     }
 
     pub(super) fn fullscreen(&mut self, window: Window) -> Option<bool> {

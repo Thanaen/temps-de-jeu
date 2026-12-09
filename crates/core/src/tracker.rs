@@ -289,7 +289,6 @@ impl Tracker {
         if new_action.is_some() {
             self.last_action = new_action;
         }
-        let foreground_known = obs.foreground != Foreground::Unknown;
 
         // 3. Sessions ouvertes : accumulation, ou clôture.
         let keys: Vec<ProgramKey> = self.sessions.keys().cloned().collect();
@@ -305,7 +304,8 @@ impl Tracker {
                 });
                 continue;
             };
-            let front = if in_front(obs.foreground, processes) {
+            let front_known = obs.foreground.holds(pids(processes));
+            let front = if front_known.unwrap_or(true) {
                 elapsed
             } else {
                 Duration::ZERO
@@ -313,7 +313,7 @@ impl Tracker {
             let recent = self.recent_action(obs.mono);
             let session = self.sessions.get_mut(&key).expect("clé lue plus haut");
             session.launched += elapsed;
-            if !foreground_known || !input_known {
+            if front_known.is_none() || !input_known {
                 session.precision = Precision::Degraded;
             }
             if !input_known {
@@ -358,7 +358,8 @@ impl Tracker {
             let local_date = self.local_date(started_at);
             let utc_offset_min = jiff::Timestamp::from_millisecond(started_at.0)
                 .map_or(0, |ts| self.tz.to_offset(ts).seconds() / 60);
-            let precision = if foreground_known && input_known {
+            let front = obs.foreground.holds(pids(processes));
+            let precision = if front.is_some() && input_known {
                 Precision::Full
             } else {
                 Precision::Degraded
@@ -372,7 +373,7 @@ impl Tracker {
             });
             // Le jeu lancé depuis le sondage d'avant et déjà au premier plan :
             // ces secondes comptent comme le reste, à la prochaine action.
-            let (active, pending) = if !in_front(obs.foreground, processes) {
+            let (active, pending) = if !front.unwrap_or(true) {
                 (Duration::ZERO, Duration::ZERO)
             } else if !input_known {
                 (launched_before, Duration::ZERO)
@@ -437,14 +438,11 @@ impl Tracker {
     }
 }
 
-/// Le programme a-t-il le premier plan ? Faute de le savoir, on compte : la
-/// mesure est alors marquée dégradée (FR-056).
-fn in_front(foreground: Foreground, processes: &[RunningProcess]) -> bool {
-    match foreground {
-        Foreground::Process(pid) => processes.iter().any(|p| p.pid == pid),
-        Foreground::Other => false,
-        Foreground::Unknown => true,
-    }
+/// Pour [`Foreground::holds`]. Un programme dont on ne sait pas s'il a le
+/// premier plan compte comme s'il l'avait : la mesure est alors marquée
+/// dégradée (FR-056).
+pub fn pids(processes: &[RunningProcess]) -> impl Iterator<Item = u32> + '_ {
+    processes.iter().map(|p| p.pid)
 }
 
 /// Lit les sources du système et en fait une [`Observation`]. `classify`

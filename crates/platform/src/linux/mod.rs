@@ -2,7 +2,8 @@
 //! R4, R5, R6, R9, R10). Les règles sans appel système sont dans
 //! [`crate::linux_rules`].
 //!
-//! Le premier plan n'est connu que sous X11 ; sous Wayland, la mesure est
+//! Le premier plan vient du serveur X : sous Wayland, celui de XWayland ne
+//! connaît que ses propres fenêtres, et la mesure des autres programmes est
 //! dégradée (FR-056). L'inactivité vient du serveur X, du compositeur
 //! Wayland (`ext-idle-notify-v1`) ou du bureau par D-Bus (GNOME, KDE).
 //!
@@ -31,8 +32,8 @@ use tdj_core::platform::{
 
 use crate::gamepads::Gamepads;
 use crate::linux_rules::{
-    Session, autostart_entry, autostart_state, desktop_exec, desktop_file_name, kde_animations_off,
-    language, session,
+    Session, autostart_entry, autostart_state, desktop_exec, desktop_file_name, is_live_xwayland,
+    kde_animations_off, language, session,
 };
 use x11::{Active, X11Link};
 
@@ -46,12 +47,16 @@ fn current_session() -> Session {
     )
 }
 
-/// Fenêtre active sous X11, lue à chaque sondage (deux allers-retours avec
-/// le serveur, research.md R5). Sous Wayland, inconnue (FR-056).
+/// Fenêtre active selon le serveur X, lue à chaque sondage (deux
+/// allers-retours, research.md R5). Sous Wayland, ce serveur est XWayland.
 #[derive(Debug)]
 pub struct LinuxForeground {
     session: Session,
     x11: X11Link,
+    /// Sous Wayland, XWayland tourne déjà pour ce compte. Sans cette
+    /// vérification, la première connexion le ferait démarrer (GNOME le lance
+    /// à la demande) et la nôtre le garderait en vie.
+    xwayland_running: fn() -> bool,
 }
 
 impl Default for LinuxForeground {
@@ -66,23 +71,54 @@ impl LinuxForeground {
         LinuxForeground {
             session: current_session(),
             x11: X11Link::default(),
+            xwayland_running,
         }
     }
 
     fn active(&mut self) -> Active {
         match self.session {
             Session::X11 => self.x11.active(),
+            Session::Wayland if self.xwayland_reachable() => self.x11.active(),
             Session::Wayland | Session::Unknown => Active::Unknown,
+        }
+    }
+
+    fn xwayland_reachable(&self) -> bool {
+        self.x11.is_open() || (self.xwayland_running)()
+    }
+
+    /// XWayland ne connaît que ses fenêtres. Quand aucune n'a le focus, une
+    /// fenêtre Wayland native l'a, ou aucune : vérifié sous Mutter 46
+    /// (research.md R5).
+    fn wayland(&mut self) -> Foreground {
+        if !self.xwayland_reachable() {
+            return Foreground::NativeWayland {
+                xwayland_clients: Vec::new(),
+            };
+        }
+        match self.x11.active() {
+            Active::Window { pid, .. } => Foreground::Process(pid),
+            Active::Nothing => self
+                .x11
+                .client_pids()
+                .map_or(Foreground::Unknown, |xwayland_clients| {
+                    Foreground::NativeWayland { xwayland_clients }
+                }),
+            Active::Unknown => Foreground::Unknown,
         }
     }
 }
 
 impl ForegroundSource for LinuxForeground {
     fn current(&mut self) -> Foreground {
-        match self.active() {
-            Active::Window { pid, .. } => Foreground::Process(pid),
-            Active::Nothing => Foreground::Other,
-            Active::Unknown => Foreground::Unknown,
+        match self.session {
+            Session::X11 => match self.x11.active() {
+                Active::Window { pid, .. } => Foreground::Process(pid),
+                Active::Nothing => Foreground::Other,
+                Active::Unknown => Foreground::Unknown,
+            },
+            Session::Wayland => self.wayland(),
+            Session::Unknown => Foreground::Unknown,
         }
     }
 
@@ -94,6 +130,26 @@ impl ForegroundSource for LinuxForeground {
             Active::Unknown => None,
         }
     }
+}
+
+/// Un processus `Xwayland` de ce compte (`/proc`, sans connexion).
+fn xwayland_running() -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    let Ok(me) = std::fs::metadata("/proc/self") else {
+        return false;
+    };
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.bytes().all(|b| b.is_ascii_digit()))
+            && entry.metadata().is_ok_and(|meta| meta.uid() == me.uid())
+            && std::fs::read_to_string(entry.path().join("stat"))
+                .is_ok_and(|stat| is_live_xwayland(&stat))
+    })
 }
 
 /// Dernière action au clavier ou à la souris (serveur X, compositeur

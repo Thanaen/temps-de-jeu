@@ -337,9 +337,29 @@ impl IdleNotice {
     }
 }
 
+/// `/proc/<pid>/stat` d'un serveur XWayland vivant : un zombie ne sert plus
+/// de connexion, et s'y connecter ferait démarrer un autre XWayland.
+pub(crate) fn is_live_xwayland(stat: &str) -> bool {
+    let Some((head, rest)) = stat.rsplit_once(") ") else {
+        return false;
+    };
+    head.split_once(" (")
+        .is_some_and(|(_, comm)| comm == "Xwayland")
+        && !rest.starts_with(['Z', 'X'])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xwayland_server() {
+        assert!(is_live_xwayland("8867 (Xwayland) S 8849 8846 ..."));
+        assert!(!is_live_xwayland("3323 (Xwayland) Z 3309 3287 ..."));
+        assert!(!is_live_xwayland("8849 (mutter) S 8846 8846 ..."));
+        assert!(!is_live_xwayland("42 (a) (Xwayland) S 1 1 ..."));
+        assert!(!is_live_xwayland(""));
+    }
 
     #[test]
     fn session_type() {

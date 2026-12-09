@@ -352,6 +352,23 @@ fn precision_follows_what_could_be_observed() {
     world.apply(Event::Foreground(Foreground::Other));
     agent.tick();
     assert_eq!(agent.live().precision, Precision::Full);
+
+    // Wayland : seul un programme sans fenêtre XWayland rend la mesure
+    // moins fine (research.md R5).
+    world.apply(Event::Foreground(Foreground::NativeWayland {
+        xwayland_clients: vec![1],
+    }));
+    agent.tick();
+    assert_eq!(agent.live().precision, Precision::Full);
+    world.apply(Event::Start(process(1, "C:/Jeux/Hades/Hades.exe")));
+    agent.tick();
+    assert_eq!(agent.live().precision, Precision::Full);
+    world.apply(Event::Start(process(
+        2,
+        "C:/Jeux/Stardew/Stardew Valley.exe",
+    )));
+    agent.tick();
+    assert_eq!(agent.live().precision, Precision::Degraded);
 }
 
 #[test]

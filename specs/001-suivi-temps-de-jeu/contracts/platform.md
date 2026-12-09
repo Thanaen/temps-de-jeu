@@ -36,8 +36,12 @@ pub enum Foreground {
     Process(u32),
     /// Le premier plan n'est pas un processus du compte, ou rien n'a le focus.
     Other,
-    /// L'environnement ne permet pas de le savoir (Wayland sans protocole) : FR-056.
+    /// L'environnement ne permet pas de le savoir : FR-056.
     Unknown,
+    /// Wayland (R5) : une fenêtre Wayland native a le focus, ou aucune. Les
+    /// clients de XWayland (ces pids) ne l'ont pas ; les autres programmes,
+    /// on ne sait pas (FR-056).
+    NativeWayland { xwayland_clients: Vec<u32> },
 }
 
 pub trait ForegroundSource {

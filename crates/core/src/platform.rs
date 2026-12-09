@@ -35,14 +35,34 @@ pub trait ProcessSource {
     fn snapshot(&mut self) -> Vec<ProcessInfo>;
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Foreground {
     Process(u32),
     /// Le premier plan n'est pas un processus du compte, ou rien n'a le focus.
     Other,
-    /// L'environnement ne permet pas de le savoir (Wayland sans protocole) :
-    /// mesure dégradée (FR-056).
+    /// L'environnement ne permet pas de le savoir : mesure dégradée (FR-056).
     Unknown,
+    /// Wayland (research.md R5) : une fenêtre Wayland native a le focus, ou
+    /// aucune. Les clients de XWayland, dont voici les pids, ne l'ont donc
+    /// pas ; pour les autres programmes, on ne sait pas (FR-056).
+    NativeWayland {
+        xwayland_clients: Vec<u32>,
+    },
+}
+
+impl Foreground {
+    /// Le programme de ces processus a-t-il le premier plan ? `None` quand on
+    /// ne peut pas le savoir.
+    pub fn holds(&self, mut pids: impl Iterator<Item = u32>) -> Option<bool> {
+        match self {
+            Foreground::Process(front) => Some(pids.any(|pid| pid == *front)),
+            Foreground::Other => Some(false),
+            Foreground::Unknown => None,
+            Foreground::NativeWayland { xwayland_clients } => pids
+                .any(|pid| xwayland_clients.contains(&pid))
+                .then_some(false),
+        }
+    }
 }
 
 pub trait ForegroundSource {

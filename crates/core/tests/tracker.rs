@@ -502,6 +502,32 @@ fn unknown_foreground_counts_and_degrades() {
     assert_near(session.active(), secs(600), POLL_ACTIVE);
 }
 
+/// Wayland (research.md R5) : une fenêtre Wayland native a le focus. Le jeu
+/// XWayland sait qu'il ne l'a pas ; le jeu Wayland natif est compté, en
+/// mesure dégradée.
+#[test]
+fn a_native_wayland_window_only_degrades_native_wayland_games() {
+    let mut run = Run::new(T0);
+    let native_window = Event::Foreground(Foreground::NativeWayland {
+        xwayland_clients: vec![1],
+    });
+    run.game(0, 1, "Hades")
+        .game(0, 2, "Balatro")
+        .on(0, Event::Foreground(Foreground::Process(1)))
+        .on(300, native_window)
+        .inputs(0, 600, 30)
+        .on(600, Event::Stop(1))
+        .on(600, Event::Stop(2))
+        .until(700);
+
+    let xwayland = run.only("Hades");
+    assert_eq!(xwayland.precision, Precision::Full);
+    assert_near(xwayland.active(), secs(300), POLL_ACTIVE);
+    let native = run.only("Balatro");
+    assert_eq!(native.precision, Precision::Degraded);
+    assert_near(native.active(), secs(300), POLL_ACTIVE);
+}
+
 /// FR-056 : sans mesure de l'activité, tout le premier plan compte et la
 /// mesure est dégradée, même si l'activité redevient lisible.
 #[test]
