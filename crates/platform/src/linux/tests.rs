@@ -213,8 +213,14 @@ fn xwayland_window_under_wayland() {
             .unwrap();
         x11.conn.sync().unwrap();
     };
-    // Sans gestionnaire qui publie la fenêtre active, rien n'est sûr.
-    assert_eq!(foreground.current(), Foreground::Unknown);
+    // Sans gestionnaire qui publie la fenêtre active, aucun client n'est sûr
+    // d'être en arrière-plan.
+    assert_eq!(
+        foreground.current(),
+        Foreground::NativeWayland {
+            xwayland_clients: Vec::new()
+        }
+    );
 
     // Mutter : une fenêtre Wayland native a le focus.
     set_active(0);

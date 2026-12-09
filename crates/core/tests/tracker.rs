@@ -541,6 +541,14 @@ fn an_xwayland_game_is_not_degraded_before_its_window_opens() {
         }),
     )
     .game(0, 7, "Hades")
+    // Le jeu a fait démarrer XWayland ; Mutter ne publie la fenêtre active
+    // qu'au premier focus X : aucun client n'est sûr d'être derrière.
+    .on(
+        10,
+        Event::Foreground(Foreground::NativeWayland {
+            xwayland_clients: Vec::new(),
+        }),
+    )
     .on(20, Event::Foreground(Foreground::Process(7)))
     .inputs(0, 600, 30)
     .on(600, Event::Stop(7))

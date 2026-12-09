@@ -110,9 +110,13 @@ impl ForegroundSource for LinuxForeground {
             // focus, une fenêtre Wayland native l'a, ou aucune (vérifié sous
             // Mutter 46, research.md R5).
             (Session::Wayland, Active::Nothing) => self.xwayland_clients(),
-            // Un XWayland dont le gestionnaire de fenêtres ne publie pas la
-            // fenêtre active ne dit rien du premier plan.
-            (Session::Wayland, Active::Unmanaged) => Foreground::Unknown,
+            // Propriété absente : Mutter tant qu'aucune fenêtre X n'a eu le
+            // focus, ou un gestionnaire qui ne la publie pas. Aucun client
+            // n'est alors sûr d'être en arrière-plan ; un jeu reste dégradé
+            // tant qu'il n'a pas été vu au premier plan.
+            (Session::Wayland, Active::Unmanaged) => Foreground::NativeWayland {
+                xwayland_clients: Vec::new(),
+            },
             (_, Active::Nothing | Active::Unmanaged) => Foreground::Other,
             (_, Active::Unknown) => Foreground::Unknown,
         }
