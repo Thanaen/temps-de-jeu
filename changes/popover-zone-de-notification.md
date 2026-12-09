@@ -1,0 +1,2 @@
+fr: Sous Windows et macOS, un clic sur l'icône de la zone de notification ouvre un petit panneau près d'elle : le jeu en cours et sa durée, le temps du jour, « Ouvrir Temps de Jeu » et « Quitter et arrêter le suivi ».
+en: On Windows and macOS, clicking the notification area icon opens a small panel next to it: the game being played and its duration, today's time, "Open Temps de Jeu" and "Quit and stop tracking".

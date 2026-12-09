@@ -46,6 +46,8 @@ Ouvrir l'interface démarre l'agent s'il ne tourne pas : le suivi reprend dès q
 
 **Conséquence sur la zone de notification** : le popover dessiné par l'app (décision Q11) est une fenêtre GPUI. Un clic sur l'icône lance l'interface en mode popover, placée près de l'icône. **À vérifier sur matériel** : le délai d'apparition du popover à froid. S'il dépasse ce qui est acceptable (cible : 300 ms), l'agent affiche le menu natif avec les mêmes lignes, ce que le design system autorise « là où le système l'impose ».
 
+*Mise en œuvre (T049)* : l'agent lance `temps-de-jeu --popover --anchor x,y,l,h [--playing]` (l'icône en pixels logiques de son écran) et lui tient l'entrée standard ouverte ; la fermer ferme le popover, d'où le second clic. Le popover écrit `shown` sur sa sortie à sa première image : l'agent mesure ainsi le délai, et deux ouvertures de suite au-delà de 300 ms font passer le clic principal au menu natif. Mesuré sous Linux (Xvfb, rendu logiciel, build de production) : 140 à 236 ms. Reste à mesurer sur un vrai Windows et un vrai Mac ; le repli se déclenche seul s'il le faut.
+
 ---
 
 ## R3. Stockage local
