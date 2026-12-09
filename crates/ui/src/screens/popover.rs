@@ -9,9 +9,9 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Render, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, actions, div, px, relative,
+    AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Role, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Window, actions, div, px, relative,
 };
 use tdj_core::protocol::CurrentSession;
 
@@ -21,7 +21,7 @@ use crate::duration::{DurationStyle, duration};
 use crate::env::Env;
 use crate::feed::{Feed, FeedHandle, FeedNow, Loss};
 use crate::focus::focus_ring;
-use crate::i18n::{I18n, Text};
+use crate::i18n::{I18n, Template, Text};
 use crate::monogram::monogram;
 use crate::name::{NameStyle, name_label};
 use crate::strip::{idle_dot, live_dot, lost_dot, since};
@@ -44,17 +44,22 @@ pub enum Shape {
 }
 
 impl Shape {
-    pub fn of(now: &FeedNow) -> Shape {
-        match now.live() {
-            Some(live) if live.current.is_some() => Shape::Playing,
-            _ => Shape::Resting,
+    /// `None` tant que l'agent n'a rien dit : la forme reste celle que
+    /// l'agent a donnée au lancement.
+    pub fn of(now: &FeedNow) -> Option<Shape> {
+        match now {
+            FeedNow::Waiting => None,
+            FeedNow::Live(live) if live.current.is_some() => Some(Shape::Playing),
+            FeedNow::Live(_) | FeedNow::Lost { .. } => Some(Shape::Resting),
         }
     }
 
+    /// Hauteurs mesurées sur le rendu, bords compris : la planche fait
+    /// 227 px en jeu, à l'arrondi des interlignes près.
     pub fn height(self) -> Pixels {
         match self {
-            Shape::Resting => px(162.),
-            Shape::Playing => px(222.),
+            Shape::Resting => px(168.),
+            Shape::Playing => px(228.),
         }
     }
 }
@@ -77,13 +82,18 @@ pub struct Popover {
     was_active: bool,
     /// Ce que la fenêtre a la hauteur de montrer.
     shape: Shape,
+    /// Le popover est au-dessus de l'icône : grandir le ferait passer sous
+    /// la barre des tâches.
+    above: bool,
 }
 
 impl Popover {
-    /// `shape` : ce que la fenêtre, déjà ouverte, a la hauteur de montrer.
+    /// `shape` : ce que la fenêtre, déjà ouverte, a la hauteur de montrer ;
+    /// `above` : elle est au-dessus de l'icône.
     pub fn new(
         actions: Actions,
         shape: Shape,
+        above: bool,
         window: &mut Window,
         cx: &mut Context<Popover>,
     ) -> Popover {
@@ -108,6 +118,7 @@ impl Popover {
             actions,
             was_active: false,
             shape,
+            above,
         }
     }
 
@@ -134,13 +145,20 @@ impl Render for Popover {
         let i18n = cx.global::<I18n>();
         let now = self.feed.read(cx).now(Instant::now(), clock);
         // Une session commence ou finit popover ouvert, ou l'agent s'arrête :
-        // la fenêtre suit, depuis son coin haut gauche.
-        let shape = Shape::of(&now);
-        if shape != self.shape {
-            self.shape = shape;
-            window.resize(gpui::size(WIDTH, shape.height()));
+        // la fenêtre suit, depuis son coin haut gauche. Au-dessus de l'icône,
+        // elle passerait sous la barre des tâches ou laisserait un vide : elle
+        // se ferme, un nouveau clic la rouvre à la bonne taille.
+        if let Some(shape) = Shape::of(&now)
+            && shape != self.shape
+        {
+            if self.above {
+                cx.quit();
+            } else {
+                self.shape = shape;
+                window.resize(gpui::size(WIDTH, shape.height()));
+            }
         }
-        let today = today(&now, clock);
+        let today = today(&now, clock, i18n, &colors);
         div()
             .id("popover")
             .track_focus(&self.focus)
@@ -177,12 +195,7 @@ impl Render for Popover {
                     .border_t_1()
                     .border_color(colors.border_subtle)
                     .child(small(i18n.text(Text::HomeToday), colors.text_secondary))
-                    .child(duration(
-                        "popover-today",
-                        today,
-                        &DurationStyle::lead(&colors, FontWeight::NORMAL),
-                        i18n,
-                    )),
+                    .children(today),
             )
             .child(
                 div()
@@ -209,65 +222,88 @@ impl Render for Popover {
     }
 }
 
-/// Le temps du jour : celui du dernier état, s'il est bien d'aujourd'hui.
-fn today(now: &FeedNow, clock: &Clock) -> Duration {
-    let ms = now
-        .live()
-        .filter(|live| live.on == Some(clock.now().date()))
-        .map_or(0, |live| live.today_active_ms);
-    Duration::from_millis(ms.max(0).unsigned_abs())
+/// Le temps du jour, celui du dernier état s'il est d'aujourd'hui. Sans
+/// liaison avec l'agent, il n'est pas connu : ni zéro, qui dirait « rien
+/// joué » (DESIGN.md, règle 14), ni rien du tout tant qu'il n'a pas répondu.
+fn today(now: &FeedNow, clock: &Clock, i18n: &I18n, colors: &Colors) -> Option<AnyElement> {
+    match now {
+        FeedNow::Live(live) => {
+            let ms = if live.on == Some(clock.now().date()) {
+                live.today_active_ms
+            } else {
+                0
+            };
+            let today = Duration::from_millis(ms.max(0).unsigned_abs());
+            let style = DurationStyle::lead(colors, FontWeight::NORMAL);
+            Some(duration("popover-today", today, &style, i18n).into_any_element())
+        }
+        FeedNow::Lost { .. } => Some(
+            small(i18n.text(Text::PopoverTodayUnknown), colors.text_secondary).into_any_element(),
+        ),
+        FeedNow::Waiting => None,
+    }
 }
 
-/// Le bloc du haut : la session en cours, sinon l'état du suivi.
-fn state(now: &FeedNow, clock: &Clock, env: &Env, i18n: &I18n, colors: &Colors) -> Div {
+/// Le bloc du haut : la session en cours, sinon l'état du suivi, avec ce
+/// qu'en lit un lecteur d'écran.
+fn state(now: &FeedNow, clock: &Clock, env: &Env, i18n: &I18n, colors: &Colors) -> Stateful<Div> {
     let block = || div().flex().flex_col().p(space::S4).gap(space::S3);
-    let resting = |dot: Div, title: Text, detail: Text| {
-        block().child(
-            div()
-                .flex()
-                .items_center()
-                .gap(space::S2)
-                .child(dot)
-                .child(line(
-                    i18n.text(title),
-                    FontWeight::SEMIBOLD,
-                    colors.text_primary,
-                ))
-                .child(line(
-                    i18n.text(detail),
-                    FontWeight::NORMAL,
-                    colors.text_secondary,
-                )),
-        )
+    let resting = |dot: Div, title: Text, detail: Text, aria: Text| {
+        let row = div()
+            .flex()
+            .items_center()
+            .gap(space::S2)
+            .child(dot)
+            .child(line(
+                i18n.text(title),
+                FontWeight::SEMIBOLD,
+                colors.text_primary,
+            ))
+            .child(line(
+                i18n.text(detail),
+                FontWeight::NORMAL,
+                colors.text_secondary,
+            ));
+        (block().child(row), Some(i18n.text(aria)))
     };
-    // Sans liaison avec l'agent, le titre seul : le détail ne tient pas
-    // sur la ligne, et la fenêtre, qui ne grandit que vers le bas, sortirait
-    // de l'écran au-dessus d'une barre des tâches.
-    let unlinked = |dot: Div, title: Text| {
-        block().child(
-            div()
-                .flex()
-                .items_center()
-                .gap(space::S2)
-                .child(dot)
-                .child(line(
-                    i18n.text(title),
-                    FontWeight::SEMIBOLD,
-                    colors.text_primary,
-                )),
-        )
-    };
-    match now {
+    let (block, aria) = match now {
         FeedNow::Live(live) => match &live.current {
             Some(current) => playing(block(), current, clock, env, i18n, colors),
-            None => resting(idle_dot(colors), Text::LiveIdleTitle, Text::LiveIdleDetail),
+            None => resting(
+                idle_dot(colors),
+                Text::LiveIdleTitle,
+                Text::LiveIdleDetail,
+                Text::LiveIdleAria,
+            ),
         },
         FeedNow::Lost {
             loss: Loss::ProtocolMismatch,
             ..
-        } => unlinked(idle_dot(colors), Text::LiveIdleTitle),
-        FeedNow::Lost { .. } => unlinked(lost_dot(colors), Text::LiveLostTitle),
-        FeedNow::Waiting => resting(idle_dot(colors), Text::LiveIdleTitle, Text::LiveIdleDetail),
+        } => resting(
+            idle_dot(colors),
+            Text::LiveIdleTitle,
+            Text::PopoverMismatchDetail,
+            Text::LiveMismatchAria,
+        ),
+        FeedNow::Lost { .. } => resting(
+            lost_dot(colors),
+            Text::LiveLostTitle,
+            Text::PopoverLostDetail,
+            Text::LiveLostAria,
+        ),
+        // Une ligne vide de la hauteur d'un texte, le temps que l'agent
+        // réponde : quelques millisecondes.
+        FeedNow::Waiting => (
+            block().child(div().h(type_size::SMALL * type_size::LINE_HEIGHT_TEXT)),
+            None,
+        ),
+    };
+    let block = block.id("popover-state");
+    match aria {
+        Some(aria) => block
+            .role(Role::Status)
+            .aria_label(SharedString::from(aria)),
+        None => block,
     }
 }
 
@@ -278,18 +314,26 @@ fn playing(
     env: &Env,
     i18n: &I18n,
     colors: &Colors,
-) -> Div {
+) -> (Div, Option<String>) {
     let active = Duration::from_millis(current.active_ms.max(0).unsigned_abs());
     let since = clock
         .local(current.session_started_at)
         .map(|started| since(started, clock.now(), i18n))
         .unwrap_or_default();
+    let spoken = i18n.duration_spoken(active);
+    let aria = i18n.template(Template::LiveAria {
+        game: &current.name,
+        duration: &spoken,
+        since: &since,
+    });
+    // Interligne de la planche : la ligne « depuis » suit le nom de près.
     let name = NameStyle {
         size: type_size::LEAD,
         weight: FontWeight::SEMIBOLD,
         color: colors.text_primary,
+        line_height: 1.25,
     };
-    block
+    let block = block
         .child(
             div()
                 .flex()
@@ -331,7 +375,8 @@ fn playing(
                     },
                     i18n,
                 ))),
-        )
+        );
+    (block, Some(aria))
 }
 
 /// Un texte d'une ligne, jamais coupé.

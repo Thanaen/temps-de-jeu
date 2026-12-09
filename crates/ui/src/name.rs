@@ -18,6 +18,8 @@ pub struct NameStyle {
     pub size: Pixels,
     pub weight: FontWeight,
     pub color: Rgba,
+    /// Interligne, en fraction du corps.
+    pub line_height: f32,
 }
 
 /// Le nom, dans la place que son parent lui laisse. `below` : l'élément sous
@@ -40,7 +42,7 @@ pub fn name_label(
         .font_family(font::TEXT)
         .text_size(style.size)
         .font_weight(style.weight)
-        .line_height(relative(1.35))
+        .line_height(relative(style.line_height))
         .text_color(style.color)
         .child(name);
     let anchor = Anchor {

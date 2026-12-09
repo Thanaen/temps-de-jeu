@@ -226,6 +226,7 @@ fn playing(
         size: type_size::LEAD,
         weight: FontWeight::SEMIBOLD,
         color: colors.text_primary,
+        line_height: type_size::LINE_HEIGHT_TEXT,
     };
     let row = row
         .child(live_dot(

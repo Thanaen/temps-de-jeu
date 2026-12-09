@@ -166,6 +166,7 @@ pub fn run_popover(
         );
         let anchor = anchor.unwrap_or_else(|| placement::corner(visible));
         let bounds = Bounds::new(placement::place(anchor, area, visible), area);
+        let above = bounds.bottom() <= anchor.top();
         let actions = screens::popover::Actions {
             open_app: Box::new(move || {
                 if let Err(e) = open_app() {
@@ -197,7 +198,7 @@ pub fn run_popover(
                     let mut out = std::io::stdout();
                     let _ = writeln!(out, "{POPOVER_SHOWN}").and_then(|()| out.flush());
                 });
-                cx.new(|cx| screens::popover::Popover::new(actions, shape, window, cx))
+                cx.new(|cx| screens::popover::Popover::new(actions, shape, above, window, cx))
             },
         )
         .expect("ouverture du popover");
