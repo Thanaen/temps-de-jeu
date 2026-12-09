@@ -128,11 +128,11 @@ Jamais compté dans le calendrier ni dans les totaux par période (US 6, scénar
 
 ### setting
 
-Réglages de l'utilisateur (clé, valeur) : accès à Internet, langue forcée, démarrage automatique. **Conservés** par « Tout effacer » (FR-026).
+Réglages de l'utilisateur (clé, valeur) : accès à Internet (`internet_access`, `0` pour coupé), langue forcée, démarrage automatique. **Conservés** par « Tout effacer » (FR-026).
 
 ### app_state
 
-État interne (clé, valeur) : version du schéma, `prior_time_imported_at` (l'import de FR-032 n'a lieu qu'une fois, et pas après « Tout effacer »), dernière vérification de mise à jour, ETag. **Conservé** par « Tout effacer ».
+État interne (clé, valeur) : version du schéma, `prior_time_imported_at` (l'import de FR-032 n'a lieu qu'une fois, et pas après « Tout effacer »), dernière vérification de mise à jour (`update_checked_at`), ETag (`update_etag`), dernière version publiée (`update_latest`). **Conservé** par « Tout effacer ».
 
 ## Opérations et leurs effets
 

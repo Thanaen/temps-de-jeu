@@ -148,7 +148,7 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 ### L16 · Vérification de mise à jour (issue #26)
 
-- [ ] T050 [US2] Dans `crates/net/src/update.rs` : requête GitHub Releases au plus une fois par jour, `If-None-Match`, aucun identifiant envoyé, sauf si « Accès à Internet » est coupé (FR-036, FR-038), lu directement dans la table `setting` (actif quand la ligne manque) puisque l'interrupteur arrive avec L19 ; test avec un serveur local
+- [x] T050 [US2] Dans `crates/net/src/update.rs` : requête GitHub Releases au plus une fois par jour, `If-None-Match`, aucun identifiant envoyé, sauf si « Accès à Internet » est coupé (FR-036, FR-038), lu directement dans la table `setting` (actif quand la ligne manque) puisque l'interrupteur arrive avec L19 ; test avec un serveur local
 
 ---
 

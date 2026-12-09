@@ -27,6 +27,7 @@ mod recognize;
 mod run;
 mod system;
 mod tray;
+mod update;
 
 pub use run::{Agent, Tick};
 
@@ -96,6 +97,7 @@ struct Running {
     service: ipc::Service,
     /// `None` sans zone de notification.
     tray: Option<Tray>,
+    updates: update::Updates,
     due: Instant,
     stopped: bool,
 }
@@ -108,11 +110,13 @@ impl Running {
         doorbell: &Doorbell,
     ) -> Running {
         let service = ipc::Service::start(Arc::clone(&server), app_version, doorbell.clone());
+        let updates = update::Updates::new(agent.store(), app_version, update::Updates::github());
         Running {
             agent,
             server,
             service,
             tray: None,
+            updates,
             due: Instant::now(),
             stopped: false,
         }
@@ -131,20 +135,30 @@ impl Running {
             #[cfg(any(windows, target_os = "macos"))]
             clicks,
         );
+        let live = self.live();
         if let Some(tray) = &mut self.tray {
-            tray.show(&self.agent.live());
+            tray.show(&live);
         }
     }
 
     fn tick(&mut self) {
         let tick = self.agent.tick();
-        let live = self.agent.live();
+        let now_ms = jiff::Timestamp::now().as_millisecond();
+        self.updates.poll(self.agent.store(), now_ms);
+        let live = self.live();
         if let Some(tray) = &mut self.tray {
             tray.show(&live);
         }
         let now = Instant::now();
         self.service.publish(live, tick.wrote, now);
         self.due = now + tick.next;
+    }
+
+    fn live(&self) -> tdj_core::protocol::Live {
+        tdj_core::protocol::Live {
+            update_available: self.updates.available(),
+            ..self.agent.live()
+        }
     }
 
     fn handle(&mut self, input: Input) -> Flow {

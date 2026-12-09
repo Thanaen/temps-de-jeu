@@ -1,0 +1,18 @@
+[package]
+name = "tdj-net"
+description = "Accès réseau de Temps de Jeu : vérification de mise à jour, puis jaquettes et noms officiels. Appelé par l'agent seul, derrière « Accès à Internet »."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
+ureq.workspace = true
+
+[lints]
+workspace = true
