@@ -28,26 +28,31 @@ fn live(today_active_ms: i64, current: Option<(&str, i64)>) -> Live {
 /// qu'il prend doit y tenir sur une ligne, dans les deux langues.
 #[test]
 fn every_menu_text_comes_from_both_catalogs() {
-    let ids = [
-        "app-name",
-        "home-today",
-        "tray-idle",
-        "tray-playing",
-        "duration-less-than",
-        "named-duration",
-        "tray-open",
-        "tray-quit",
-    ];
-    for catalog in [FR, EN] {
-        for id in ids {
-            let value = message(catalog, id).unwrap_or_else(|| panic!("{id} absent"));
-            assert!(!value.trim().is_empty(), "{id} vide");
-        }
-        for id in ["named-duration", "tray-playing"] {
-            let pattern = message(catalog, id).unwrap();
+    for lang in [Lang::Fr, Lang::En] {
+        let texts = Texts::new(lang);
+        for pattern in [&texts.playing, &texts.named_duration] {
             assert!(pattern.contains("{ $name }") && pattern.contains("{ $duration }"));
         }
     }
+}
+
+/// Une esperluette reste visible : seule, un menu natif la prendrait pour une
+/// touche d'accès.
+#[test]
+fn an_ampersand_in_a_name_survives_the_menu() {
+    let lines = Lines::of(
+        &live(MINUTE, Some(("Ratchet & Clank", MINUTE))),
+        &Texts::new(Lang::En),
+    );
+    assert_eq!(
+        lines.game,
+        format!("Now playing: Ratchet && Clank, 1{NBSP}min")
+    );
+    assert!(
+        lines
+            .tooltip
+            .ends_with(&format!("Ratchet & Clank, 1{NBSP}min"))
+    );
 }
 
 #[test]
@@ -112,47 +117,4 @@ fn a_long_name_is_cut_and_the_duration_kept_whole() {
         &Texts::new(Lang::En),
     );
     assert_eq!(short.game, format!("Now playing: Celeste, 1{NBSP}min"));
-}
-
-fn alpha(pixels: &[u8], size: u32, x: u32, y: u32) -> u8 {
-    pixels[((y * size + x) * 4 + 3) as usize]
-}
-
-#[test]
-fn the_dial_is_a_ring_with_a_hand_on_a_clear_ground() {
-    let size = 32;
-    let pixels = dial_pixels(size, false);
-    assert_eq!(pixels.len(), (size * size * 4) as usize);
-    // Coins vides, anneau plein en haut, vide entre l'anneau et le centre
-    // du côté opposé à l'aiguille, centre marqué.
-    assert_eq!(alpha(&pixels, size, 0, 0), 0);
-    assert_eq!(alpha(&pixels, size, 31, 31), 0);
-    assert_eq!(alpha(&pixels, size, 16, 3), 255);
-    assert_eq!(alpha(&pixels, size, 10, 22), 0);
-    assert_eq!(alpha(&pixels, size, 16, 16), 255);
-}
-
-#[test]
-fn a_session_shows_on_the_dial() {
-    let size = 32;
-    let (idle, playing) = (dial_pixels(size, false), dial_pixels(size, true));
-    assert_ne!(idle, playing);
-    // La forme change, pas seulement la couleur (gabarit monochrome sous
-    // macOS) : un point plein au centre, plus d'aiguille vers deux heures.
-    let hub = |pixels: &[u8]| {
-        (8..24)
-            .filter(|&x| alpha(pixels, size, x, 16) == 255)
-            .count()
-    };
-    assert!(
-        hub(&playing) >= 2 * hub(&idle),
-        "{} {}",
-        hub(&playing),
-        hub(&idle)
-    );
-    let mirrored = |pixels: &[u8]| alpha(pixels, size, 20, 13) == alpha(pixels, size, 11, 18);
-    assert!(!mirrored(&idle), "l'aiguille rompt la symétrie");
-    assert!(mirrored(&playing), "le point est rond");
-    let center = &playing[((16 * size + 16) * 4) as usize..][..3];
-    assert_eq!(center, &LIVE[..3]);
 }

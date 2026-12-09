@@ -11,13 +11,12 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use jiff::tz::TimeZone;
-use tdj_core::clock::Clock;
 use tdj_core::format::Lang;
-use tdj_core::platform::{ActivitySource, Autostart, ForegroundSource, PowerEvents, ProcessSource};
 use tdj_platform::ipc::{BindError, Endpoint, Server};
 use tdj_store::Store;
 
 use inbox::{Doorbell, Input};
+use system::SystemAgent;
 use tray::{Texts, Tray};
 
 mod inbox;
@@ -75,14 +74,7 @@ fn track(server: Arc<Server>, app_version: &'static str) -> Result<(), String> {
     let agent = Agent::start(probe, autostart, store, catalogs, TimeZone::system())
         .map_err(|e| e.to_string())?;
     let texts = Texts::new(Lang::from_tag(&tdj_platform::regional_settings().language));
-    Running {
-        agent,
-        server,
-        service: None,
-        tray: None,
-        due: Instant::now(),
-    }
-    .follow(app_version, texts);
+    follow(agent, server, app_version, texts);
     Ok(())
 }
 
@@ -96,29 +88,40 @@ enum Flow {
 /// L'agent en marche : un sondage, la publication de l'état, puis l'attente
 /// des commandes de l'interface et du menu de l'icône jusqu'au sondage
 /// suivant (`due`).
-struct Running<C, P, F, A, W, S> {
-    agent: Agent<C, P, F, A, W, S>,
+struct Running {
+    agent: SystemAgent,
     server: Arc<Server>,
-    service: Option<ipc::Service>,
+    service: ipc::Service,
+    /// `None` sans zone de notification.
     tray: Option<Tray>,
     due: Instant,
+    stopped: bool,
 }
 
-impl<C, P, F, A, W, S> Running<C, P, F, A, W, S>
-where
-    C: Clock,
-    P: ProcessSource,
-    F: ForegroundSource,
-    A: ActivitySource,
-    W: PowerEvents,
-    S: Autostart,
-{
-    fn start(&mut self, app_version: &'static str, doorbell: &Doorbell) {
-        self.service = Some(ipc::Service::start(
-            Arc::clone(&self.server),
-            app_version,
-            doorbell.clone(),
-        ));
+impl Running {
+    fn new(
+        agent: SystemAgent,
+        server: Arc<Server>,
+        app_version: &'static str,
+        doorbell: &Doorbell,
+    ) -> Running {
+        let service = ipc::Service::start(Arc::clone(&server), app_version, doorbell.clone());
+        Running {
+            agent,
+            server,
+            service,
+            tray: None,
+            due: Instant::now(),
+            stopped: false,
+        }
+    }
+
+    /// Pose l'icône, déjà à jour de l'état en direct.
+    fn show_tray(&mut self, texts: Texts, doorbell: Doorbell) {
+        self.tray = Tray::new(texts, doorbell);
+        if let Some(tray) = &mut self.tray {
+            tray.show(&self.agent.live());
+        }
     }
 
     fn tick(&mut self) {
@@ -128,107 +131,113 @@ where
             tray.show(&live);
         }
         let now = Instant::now();
-        if let Some(service) = &mut self.service {
-            service.publish(live, tick.wrote, now);
-        }
+        self.service.publish(live, tick.wrote, now);
         self.due = now + tick.next;
     }
 
-    /// `quit`, de l'interface ou du menu, clôt les sessions et libère le
-    /// socket.
     fn handle(&mut self, input: Input) -> Flow {
         let quit = match input {
             Input::Command(command) => {
-                if let (Some(reply), Some(service)) = (command.answer(), &self.service) {
-                    service.reply(command.from, reply);
+                if let Some(reply) = command.answer() {
+                    self.service.reply(command.from, reply);
                 }
                 command.is_quit()
             }
             Input::Quit => true,
         };
-        if !quit {
-            return Flow::Continue;
+        if quit {
+            self.stop();
+            Flow::Stop
+        } else {
+            Flow::Continue
+        }
+    }
+
+    /// Clôt les sessions sur leur vraie mesure et libère le socket, une seule
+    /// fois.
+    fn stop(&mut self) {
+        if std::mem::replace(&mut self.stopped, true) {
+            return;
         }
         self.agent.stop();
-        if let Some(service) = &self.service {
-            service.close();
-        }
+        self.service.close();
         self.server.release();
-        Flow::Stop
     }
+}
 
-    /// Sert les entrées déjà là.
-    #[cfg(any(windows, target_os = "macos"))]
-    fn drain(&mut self, inbox: &inbox::Inbox) -> Flow {
-        while let Some(input) = inbox.take() {
-            if self.handle(input) == Flow::Stop {
-                return Flow::Stop;
+/// Sans boucle d'événements à faire tourner, l'attente se fait sur la file
+/// des entrées.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn follow(agent: SystemAgent, server: Arc<Server>, app_version: &'static str, texts: Texts) {
+    let (doorbell, inbox) = inbox::channel(|| {});
+    let mut running = Running::new(agent, server, app_version, &doorbell);
+    running.tick();
+    // L'icône après le premier sondage : son inscription auprès de l'hôte
+    // de la zone de notification peut se faire attendre à l'ouverture de
+    // session.
+    running.show_tray(texts, doorbell);
+    loop {
+        while let Some(input) = inbox.wait(running.due.saturating_duration_since(Instant::now())) {
+            if running.handle(input) == Flow::Stop {
+                return;
             }
         }
-        Flow::Continue
+        running.tick();
     }
+}
 
-    /// Sans boucle d'événements à faire tourner, l'attente se fait sur la file
-    /// des entrées.
-    #[cfg(not(any(windows, target_os = "macos")))]
-    fn follow(mut self, app_version: &'static str, texts: Texts) {
-        let (doorbell, inbox) = inbox::channel(|| {});
-        self.start(app_version, &doorbell);
-        self.tray = Tray::new(texts, doorbell);
-        loop {
-            self.tick();
-            while let Some(input) = inbox.wait(self.due.saturating_duration_since(Instant::now())) {
-                if self.handle(input) == Flow::Stop {
+/// Sous Windows et macOS, l'icône vit dans la boucle d'événements de `tao`,
+/// sur le fil principal ; sous macOS, `NSWorkspace` n'y met à jour le
+/// premier plan et n'y rend la veille que sous elle. Les entrées la
+/// réveillent par un événement vide.
+#[cfg(any(windows, target_os = "macos"))]
+fn follow(agent: SystemAgent, server: Arc<Server>, app_version: &'static str, texts: Texts) {
+    use tao::event::{Event, StartCause};
+    use tao::event_loop::{ControlFlow, EventLoopBuilder};
+    use tao::platform::run_return::EventLoopExtRunReturn as _;
+
+    let mut event_loop = EventLoopBuilder::<()>::with_user_event().build();
+    // Ni Dock ni menu d'app, l'agent ne prend pas le premier plan en
+    // démarrant, et l'App Nap ne retarde pas ses sondages : un sondage
+    // en retard passerait pour une mise en veille et couperait les sessions.
+    #[cfg(target_os = "macos")]
+    let _on_time = {
+        use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS as _};
+        event_loop.set_activation_policy(ActivationPolicy::Accessory);
+        event_loop.set_activate_ignoring_other_apps(false);
+        tdj_platform::macos::Activity::begin("Suivi du temps de jeu")
+    };
+    let proxy = event_loop.create_proxy();
+    let (doorbell, inbox) = inbox::channel(move || {
+        let _ = proxy.send_event(());
+    });
+    let mut running = Running::new(agent, server, app_version, &doorbell);
+    let mut tray = Some((texts, doorbell));
+    event_loop.run_return(move |event, _, control_flow| match event {
+        // L'icône se pose une fois la boucle lancée.
+        Event::NewEvents(StartCause::Init) => {
+            if let Some((texts, doorbell)) = tray.take() {
+                running.show_tray(texts, doorbell);
+            }
+        }
+        // Lancer l'app quand l'agent tourne déjà peut réveiller l'agent
+        // plutôt qu'ouvrir une fenêtre (macOS).
+        Event::Reopen { .. } => tray::open_app(),
+        Event::MainEventsCleared => {
+            if Instant::now() >= running.due {
+                running.tick();
+            }
+            while let Some(input) = inbox.take() {
+                if running.handle(input) == Flow::Stop {
+                    *control_flow = ControlFlow::Exit;
                     return;
                 }
             }
+            *control_flow = ControlFlow::WaitUntil(running.due);
         }
-    }
-
-    /// Sous Windows et macOS, l'icône vit dans la boucle d'événements de
-    /// `tao`, sur le fil principal ; sous macOS, `NSWorkspace` n'y met à
-    /// jour le premier plan et n'y rend la veille que sous elle. Les entrées
-    /// la réveillent par un événement vide.
-    #[cfg(any(windows, target_os = "macos"))]
-    fn follow(mut self, app_version: &'static str, texts: Texts) {
-        use tao::event::{Event, StartCause};
-        use tao::event_loop::{ControlFlow, EventLoopBuilder};
-        use tao::platform::run_return::EventLoopExtRunReturn as _;
-
-        let mut event_loop = EventLoopBuilder::<()>::with_user_event().build();
-        // Ni icône dans le Dock ni menu d'app : l'agent n'a que celle de la
-        // barre des menus.
-        #[cfg(target_os = "macos")]
-        {
-            use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS as _};
-            event_loop.set_activation_policy(ActivationPolicy::Accessory);
-        }
-        let proxy = event_loop.create_proxy();
-        let (doorbell, inbox) = inbox::channel(move || {
-            let _ = proxy.send_event(());
-        });
-        self.start(app_version, &doorbell);
-        let mut tray = Some((texts, doorbell));
-        event_loop.run_return(move |event, _, control_flow| {
-            match event {
-                // L'icône se pose une fois la boucle lancée.
-                Event::NewEvents(StartCause::Init) => {
-                    if let Some((texts, doorbell)) = tray.take() {
-                        self.tray = Tray::new(texts, doorbell);
-                    }
-                }
-                Event::MainEventsCleared => {
-                    if Instant::now() >= self.due {
-                        self.tick();
-                    }
-                    if self.drain(&inbox) == Flow::Stop {
-                        *control_flow = ControlFlow::Exit;
-                        return;
-                    }
-                    *control_flow = ControlFlow::WaitUntil(self.due);
-                }
-                _ => {}
-            }
-        });
-    }
+        // Fermeture de session ou arrêt de l'ordinateur : le système met fin
+        // à la boucle, les sessions se closent sur leur vraie mesure.
+        Event::LoopDestroyed => running.stop(),
+        _ => {}
+    });
 }

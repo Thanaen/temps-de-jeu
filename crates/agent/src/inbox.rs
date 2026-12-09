@@ -72,3 +72,6 @@ pub fn channel(ring: impl Fn() + Send + Sync + 'static) -> (Doorbell, Inbox) {
         Inbox(inbox),
     )
 }
+
+#[cfg(test)]
+mod tests;

@@ -29,6 +29,15 @@ mod os {
         Option<LinuxAutostart>,
     );
 
+    pub type SystemAgent = crate::Agent<
+        SystemClock,
+        LinuxProcesses,
+        LinuxForeground,
+        LinuxActivity,
+        Option<LinuxPower>,
+        Option<LinuxAutostart>,
+    >;
+
     pub fn sources() -> Result<Sources, String> {
         let processes = LinuxProcesses::new().ok_or("processus du compte illisibles")?;
         let probe = Probe {
@@ -70,6 +79,15 @@ mod os {
         Option<WindowsAutostart>,
     );
 
+    pub type SystemAgent = crate::Agent<
+        SystemClock,
+        WindowsProcesses,
+        WindowsForeground,
+        WindowsActivity,
+        Option<WindowsPower>,
+        Option<WindowsAutostart>,
+    >;
+
     pub fn sources() -> Result<Sources, String> {
         let processes = WindowsProcesses::new().ok_or("processus du compte illisibles")?;
         let probe = Probe {
@@ -99,6 +117,15 @@ mod os {
         Option<MacAutostart>,
     );
 
+    pub type SystemAgent = crate::Agent<
+        SystemClock,
+        MacProcesses,
+        MacForeground,
+        MacActivity,
+        MacPower,
+        Option<MacAutostart>,
+    >;
+
     /// Le `.plist` livré dans le paquet de l'app lance `--agent`.
     const PLIST: &str = "temps-de-jeu.agent.plist";
 
@@ -118,4 +145,4 @@ mod os {
     }
 }
 
-pub use os::sources;
+pub use os::{SystemAgent, sources};

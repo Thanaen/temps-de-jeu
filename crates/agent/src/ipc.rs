@@ -202,7 +202,7 @@ fn serve(
     mut conn: Connection,
     app_version: &str,
     hub: Arc<Mutex<Hub>>,
-    commands: &Doorbell,
+    doorbell: &Doorbell,
     done: &Sender<()>,
 ) {
     let theirs = match conn.hello::<UiMessage>(&Hello::current(app_version)) {
@@ -251,7 +251,7 @@ fn serve(
     loop {
         match inbox.recv::<UiMessage>() {
             Ok(Some(message)) => {
-                if !commands.post(Input::Command(Command { from: id, message })) {
+                if !doorbell.post(Input::Command(Command { from: id, message })) {
                     break;
                 }
             }

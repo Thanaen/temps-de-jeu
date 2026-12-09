@@ -26,7 +26,8 @@ use objc2_app_kit::{
 };
 use objc2_core_graphics::{CGEventSource, CGEventSourceStateID, CGEventType};
 use objc2_foundation::{
-    NSCalendar, NSLocale, NSNotification, NSNotificationCenter, NSObjectProtocol, NSString,
+    NSActivityOptions, NSCalendar, NSLocale, NSNotification, NSNotificationCenter,
+    NSObjectProtocol, NSProcessInfo, NSString,
 };
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
 use tdj_core::clock::{Clock, SystemClock};
@@ -266,6 +267,25 @@ impl Regional for MacRegional {
                     .accessibilityDisplayShouldReduceMotion(),
             }
         })
+    }
+}
+
+/// Garde l'app hors de l'App Nap tant que la valeur vit : sans fenêtre
+/// visible, macOS retarderait les minuteries de l'agent, et un sondage en
+/// retard passerait pour une mise en veille. La veille de l'ordinateur reste
+/// permise.
+pub struct Activity {
+    _token: Retained<ProtocolObject<dyn NSObjectProtocol>>,
+}
+
+impl Activity {
+    pub fn begin(reason: &str) -> Activity {
+        Activity {
+            _token: NSProcessInfo::processInfo().beginActivityWithOptions_reason(
+                NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
+                &NSString::from_str(reason),
+            ),
+        }
     }
 }
 
