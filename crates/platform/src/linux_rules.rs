@@ -337,15 +337,21 @@ impl IdleNotice {
     }
 }
 
-/// `/proc/<pid>/stat` d'un serveur XWayland vivant : un zombie ne sert plus
-/// de connexion, et s'y connecter ferait démarrer un autre XWayland.
-pub(crate) fn is_live_xwayland(stat: &str) -> bool {
-    let Some((head, rest)) = stat.rsplit_once(") ") else {
+/// La ligne de commande (`/proc/<pid>/cmdline`) d'un serveur XWayland qui
+/// sert `display` (`:0`, `:0.0`, `unix:0`). Celle d'un zombie est vide.
+pub(crate) fn xwayland_serves(cmdline: &[u8], display: &str) -> bool {
+    let Some(number) = display
+        .rsplit_once(':')
+        .map(|(_, screen)| screen.split('.').next().unwrap_or(screen))
+    else {
         return false;
     };
-    head.split_once(" (")
-        .is_some_and(|(_, comm)| comm == "Xwayland")
-        && !rest.starts_with(['Z', 'X'])
+    let mut args = cmdline.split(|b| *b == 0);
+    let is_xwayland = args
+        .next()
+        .is_some_and(|program| program.rsplit(|b| *b == b'/').next() == Some(b"Xwayland"));
+    is_xwayland
+        && args.any(|arg| arg.strip_prefix(b":") == Some(number.as_bytes()) && !number.is_empty())
 }
 
 #[cfg(test)]
@@ -354,11 +360,17 @@ mod tests {
 
     #[test]
     fn xwayland_server() {
-        assert!(is_live_xwayland("8867 (Xwayland) S 8849 8846 ..."));
-        assert!(!is_live_xwayland("3323 (Xwayland) Z 3309 3287 ..."));
-        assert!(!is_live_xwayland("8849 (mutter) S 8846 8846 ..."));
-        assert!(!is_live_xwayland("42 (a) (Xwayland) S 1 1 ..."));
-        assert!(!is_live_xwayland(""));
+        let mutter = b"/usr/bin/Xwayland\0:0\0-rootless\0-noreset\0-listenfd\0-initfd\0";
+        assert!(xwayland_serves(mutter, ":0"));
+        assert!(xwayland_serves(mutter, ":0.0"));
+        assert!(xwayland_serves(mutter, "unix:0"));
+        // Le XWayland de gamescope sert un autre écran.
+        assert!(!xwayland_serves(b"Xwayland\0:2\0-rootless\0", ":0"));
+        assert!(!xwayland_serves(b"Xwayland\0:10\0", ":1"));
+        // Un zombie n'a plus de ligne de commande.
+        assert!(!xwayland_serves(b"", ":0"));
+        assert!(!xwayland_serves(b"/usr/bin/Xorg\0:0\0", ":0"));
+        assert!(!xwayland_serves(mutter, ""));
     }
 
     #[test]

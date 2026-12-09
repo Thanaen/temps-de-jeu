@@ -63,6 +63,19 @@ impl Foreground {
                 .then_some(false),
         }
     }
+
+    /// La source voit une fenêtre de ce programme. Un premier plan inconnu
+    /// pour lui plus tôt venait d'avant cette fenêtre : un jeu XWayland qui
+    /// démarre n'est pas encore client de XWayland (research.md R5).
+    pub fn shows(&self, mut pids: impl Iterator<Item = u32>) -> bool {
+        match self {
+            Foreground::Process(front) => pids.any(|pid| pid == *front),
+            Foreground::NativeWayland { xwayland_clients } => {
+                pids.any(|pid| xwayland_clients.contains(&pid))
+            }
+            Foreground::Other | Foreground::Unknown => false,
+        }
+    }
 }
 
 pub trait ForegroundSource {

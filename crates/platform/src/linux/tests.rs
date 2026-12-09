@@ -201,6 +201,23 @@ fn xwayland_window_under_wayland() {
 
     let mut link = server.link();
     let x11 = link.connected().expect("serveur X");
+    let set_active = |window| {
+        x11.conn
+            .change_property32(
+                PropMode::REPLACE,
+                x11.root,
+                x11.atoms._NET_ACTIVE_WINDOW,
+                AtomEnum::WINDOW,
+                &[window],
+            )
+            .unwrap();
+        x11.conn.sync().unwrap();
+    };
+    // Sans gestionnaire qui publie la fenêtre active, rien n'est sûr.
+    assert_eq!(foreground.current(), Foreground::Unknown);
+
+    // Mutter : une fenêtre Wayland native a le focus.
+    set_active(0);
     let Foreground::NativeWayland { xwayland_clients } = foreground.current() else {
         panic!("aucune fenêtre XWayland active");
     };
@@ -223,16 +240,7 @@ fn xwayland_window_under_wayland() {
             &CreateWindowAux::new(),
         )
         .unwrap();
-    x11.conn
-        .change_property32(
-            PropMode::REPLACE,
-            x11.root,
-            x11.atoms._NET_ACTIVE_WINDOW,
-            AtomEnum::WINDOW,
-            &[window],
-        )
-        .unwrap();
-    x11.conn.sync().unwrap();
+    set_active(window);
     assert_eq!(foreground.current(), Foreground::Process(pid));
 
     // XWayland perdu : inconnu.
@@ -241,14 +249,16 @@ fn xwayland_window_under_wayland() {
     assert_eq!(foreground.is_fullscreen(pid), None);
 }
 
-/// Sous Wayland sans XWayland, aucun client X ; on ne s'y connecte pas, pour
-/// ne pas le faire démarrer.
+/// Sous Wayland, tant que XWayland ne tourne pas, aucun client X, et
+/// l'agent ne s'y connecte pas : GNOME le ferait démarrer.
 #[test]
-fn no_xwayland_no_connection() {
+fn no_connection_before_xwayland_runs() {
+    let Some(server) = PrivateX::start() else {
+        return;
+    };
     let mut foreground = LinuxForeground {
-        session: Session::Wayland,
-        x11: X11Link::default(),
         xwayland_running: || false,
+        ..server.foreground(Session::Wayland)
     };
     assert_eq!(
         foreground.current(),
@@ -256,8 +266,12 @@ fn no_xwayland_no_connection() {
             xwayland_clients: Vec::new()
         }
     );
-    assert_eq!(foreground.is_fullscreen(1), None);
-    assert!(!foreground.x11.is_open());
+    assert_eq!(foreground.is_fullscreen(1), Some(false));
+
+    // De ce processus, seule la connexion de l'observateur est cliente.
+    let me = std::process::id();
+    let clients = server.link().client_pids().expect("X-Resource");
+    assert_eq!(clients.iter().filter(|pid| **pid == me).count(), 1);
 }
 
 /// Sous X11, l'inactivité vient de MIT-SCREEN-SAVER, et suit les actions

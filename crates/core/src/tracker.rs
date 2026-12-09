@@ -105,11 +105,32 @@ struct Session {
     /// une autre action suit à moins de 5 minutes, ou si la session se clôt
     /// moins de 5 minutes après la dernière action.
     pending: Duration,
-    precision: Precision,
+    /// L'activité n'a pas pu être lue à un sondage (FR-056).
+    input_lost: bool,
+    /// Le premier plan de ce programme n'a pas pu être lu à un sondage.
+    front_guessed: bool,
+    /// La source du premier plan a vu une fenêtre du programme.
+    window_seen: bool,
     last_checkpoint: Monotonic,
 }
 
 impl Session {
+    /// Un premier plan inconnu ne dégrade que le programme dont aucune
+    /// fenêtre n'a été vue : sinon, il venait d'avant sa fenêtre.
+    fn precision(&self) -> Precision {
+        if self.input_lost || (self.front_guessed && !self.window_seen) {
+            Precision::Degraded
+        } else {
+            Precision::Full
+        }
+    }
+
+    fn see(&mut self, foreground: &Foreground, processes: &[RunningProcess], input_known: bool) {
+        self.input_lost |= !input_known;
+        self.front_guessed |= foreground.holds(pids(processes)).is_none();
+        self.window_seen |= foreground.shows(pids(processes));
+    }
+
     fn measure(&self, ended_at: Timestamp) -> Measure {
         Measure {
             ended_at,
@@ -117,7 +138,7 @@ impl Session {
             // arrêt brutal ne perd pas ces minutes (FR-007).
             active_ms: millis(self.active + self.pending),
             launched_ms: millis(self.launched),
-            precision: self.precision,
+            precision: self.precision(),
         }
     }
 }
@@ -304,8 +325,7 @@ impl Tracker {
                 });
                 continue;
             };
-            let front_known = obs.foreground.holds(pids(processes));
-            let front = if front_known.unwrap_or(true) {
+            let front = if obs.foreground.holds(pids(processes)).unwrap_or(true) {
                 elapsed
             } else {
                 Duration::ZERO
@@ -313,9 +333,7 @@ impl Tracker {
             let recent = self.recent_action(obs.mono);
             let session = self.sessions.get_mut(&key).expect("clé lue plus haut");
             session.launched += elapsed;
-            if front_known.is_none() || !input_known {
-                session.precision = Precision::Degraded;
-            }
+            session.see(&obs.foreground, processes, input_known);
             if !input_known {
                 session.active += front;
                 session.active += std::mem::take(&mut session.pending);
@@ -358,40 +376,36 @@ impl Tracker {
             let local_date = self.local_date(started_at);
             let utc_offset_min = jiff::Timestamp::from_millisecond(started_at.0)
                 .map_or(0, |ts| self.tz.to_offset(ts).seconds() / 60);
-            let front = obs.foreground.holds(pids(processes));
-            let precision = if front.is_some() && input_known {
-                Precision::Full
-            } else {
-                Precision::Degraded
+            let mut session = Session {
+                launched: launched_before,
+                active: Duration::ZERO,
+                pending: Duration::ZERO,
+                input_lost: false,
+                front_guessed: false,
+                window_seen: false,
+                last_checkpoint: obs.mono,
             };
+            session.see(&obs.foreground, processes, input_known);
             events.push(TrackerEvent::Opened {
                 key: key.clone(),
                 started_at,
                 local_date,
                 utc_offset_min,
-                precision,
+                precision: session.precision(),
             });
             // Le jeu lancé depuis le sondage d'avant et déjà au premier plan :
             // ces secondes comptent comme le reste, à la prochaine action.
-            let (active, pending) = if !front.unwrap_or(true) {
-                (Duration::ZERO, Duration::ZERO)
-            } else if !input_known {
-                (launched_before, Duration::ZERO)
-            } else if self.recent_action(obs.mono) {
-                (Duration::ZERO, launched_before)
-            } else {
-                (Duration::ZERO, Duration::ZERO)
-            };
-            self.sessions.insert(
-                key.clone(),
-                Session {
-                    launched: launched_before,
-                    active,
-                    pending,
-                    precision,
-                    last_checkpoint: obs.mono,
-                },
-            );
+            (session.active, session.pending) =
+                if !obs.foreground.holds(pids(processes)).unwrap_or(true) {
+                    (Duration::ZERO, Duration::ZERO)
+                } else if !input_known {
+                    (launched_before, Duration::ZERO)
+                } else if self.recent_action(obs.mono) {
+                    (Duration::ZERO, launched_before)
+                } else {
+                    (Duration::ZERO, Duration::ZERO)
+                };
+            self.sessions.insert(key.clone(), session);
         }
 
         // 5. Points de contrôle (T019).
@@ -438,9 +452,9 @@ impl Tracker {
     }
 }
 
-/// Pour [`Foreground::holds`]. Un programme dont on ne sait pas s'il a le
-/// premier plan compte comme s'il l'avait : la mesure est alors marquée
-/// dégradée (FR-056).
+/// Pids d'un programme, pour [`Foreground::holds`] et [`Foreground::shows`].
+/// Un programme dont on ne sait pas s'il a le premier plan compte comme s'il
+/// l'avait.
 pub fn pids(processes: &[RunningProcess]) -> impl Iterator<Item = u32> + '_ {
     processes.iter().map(|p| p.pid)
 }

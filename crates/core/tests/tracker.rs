@@ -528,6 +528,29 @@ fn a_native_wayland_window_only_degrades_native_wayland_games() {
     assert_near(native.active(), secs(300), POLL_ACTIVE);
 }
 
+/// Un jeu XWayland lancé depuis une fenêtre Wayland native n'est client de
+/// XWayland qu'une fois sa fenêtre ouverte : la session reste en pleine
+/// précision (research.md R5).
+#[test]
+fn an_xwayland_game_is_not_degraded_before_its_window_opens() {
+    let mut run = Run::new(T0);
+    run.on(
+        0,
+        Event::Foreground(Foreground::NativeWayland {
+            xwayland_clients: Vec::new(),
+        }),
+    )
+    .game(0, 7, "Hades")
+    .on(20, Event::Foreground(Foreground::Process(7)))
+    .inputs(0, 600, 30)
+    .on(600, Event::Stop(7))
+    .until(700);
+
+    let session = run.only("Hades");
+    assert_eq!(session.precision, Precision::Full);
+    assert_near(session.active(), secs(600), POLL_ACTIVE);
+}
+
 /// FR-056 : sans mesure de l'activité, tout le premier plan compte et la
 /// mesure est dégradée, même si l'activité redevient lisible.
 #[test]

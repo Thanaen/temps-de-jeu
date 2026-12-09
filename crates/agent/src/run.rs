@@ -350,8 +350,7 @@ where
             .filter(|(_, open)| open.game.is_some())
             .filter_map(|(key, open)| Some((open, self.tracker.measure(key, now)?)))
             .max_by_key(|(open, measure)| {
-                let in_front = matches!(self.foreground,
-                    Foreground::Process(pid) if open.pids.contains(&pid));
+                let in_front = self.foreground.holds(open.pids.iter().copied()) == Some(true);
                 (in_front, measure.active_ms)
             })?;
         let GameName { id, name } = self.names.get(&open.game?)?.clone();

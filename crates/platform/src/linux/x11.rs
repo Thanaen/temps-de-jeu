@@ -24,6 +24,8 @@ pub(super) enum Active {
     Unknown,
     /// Aucune fenêtre active, ou une fenêtre sans programme connu.
     Nothing,
+    /// Aucun gestionnaire de fenêtres ne tient `_NET_ACTIVE_WINDOW`.
+    Unmanaged,
     Window {
         id: Window,
         pid: u32,
@@ -68,9 +70,13 @@ impl X11 {
         ) else {
             return Active::Unknown;
         };
-        let Some(id) = root.first().copied().filter(|id| *id != 0) else {
-            return Active::Nothing;
+        // Propriété absente (pas de valeur, pas même 0).
+        let Some(id) = root.first().copied() else {
+            return Active::Unmanaged;
         };
+        if id == 0 {
+            return Active::Nothing;
+        }
         // Une fenêtre fermée entre les deux lectures rend une erreur X : rien
         // au premier plan.
         let Some(wm_pid) = self.property(id, self.atoms._NET_WM_PID, AtomEnum::CARDINAL, 1) else {
@@ -91,13 +97,6 @@ impl X11 {
     /// X-Resource 1.2 : on se rabat alors sur `_NET_WM_PID`.
     fn client_pid(&self, window: Window) -> Option<u32> {
         self.local_pids(window)?.first().copied()
-    }
-
-    /// Pids des clients locaux du serveur, vus comme par
-    /// [`X11::client_pid`].
-    fn client_pids(&self) -> Option<Vec<u32>> {
-        // Le client 0 désigne tous les clients.
-        self.local_pids(0)
     }
 
     fn local_pids(&self, client: u32) -> Option<Vec<u32>> {
@@ -178,8 +177,11 @@ impl X11Link {
         self.x11.is_some()
     }
 
+    /// Pids des clients locaux du serveur, vus comme par
+    /// [`X11::client_pid`].
     pub(super) fn client_pids(&mut self) -> Option<Vec<u32>> {
-        self.ask(X11::client_pids)
+        // Le client 0 désigne tous les clients.
+        self.ask(|x11| x11.local_pids(0))
     }
 
     pub(super) fn fullscreen(&mut self, window: Window) -> Option<bool> {
