@@ -17,6 +17,7 @@ use tdj_core::protocol::CurrentSession;
 
 use crate::appearance::Appearance;
 use crate::clock::Clock;
+use crate::data::Database;
 use crate::duration::{DurationStyle, duration};
 use crate::env::Env;
 use crate::feed::{Feed, FeedHandle, FeedNow, Loss};
@@ -29,6 +30,10 @@ use crate::text::small;
 use crate::theme::{Colors, font, radius, size, space, type_size};
 
 actions!(popover, [Dismiss]);
+
+/// Interligne du nom du jeu en cours, celui de la planche : la ligne
+/// « depuis » suit le nom de près.
+const NAME_LINE_HEIGHT: f32 = 1.25;
 
 /// Largeur du popover, bord compris (planche : 312 px).
 pub const WIDTH: Pixels = px(312.);
@@ -85,6 +90,8 @@ pub struct Popover {
     /// Le popover est au-dessus de l'icône : grandir le ferait passer sous
     /// la barre des tâches.
     above: bool,
+    /// L'agent a donné un premier état.
+    heard: bool,
 }
 
 impl Popover {
@@ -119,6 +126,7 @@ impl Popover {
             was_active: false,
             shape,
             above,
+            heard: false,
         }
     }
 
@@ -141,24 +149,31 @@ impl Render for Popover {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Popover>) -> impl IntoElement {
         let colors = Appearance::colors(cx);
         let env = *cx.global::<Env>();
-        let clock = cx.global::<Clock>();
-        let i18n = cx.global::<I18n>();
-        let now = self.feed.read(cx).now(Instant::now(), clock);
+        let now = self.feed.read(cx).now(Instant::now(), cx.global::<Clock>());
         // Une session commence ou finit popover ouvert, ou l'agent s'arrête :
         // la fenêtre suit, depuis son coin haut gauche. Au-dessus de l'icône,
         // elle passerait sous la barre des tâches ou laisserait un vide : elle
-        // se ferme, un nouveau clic la rouvre à la bonne taille.
-        if let Some(shape) = Shape::of(&now)
-            && shape != self.shape
-        {
-            if self.above {
-                cx.quit();
-            } else {
-                self.shape = shape;
-                window.resize(gpui::size(WIDTH, shape.height()));
+        // se ferme, un nouveau clic la rouvre à la bonne taille. Sauf au
+        // premier état reçu, que le popover doit montrer : l'agent a donné
+        // la forme au lancement, un écart y est rare (une session finie entre
+        // le clic et la réponse, une version d'agent différente).
+        if let Some(shape) = Shape::of(&now) {
+            let first = !std::mem::replace(&mut self.heard, true);
+            if shape != self.shape {
+                if self.above && !first {
+                    cx.quit();
+                } else {
+                    self.shape = shape;
+                    window.resize(gpui::size(WIDTH, shape.height()));
+                }
             }
         }
-        let today = today(&now, clock, i18n, &colors);
+        let stored = matches!(now, FeedNow::Lost { .. })
+            .then(|| stored_today(cx))
+            .flatten();
+        let i18n = cx.global::<I18n>();
+        let clock = cx.global::<Clock>();
+        let today = today(&now, stored, clock, i18n, &colors);
         div()
             .id("popover")
             .track_focus(&self.focus)
@@ -222,10 +237,29 @@ impl Render for Popover {
     }
 }
 
+/// Le temps du jour écrit en base, comme l'accueil le compte sans l'agent.
+fn stored_today(cx: &App) -> Option<Duration> {
+    let now = cx.global::<Clock>().now();
+    let first_weekday = cx.global::<Env>().first_weekday;
+    let stats = cx
+        .global::<Database>()
+        .read(|store| store.week_stats(now, first_weekday))?;
+    let today = stats.days.iter().find(|day| day.date == stats.today);
+    Some(today.map_or(Duration::ZERO, |day| day.active))
+}
+
 /// Le temps du jour, celui du dernier état s'il est d'aujourd'hui. Sans
-/// liaison avec l'agent, il n'est pas connu : ni zéro, qui dirait « rien
-/// joué » (DESIGN.md, règle 14), ni rien du tout tant qu'il n'a pas répondu.
-fn today(now: &FeedNow, clock: &Clock, i18n: &I18n, colors: &Colors) -> Option<AnyElement> {
+/// liaison avec l'agent, celui de la base (`stored`) ; sans base, il n'est
+/// pas connu : ni zéro, qui dirait « rien joué » (DESIGN.md, règle 14), ni
+/// rien du tout tant que l'agent n'a pas répondu.
+fn today(
+    now: &FeedNow,
+    stored: Option<Duration>,
+    clock: &Clock,
+    i18n: &I18n,
+    colors: &Colors,
+) -> Option<AnyElement> {
+    let style = DurationStyle::lead(colors, FontWeight::NORMAL);
     match now {
         FeedNow::Live(live) => {
             let ms = if live.on == Some(clock.now().date()) {
@@ -234,8 +268,10 @@ fn today(now: &FeedNow, clock: &Clock, i18n: &I18n, colors: &Colors) -> Option<A
                 0
             };
             let today = Duration::from_millis(ms.max(0).unsigned_abs());
-            let style = DurationStyle::lead(colors, FontWeight::NORMAL);
             Some(duration("popover-today", today, &style, i18n).into_any_element())
+        }
+        FeedNow::Lost { .. } if let Some(stored) = stored => {
+            Some(duration("popover-today", stored, &style, i18n).into_any_element())
         }
         FeedNow::Lost { .. } => Some(
             small(i18n.text(Text::PopoverTodayUnknown), colors.text_secondary).into_any_element(),
@@ -326,12 +362,11 @@ fn playing(
         duration: &spoken,
         since: &since,
     });
-    // Interligne de la planche : la ligne « depuis » suit le nom de près.
     let name = NameStyle {
         size: type_size::LEAD,
         weight: FontWeight::SEMIBOLD,
         color: colors.text_primary,
-        line_height: 1.25,
+        line_height: NAME_LINE_HEIGHT,
     };
     let block = block
         .child(
