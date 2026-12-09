@@ -1,0 +1,27 @@
+Windows Registry Editor Version 5.00
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Battle.net]
+"DisplayName"="Battle.net"
+"DisplayIcon"="C:\\Program Files (x86)\\Battle.net\\Battle.net.exe"
+"InstallLocation"="C:\\Program Files (x86)\\Battle.net"
+"Publisher"="Blizzard Entertainment"
+"UninstallString"="\"C:\\Program Files (x86)\\Battle.net\\Battle.net Uninstaller.exe\""
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Diablo IV]
+"DisplayName"="Diablo IV"
+"DisplayIcon"="C:\\Program Files (x86)\\Diablo IV\\Diablo IV Launcher.exe"
+"InstallLocation"="C:\\Program Files (x86)\\Diablo IV"
+"Publisher"="Blizzard Entertainment"
+"UninstallString"="\"C:\\ProgramData\\Battle.net\\Agent\\Blizzard Uninstaller.exe\" --lang=frFR --uid=fenris --displayname=\"Diablo IV\""
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Notepad++]
+"DisplayName"="Notepad++ (64-bit x64)"
+"InstallLocation"="C:\\Program Files\\Notepad++"
+"Publisher"="Notepad++ Team"
+"UninstallString"="\"C:\\Program Files\\Notepad++\\uninstall.exe\""
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\World of Warcraft]
+"DisplayName"="World of Warcraft"
+"InstallLocation"="C:\\Program Files (x86)\\World of Warcraft\\"
+"Publisher"="Blizzard Entertainment"
+"UninstallString"="\"C:\\ProgramData\\Battle.net\\Agent\\Blizzard Uninstaller.exe\" --lang=frFR --uid=wow --displayname=\"World of Warcraft\""

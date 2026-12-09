@@ -1,0 +1,10 @@
+{
+	"FormatVersion": 0,
+	"bIsIncompleteInstall": false,
+	"LaunchExecutable": "",
+	"AppCategories": [ "public", "addons", "games" ],
+	"DisplayName": "La Vallée brumeuse : les Îles",
+	"InstallLocation": "C:\\Program Files\\Epic Games\\ValleeBrumeuse",
+	"AppName": "BrumeIles",
+	"MainGameAppName": "Brume"
+}

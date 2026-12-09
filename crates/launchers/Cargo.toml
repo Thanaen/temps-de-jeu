@@ -11,8 +11,19 @@ repository.workspace = true
 tdj-core.workspace = true
 dirs.workspace = true
 keyvalues-parser.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[features]
+# Doublure du registre (`testing::RegFile`), pour les tests.
+testing = []
+
+[target.'cfg(windows)'.dependencies]
+winreg.workspace = true
 
 [dev-dependencies]
+# Active `testing` pour les tests d'intégration.
+tdj-launchers = { path = ".", features = ["testing"] }
 tdj-core = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 

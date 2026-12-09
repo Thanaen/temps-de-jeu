@@ -1,0 +1,10 @@
+{
+	"FormatVersion": 0,
+	"bIsIncompleteInstall": true,
+	"LaunchExecutable": "Phare/Phare.exe",
+	"AppCategories": [ "public", "games", "applications" ],
+	"DisplayName": "Le Phare",
+	"InstallLocation": "D:\\Epic Games\\LePhare",
+	"AppName": "Phare",
+	"MainGameAppName": "Phare"
+}

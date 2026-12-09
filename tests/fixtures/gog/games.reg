@@ -1,0 +1,23 @@
+Windows Registry Editor Version 5.00
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\GOG.com\Games\1207658924]
+"buildId"="56321987412365478"
+"dependsOn"=""
+"exe"="D:\\GOG Games\\Planete Lointaine\\bin\\planete.exe"
+"gameID"="1207658924"
+"gameName"="Planète Lointaine"
+"language"="français"
+"launchCommand"="\"D:\\GOG Games\\Planete Lointaine\\bin\\planete.exe\" "
+"launchParam"=""
+"path"="D:\\GOG Games\\Planete Lointaine"
+"productID"="1207658924"
+"startMenu"="Planète Lointaine"
+"ver"="1.2.0"
+"workingDir"="D:\\GOG Games\\Planete Lointaine\\bin"
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\GOG.com\Games\1207658925]
+"dependsOn"="1207658924"
+"exe"=""
+"gameID"="1207658925"
+"gameName"="Planète Lointaine - Bande originale"
+"path"="D:\\GOG Games\\Planete Lointaine"

@@ -1,0 +1,19 @@
+Windows Registry Editor Version 5.00
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{6A0C1D2E-0000-4C3B-9A8E-1F2E3D4C5B6A}]
+"DisplayName"="Course Lointaine"
+"InstallLocation"="C:\\Program Files\\EA Games\\Course Lointaine"
+"Publisher"="Electronic Arts"
+"UninstallString"="\"C:\\Program Files\\Common Files\\EAInstaller\\Course Lointaine\\Cleanup.exe\" uninstall_game -autologging"
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{9B8A7C6D-1111-4E5F-8A9B-0C1D2E3F4A5B}]
+"DisplayName"="EA app"
+"InstallLocation"="C:\\Program Files\\Electronic Arts\\EA Desktop\\"
+"Publisher"="Electronic Arts"
+"UninstallString"="\"C:\\Program Files\\Electronic Arts\\EA Desktop\\EA Desktop\\EAUninstall.exe\""
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Steam App 1238810]
+"DisplayName"="Course Rapide"
+"InstallLocation"="C:\\Program Files (x86)\\Steam\\steamapps\\common\\Course Rapide"
+"Publisher"="Electronic Arts"
+"UninstallString"="\"C:\\Program Files (x86)\\Steam\\steam.exe\" steam://uninstall/1238810"

@@ -72,8 +72,7 @@ fn track(server: Arc<Server>, app_version: &'static str) -> Result<(), String> {
     let store = Store::open(&tdj_store::database_path().map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     let (probe, autostart) = system::sources()?;
-    let catalogs: Vec<Box<dyn tdj_launchers::LauncherCatalog>> =
-        vec![Box::new(tdj_launchers::steam::Steam::system())];
+    let catalogs = tdj_launchers::system_catalogs();
     let agent = Agent::start(probe, autostart, store, catalogs, TimeZone::system())
         .map_err(|e| e.to_string())?;
     let texts = Texts::new(Lang::from_tag(&tdj_platform::regional_settings().language));
