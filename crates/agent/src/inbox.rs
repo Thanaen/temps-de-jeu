@@ -14,6 +14,9 @@ pub enum Input {
     Command(Command),
     /// « Quitter et arrêter le suivi », depuis le menu de l'icône.
     Quit,
+    /// Clic principal sur l'icône, à cet endroit : le popover (T049).
+    #[cfg(any(windows, target_os = "macos"))]
+    TrayClick(tray_icon::Rect),
 }
 
 /// Dépose une entrée et réveille la boucle. Sous Windows et macOS, la boucle

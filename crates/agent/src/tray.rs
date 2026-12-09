@@ -172,6 +172,8 @@ impl Tray {
             report(format!("menu de l'icône : {e}"));
             return None;
         }
+        #[cfg(any(windows, target_os = "macos"))]
+        let clicks = doorbell.clone();
         MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
             match event.id.as_ref() {
                 OPEN => open_app(),
@@ -181,26 +183,44 @@ impl Tray {
                 _ => {}
             }
         })));
-        // Sous Linux, le clic principal ouvre l'app et le menu vient du clic
-        // secondaire ; ailleurs le clic ouvre le menu. Un gestionnaire est
-        // posé partout : sans lui, les survols s'entassent dans une file que
-        // personne ne lit.
+        // Sous Linux, le clic principal ouvre l'app ; sous Windows et macOS,
+        // il ouvre le popover, au relâcher comme les icônes de Windows, à
+        // l'appui comme les menus de macOS. Le menu vient du clic
+        // secondaire. Un gestionnaire est posé partout : sans lui, les
+        // survols s'entassent dans une file que personne ne lit.
+        #[cfg(target_os = "linux")]
         TrayIconEvent::set_event_handler(Some(|event: TrayIconEvent| {
-            let primary = matches!(
-                event,
-                TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    ..
-                }
-            );
-            if cfg!(target_os = "linux") && primary {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                ..
+            } = event
+            {
                 open_app();
+            }
+        }));
+        #[cfg(any(windows, target_os = "macos"))]
+        TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
+            let press = if cfg!(windows) {
+                tray_icon::MouseButtonState::Up
+            } else {
+                tray_icon::MouseButtonState::Down
+            };
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state,
+                rect,
+                ..
+            } = event
+                && button_state == press
+            {
+                clicks.post(Input::TrayClick(rect));
             }
         }));
         let builder = TrayIconBuilder::new()
             .with_id("temps-de-jeu")
             .with_tooltip(&texts.app_name)
-            .with_menu(Box::new(menu));
+            .with_menu(Box::new(menu))
+            .with_menu_on_left_click(false);
         // Sous Linux, le titre nomme l'icône dans les réglages de l'hôte ;
         // sous macOS, il s'écrirait à côté d'elle dans la barre des menus.
         #[cfg(target_os = "linux")]
@@ -255,6 +275,13 @@ impl Tray {
             }
         }
         self.shown = Some(lines);
+    }
+
+    /// Le clic principal montre le menu natif, à la place du popover trop
+    /// lent à s'ouvrir.
+    #[cfg(any(windows, target_os = "macos"))]
+    pub fn menu_on_left_click(&self) {
+        self.icon.set_show_menu_on_left_click(true);
     }
 }
 

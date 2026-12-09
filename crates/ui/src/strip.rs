@@ -28,7 +28,11 @@ use crate::tooltip::{BoundsCell, measure};
 
 /// Le point « En cours » : trois battements d'opacité sur 6 s, puis fixe. Il
 /// repart avec chaque session ; en mouvement réduit, il reste fixe.
-fn live_dot(session_start: i64, colors: &Colors, reduce_motion: bool) -> impl IntoElement {
+pub(crate) fn live_dot(
+    session_start: i64,
+    colors: &Colors,
+    reduce_motion: bool,
+) -> impl IntoElement {
     let dot = div()
         .flex_none()
         .size(px(8.))
@@ -45,7 +49,7 @@ fn live_dot(session_start: i64, colors: &Colors, reduce_motion: bool) -> impl In
 }
 
 /// Le suivi est actif, sans jeu : un point plein.
-fn idle_dot(colors: &Colors) -> Div {
+pub(crate) fn idle_dot(colors: &Colors) -> Div {
     div()
         .flex_none()
         .size(px(8.))
@@ -55,7 +59,7 @@ fn idle_dot(colors: &Colors) -> Div {
 
 /// Le suivi est à l'arrêt : un point creux, pour que la forme dise la
 /// différence avant la couleur (DESIGN.md, règles 8 et 9).
-fn lost_dot(colors: &Colors) -> Div {
+pub(crate) fn lost_dot(colors: &Colors) -> Div {
     div()
         .flex_none()
         .size(px(8.))
@@ -74,7 +78,7 @@ fn line(text: impl Into<SharedString>, weight: FontWeight, color: gpui::Rgba) ->
 
 /// « depuis 20:12 » pour une session d'aujourd'hui, « depuis le 13 oct.,
 /// 10:16 » pour une session commencée un autre jour.
-fn since(started: DateTime, today: DateTime, i18n: &I18n) -> String {
+pub(crate) fn since(started: DateTime, today: DateTime, i18n: &I18n) -> String {
     let time = clock_time(started);
     if started.date() == today.date() {
         i18n.template(Template::LiveSince { time: &time })

@@ -364,6 +364,14 @@ impl Regional for WindowsRegional {
     }
 }
 
+/// Laisse le processus `pid` prendre le premier plan : l'agent l'a reçu du
+/// clic sur l'icône, le popover qu'il lance en a besoin pour savoir quand il
+/// le perd. Sans effet si l'agent ne l'a pas.
+pub fn allow_foreground(pid: u32) {
+    // SAFETY : sans pointeur, un identifiant de processus.
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid) };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -450,3 +458,4 @@ mod tests {
         assert!(settings.language.contains('-'), "{}", settings.language);
     }
 }
+

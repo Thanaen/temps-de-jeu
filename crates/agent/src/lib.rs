@@ -21,6 +21,8 @@ use tray::{Texts, Tray};
 
 mod inbox;
 mod ipc;
+#[cfg(any(windows, target_os = "macos", test))]
+mod popover;
 mod recognize;
 mod run;
 mod system;
@@ -79,10 +81,14 @@ fn track(server: Arc<Server>, app_version: &'static str) -> Result<(), String> {
 }
 
 /// Ce que fait la boucle d'une entrée.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 enum Flow {
     Continue,
     Stop,
+    /// Clic sur l'icône, ici en pixels physiques : la boucle de `tao`, qui
+    /// connaît les écrans, ouvre ou ferme le popover.
+    #[cfg(any(windows, target_os = "macos"))]
+    Popover(tray_icon::Rect),
 }
 
 /// L'agent en marche : un sondage, la publication de l'état, puis l'attente
@@ -94,6 +100,8 @@ struct Running {
     service: ipc::Service,
     /// `None` sans zone de notification.
     tray: Option<Tray>,
+    #[cfg(any(windows, target_os = "macos"))]
+    popover: popover::Popover,
     due: Instant,
     stopped: bool,
 }
@@ -111,6 +119,8 @@ impl Running {
             server,
             service,
             tray: None,
+            #[cfg(any(windows, target_os = "macos"))]
+            popover: popover::Popover::default(),
             due: Instant::now(),
             stopped: false,
         }
@@ -144,12 +154,35 @@ impl Running {
                 command.is_quit()
             }
             Input::Quit => true,
+            #[cfg(any(windows, target_os = "macos"))]
+            Input::TrayClick(rect) => return Flow::Popover(rect),
         };
         if quit {
             self.stop();
             Flow::Stop
         } else {
             Flow::Continue
+        }
+    }
+
+    /// Ouvre ou ferme le popover près de l'icône. Quand il s'ouvre trop
+    /// lentement, le clic principal passe au menu natif, que `tray-icon`
+    /// montre seul.
+    #[cfg(any(windows, target_os = "macos"))]
+    fn click(&mut self, anchor: popover::Anchor) {
+        if self.popover.too_slow() {
+            return;
+        }
+        let exe = match std::env::current_exe() {
+            Ok(exe) => exe,
+            Err(e) => return report(format!("ouverture du popover : {e}")),
+        };
+        let playing = self.agent.live().current.is_some();
+        self.popover.click(&exe, anchor, playing, Instant::now());
+        if self.popover.too_slow()
+            && let Some(tray) = &self.tray
+        {
+            tray.menu_on_left_click();
         }
     }
 
@@ -213,7 +246,7 @@ fn follow(agent: SystemAgent, server: Arc<Server>, app_version: &'static str, te
     });
     let mut running = Running::new(agent, server, app_version, &doorbell);
     let mut tray = Some((texts, doorbell));
-    event_loop.run_return(move |event, _, control_flow| match event {
+    event_loop.run_return(move |event, target, control_flow| match event {
         // L'icône se pose une fois la boucle lancée.
         Event::NewEvents(StartCause::Init) => {
             if let Some((texts, doorbell)) = tray.take() {
@@ -228,9 +261,13 @@ fn follow(agent: SystemAgent, server: Arc<Server>, app_version: &'static str, te
                 running.tick();
             }
             while let Some(input) = inbox.take() {
-                if running.handle(input) == Flow::Stop {
-                    *control_flow = ControlFlow::Exit;
-                    return;
+                match running.handle(input) {
+                    Flow::Continue => {}
+                    Flow::Stop => {
+                        *control_flow = ControlFlow::Exit;
+                        return;
+                    }
+                    Flow::Popover(rect) => running.click(anchor(rect, target)),
                 }
             }
             *control_flow = ControlFlow::WaitUntil(running.due);
@@ -240,4 +277,29 @@ fn follow(agent: SystemAgent, server: Arc<Server>, app_version: &'static str, te
         Event::LoopDestroyed => running.stop(),
         _ => {}
     });
+}
+
+/// L'icône en pixels logiques, ceux du popover, d'après l'écran qui la porte.
+#[cfg(any(windows, target_os = "macos"))]
+fn anchor(
+    rect: tray_icon::Rect,
+    target: &tao::event_loop::EventLoopWindowTarget<()>,
+) -> popover::Anchor {
+    let monitors: Vec<popover::Monitor> = target
+        .available_monitors()
+        .map(|m| popover::Monitor {
+            x: f64::from(m.position().x),
+            y: f64::from(m.position().y),
+            width: f64::from(m.size().width),
+            height: f64::from(m.size().height),
+            scale: m.scale_factor(),
+        })
+        .collect();
+    popover::Anchor::of(
+        rect.position.x,
+        rect.position.y,
+        f64::from(rect.size.width),
+        f64::from(rect.size.height),
+        &monitors,
+    )
 }
