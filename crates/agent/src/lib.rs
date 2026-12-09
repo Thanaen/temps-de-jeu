@@ -21,6 +21,8 @@ use tray::{Texts, Tray};
 
 mod inbox;
 mod ipc;
+#[cfg(any(windows, target_os = "macos", test))]
+mod popover;
 mod recognize;
 mod run;
 mod system;
@@ -117,8 +119,18 @@ impl Running {
     }
 
     /// Pose l'icône, déjà à jour de l'état en direct.
-    fn show_tray(&mut self, texts: Texts, doorbell: Doorbell) {
-        self.tray = Tray::new(texts, doorbell);
+    fn show_tray(
+        &mut self,
+        texts: Texts,
+        doorbell: Doorbell,
+        #[cfg(any(windows, target_os = "macos"))] clicks: Doorbell<popover::Event>,
+    ) {
+        self.tray = Tray::new(
+            texts,
+            doorbell,
+            #[cfg(any(windows, target_os = "macos"))]
+            clicks,
+        );
         if let Some(tray) = &mut self.tray {
             tray.show(&self.agent.live());
         }
@@ -212,12 +224,22 @@ fn follow(agent: SystemAgent, server: Arc<Server>, app_version: &'static str, te
         let _ = proxy.send_event(());
     });
     let mut running = Running::new(agent, server, app_version, &doorbell);
-    let mut tray = Some((texts, doorbell));
-    event_loop.run_return(move |event, _, control_flow| match event {
+    // Le popover a sa propre file, qui réveille la même boucle : clics sur
+    // l'icône et rapports des popovers lancés.
+    let proxy = event_loop.create_proxy();
+    let (clicks, popovers) = inbox::channel(move || {
+        let _ = proxy.send_event(());
+    });
+    let exe = std::env::current_exe()
+        .inspect_err(|e| report(format!("exécutable de l'app : {e}")))
+        .ok();
+    let mut launcher = popover::Launcher::new(exe, clicks.clone());
+    let mut tray = Some((texts, doorbell, clicks));
+    event_loop.run_return(move |event, target, control_flow| match event {
         // L'icône se pose une fois la boucle lancée.
         Event::NewEvents(StartCause::Init) => {
-            if let Some((texts, doorbell)) = tray.take() {
-                running.show_tray(texts, doorbell);
+            if let Some((texts, doorbell, clicks)) = tray.take() {
+                running.show_tray(texts, doorbell, clicks);
             }
         }
         // Lancer l'app quand l'agent tourne déjà peut réveiller l'agent
@@ -226,6 +248,31 @@ fn follow(agent: SystemAgent, server: Arc<Server>, app_version: &'static str, te
         Event::MainEventsCleared => {
             if Instant::now() >= running.due {
                 running.tick();
+                #[cfg(target_os = "macos")]
+                if let Some(tray) = &mut running.tray {
+                    tray.follow_voice_over();
+                }
+            }
+            while let Some(event) = popovers.take() {
+                match event {
+                    popover::Event::Click(icon) => {
+                        #[cfg(windows)]
+                        let anchor =
+                            Some(popover::desktop_anchor(icon, target.available_monitors()));
+                        #[cfg(target_os = "macos")]
+                        let anchor = {
+                            // AppKit sait mieux où est l'icône, et sur quel écran.
+                            let _ = (icon, target);
+                            running.tray.as_ref().and_then(Tray::anchor)
+                        };
+                        let args = tdj_platform::popover::PopoverArgs { anchor };
+                        launcher.click(args, Instant::now());
+                    }
+                    popover::Event::Report(done) => launcher.report(done),
+                }
+            }
+            if let Some(tray) = &mut running.tray {
+                tray.set_slow(launcher.native());
             }
             while let Some(input) = inbox.take() {
                 if running.handle(input) == Flow::Stop {

@@ -46,13 +46,26 @@ objc2-foundation = { workspace = true, features = [
     "NSOperation",
     "NSProcessInfo",
     "NSString",
+    "NSDictionary",
+    "NSGeometry",
+    "NSValue",
 ] }
 objc2-app-kit = { workspace = true, features = [
     "std",
     "block2",
     "libc",
     "NSAccessibility",
+    "NSButton",
+    "NSControl",
+    "NSEvent",
+    "NSGraphics",
+    "NSResponder",
     "NSRunningApplication",
+    "NSScreen",
+    "NSStatusBarButton",
+    "NSStatusItem",
+    "NSView",
+    "NSWindow",
     "NSWorkspace",
 ] }
 objc2-core-graphics = { workspace = true, features = ["std", "CGEventSource", "CGEventTypes"] }

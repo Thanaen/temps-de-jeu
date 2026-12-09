@@ -81,12 +81,15 @@ live-aria = Now playing: { $game }, { $duration }, { $since }
 live-idle-title = Tracking on
 live-idle-detail = No game running
 live-idle-aria = Tracking on: no game running
-live-lost-title = Tracking off
+live-lost-title = Tracking stopped
 live-lost-detail = Play time isn't being measured
-live-lost-aria = Tracking off: play time isn't being measured
+live-lost-aria = Tracking stopped: play time isn't being measured
 # The agent keeps tracking, but this window can't show it: different protocol.
 live-mismatch-detail = Restart Temps de Jeu to show it here
 live-mismatch-aria = Tracking on: restart Temps de Jeu to show it here
+popover-lost-detail = Time not measured
+popover-mismatch-detail = Restart Temps de Jeu
+popover-today-unknown = unavailable
 
 # Written duration : "less than 1 min" is written "less than" 1 "min".
 duration-less-than = less than

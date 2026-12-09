@@ -5,7 +5,7 @@ Socket local : tube nommé `\\.\pipe\temps-de-jeu-<utilisateur>` sous Windows, s
 ## Connexion
 
 1. L'interface se connecte ; si personne n'écoute, elle lance `temps-de-jeu --agent` et réessaie pendant 2 secondes.
-2. Premier message de chaque côté : `{"type":"hello","protocol":1,"app_version":"x.y.z"}`. Versions de protocole différentes : l'interface affiche qu'il faut redémarrer l'app, et l'agent continue de suivre.
+2. Premier message de chaque côté : `{"type":"hello","protocol":1,"app_version":"x.y.z"}`. Versions de protocole différentes : l'interface affiche qu'il faut redémarrer l'app, et l'agent continue de suivre. Il n'accepte alors que `quit`, dont la forme ne change jamais : « Quitter et arrêter le suivi » arrête ainsi un agent de toute version.
 
 ## Agent → interface
 

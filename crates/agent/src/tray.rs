@@ -148,6 +148,18 @@ pub struct Tray {
     today: MenuItem,
     texts: Texts,
     shown: Option<Lines>,
+    #[cfg(any(windows, target_os = "macos"))]
+    left: Left,
+}
+
+/// Sous Windows et macOS, ce que montre le clic principal : le popover, ou
+/// le menu natif quand le popover est trop lent ou que VoiceOver est actif.
+#[cfg(any(windows, target_os = "macos"))]
+struct Left {
+    /// Lu par le gestionnaire de clics : le menu natif s'ouvre seul.
+    menu: Arc<std::sync::atomic::AtomicBool>,
+    slow: bool,
+    voice_over: bool,
 }
 
 impl Tray {
@@ -155,7 +167,11 @@ impl Tray {
     /// là où le bureau n'a pas de zone de notification. Sous Windows et
     /// macOS, à appeler depuis la boucle d'événements de `tao`, une fois
     /// lancée.
-    pub fn new(texts: Texts, doorbell: Doorbell) -> Option<Tray> {
+    pub fn new(
+        texts: Texts,
+        doorbell: Doorbell,
+        #[cfg(any(windows, target_os = "macos"))] clicks: Doorbell<crate::popover::Event>,
+    ) -> Option<Tray> {
         let game = MenuItem::new(&texts.idle, false, None);
         let today = MenuItem::new(&texts.today, false, None);
         let open = MenuItem::with_id(OPEN, &texts.open, true, None);
@@ -181,26 +197,60 @@ impl Tray {
                 _ => {}
             }
         })));
-        // Sous Linux, le clic principal ouvre l'app et le menu vient du clic
-        // secondaire ; ailleurs le clic ouvre le menu. Un gestionnaire est
-        // posé partout : sans lui, les survols s'entassent dans une file que
-        // personne ne lit.
+        // Sous Linux, le clic principal ouvre l'app ; sous Windows et macOS,
+        // il ouvre le popover, au relâcher comme les icônes de Windows, à
+        // l'appui comme les menus de macOS, Contrôle-clic mis à part. Le
+        // menu vient du clic secondaire, et du principal quand `left.menu`.
+        // Un gestionnaire est posé partout : sans lui, les survols
+        // s'entassent dans une file que personne ne lit.
+        #[cfg(target_os = "linux")]
         TrayIconEvent::set_event_handler(Some(|event: TrayIconEvent| {
-            let primary = matches!(
-                event,
-                TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    ..
-                }
-            );
-            if cfg!(target_os = "linux") && primary {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                ..
+            } = event
+            {
                 open_app();
+            }
+        }));
+        #[cfg(any(windows, target_os = "macos"))]
+        let left = Left {
+            menu: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            slow: false,
+            voice_over: false,
+        };
+        #[cfg(any(windows, target_os = "macos"))]
+        let menu_on_left = Arc::clone(&left.menu);
+        #[cfg(any(windows, target_os = "macos"))]
+        TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
+            use std::sync::atomic::Ordering;
+            let press = if cfg!(windows) {
+                tray_icon::MouseButtonState::Up
+            } else {
+                tray_icon::MouseButtonState::Down
+            };
+            #[cfg(target_os = "macos")]
+            let secondary = tdj_platform::macos::control_pressed();
+            #[cfg(windows)]
+            let secondary = false;
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state,
+                rect,
+                ..
+            } = event
+                && button_state == press
+                && !secondary
+                && !menu_on_left.load(Ordering::Relaxed)
+            {
+                clicks.post(crate::popover::Event::Click(rect));
             }
         }));
         let builder = TrayIconBuilder::new()
             .with_id("temps-de-jeu")
             .with_tooltip(&texts.app_name)
-            .with_menu(Box::new(menu));
+            .with_menu(Box::new(menu))
+            .with_menu_on_left_click(false);
         // Sous Linux, le titre nomme l'icône dans les réglages de l'hôte ;
         // sous macOS, il s'écrirait à côté d'elle dans la barre des menus.
         #[cfg(target_os = "linux")]
@@ -217,6 +267,8 @@ impl Tray {
                 today,
                 texts,
                 shown: None,
+                #[cfg(any(windows, target_os = "macos"))]
+                left,
             }),
             Err(e) => {
                 report(format!("pas de zone de notification : {e}"));
@@ -256,13 +308,48 @@ impl Tray {
         }
         self.shown = Some(lines);
     }
+
+    /// Le clic principal montre le menu natif tant que `slow` : le popover
+    /// est trop lent à s'ouvrir, ou ne s'ouvre pas.
+    #[cfg(any(windows, target_os = "macos"))]
+    pub fn set_slow(&mut self, slow: bool) {
+        if slow != self.left.slow {
+            self.left.slow = slow;
+            self.sync_left();
+        }
+    }
+
+    /// VoiceOver presse l'icône sans clic : seul le menu natif lui répond.
+    /// Relu à chaque sondage, VoiceOver pouvant s'allumer à tout moment.
+    #[cfg(target_os = "macos")]
+    pub fn follow_voice_over(&mut self) {
+        let on = tdj_platform::macos::voice_over_enabled();
+        if on != self.left.voice_over {
+            self.left.voice_over = on;
+            self.sync_left();
+        }
+    }
+
+    /// L'icône dans le repère de son écran : le popover s'y ouvre.
+    #[cfg(target_os = "macos")]
+    pub fn anchor(&self) -> Option<tdj_platform::popover::Anchor> {
+        let item = self.icon.ns_status_item()?;
+        tdj_platform::macos::status_item_anchor(&item)
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    fn sync_left(&self) {
+        let menu = self.left.slow || self.left.voice_over;
+        self.left
+            .menu
+            .store(menu, std::sync::atomic::Ordering::Relaxed);
+        self.icon.set_show_menu_on_left_click(menu);
+    }
 }
 
 /// Ouvre la fenêtre de l'app, depuis l'exécutable de l'agent.
 pub fn open_app() {
-    let opened = std::env::current_exe()
-        .and_then(|exe| tdj_platform::spawn::spawn_detached(&exe, std::iter::empty::<&str>()));
-    if let Err(e) = opened {
+    if let Err(e) = tdj_platform::spawn::open_app() {
         report(format!("ouverture de l'app : {e}"));
     }
 }

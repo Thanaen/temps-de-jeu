@@ -289,6 +289,43 @@ impl Activity {
     }
 }
 
+/// L'icône de la zone de notification dans le repère de son écran, en
+/// points depuis son coin haut gauche : le popover s'y ouvre. `None` hors
+/// du fil principal ou sans fenêtre pour l'icône.
+pub fn status_item_anchor(item: &objc2_app_kit::NSStatusItem) -> Option<crate::popover::Anchor> {
+    use objc2_foundation::NSNumber;
+
+    let mtm = objc2::MainThreadMarker::new()?;
+    let window = item.button(mtm)?.window()?;
+    let screen = window.screen()?;
+    let (icon, frame) = (window.frame(), screen.frame());
+    let number = screen
+        .deviceDescription()
+        .objectForKey(&NSString::from_str("NSScreenNumber"))?;
+    let id = number.downcast_ref::<NSNumber>()?.unsignedIntValue();
+    // AppKit compte les y depuis le bas de l'écran principal.
+    let top = frame.origin.y + frame.size.height;
+    let icon = crate::popover::Rect {
+        x: icon.origin.x - frame.origin.x,
+        y: top - (icon.origin.y + icon.size.height),
+        width: icon.size.width,
+        height: icon.size.height,
+    };
+    Some(crate::popover::Anchor::OnDisplay { display: id, icon })
+}
+
+/// VoiceOver est actif : il presse l'icône sans clic, et seul le menu natif
+/// lui répond.
+pub fn voice_over_enabled() -> bool {
+    NSWorkspace::sharedWorkspace().isVoiceOverEnabled()
+}
+
+/// La touche Contrôle est enfoncée : le clic est un clic secondaire.
+pub fn control_pressed() -> bool {
+    objc2_app_kit::NSEvent::modifierFlags_class()
+        .contains(objc2_app_kit::NSEventModifierFlags::Control)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

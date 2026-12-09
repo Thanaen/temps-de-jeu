@@ -56,6 +56,7 @@ pub fn today_lines(
         size: type_size::SMALL,
         weight: FontWeight::NORMAL,
         color: colors.text_secondary,
+        line_height: type_size::LINE_HEIGHT_TEXT,
     };
     let lines = shown.iter().enumerate().map(|(i, game)| {
         div()
@@ -106,6 +107,7 @@ fn rank_row(
         size: type_size::LEAD,
         weight: FontWeight::MEDIUM,
         color: colors.text_primary,
+        line_height: type_size::LINE_HEIGHT_TEXT,
     };
     div()
         .id(("rank", index))

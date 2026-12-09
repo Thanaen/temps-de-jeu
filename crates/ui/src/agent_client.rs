@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use async_channel::Sender;
-use tdj_core::protocol::{AgentMessage, Hello, PROTOCOL_VERSION};
+use tdj_core::protocol::{AgentMessage, Hello, PROTOCOL_VERSION, UiMessage};
 use tdj_platform::ipc::{Connection, Endpoint};
 
 use crate::feed::{FeedEvent, Loss};
@@ -149,6 +149,47 @@ pub fn follow(
     }
 }
 
+/// [`quit`] sur l'agent de l'utilisateur, en lui laissant une seconde.
+pub fn stop_agent(app_version: &str) -> Result<(), String> {
+    let dir = tdj_store::data_dir().map_err(|e| e.to_string())?;
+    let endpoint = Endpoint::for_current_user(&dir);
+    quit(&endpoint, app_version, Duration::from_secs(1)).map_err(|e| e.to_string())
+}
+
+/// « Quitter et arrêter le suivi » : demande à l'agent de s'arrêter, sur une
+/// connexion à part, et attend sa réponse, le tout au plus `wait`. Partir
+/// sans réponse pourrait couper la commande en route (tubes nommés sous
+/// Windows). La version du protocole ne compte pas : un agent d'une autre
+/// version accepte encore `quit` (contracts/ipc.md).
+pub fn quit(endpoint: &Endpoint, app_version: &str, wait: Duration) -> Result<(), LinkError> {
+    let (done, answered) = std::sync::mpsc::channel();
+    let (endpoint, app_version) = (endpoint.clone(), app_version.to_owned());
+    thread::spawn(move || {
+        let asked = (|| {
+            let mut connection = Connection::connect(&endpoint).map_err(LinkError::Unreachable)?;
+            connection
+                .hello::<AgentMessage>(&Hello::current(&app_version))
+                .map_err(LinkError::Handshake)?;
+            connection
+                .send(&UiMessage::Quit { request_id: 1 })
+                .map_err(LinkError::Handshake)?;
+            // L'état en direct peut passer avant la réponse ; la fermeture
+            // du socket vaut réponse.
+            while let Ok(Some(message)) = connection.recv::<AgentMessage>() {
+                if matches!(message, AgentMessage::Result(_)) {
+                    break;
+                }
+            }
+            Ok(())
+        })();
+        let _ = done.send(asked);
+    });
+    answered.recv_timeout(wait).unwrap_or_else(|_| {
+        let late = io::Error::new(io::ErrorKind::TimedOut, "pas de réponse de l'agent");
+        Err(LinkError::Unreachable(late))
+    })
+}
+
 #[derive(Debug)]
 pub enum LinkError {
     /// Le lancement de l'agent a échoué.
@@ -223,7 +264,7 @@ mod tests {
 
     use tdj_core::model::{GameId, Precision};
     use tdj_core::platform::AutostartState;
-    use tdj_core::protocol::{Live, UiMessage};
+    use tdj_core::protocol::Live;
     use tdj_platform::ipc::Server;
 
     use super::*;
@@ -317,6 +358,49 @@ mod tests {
             matches!(result, Err(LinkError::ProtocolMismatch(h)) if h.protocol == PROTOCOL_VERSION + 1)
         );
         agent.join().unwrap();
+    }
+
+    #[test]
+    fn quit_asks_the_agent_and_waits_for_its_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = endpoint(&dir, "quit");
+        let server = Server::bind(&endpoint).unwrap();
+        let (asked_tx, asked) = mpsc::channel();
+        let agent = thread::spawn(move || {
+            let mut conn = server.accept().unwrap();
+            let hello = Hello {
+                protocol: PROTOCOL_VERSION,
+                app_version: "agent".into(),
+            };
+            conn.hello::<UiMessage>(&hello).unwrap();
+            conn.send(&AgentMessage::Live(live(0))).unwrap();
+            let command = conn.recv::<UiMessage>().unwrap().unwrap();
+            let UiMessage::Quit { request_id } = command else {
+                panic!("attendu : quit, reçu {command:?}");
+            };
+            // La réponse tarde : `quit` l'attend.
+            thread::sleep(Duration::from_millis(100));
+            asked_tx.send(Instant::now()).unwrap();
+            conn.send(&AgentMessage::Result(tdj_core::protocol::CommandResult {
+                request_id,
+                outcome: tdj_core::protocol::Outcome::Done { undo: None },
+            }))
+            .unwrap();
+        });
+        quit(&endpoint, "ui", Duration::from_secs(5)).unwrap();
+        let answered = asked.try_recv().expect("rendu avant la réponse");
+        assert!(answered <= Instant::now());
+        agent.join().unwrap();
+    }
+
+    #[test]
+    fn quit_without_an_agent_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = endpoint(&dir, "noquit");
+        assert!(matches!(
+            quit(&endpoint, "ui", Duration::from_secs(1)),
+            Err(LinkError::Unreachable(_))
+        ));
     }
 
     /// Agent qui accepte une connexion, envoie un `live`, puis s'en va.

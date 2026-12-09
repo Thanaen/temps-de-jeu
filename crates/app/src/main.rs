@@ -2,15 +2,24 @@
 //!
 //! Un seul exécutable, deux processus (plan, research.md R2) : sans argument,
 //! l'interface ; avec `--agent`, le suivi en arrière-plan, qui ne charge
-//! jamais GPUI.
+//! jamais GPUI. Avec `--popover`, l'interface réduite au popover de la zone
+//! de notification, que l'agent lance au clic sur l'icône.
 
 use std::process::ExitCode;
 
+use tdj_platform::popover::PopoverArgs;
 use tdj_platform::spawn::AGENT_ARG;
 
 fn main() -> ExitCode {
-    if std::env::args().skip(1).any(|arg| arg == AGENT_ARG) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == AGENT_ARG) {
         return tdj_agent::run(env!("CARGO_PKG_VERSION"));
+    }
+    // Le popover de la zone de notification, lancé par l'agent au clic sur
+    // l'icône.
+    if let Some(popover) = PopoverArgs::parse(&args) {
+        tdj_ui::run_popover(popover);
+        return ExitCode::SUCCESS;
     }
     // L'interface lance l'agent s'il ne répond pas, depuis ce même exécutable.
     tdj_ui::run(|| {

@@ -214,11 +214,22 @@ fn serve(
     };
     if theirs.protocol != PROTOCOL_VERSION {
         // L'interface affichera qu'il faut redémarrer l'app ; l'agent continue
-        // de suivre et ne comprend pas ses commandes.
+        // de suivre et ne comprend d'elle que `quit`, dont la forme ne change
+        // pas d'une version à l'autre (contracts/ipc.md).
         report(format!(
             "interface {} au protocole {}, agent au protocole {PROTOCOL_VERSION}",
             theirs.app_version, theirs.protocol
         ));
+        if let Ok(Some(message @ UiMessage::Quit { .. })) = conn.recv::<UiMessage>() {
+            // Sans inscription : la réponse ne part pas, la fermeture du
+            // socket en tient lieu.
+            let from = {
+                let mut hub = lock(&hub);
+                hub.next_id += 1;
+                hub.next_id - 1
+            };
+            doorbell.post(Input::Command(Command { from, message }));
+        }
         return;
     }
     let (mut inbox, mut outbox) = conn.split();

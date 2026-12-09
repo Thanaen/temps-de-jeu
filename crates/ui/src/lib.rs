@@ -31,6 +31,7 @@ mod link;
 mod monogram;
 mod name;
 mod placeholder;
+mod placement;
 pub mod screens;
 pub mod scroll;
 mod shell;
@@ -43,10 +44,12 @@ use std::path::PathBuf;
 
 use async_channel::Receiver;
 use gpui::{
-    App, AppContext as _, Bounds, Size, TitlebarOptions, WindowBounds, WindowOptions, px, size,
+    App, AppContext as _, Bounds, Size, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
+    WindowKind, WindowOptions, px, size,
 };
 
 use feed::{Feed, FeedEvent, FeedHandle};
+use tdj_platform::popover::{Anchor, PopoverArgs, SHOWN};
 
 pub use env::Env;
 pub use shell::Shell;
@@ -99,6 +102,102 @@ pub fn run(launch_agent: impl FnOnce() -> std::io::Result<()> + Send + 'static) 
             |window, cx| cx.new(|cx| Shell::new(window, cx)),
         )
         .expect("ouverture de la fenêtre principale");
+        cx.activate(true);
+    });
+}
+
+/// Le popover de la zone de notification (T049), lancé par l'agent au clic
+/// sur l'icône. Il suit l'agent sans jamais le lancer, et se ferme quand il
+/// perd le focus, à Échap, après une action, ou quand son entrée standard se
+/// ferme : l'agent la tient ouverte tant qu'il veut le popover. Lancé à la
+/// main, il lui faut donc une entrée qui reste ouverte.
+pub fn run_popover(args: PopoverArgs) {
+    let (events_tx, events) = async_channel::unbounded();
+    std::thread::spawn(move || {
+        // L'agent a lancé le popover : s'il ne répond pas, il s'est arrêté
+        // entre-temps, et ce n'est pas au popover de le relancer.
+        let no_launch = || Err(std::io::Error::other("le popover ne relance pas l'agent"));
+        agent_client::run(no_launch, env!("CARGO_PKG_VERSION"), &events_tx);
+    });
+    let (closed_tx, closed) = async_channel::bounded::<()>(1);
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+        let _ = closed_tx.send_blocking(());
+    });
+    let database = tdj_store::database_path().ok();
+    gpui_platform::application().run(move |cx: &mut App| {
+        // Ni Dock ni barre des menus pour un popover (macOS).
+        cx.set_activation_policy(gpui::ActivationPolicy::Accessory);
+        fonts::register(cx);
+        install(cx, Env::detect(), events, database);
+        screens::popover::Popover::bind_keys(cx);
+        cx.spawn(async move |cx| {
+            let _ = closed.recv().await;
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+        let area = size(screens::popover::WIDTH, screens::popover::HEIGHT);
+        let displays = cx.displays();
+        let (display, anchor) = match args.anchor {
+            // Windows : l'écran qui contient l'icône, dans le repère du bureau.
+            Some(Anchor::Desktop(icon)) => {
+                let icon = placement::bounds(icon);
+                let display = displays
+                    .iter()
+                    .find(|display| display.bounds().contains(&icon.center()))
+                    .cloned();
+                (display, Some(icon))
+            }
+            // macOS : l'écran nommé, l'icône dans son repère.
+            Some(Anchor::OnDisplay { display, icon }) => {
+                let id = gpui::DisplayId::new(u64::from(display));
+                let display = displays.iter().find(|d| d.id() == id).cloned();
+                (display, Some(placement::bounds(icon)))
+            }
+            None => (None, None),
+        };
+        let display = display.or_else(|| cx.primary_display());
+        let visible = display.as_ref().map_or(
+            Bounds::new(gpui::point(px(0.), px(0.)), size(px(1280.), px(800.))),
+            |display| display.visible_bounds(),
+        );
+        let anchor = anchor.unwrap_or_else(|| placement::corner(visible));
+        let placement = placement::place(anchor, area, visible);
+        let actions = screens::popover::Actions {
+            open_app: Box::new(|| {
+                if let Err(e) = tdj_platform::spawn::open_app() {
+                    eprintln!("temps-de-jeu : ouverture de l'app : {e}");
+                }
+            }),
+            stop_tracking: Box::new(|| {
+                if let Err(e) = agent_client::stop_agent(env!("CARGO_PKG_VERSION")) {
+                    eprintln!("temps-de-jeu : arrêt du suivi : {e}");
+                }
+            }),
+        };
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(placement.origin, area))),
+                titlebar: None,
+                kind: WindowKind::PopUp,
+                is_movable: false,
+                is_resizable: false,
+                is_minimizable: false,
+                display_id: display.map(|display| display.id()),
+                window_background: WindowBackgroundAppearance::Transparent,
+                app_id: Some("temps-de-jeu".into()),
+                ..Default::default()
+            },
+            |window, cx| {
+                window.on_next_frame(|_, _| {
+                    use std::io::Write as _;
+                    let mut out = std::io::stdout();
+                    let _ = writeln!(out, "{SHOWN}").and_then(|()| out.flush());
+                });
+                cx.new(|cx| screens::popover::Popover::new(actions, placement.above, window, cx))
+            },
+        )
+        .expect("ouverture du popover");
         cx.activate(true);
     });
 }

@@ -87,6 +87,9 @@ live-lost-aria = Suivi à l’arrêt : le temps de jeu n’est pas mesuré
 # L'agent continue de suivre, mais pas de le dire ici : protocole différent.
 live-mismatch-detail = Redémarrer Temps de Jeu pour l’afficher ici
 live-mismatch-aria = Suivi actif : redémarrer Temps de Jeu pour l’afficher ici
+popover-lost-detail = Temps non mesuré
+popover-mismatch-detail = Redémarrer Temps de Jeu
+popover-today-unknown = non disponible
 
 # Durée écrite : « moins de 1 min » s'écrit « moins de » 1 « min ».
 duration-less-than = moins de

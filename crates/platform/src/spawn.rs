@@ -4,7 +4,7 @@
 use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
 /// Argument qui fait de l'exécutable de l'app l'agent en arrière-plan, au
 /// lancement par l'interface comme au démarrage de l'ordinateur.
@@ -42,4 +42,25 @@ where
     let mut child = command.spawn()?;
     std::thread::spawn(move || child.wait());
     Ok(())
+}
+
+/// Ouvre la fenêtre de l'app : l'exécutable courant, sans argument, détaché.
+pub fn open_app() -> io::Result<()> {
+    spawn_detached(&std::env::current_exe()?, std::iter::empty::<&str>())
+}
+
+/// Lance `command`, que son parent garde : sans console sous Windows, où
+/// l'enfant peut aussi prendre le premier plan, que le clic sur l'icône a
+/// donné à l'agent et qu'il lui passe.
+pub fn spawn_attached(command: &mut Command) -> io::Result<Child> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let child = command.spawn()?;
+    #[cfg(windows)]
+    crate::windows::allow_foreground(child.id());
+    Ok(child)
 }

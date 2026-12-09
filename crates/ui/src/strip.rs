@@ -28,7 +28,11 @@ use crate::tooltip::{BoundsCell, measure};
 
 /// Le point « En cours » : trois battements d'opacité sur 6 s, puis fixe. Il
 /// repart avec chaque session ; en mouvement réduit, il reste fixe.
-fn live_dot(session_start: i64, colors: &Colors, reduce_motion: bool) -> impl IntoElement {
+pub(crate) fn live_dot(
+    session_start: i64,
+    colors: &Colors,
+    reduce_motion: bool,
+) -> impl IntoElement {
     let dot = div()
         .flex_none()
         .size(px(8.))
@@ -45,7 +49,7 @@ fn live_dot(session_start: i64, colors: &Colors, reduce_motion: bool) -> impl In
 }
 
 /// Le suivi est actif, sans jeu : un point plein.
-fn idle_dot(colors: &Colors) -> Div {
+pub(crate) fn idle_dot(colors: &Colors) -> Div {
     div()
         .flex_none()
         .size(px(8.))
@@ -55,7 +59,7 @@ fn idle_dot(colors: &Colors) -> Div {
 
 /// Le suivi est à l'arrêt : un point creux, pour que la forme dise la
 /// différence avant la couleur (DESIGN.md, règles 8 et 9).
-fn lost_dot(colors: &Colors) -> Div {
+pub(crate) fn lost_dot(colors: &Colors) -> Div {
     div()
         .flex_none()
         .size(px(8.))
@@ -65,7 +69,7 @@ fn lost_dot(colors: &Colors) -> Div {
 }
 
 /// Un texte du bandeau : sur une ligne, jamais coupé.
-fn line(text: impl Into<SharedString>, weight: FontWeight, color: gpui::Rgba) -> Div {
+pub(crate) fn line(text: impl Into<SharedString>, weight: FontWeight, color: gpui::Rgba) -> Div {
     small(text, color)
         .flex_none()
         .whitespace_nowrap()
@@ -84,6 +88,37 @@ fn since(started: DateTime, today: DateTime, i18n: &I18n) -> String {
             date: &date,
             time: &time,
         })
+    }
+}
+
+/// Ce qui s'écrit d'une session en cours, dans le bandeau comme dans le
+/// popover de la zone de notification.
+pub(crate) struct SessionText {
+    pub active: Duration,
+    /// « depuis 20:12 ».
+    pub since: String,
+    /// Ce que lit un lecteur d'écran.
+    pub aria: String,
+}
+
+impl SessionText {
+    pub fn of(current: &CurrentSession, clock: &Clock, i18n: &I18n) -> SessionText {
+        let active = Duration::from_millis(current.active_ms.max(0).unsigned_abs());
+        let since = clock
+            .local(current.session_started_at)
+            .map(|started| since(started, clock.now(), i18n))
+            .unwrap_or_default();
+        let spoken = i18n.duration_spoken(active);
+        let aria = i18n.template(Template::LiveAria {
+            game: &current.name,
+            duration: &spoken,
+            since: &since,
+        });
+        SessionText {
+            active,
+            since,
+            aria,
+        }
     }
 }
 
@@ -207,21 +242,16 @@ fn playing(
     colors: &Colors,
     below: &BoundsCell,
 ) -> (Div, Option<String>) {
-    let active = Duration::from_millis(current.active_ms.max(0) as u64);
-    let since = clock
-        .local(current.session_started_at)
-        .map(|started| since(started, clock.now(), i18n))
-        .unwrap_or_default();
-    let spoken = i18n.duration_spoken(active);
-    let label = i18n.template(Template::LiveAria {
-        game: &current.name,
-        duration: &spoken,
-        since: &since,
-    });
+    let SessionText {
+        active,
+        since,
+        aria: label,
+    } = SessionText::of(current, clock, i18n);
     let name = NameStyle {
         size: type_size::LEAD,
         weight: FontWeight::SEMIBOLD,
         color: colors.text_primary,
+        line_height: type_size::LINE_HEIGHT_TEXT,
     };
     let row = row
         .child(live_dot(
