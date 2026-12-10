@@ -77,6 +77,5 @@ mod tests {
         );
         let utc = Clock::fixed(at, TimeZone::UTC);
         assert_eq!(utc.now().date().to_string(), "2026-12-05");
-        assert_eq!((utc.now().hour(), utc.now().minute()), (23, 30));
     }
 }

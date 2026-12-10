@@ -153,6 +153,17 @@ fn is_c_locale(name: &str) -> bool {
     matches!(locale_name(name), "C" | "POSIX")
 }
 
+/// Bureau GNOME (« GNOME », « ubuntu:GNOME », « Budgie:GNOME »…). Ailleurs,
+/// le portail peut encore répondre pour `org.gnome.*`, mais avec la valeur
+/// par défaut du schéma, que personne n'a choisie.
+pub(crate) fn is_gnome(current_desktop: Option<&str>) -> bool {
+    current_desktop.is_some_and(|desktop| {
+        desktop
+            .split(':')
+            .any(|name| name.eq_ignore_ascii_case("gnome"))
+    })
+}
+
 /// Locale des dates choisie par la personne (`LC_ALL`, puis `LC_TIME`, puis
 /// `LANG`) ; `None` pour aucune, ou pour la locale `C`, qui dirait dimanche
 /// sans que personne l'ait choisi.
@@ -392,6 +403,18 @@ mod tests {
         assert!(!xwayland_serves(b"", ":0"));
         assert!(!xwayland_serves(b"/usr/bin/Xorg\0:0\0", ":0"));
         assert!(!xwayland_serves(mutter, ""));
+    }
+
+    #[test]
+    fn gnome_settings_are_read_on_gnome_only() {
+        assert!(is_gnome(Some("GNOME")));
+        assert!(is_gnome(Some("ubuntu:GNOME")));
+        assert!(is_gnome(Some("Budgie:GNOME")));
+        assert!(!is_gnome(Some("KDE")));
+        assert!(!is_gnome(Some("XFCE")));
+        assert!(is_gnome(Some("GNOME-Flashback:GNOME")));
+        assert!(!is_gnome(Some("X-Cinnamon")));
+        assert!(!is_gnome(None));
     }
 
     #[test]

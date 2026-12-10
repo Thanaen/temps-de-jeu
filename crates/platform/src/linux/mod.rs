@@ -32,8 +32,8 @@ use tdj_core::platform::{
 
 use crate::gamepads::Gamepads;
 use crate::linux_rules::{
-    Session, autostart_entry, autostart_state, desktop_exec, desktop_file_name, kde_animations_off,
-    language, session, xwayland_serves,
+    Session, autostart_entry, autostart_state, desktop_exec, desktop_file_name, is_gnome,
+    kde_animations_off, language, session, xwayland_serves,
 };
 use x11::{Active, X11Link};
 
@@ -362,17 +362,23 @@ pub struct LinuxRegional {
 impl Regional for LinuxRegional {
     fn current(&self) -> RegionalSettings {
         let var = |name: &str| std::env::var(name).ok();
+        let gnome = is_gnome(var("XDG_CURRENT_DESKTOP").as_deref());
         RegionalSettings {
             language: language(var).unwrap_or_else(|| DEFAULT_LANGUAGE.to_owned()),
             first_weekday: locale::first_day(),
-            hour_cycle: self
-                .gnome_clock_format()
+            hour_cycle: gnome
+                .then(|| self.gnome_clock_format())
+                .flatten()
                 .or_else(locale::hours)
                 .unwrap_or_default(),
-            reduce_motion: self.gnome_animations_off().or_else(|| {
-                let kdeglobals = dirs::config_dir()?.join("kdeglobals");
-                kde_animations_off(&std::fs::read_to_string(kdeglobals).ok()?)
-            }) == Some(true),
+            reduce_motion: gnome
+                .then(|| self.gnome_animations_off())
+                .flatten()
+                .or_else(|| {
+                    let kdeglobals = dirs::config_dir()?.join("kdeglobals");
+                    kde_animations_off(&std::fs::read_to_string(kdeglobals).ok()?)
+                })
+                == Some(true),
         }
     }
 }
