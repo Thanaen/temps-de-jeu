@@ -49,7 +49,7 @@ ureq = { version = "3.6", default-features = false, features = ["rustls-no-provi
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8"
 # Linux : versions déjà tirées par GPUI, pour ne pas les compiler deux fois.
-x11rb = "0.13"
+x11rb = "0.14"
 # Sans la fonction `tokio` : voir crates/platform/src/linux/mod.rs.
 zbus = { version = "6", default-features = false, features = ["default-rt"] }
 futures-lite = "2"
