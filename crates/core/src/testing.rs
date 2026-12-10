@@ -32,8 +32,8 @@ use std::time::Duration;
 
 use crate::clock::{Clock, Monotonic, Timestamp};
 use crate::platform::{
-    ActivitySource, Autostart, AutostartState, Foreground, ForegroundSource, LastInput, PowerEvent,
-    PowerEvents, ProcessInfo, ProcessSource, Regional, RegionalSettings, Weekday,
+    ActivitySource, Autostart, AutostartState, Foreground, ForegroundSource, HourCycle, LastInput,
+    PowerEvent, PowerEvents, ProcessInfo, ProcessSource, Regional, RegionalSettings, Weekday,
 };
 use crate::tracker::Probe;
 
@@ -160,6 +160,7 @@ impl World {
             regional: RegionalSettings {
                 language: "fr-FR".into(),
                 first_weekday: Weekday::Monday,
+                hour_cycle: HourCycle::H24,
                 reduce_motion: false,
             },
         };

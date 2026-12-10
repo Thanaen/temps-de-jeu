@@ -9,8 +9,9 @@ use std::time::Duration;
 
 use fluent_bundle::{FluentArgs, FluentBundle, FluentResource};
 use gpui::Global;
-use jiff::civil::Date;
-use tdj_core::format::{DurationParts, Lang, duration_text, number};
+use jiff::civil::{Date, DateTime};
+use tdj_core::format::{DurationParts, Lang, NBSP, duration_text, number};
+use tdj_core::platform::HourCycle;
 use unic_langid::LanguageIdentifier;
 
 const FR: &str = include_str!("../locales/fr/main.ftl");
@@ -249,6 +250,7 @@ impl<'a> Template<'a> {
 
 pub struct I18n {
     lang: Lang,
+    hour_cycle: HourCycle,
     bundle: FluentBundle<FluentResource>,
 }
 
@@ -268,7 +270,11 @@ impl I18n {
         bundle
             .add_resource(parse(tag, source))
             .expect("identifiants de textes uniques");
-        I18n { lang, bundle }
+        I18n {
+            lang,
+            hour_cycle: HourCycle::H24,
+            bundle,
+        }
     }
 
     pub fn text(&self, message: Text) -> String {
@@ -286,6 +292,28 @@ impl I18n {
     /// Un jour du calendrier, en toutes lettres : « vendredi 4 décembre ».
     pub fn date_long(&self, day: Date) -> String {
         self.calendar(Calendar::DateLong, day, true)
+    }
+
+    /// Les heures d'horloge au format du système, 24 heures à défaut.
+    pub fn with_hour_cycle(self, hour_cycle: HourCycle) -> I18n {
+        I18n { hour_cycle, ..self }
+    }
+
+    /// Heure d'horloge : « 20:12 », ou « 8:12 PM » quand le système compte
+    /// sur 12 heures, avec une espace insécable avant AM et PM (la fine
+    /// U+202F manque aux fontes, voir `NBSP`).
+    pub fn clock_time(&self, at: DateTime) -> String {
+        match self.hour_cycle {
+            HourCycle::H24 => format!("{:02}:{:02}", at.hour(), at.minute()),
+            HourCycle::H12 => {
+                let hour = match at.hour() % 12 {
+                    0 => 12,
+                    hour => hour,
+                };
+                let period = if at.hour() < 12 { "AM" } else { "PM" };
+                format!("{hour}:{:02}{NBSP}{period}", at.minute())
+            }
+        }
     }
 
     /// Un jour du calendrier, abrégé : « 13 oct. », « Oct 13 ».

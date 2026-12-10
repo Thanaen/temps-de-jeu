@@ -15,7 +15,7 @@ use jiff::civil::DateTime;
 use std::time::Duration;
 use tdj_core::protocol::CurrentSession;
 
-use crate::clock::{Clock, clock_time};
+use crate::clock::Clock;
 use crate::duration::{DurationStyle, duration};
 use crate::env::Env;
 use crate::feed::{FeedNow, Loss};
@@ -79,7 +79,7 @@ pub(crate) fn line(text: impl Into<SharedString>, weight: FontWeight, color: gpu
 /// « depuis 20:12 » pour une session d'aujourd'hui, « depuis le 13 oct.,
 /// 10:16 » pour une session commencée un autre jour.
 fn since(started: DateTime, today: DateTime, i18n: &I18n) -> String {
-    let time = clock_time(started);
+    let time = i18n.clock_time(started);
     if started.date() == today.date() {
         i18n.template(Template::LiveSince { time: &time })
     } else {

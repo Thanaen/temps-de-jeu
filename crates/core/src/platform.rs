@@ -165,6 +165,34 @@ pub enum Weekday {
     Sunday,
 }
 
+/// Format des heures d'horloge choisi dans le système : « 20:12 » ou
+/// « 8:12 PM » (design-system.md §5). 24 heures à défaut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HourCycle {
+    #[default]
+    H24,
+    H12,
+}
+
+impl HourCycle {
+    /// D'après un modèle d'heure Unicode (macOS) ou Windows : `h` ou `K`
+    /// pour 12 heures, `H` ou `k` pour 24. Le texte entre apostrophes est
+    /// littéral. `None` sans heure dans le modèle.
+    pub fn of_pattern(pattern: &str) -> Option<HourCycle> {
+        let mut quoted = false;
+        for c in pattern.chars() {
+            match c {
+                '\'' => quoted = !quoted,
+                _ if quoted => {}
+                'h' | 'K' => return Some(HourCycle::H12),
+                'H' | 'k' => return Some(HourCycle::H24),
+                _ => {}
+            }
+        }
+        None
+    }
+}
+
 /// Langue retenue quand le système n'en donne aucune.
 pub const DEFAULT_LANGUAGE: &str = "en-US";
 
@@ -174,6 +202,7 @@ pub struct RegionalSettings {
     pub language: String,
     /// Premier jour de la semaine (FR-054) ; lundi à défaut.
     pub first_weekday: Weekday,
+    pub hour_cycle: HourCycle,
     pub reduce_motion: bool,
 }
 
@@ -184,6 +213,19 @@ pub trait Regional {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hour_cycle_of_a_time_pattern() {
+        // macOS (`dateFormatFromTemplate("j")`) et Windows (`LOCALE_SSHORTTIME`).
+        assert_eq!(HourCycle::of_pattern("HH:mm"), Some(HourCycle::H24));
+        assert_eq!(HourCycle::of_pattern("h:mm a"), Some(HourCycle::H12));
+        assert_eq!(HourCycle::of_pattern("h:mm tt"), Some(HourCycle::H12));
+        assert_eq!(HourCycle::of_pattern("tt hh:mm"), Some(HourCycle::H12));
+        assert_eq!(HourCycle::of_pattern("H 'h' mm"), Some(HourCycle::H24));
+        assert_eq!(HourCycle::of_pattern("K:mm a"), Some(HourCycle::H12));
+        assert_eq!(HourCycle::of_pattern("'h' mm"), None);
+        assert_eq!(HourCycle::of_pattern(""), None);
+    }
 
     #[test]
     fn a_missing_source_reads_nothing_and_registers_nothing() {

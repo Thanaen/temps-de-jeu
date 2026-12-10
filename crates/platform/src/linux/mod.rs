@@ -27,13 +27,13 @@ use futures_lite::StreamExt;
 use tdj_core::clock::{Clock, SystemClock, Timestamp};
 use tdj_core::platform::{
     ActivitySource, Autostart, AutostartState, DEFAULT_LANGUAGE, Foreground, ForegroundSource,
-    LastInput, PowerEvent, PowerEvents, Regional, RegionalSettings,
+    HourCycle, LastInput, PowerEvent, PowerEvents, Regional, RegionalSettings,
 };
 
 use crate::gamepads::Gamepads;
 use crate::linux_rules::{
-    Session, autostart_entry, autostart_state, desktop_exec, desktop_file_name, kde_animations_off,
-    language, session, xwayland_serves,
+    Session, autostart_entry, autostart_state, desktop_exec, desktop_file_name, is_gnome,
+    kde_animations_off, language, session, xwayland_serves,
 };
 use x11::{Active, X11Link};
 
@@ -362,21 +362,48 @@ pub struct LinuxRegional {
 impl Regional for LinuxRegional {
     fn current(&self) -> RegionalSettings {
         let var = |name: &str| std::env::var(name).ok();
+        let gnome = is_gnome(var("XDG_CURRENT_DESKTOP").as_deref());
         RegionalSettings {
             language: language(var).unwrap_or_else(|| DEFAULT_LANGUAGE.to_owned()),
             first_weekday: locale::first_day(),
-            reduce_motion: self.gnome_animations_off().or_else(|| {
-                let kdeglobals = dirs::config_dir()?.join("kdeglobals");
-                kde_animations_off(&std::fs::read_to_string(kdeglobals).ok()?)
-            }) == Some(true),
+            hour_cycle: gnome
+                .then(|| self.gnome_clock_format())
+                .flatten()
+                .or_else(locale::hours)
+                .unwrap_or_default(),
+            reduce_motion: gnome
+                .then(|| self.gnome_animations_off())
+                .flatten()
+                .or_else(|| {
+                    let kdeglobals = dirs::config_dir()?.join("kdeglobals");
+                    kde_animations_off(&std::fs::read_to_string(kdeglobals).ok()?)
+                })
+                == Some(true),
         }
     }
 }
 
 impl LinuxRegional {
-    /// `org.gnome.desktop.interface enable-animations`, par le portail des
-    /// réglages.
+    /// `org.gnome.desktop.interface enable-animations`.
     fn gnome_animations_off(&self) -> Option<bool> {
+        let value = self.gnome_setting("enable-animations")?;
+        bool::try_from(value).ok().map(|animations| !animations)
+    }
+
+    /// `org.gnome.desktop.interface clock-format` (« Format de l'heure »
+    /// dans les Paramètres de GNOME) : `12h` ou `24h`.
+    fn gnome_clock_format(&self) -> Option<HourCycle> {
+        let value = self.gnome_setting("clock-format")?;
+        match String::try_from(value).ok()?.as_str() {
+            "12h" => Some(HourCycle::H12),
+            "24h" => Some(HourCycle::H24),
+            _ => None,
+        }
+    }
+
+    /// Un réglage de `org.gnome.desktop.interface`, par le portail des
+    /// réglages.
+    fn gnome_setting(&self, key: &str) -> Option<zbus::OwnedVariant> {
         let bus = self.bus.get_or_init(dbus::session_bus).as_ref()?;
         let reply = dbus::call(
             bus,
@@ -384,10 +411,9 @@ impl LinuxRegional {
             "/org/freedesktop/portal/desktop",
             "org.freedesktop.portal.Settings",
             "ReadOne",
-            &("org.gnome.desktop.interface", "enable-animations"),
+            &("org.gnome.desktop.interface", key),
         )?;
-        let value: zbus::OwnedVariant = reply.body().deserialize().ok()?;
-        bool::try_from(value).ok().map(|animations| !animations)
+        reply.body().deserialize().ok()
     }
 }
 

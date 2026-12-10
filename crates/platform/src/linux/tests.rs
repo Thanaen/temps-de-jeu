@@ -324,6 +324,46 @@ impl FakeKde {
     }
 }
 
+/// Le portail des réglages de GNOME, avec l'heure sur 12 heures et les
+/// animations coupées.
+struct FakePortal;
+
+#[zbus::interface(name = "org.freedesktop.portal.Settings")]
+impl FakePortal {
+    fn read_one(&self, namespace: &str, key: &str) -> zbus::fdo::Result<zbus::OwnedVariant> {
+        let value = match (namespace, key) {
+            ("org.gnome.desktop.interface", "clock-format") => zbus::Variant::from("12h"),
+            ("org.gnome.desktop.interface", "enable-animations") => false.into(),
+            _ => return Err(zbus::fdo::Error::Failed("réglage inconnu".into())),
+        };
+        Ok(value.try_into().unwrap())
+    }
+}
+
+/// Format de l'heure et animations lus dans les Paramètres de GNOME ; sans
+/// portail, rien n'est lu.
+#[test]
+fn gnome_clock_format_and_animations() {
+    let Some(bus) = PrivateBus::start() else {
+        return;
+    };
+    let regional = |connection| LinuxRegional {
+        bus: OnceLock::from(connection),
+    };
+    let without = regional(Some(bus.connect()));
+    assert_eq!(without.gnome_clock_format(), None);
+    assert_eq!(without.gnome_animations_off(), None);
+
+    let _portal = bus.serve(
+        "org.freedesktop.portal.Desktop",
+        "/org/freedesktop/portal/desktop",
+        FakePortal,
+    );
+    let gnome = regional(Some(bus.connect()));
+    assert_eq!(gnome.gnome_clock_format(), Some(HourCycle::H12));
+    assert_eq!(gnome.gnome_animations_off(), Some(true));
+}
+
 /// Hors X11 et sans `ext-idle-notify-v1` : Mutter, puis KDE, puis rien.
 #[test]
 fn idle_time_from_gnome_then_kde() {

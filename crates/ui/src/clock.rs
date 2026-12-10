@@ -61,12 +61,6 @@ impl Clock {
     }
 }
 
-/// Heure d'horloge : « 20:12 ». Le format 24 heures est celui de l'app faute
-/// de lecture du format du système.
-pub fn clock_time(at: DateTime) -> String {
-    format!("{:02}:{:02}", at.hour(), at.minute())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -83,6 +77,5 @@ mod tests {
         );
         let utc = Clock::fixed(at, TimeZone::UTC);
         assert_eq!(utc.now().date().to_string(), "2026-12-05");
-        assert_eq!(clock_time(utc.now()), "23:30");
     }
 }

@@ -9,7 +9,7 @@ use jiff::tz::TimeZone;
 use tdj_core::format::Lang;
 use tdj_core::identity::Title;
 use tdj_core::model::{Detection, GameId, Launcher, Precision, SourceKind};
-use tdj_core::platform::{AutostartState, Weekday};
+use tdj_core::platform::{AutostartState, HourCycle, Weekday};
 use tdj_core::protocol::{CurrentSession, Live};
 use tdj_store::{NewSession, Store};
 
@@ -20,6 +20,7 @@ use crate::feed::{FeedEvent, Loss};
 const ENV: Env = Env {
     lang: Lang::Fr,
     first_weekday: Weekday::Monday,
+    hour_cycle: HourCycle::H24,
     reduce_motion: false,
 };
 

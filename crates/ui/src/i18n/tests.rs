@@ -4,6 +4,7 @@ use fluent_bundle::FluentResource;
 use fluent_syntax::ast::Entry;
 
 use tdj_core::format::NBSP;
+use tdj_core::platform::HourCycle;
 
 use super::*;
 
@@ -122,6 +123,21 @@ fn short_dates_are_written_in_the_language_of_the_app() {
         }),
         "depuis le\u{a0}13\u{a0}oct., 10:16"
     );
+}
+
+#[test]
+fn clock_times_follow_the_hour_cycle_of_the_system() {
+    let at = |hour, minute| jiff::civil::date(2026, 10, 13).at(hour, minute, 0, 0);
+    for lang in [Lang::Fr, Lang::En] {
+        let h24 = I18n::new(lang);
+        assert_eq!(h24.clock_time(at(20, 12)), "20:12");
+        assert_eq!(h24.clock_time(at(0, 5)), "00:05");
+        let h12 = I18n::new(lang).with_hour_cycle(HourCycle::H12);
+        assert_eq!(h12.clock_time(at(20, 12)), "8:12\u{a0}PM");
+        assert_eq!(h12.clock_time(at(0, 5)), "12:05\u{a0}AM");
+        assert_eq!(h12.clock_time(at(12, 0)), "12:00\u{a0}PM");
+        assert_eq!(h12.clock_time(at(9, 41)), "9:41\u{a0}AM");
+    }
 }
 
 #[test]

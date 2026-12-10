@@ -5,7 +5,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use tdj_core::clock::Timestamp;
-use tdj_core::platform::{AutostartState, Weekday};
+use tdj_core::platform::{AutostartState, HourCycle, Weekday};
 
 /// Type de session graphique, d'après l'environnement de l'agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,6 +153,18 @@ fn is_c_locale(name: &str) -> bool {
     matches!(locale_name(name), "C" | "POSIX")
 }
 
+/// Bureau qui suit les réglages `org.gnome.desktop.interface` : GNOME
+/// (« GNOME », « ubuntu:GNOME », « Budgie:GNOME »…) et Pantheon. Ailleurs,
+/// le portail peut encore répondre pour `org.gnome.*`, mais avec la valeur
+/// par défaut du schéma, que personne n'a choisie.
+pub(crate) fn is_gnome(current_desktop: Option<&str>) -> bool {
+    current_desktop.is_some_and(|desktop| {
+        desktop
+            .split(':')
+            .any(|name| name.eq_ignore_ascii_case("gnome") || name == "Pantheon")
+    })
+}
+
 /// Locale des dates choisie par la personne (`LC_ALL`, puis `LC_TIME`, puis
 /// `LANG`) ; `None` pour aucune, ou pour la locale `C`, qui dirait dimanche
 /// sans que personne l'ait choisi.
@@ -161,6 +173,27 @@ pub(crate) fn time_locale(var: impl Fn(&str) -> Option<String>) -> Option<String
         .iter()
         .find_map(|name| var(name).filter(|value| !value.is_empty()))
         .filter(|value| !is_c_locale(value))
+}
+
+/// Format des heures d'après le format d'heure de la locale glibc
+/// (`T_FMT`) : `%r`, `%I` ou `%l` pour 12 heures, `%H`, `%k`, `%R` ou `%T`
+/// pour 24. `None` sans heure.
+pub(crate) fn hour_cycle(t_fmt: &str) -> Option<HourCycle> {
+    let mut chars = t_fmt.chars();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            continue;
+        }
+        // Les modificateurs de glibc (`%-I`, `%_H`, `%EH`, `%OI`) précèdent la
+        // conversion.
+        let conversion = chars.find(|c| !matches!(c, '-' | '_' | '0' | '^' | '#' | 'E' | 'O'));
+        match conversion {
+            Some('r' | 'I' | 'l') => return Some(HourCycle::H12),
+            Some('H' | 'k' | 'R' | 'T') => return Some(HourCycle::H24),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Premier jour de la semaine d'après la locale glibc :
@@ -371,6 +404,32 @@ mod tests {
         assert!(!xwayland_serves(b"", ":0"));
         assert!(!xwayland_serves(b"/usr/bin/Xorg\0:0\0", ":0"));
         assert!(!xwayland_serves(mutter, ""));
+    }
+
+    #[test]
+    fn gnome_settings_are_read_on_gnome_only() {
+        assert!(is_gnome(Some("GNOME")));
+        assert!(is_gnome(Some("ubuntu:GNOME")));
+        assert!(is_gnome(Some("Budgie:GNOME")));
+        assert!(!is_gnome(Some("KDE")));
+        assert!(!is_gnome(Some("XFCE")));
+        assert!(is_gnome(Some("GNOME-Flashback:GNOME")));
+        assert!(is_gnome(Some("Pantheon")));
+        assert!(!is_gnome(Some("X-Cinnamon")));
+        assert!(!is_gnome(None));
+    }
+
+    #[test]
+    fn hour_cycle_of_the_locale() {
+        // en_US, fr_FR, de_DE, ja_JP de glibc.
+        assert_eq!(hour_cycle("%r"), Some(HourCycle::H12));
+        assert_eq!(hour_cycle("%T"), Some(HourCycle::H24));
+        assert_eq!(hour_cycle("%H:%M:%S"), Some(HourCycle::H24));
+        assert_eq!(hour_cycle("%H時%M分%S秒"), Some(HourCycle::H24));
+        assert_eq!(hour_cycle("%l:%M:%S %p"), Some(HourCycle::H12));
+        assert_eq!(hour_cycle("%-I:%M %p"), Some(HourCycle::H12));
+        assert_eq!(hour_cycle("100%% %M"), None);
+        assert_eq!(hour_cycle(""), None);
     }
 
     #[test]
