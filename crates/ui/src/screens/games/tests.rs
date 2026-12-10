@@ -15,3 +15,32 @@ fn time_before_tracking_is_written_in_whole_hours() {
     // Sous une heure, la durée entière : « 0 h » ne dirait rien.
     assert_eq!(text(41), "41\u{a0}min");
 }
+
+fn game(name: &str, absorbed: &[&str]) -> LibraryGame {
+    LibraryGame {
+        id: tdj_core::model::GameId(1),
+        name: name.into(),
+        active: Duration::ZERO,
+        last_session: None,
+        before_tracking: Duration::ZERO,
+        absorbed: absorbed.iter().map(|&name| name.into()).collect(),
+    }
+}
+
+#[test]
+fn search_ignores_case_accents_and_ligatures() {
+    let query = |text: &str| search_key(text);
+    let coeur = game("Cœur de Pierre", &[]);
+    assert!(matches(&coeur, &query("coeur")));
+    assert!(matches(&coeur, &query("PIERRE")));
+    assert!(matches(&game("Astérie", &[]), &query("asterie")));
+    assert!(!matches(&coeur, &query("donjon")));
+    // Vide, tout passe.
+    assert!(matches(&coeur, ""));
+}
+
+#[test]
+fn search_finds_a_game_by_the_name_of_a_game_it_absorbed() {
+    let merged = game("Prototype Lumen", &["Lumen (démo)"]);
+    assert!(matches(&merged, &search_key("demo")));
+}

@@ -1,9 +1,8 @@
 //! Onglet Jeux (FR-013) : tous les jeux suivis, triés par temps de jeu ou
-//! par dernière session. La recherche par nom, le reste de T052, viendra
-//! s'ajouter au bloc d'en-tête.
+//! par dernière session, et la recherche par nom (T052).
 //!
-//! Le bloc d'en-tête (titre, nombre de jeux, tri et en-têtes de colonnes)
-//! reste fixe ; seules les lignes défilent, et seules les lignes visibles
+//! Le bloc d'en-tête (titre, nombre de jeux, recherche, tri et en-têtes de
+//! colonnes) reste fixe ; seules les lignes défilent, et seules les lignes visibles
 //! sont dessinées (DESIGN.md, règle 31). La liste est relue à `data_changed`.
 //! « aujourd'hui » et « hier » changent de sens à minuit : l'écran se
 //! réveille chaque minute et se redessine quand le jour a changé.
@@ -20,11 +19,13 @@ use gpui::{
     ParentElement as _, Render, Role, SharedString, Stateful, StatefulInteractiveElement as _,
     Styled as _, Task, Window, div, px, relative, uniform_list,
 };
+use gpui_base::input::{InputEvent, InputState};
 use jiff::civil::Date;
-use tdj_core::format::{NBSP, number};
+use tdj_core::format::{NBSP, number, search_key};
 use tdj_store::{LibraryGame, LibraryOrder};
 
 use crate::appearance::Appearance;
+use crate::button::secondary_button;
 use crate::clock::{Clock, until_next_minute};
 use crate::data::Database;
 use crate::duration::{DurationStyle, duration};
@@ -33,6 +34,7 @@ use crate::i18n::{Counted, I18n, Template, Text};
 use crate::monogram::monogram;
 use crate::name::{NameStyle, name_label};
 use crate::scroll::ListArea;
+use crate::search::{clear_search, search_field, search_state};
 use crate::segmented::{Segment, segmented};
 use crate::text::exposed;
 use crate::theme::{Colors, size, space, type_size};
@@ -45,6 +47,8 @@ const TIME_WIDTH: gpui::Pixels = px(96.);
 const COVER_WIDTH: f32 = 32.;
 /// Place du bouton « … » du menu Corriger, réservée (DESIGN.md, règle 1).
 const MORE_WIDTH: gpui::Pixels = px(32.);
+/// Longueur de la saisie redite dans « Aucun jeu ne correspond à … ».
+const QUERY_SHOWN: usize = 24;
 
 struct Loaded {
     version: u64,
@@ -55,25 +59,47 @@ pub struct Games {
     feed: Entity<Feed>,
     loaded: Option<Loaded>,
     order: LibraryOrder,
+    search: Entity<InputState>,
+    /// La saisie, telle que la compare [`search_key`] ; vide, tout passe.
+    query: String,
+    /// Les jeux que la recherche garde : leurs places dans `loaded`, dans
+    /// l'ordre du tri.
+    shown: Rc<Vec<usize>>,
+    /// Le champ se vide au prochain dessin : le vider demande la fenêtre.
+    clear_field: bool,
     list: ListArea,
     sort_focus: [FocusHandle; 2],
+    show_all_focus: FocusHandle,
     /// Le jour du dernier dessin : la date des dernières sessions en dépend.
     today: Date,
     _minute: Task<()>,
 }
 
 impl Games {
-    pub fn new(feed: Entity<Feed>, cx: &mut Context<Games>) -> Games {
+    pub fn new(feed: Entity<Feed>, window: &mut Window, cx: &mut Context<Games>) -> Games {
         cx.observe(&feed, |games, _, cx| games.refresh(cx)).detach();
+        let search = search_state(window, cx);
+        cx.subscribe(&search, |games, search, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let query = search_key(search.read(cx).value().trim());
+                games.set_query(query, cx);
+            }
+        })
+        .detach();
         let mut games = Games {
             feed,
             loaded: None,
             order: LibraryOrder::default(),
+            search,
+            query: String::new(),
+            shown: Rc::default(),
+            clear_field: false,
             list: ListArea::new("screen-games"),
             sort_focus: [
                 cx.focus_handle().tab_stop(true),
                 cx.focus_handle().tab_stop(true),
             ],
+            show_all_focus: cx.focus_handle().tab_stop(true),
             today: cx.global::<Clock>().now().date(),
             _minute: cx.spawn(async move |games, cx| {
                 loop {
@@ -99,12 +125,47 @@ impl Games {
         self.list.scroll_to_top();
     }
 
+    /// Ctrl+F ou Cmd+F : le focus dans le champ, son texte sélectionné.
+    /// Sans champ (moins de deux jeux), rien ne bouge.
+    pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Games>) {
+        if self.count() < 2 {
+            return;
+        }
+        self.search.update(cx, |search, cx| {
+            search.focus(window, cx);
+            search.select_all(window, cx);
+        });
+    }
+
+    /// Changer d'onglet efface la recherche.
+    pub fn reset_search(&mut self, cx: &mut Context<Games>) {
+        if self.search.read(cx).text().len() > 0 {
+            self.clear_field = true;
+            self.set_query(String::new(), cx);
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn names_for_test(&self) -> Vec<String> {
         self.loaded
             .as_ref()
-            .map(|l| l.games.iter().map(|g| g.name.clone()).collect())
+            .map(|l| {
+                self.shown
+                    .iter()
+                    .map(|&i| l.games[i].name.clone())
+                    .collect()
+            })
             .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn search_for_test(&self) -> Entity<InputState> {
+        self.search.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn show_all_focus_for_test(&self) -> FocusHandle {
+        self.show_all_focus.clone()
     }
 
     #[cfg(test)]
@@ -130,6 +191,7 @@ impl Games {
                 version,
                 games: Rc::new(games),
             });
+            self.filter();
             cx.notify();
         }
     }
@@ -142,12 +204,75 @@ impl Games {
         if let Some(loaded) = &mut self.loaded {
             order.sort(Rc::make_mut(&mut loaded.games).as_mut_slice());
         }
+        self.filter();
         self.list.scroll_to_top();
         cx.notify();
     }
 
-    fn title_row(&self, count: usize, colors: &Colors, cx: &Context<Games>) -> Div {
+    fn set_query(&mut self, query: String, cx: &mut Context<Games>) {
+        if query == self.query {
+            return;
+        }
+        self.query = query;
+        self.filter();
+        self.list.scroll_to_top();
+        cx.notify();
+    }
+
+    /// Recalcule les jeux gardés, après une lecture, un tri ou une frappe.
+    fn filter(&mut self) {
+        let Some(loaded) = &self.loaded else {
+            return;
+        };
+        self.shown = Rc::new(
+            loaded
+                .games
+                .iter()
+                .enumerate()
+                .filter(|(_, game)| matches(game, &self.query))
+                .map(|(index, _)| index)
+                .collect(),
+        );
+    }
+
+    /// « 9 jeux », ou « 2 sur 9 jeux » pendant une recherche.
+    pub(crate) fn counted(&self, i18n: &I18n) -> String {
+        let total = i18n.count(Counted::GamesCount, self.count() as u64);
+        if self.query.is_empty() {
+            return total;
+        }
+        i18n.template(Template::GamesFound {
+            shown: &number(self.shown.len() as u64, i18n.lang()),
+            total: &total,
+        })
+    }
+
+    /// Le nombre de jeux suivis, recherche ou non.
+    fn count(&self) -> usize {
+        self.loaded.as_ref().map_or(0, |l| l.games.len())
+    }
+
+    fn title_row(&self, colors: &Colors, window: &mut Window, cx: &mut Context<Games>) -> Div {
+        let count = self.count();
+        let search = (count > 1).then(|| {
+            let i18n = cx.global::<I18n>();
+            let (label, clear) = (
+                i18n.text(Text::GamesSearchLabel),
+                i18n.text(Text::GamesSearchClear),
+            );
+            search_field(
+                "games-search",
+                &self.search,
+                size::SEARCH_FIELD_WIDTH,
+                label,
+                clear,
+                colors,
+                window,
+                cx,
+            )
+        });
         let i18n = cx.global::<I18n>();
+        let counted = self.counted(i18n);
         let title = div()
             .flex()
             .items_baseline()
@@ -162,7 +287,7 @@ impl Games {
             )
             .when(count > 0, |title| {
                 title.child(
-                    exposed("games-count", i18n.count(Counted::GamesCount, count as u64))
+                    exposed("games-count", counted)
                         .text_size(type_size::SMALL)
                         .text_color(colors.text_secondary),
                 )
@@ -210,8 +335,61 @@ impl Games {
             .gap(space::S4)
             .min_h(size::CONTROL_HEIGHT)
             .child(title)
-            .children(sort)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::S4)
+                    .children(search)
+                    .children(sort),
+            )
     }
+
+    /// À la place des lignes quand la recherche ne garde rien.
+    fn no_match(&self, colors: &Colors, cx: &Context<Games>) -> Div {
+        let i18n = cx.global::<I18n>();
+        let typed = self.search.read(cx).value();
+        let typed = typed.trim();
+        let query = match typed.char_indices().nth(QUERY_SHOWN) {
+            Some((cut, _)) => format!("{}…", &typed[..cut]),
+            None => typed.to_owned(),
+        };
+        let search = self.search.clone();
+        div()
+            .pt(space::S4)
+            .pl(px(COVER_WIDTH) + space::S4)
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(space::S4)
+            .child(
+                exposed(
+                    "games-no-match",
+                    i18n.template(Template::GamesNoMatch { query: &query }),
+                )
+                .max_w(px(640.))
+                .text_size(type_size::BODY)
+                .line_height(relative(1.5))
+                .text_color(colors.text_secondary),
+            )
+            .child(secondary_button(
+                "games-show-all",
+                i18n.text(Text::GamesShowAll),
+                &self.show_all_focus,
+                colors.bg_app,
+                colors,
+                move |_, window, cx| clear_search(&search, window, cx),
+            ))
+    }
+}
+
+/// Le jeu répond à la recherche par son nom ou par celui d'un jeu qu'il a
+/// absorbé, sans tenir compte des majuscules, des accents ni des ligatures.
+fn matches(game: &LibraryGame, query: &str) -> bool {
+    query.is_empty()
+        || std::iter::once(&game.name)
+            .chain(&game.absorbed)
+            .any(|name| search_key(name).contains(query))
 }
 
 /// Les quatre colonnes d'une ligne et des en-têtes : alignées par
@@ -379,14 +557,21 @@ fn game_row(index: usize, game: &LibraryGame, today: Date, cx: &App) -> Stateful
 }
 
 impl Render for Games {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Games>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Games>) -> impl IntoElement {
         let colors = Appearance::colors(cx);
+        if std::mem::take(&mut self.clear_field) {
+            self.search
+                .update(cx, |search, cx| search.set_value("", window, cx));
+        }
         self.today = cx.global::<Clock>().now().date();
         let today = self.today;
         let games = self
             .loaded
             .as_ref()
             .map_or_else(|| Rc::new(Vec::new()), |l| Rc::clone(&l.games));
+        let shown = Rc::clone(&self.shown);
+        let title = self.title_row(&colors, window, cx);
+        let no_match = (!games.is_empty() && shown.is_empty()).then(|| self.no_match(&colors, cx));
         let i18n = cx.global::<I18n>();
         let header = div()
             .w_full()
@@ -397,7 +582,7 @@ impl Render for Games {
             .flex()
             .flex_col()
             .gap(space::S5)
-            .child(self.title_row(games.len(), &colors, cx))
+            .child(title)
             .map(|header| {
                 if games.is_empty() {
                     header.pb(size::PAGE_MARGIN).child(
@@ -408,17 +593,18 @@ impl Render for Games {
                             .text_color(colors.text_secondary),
                     )
                 } else {
-                    header.child(column_headers(i18n, &colors))
+                    header
+                        .child(column_headers(i18n, &colors))
+                        .children(no_match)
                 }
             });
         let screen = div().flex_1().min_h_0().flex().flex_col().child(header);
-        if games.is_empty() {
+        if shown.is_empty() {
             return screen;
         }
-        let count = games.len();
-        let list = uniform_list("games-list", count, move |range, _, cx| {
+        let list = uniform_list("games-list", shown.len(), move |range, _, cx| {
             range
-                .map(|index| game_row(index, &games[index], today, cx))
+                .map(|index| game_row(index, &games[shown[index]], today, cx))
                 .collect()
         })
         .pb(size::PAGE_MARGIN);

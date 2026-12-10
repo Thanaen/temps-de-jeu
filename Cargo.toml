@@ -74,6 +74,8 @@ unic-langid = "0.9"
 # raisons en R1).
 gpui = { package = "gpui-pre", version = "=0.3.15" }
 gpui-component = "=0.12.0"
+# Champ de saisie de la recherche, sans le thème de gpui-component (research.md R1).
+gpui-base = "=0.12.0"
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", features = ["x11", "wayland", "font-kit"] }
 
 [workspace.lints.rust]

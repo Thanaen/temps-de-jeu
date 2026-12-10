@@ -93,6 +93,9 @@ message_ids! {
         GamesColumnGame => "games-column-game",
         GamesEmpty => "games-empty",
         GamesNever => "games-never",
+        GamesSearchLabel => "games-search-label",
+        GamesSearchClear => "games-search-clear",
+        GamesShowAll => "games-show-all",
         DayToday => "day-today",
         DayYesterday => "day-yesterday",
     }
@@ -203,6 +206,16 @@ pub enum Template<'a> {
         last: &'a str,
         before: &'a str,
     },
+    /// « 2 sur 9 jeux » : `total` vient de [`Counted::GamesCount`], déjà
+    /// accordé.
+    GamesFound {
+        shown: &'a str,
+        total: &'a str,
+    },
+    /// « Aucun jeu ne correspond à « donjon ». » : `query` arrive coupée.
+    GamesNoMatch {
+        query: &'a str,
+    },
     /// « 13 oct. 2025 » : `date` vient de [`I18n::date_short`].
     DateWithYear {
         date: &'a str,
@@ -228,6 +241,8 @@ impl<'a> Template<'a> {
         "games-before",
         "games-row-aria",
         "games-row-aria-before",
+        "games-found",
+        "games-no-match",
         "date-with-year",
     ];
 
@@ -246,6 +261,8 @@ impl<'a> Template<'a> {
             Template::GamesBefore { .. } => "games-before",
             Template::GamesRowAria { .. } => "games-row-aria",
             Template::GamesRowAriaBefore { .. } => "games-row-aria-before",
+            Template::GamesFound { .. } => "games-found",
+            Template::GamesNoMatch { .. } => "games-no-match",
             Template::DateWithYear { .. } => "date-with-year",
         }
     }
@@ -302,6 +319,11 @@ impl<'a> Template<'a> {
                 set("last", last);
                 set("before", before);
             }
+            Template::GamesFound { shown, total } => {
+                set("shown", shown);
+                set("total", total);
+            }
+            Template::GamesNoMatch { query } => set("query", query),
             Template::DateWithYear { date, year } => {
                 set("date", date);
                 set("year", year);

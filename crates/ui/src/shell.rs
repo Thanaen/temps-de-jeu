@@ -29,7 +29,13 @@ use crate::tab::{Screen, Tab};
 use crate::theme::{Colors, font, radius, size, space, type_size};
 use crate::tooltip::{Anchor, with_tooltip};
 
-actions!(shell, [FocusNext, FocusPrevious]);
+actions!(shell, [FocusNext, FocusPrevious, FocusSearch]);
+
+/// Ctrl+F, ou Cmd+F sous macOS : la recherche de l'onglet Jeux.
+#[cfg(target_os = "macos")]
+const SEARCH_KEY: &str = "cmd-f";
+#[cfg(not(target_os = "macos"))]
+const SEARCH_KEY: &str = "ctrl-f";
 
 const SETTINGS_ICON: &[u8] = include_bytes!("../assets/icons/settings.svg");
 
@@ -68,7 +74,7 @@ impl Shell {
         // Le bandeau avance à la seconde : l'entité se notifie, la coquille se redessine.
         cx.observe(&feed, |_, _, cx| cx.notify()).detach();
         let home = cx.new(|cx| Home::new(feed.clone(), cx));
-        let games = cx.new(|cx| Games::new(feed.clone(), cx));
+        let games = cx.new(|cx| Games::new(feed.clone(), window, cx));
         cx.subscribe(&home, |shell, _, to: &Screen, cx| shell.open(*to, cx))
             .detach();
         Shell {
@@ -87,11 +93,13 @@ impl Shell {
         }
     }
 
-    /// Raccorde Tab et Maj+Tab : GPUI ne le fait pas de lui-même.
+    /// Raccorde Tab et Maj+Tab, que GPUI ne raccorde pas de lui-même, et
+    /// Ctrl+F ou Cmd+F, la recherche de l'onglet Jeux.
     pub fn bind_keys(cx: &mut App) {
         cx.bind_keys([
             gpui::KeyBinding::new("tab", FocusNext, None),
             gpui::KeyBinding::new("shift-tab", FocusPrevious, None),
+            gpui::KeyBinding::new(SEARCH_KEY, FocusSearch, None),
         ]);
     }
 
@@ -109,6 +117,9 @@ impl Shell {
             self.settings_seen = true;
         }
         if screen != self.screen {
+            if self.screen == Screen::Tab(Tab::Games) {
+                self.games.update(cx, |games, cx| games.reset_search(cx));
+            }
             self.screen = screen;
             self.scroll_to_top(screen, cx);
             cx.notify();
@@ -350,6 +361,13 @@ impl Render for Shell {
             .text_color(colors.text_primary)
             .on_action(cx.listener(|_, _: &FocusNext, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPrevious, window, cx| window.focus_prev(cx)))
+            .on_action(cx.listener(|shell, _: &FocusSearch, window, cx| {
+                if shell.screen == Screen::Tab(Tab::Games) {
+                    shell
+                        .games
+                        .update(cx, |games, cx| games.focus_search(window, cx));
+                }
+            }))
             .child(self.tab_bar(&now, &colors, cx))
             .child(strip)
             .child(screen)

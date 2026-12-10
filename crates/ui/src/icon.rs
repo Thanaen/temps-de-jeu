@@ -13,6 +13,8 @@ pub enum Icon {
     Lock,
     Help,
     Gamepad,
+    Search,
+    Close,
 }
 
 impl Icon {
@@ -26,6 +28,8 @@ impl Icon {
             Icon::Lock => include_bytes!("../assets/icons/lock.svg"),
             Icon::Help => include_bytes!("../assets/icons/help.svg"),
             Icon::Gamepad => include_bytes!("../assets/icons/gamepad.svg"),
+            Icon::Search => include_bytes!("../assets/icons/search.svg"),
+            Icon::Close => include_bytes!("../assets/icons/x.svg"),
         }
     }
 
