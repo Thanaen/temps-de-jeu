@@ -23,5 +23,9 @@ tao.workspace = true
 tdj-core = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+blocking.workspace = true
+futures-lite.workspace = true
+
 [lints]
 workspace = true

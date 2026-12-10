@@ -56,6 +56,29 @@ Le coût restant suit le nombre de processus : la liste de `/proc` à chaque son
 - `a_process_is_read_once_then_only_listed` (tdj-platform) : un processus déjà vu n'est pas relu au sondage suivant, et ce qui en est dit ne change pas. C'est un comptage, pas un chronomètre.
 - Les tests de détection Steam et Wine passent sur la nouvelle source.
 
+## Deuxième passage : réveils (#54)
+
+Le même banc, relancé le 2026-12-10 sur main (c8d80b5), donnait environ 130 réveils par minute au lieu de 12 avec un jeu ouvert, et 126 au lieu de 6 au repos. Le compte par fil (`voluntary_ctxt_switches` de `/proc/<pid>/task/*/status` sur 30 s) désigne un seul fil, `blocking-1`, réveillé deux fois par seconde pour toute la vie de l'agent.
+
+Ce fil vient du pool de `blocking`, que `zbus` 5 utilise. `zbus` 5 arrive dans l'agent par `tray-icon` puis `ksni` (icône de la zone de notification, #48). Depuis `blocking` 1.7.0, un fil inactif ne s'arrête plus : il attend du travail par tranches de 500 ms, sans fin (smol-rs/blocking#83). La correction (smol-rs/blocking#84) est fusionnée en amont mais pas encore publiée.
+
+Changement : `Cargo.lock` revient à `blocking` 1.6.2, où un fil s'arrête après 500 ms sans travail. Dependabot ignore la version 1.7.0, et la suivante pourra être reprise.
+
+Médiane (min – max), 3 exécutions de 60 s, 300 processus ajoutés.
+
+| Scénario | Mesure | main (1.7.0) | Après (1.6.2) |
+| --- | --- | --- | --- |
+| jeu | réveils par minute | 132 (132 – 134) | 12 (12 – 14) |
+| jeu | CPU (% d'un cœur) | 0,028 (0,023 – 0,029) | 0,021 (0,018 – 0,023) |
+| repos | réveils par minute | 126 | 6 |
+| repos | CPU (% d'un cœur) | 0,017 (0,016 – 0,018) | 0,008 (0,007 – 0,008) |
+
+Lectures et écritures ne changent pas : l'agent écrit les mêmes sessions.
+
+Garde-fou : `idle_blocking_threads_exit` (`crates/agent/tests/blocking_pool.rs`, Linux) lance une tâche sur le pool, puis vérifie qu'aucun fil `blocking-*` ne reste après 2 s. Il échoue avec 1.7.0 et passe avec 1.6.2.
+
+Mémoire, relevée au passage : 16 à 18 Mo résidents au maximum selon les séries, contre 11,5 Mo le 2026-12-09. Le maximum varie de 2 Mo d'une série à l'autre. Deux agents lancés côte à côte, avant et après ce changement, ont la même mémoire : 2,6 Mo de données et 12,9 Mo de pages de l'exécutable. La hausse depuis #46 vient de ces pages de code (icône, catalogues, mise à jour) : le binaire contient aussi l'interface. C'est le prochain secteur, « Mémoire résidente du suivi fenêtre fermée ».
+
 ## À mesurer ailleurs
 
 Windows et macOS : le banc lit `/proc`. Leur budget reste à mesurer sur matériel (case « Budget du suivi en arrière-plan mesuré sur les trois OS » de l'epic #8). Un agent lancé par un utilisateur, avec un bureau graphique, lit aussi le premier plan et l'inactivité, absents de ce conteneur.
