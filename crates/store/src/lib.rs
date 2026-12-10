@@ -19,7 +19,7 @@ mod stats;
 mod test_history;
 mod write;
 
-pub use library::{LibraryGame, LibraryOrder};
+pub use library::{LastSession, LibraryGame, LibraryOrder};
 pub use live::GameName;
 pub use purge::PurgeReport;
 pub use stats::{DayTotal, GameTotal, WeekStats};

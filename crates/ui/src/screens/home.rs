@@ -18,7 +18,7 @@ mod parts;
 #[cfg(test)]
 mod tests;
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -30,7 +30,7 @@ use tdj_store::WeekStats;
 
 use crate::appearance::Appearance;
 use crate::chart::week_chart;
-use crate::clock::Clock;
+use crate::clock::{Clock, until_next_minute};
 use crate::data::Database;
 use crate::duration::{DurationStyle, duration};
 use crate::env::Env;
@@ -71,13 +71,6 @@ impl EventEmitter<Screen> for Home {}
 
 fn minute_of(now: DateTime) -> DateTime {
     now.date().at(now.hour(), now.minute(), 0, 0)
-}
-
-/// Le temps jusqu'à la prochaine minute pleine de l'horloge locale, au moins
-/// une milliseconde pour ne pas tourner à vide si le réveil arrive en avance.
-fn until_next_minute(now: DateTime) -> Duration {
-    let into_minute = Duration::new(now.second() as u64, now.subsec_nanosecond() as u32);
-    (Duration::from_secs(60) - into_minute).max(Duration::from_millis(1))
 }
 
 impl Home {

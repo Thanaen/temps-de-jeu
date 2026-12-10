@@ -8,6 +8,7 @@
 //! (`AAAA-MM-JJ`) : elles sont lues et écrites ici, l'appelant ne voit que
 //! des dates, des heures murales et des durées.
 
+use std::cmp::Reverse;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -16,6 +17,7 @@ use jiff::civil::{Date, DateTime};
 use jiff::tz::TimeZone;
 use rusqlite::types::Type;
 use rusqlite::{Row, params};
+use tdj_core::format::search_key;
 use tdj_core::model::GameId;
 use tdj_core::platform::Weekday;
 use tdj_core::week::Week;
@@ -40,16 +42,12 @@ pub struct GameTotal {
 }
 
 impl GameTotal {
-    /// Du plus joué au moins joué, à égalité par nom, puis par identifiant :
-    /// le seul classement des jeux, celui de la base et celui de l'écran qui
-    /// y ajoute la session en cours.
+    /// Du plus joué au moins joué, à égalité par nom sans casse ni accents,
+    /// puis par identifiant : le classement des jeux de l'accueil, celui de
+    /// la base et celui de l'écran qui y ajoute la session en cours. C'est
+    /// aussi celui de l'onglet Jeux ([`crate::LibraryOrder::Time`]).
     pub fn rank(games: &mut [GameTotal]) {
-        games.sort_by(|a, b| {
-            b.active
-                .cmp(&a.active)
-                .then_with(|| a.name.cmp(&b.name))
-                .then_with(|| a.id.0.cmp(&b.id.0))
-        });
+        games.sort_by_cached_key(|game| (Reverse(game.active), search_key(&game.name), game.id.0));
     }
 }
 
@@ -191,15 +189,20 @@ impl ReadStore {
             [],
             |row| row.get(0),
         )?;
-        first
-            .map(|ms| {
-                Timestamp::from_millisecond(ms)
-                    .map(|at| TimeZone::UTC.to_datetime(at))
-                    .map_err(|e| conversion(0, Type::Integer, e))
-            })
-            .transpose()
-            .map_err(Into::into)
+        Ok(first.map(|ms| wall_time(ms, 0)).transpose()?)
     }
+}
+
+/// Un instant écrit en millisecondes dans la colonne `column`.
+pub(crate) fn timestamp(ms: i64, column: usize) -> rusqlite::Result<Timestamp> {
+    Timestamp::from_millisecond(ms).map_err(|e| conversion(column, Type::Integer, e))
+}
+
+/// Une heure murale telle que la base l'écrit (`started_at +
+/// utc_offset_min`, comme si le décalage local était UTC), lue dans la
+/// colonne `column`.
+pub(crate) fn wall_time(ms: i64, column: usize) -> rusqlite::Result<DateTime> {
+    timestamp(ms, column).map(|at| TimeZone::UTC.to_datetime(at))
 }
 
 pub(crate) fn millis(ms: i64) -> Duration {
@@ -220,7 +223,7 @@ fn date_column(row: &Row<'_>, index: usize) -> rusqlite::Result<Date> {
     text.parse().map_err(|e| conversion(index, Type::Text, e))
 }
 
-pub(crate) fn conversion(
+fn conversion(
     index: usize,
     kind: Type,
     error: impl std::error::Error + Send + Sync + 'static,

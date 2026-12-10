@@ -13,13 +13,11 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use jiff::civil::DateTime;
-use jiff::tz::TimeZone;
-use rusqlite::types::Type;
 use tdj_core::format::search_key;
 use tdj_core::model::GameId;
 
 use crate::counted::{COUNTED_FROM, GAME_NAME};
-use crate::stats::{conversion, millis};
+use crate::stats::{millis, timestamp, wall_time};
 use crate::{ReadStore, Result};
 
 /// Un jeu de la bibliothèque.
@@ -29,14 +27,22 @@ pub struct LibraryGame {
     pub name: String,
     /// Temps actif de toutes ses sessions comptées.
     pub active: Duration,
-    /// Début de sa dernière session (heure murale locale), `None` s'il n'en
-    /// a aucune.
-    pub last_session: Option<DateTime>,
+    /// Sa dernière session, `None` s'il n'en a aucune.
+    pub last_session: Option<LastSession>,
     /// Temps importé des launchers, à part (FR-032).
     pub before_tracking: Duration,
     /// Noms des jeux fusionnés dans celui-ci : la recherche les trouve aussi
     /// (design-system.md, « Défaire une fusion »).
     pub absorbed: Vec<String>,
+}
+
+/// Début d'une dernière session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct LastSession {
+    /// L'instant : l'ordre des sessions, même jouées sous deux fuseaux.
+    pub at: Timestamp,
+    /// L'heure murale où elle a commencé : ce que l'écran écrit.
+    pub wall: DateTime,
 }
 
 /// Les deux tris de l'onglet Jeux.
@@ -60,7 +66,7 @@ impl LibraryOrder {
             }),
             LibraryOrder::LastSession => games.sort_by_cached_key(|game| {
                 (
-                    Reverse(game.last_session),
+                    Reverse(game.last_session.map(|last| last.at)),
                     search_key(&game.name),
                     game.id.0,
                 )
@@ -70,8 +76,8 @@ impl LibraryOrder {
 }
 
 impl ReadStore {
-    /// Tous les jeux suivis, du plus joué au moins joué, dans une seule
-    /// transaction de lecture.
+    /// Tous les jeux suivis, dans une seule transaction de lecture, sans
+    /// ordre : l'écran choisit le sien ([`LibraryOrder`]).
     pub fn library(&self) -> Result<Vec<LibraryGame>> {
         let snapshot = self.conn.unchecked_transaction()?;
         let mut games = self.library_games()?;
@@ -80,15 +86,16 @@ impl ReadStore {
             game.absorbed = absorbed.remove(&game.id.0).unwrap_or_default();
         }
         snapshot.commit()?;
-        LibraryOrder::Time.sort(&mut games);
         Ok(games)
     }
 
     fn library_games(&self) -> Result<Vec<LibraryGame>> {
         let mut statement = self.conn.prepare(&format!(
             "WITH played AS (
+                 -- Avec un seul MAX, SQLite prend les colonnes nues
+                 -- (le décalage) dans la ligne de ce maximum.
                  SELECT t.id AS game_id, SUM(s.active_ms) AS active_ms,
-                        MAX(s.started_at + s.utc_offset_min * 60000) AS last_wall_ms
+                        MAX(s.started_at) AS last_at, s.utc_offset_min AS last_offset
                  {COUNTED_FROM}
                  GROUP BY t.id),
              before AS (
@@ -96,8 +103,8 @@ impl ReadStore {
                  FROM prior_time p JOIN game g ON g.id = p.game_id
                  WHERE g.purge_after IS NULL
                  GROUP BY 1)
-             SELECT t.id, {GAME_NAME}, COALESCE(played.active_ms, 0), played.last_wall_ms,
-                    COALESCE(before.total_ms, 0)
+             SELECT t.id, {GAME_NAME}, COALESCE(played.active_ms, 0),
+                    COALESCE(before.total_ms, 0), played.last_at, played.last_offset
              FROM game t
              LEFT JOIN game_metadata md ON md.game_id = t.id
              LEFT JOIN played ON played.game_id = t.id
@@ -105,13 +112,23 @@ impl ReadStore {
              WHERE t.merged_into IS NULL AND t.purge_after IS NULL"
         ))?;
         let rows = statement.query_map([], |row| {
-            let last: Option<i64> = row.get(3)?;
+            let last: Option<(i64, i64)> = match (row.get(4)?, row.get(5)?) {
+                (Some(at), Some(offset)) => Some((at, offset)),
+                _ => None,
+            };
             Ok(LibraryGame {
                 id: GameId(row.get(0)?),
                 name: row.get(1)?,
                 active: millis(row.get(2)?),
-                last_session: last.map(wall).transpose()?,
-                before_tracking: millis(row.get(4)?),
+                before_tracking: millis(row.get(3)?),
+                last_session: last
+                    .map(|(at, offset)| {
+                        Ok::<_, rusqlite::Error>(LastSession {
+                            at: timestamp(at, 4)?,
+                            wall: wall_time(at + offset * 60_000, 4)?,
+                        })
+                    })
+                    .transpose()?,
                 absorbed: Vec::new(),
             })
         })?;
@@ -121,12 +138,11 @@ impl ReadStore {
     /// Les noms des jeux fusionnés, par jeu où ils l'ont été.
     fn absorbed_names(&self) -> Result<HashMap<i64, Vec<String>>> {
         let mut statement = self.conn.prepare(&format!(
-            "SELECT g.merged_into, {GAME_NAME}
-             FROM game g
-             JOIN game t ON t.id = g.id
+            "SELECT t.merged_into, {GAME_NAME}
+             FROM game t
              LEFT JOIN game_metadata md ON md.game_id = t.id
-             WHERE g.merged_into IS NOT NULL AND g.purge_after IS NULL
-             ORDER BY g.id"
+             WHERE t.merged_into IS NOT NULL AND t.purge_after IS NULL
+             ORDER BY t.id"
         ))?;
         let mut names: HashMap<i64, Vec<String>> = HashMap::new();
         let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
@@ -136,14 +152,6 @@ impl ReadStore {
         }
         Ok(names)
     }
-}
-
-/// Une heure murale telle que la base l'écrit (`started_at +
-/// utc_offset_min`, comme si le décalage local était UTC).
-fn wall(ms: i64) -> rusqlite::Result<DateTime> {
-    Timestamp::from_millisecond(ms)
-        .map(|at| TimeZone::UTC.to_datetime(at))
-        .map_err(|e| conversion(3, Type::Integer, e))
 }
 
 #[cfg(test)]

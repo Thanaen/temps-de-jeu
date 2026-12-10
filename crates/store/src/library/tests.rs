@@ -15,11 +15,18 @@ fn rows(games: &[LibraryGame]) -> Vec<(&str, u64, Option<String>, u64)> {
             (
                 g.name.as_str(),
                 g.active.as_secs() / 1_800,
-                g.last_session.map(|at| at.to_string()),
+                g.last_session.map(|last| last.wall.to_string()),
                 g.before_tracking.as_secs() / 60,
             )
         })
         .collect()
+}
+
+/// La bibliothèque dans l'ordre choisi.
+fn library(history: &History, order: LibraryOrder) -> Vec<LibraryGame> {
+    let mut games = history.read.library().unwrap();
+    order.sort(&mut games);
+    games
 }
 
 /// Un jeu importé d'un launcher, jamais lancé depuis le début du suivi.
@@ -48,7 +55,7 @@ fn every_tracked_game_is_listed_from_the_most_played() {
     let mut history = history();
     imported(&mut history, "Potager", 210);
     assert_eq!(
-        rows(&history.read.library().unwrap()),
+        rows(&library(&history, LibraryOrder::Time)),
         [
             ("Astérie", 14, Some("2026-12-04T20:00:00".into()), 0),
             ("Orbite basse", 2, Some("2026-12-04T18:00:00".into()), 0),
@@ -64,8 +71,7 @@ fn the_last_session_order_puts_games_never_played_at_the_end() {
     imported(&mut history, "Potager", 210);
     // Le prototype, joué le samedi 5 au matin, passe devant.
     history.play(history.prototype, "2026-12-05", 9 * HOUR, 0, HOUR / 2);
-    let mut games = history.read.library().unwrap();
-    LibraryOrder::LastSession.sort(&mut games);
+    let games = library(&history, LibraryOrder::LastSession);
     let names: Vec<_> = games.iter().map(|g| g.name.as_str()).collect();
     assert_eq!(
         names,
@@ -82,10 +88,14 @@ fn games_level_on_time_are_listed_by_name_without_case_or_accents() {
     let names = |games: &[LibraryGame]| -> Vec<String> {
         games[3..].iter().map(|g| g.name.clone()).collect()
     };
-    let mut games = history.read.library().unwrap();
-    assert_eq!(names(&games), ["Écho", "Fable", "oasis", "Zénith"]);
-    LibraryOrder::LastSession.sort(&mut games);
-    assert_eq!(names(&games), ["Écho", "Fable", "oasis", "Zénith"]);
+    for order in [LibraryOrder::Time, LibraryOrder::LastSession] {
+        let games = library(&history, order);
+        assert_eq!(
+            names(&games),
+            ["Écho", "Fable", "oasis", "Zénith"],
+            "{order:?}"
+        );
+    }
 }
 
 #[test]
@@ -95,7 +105,32 @@ fn the_last_session_is_written_in_its_own_local_time() {
     history.play(history.orbite, "2026-12-06", 23 * HOUR + HOUR / 2, 60, HOUR);
     let games = history.read.library().unwrap();
     let orbite = games.iter().find(|g| g.id == history.orbite).unwrap();
-    assert_eq!(orbite.last_session, Some(date(2026, 12, 6).at(0, 30, 0, 0)));
+    assert_eq!(
+        orbite.last_session.map(|last| last.wall),
+        Some(date(2026, 12, 6).at(0, 30, 0, 0))
+    );
+}
+
+#[test]
+fn the_last_session_order_follows_real_time_across_time_zones() {
+    let history = history();
+    // Orbite à 20 h UTC depuis Tokyo (5 h le 6 à l'horloge), Astérie trois
+    // heures plus tard depuis Paris (0 h le 6) : Astérie est la plus récente,
+    // même si son heure murale est plus petite.
+    history.play(history.orbite, "2026-12-05", 20 * HOUR, 540, HOUR / 2);
+    history.play(history.asterie, "2026-12-05", 23 * HOUR, 60, HOUR / 2);
+    let games = library(&history, LibraryOrder::LastSession);
+    let first: Vec<_> = games[..2]
+        .iter()
+        .map(|g| (g.name.as_str(), g.last_session.unwrap().wall.to_string()))
+        .collect();
+    assert_eq!(
+        first,
+        [
+            ("Astérie", "2026-12-06T00:00:00".to_string()),
+            ("Orbite basse", "2026-12-06T05:00:00".to_string()),
+        ]
+    );
 }
 
 #[test]
@@ -106,7 +141,7 @@ fn a_merged_game_lends_its_time_and_its_name_to_the_game_it_joined() {
         "UPDATE game SET merged_into = ?2 WHERE id IN (?1, ?3)",
         params![history.prototype.0, history.orbite.0, potager.0],
     );
-    let games = history.read.library().unwrap();
+    let games = library(&history, LibraryOrder::Time);
     assert_eq!(
         rows(&games),
         [
@@ -129,10 +164,7 @@ fn the_name_chosen_by_the_user_wins_and_games_being_deleted_are_hidden() {
         "UPDATE game SET purge_after = 9 WHERE id = ?1",
         params![history.prototype.0],
     );
-    let names: Vec<_> = history
-        .read
-        .library()
-        .unwrap()
+    let names: Vec<_> = library(&history, LibraryOrder::Time)
         .into_iter()
         .map(|g| g.name)
         .collect();

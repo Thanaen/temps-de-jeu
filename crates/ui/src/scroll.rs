@@ -11,9 +11,9 @@
 //! en-tête fixe au-dessus de ses lignes (DESIGN.md, règle 31).
 
 use gpui::{
-    Div, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, Rgba, ScrollHandle,
-    ScrollStrategy, StatefulInteractiveElement as _, Styled as _, UniformList,
-    UniformListScrollHandle, div, point, px,
+    Div, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, Rgba, Role,
+    ScrollHandle, ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, UniformList, UniformListScrollHandle, div, point, px,
 };
 use gpui_component::scroll::{
     Scrollbar, ScrollbarHandle, ScrollbarMode, ScrollbarThumbStyle, ScrollbarTrackStyle,
@@ -92,20 +92,29 @@ impl ListArea {
         }
     }
 
-    pub fn handle(&self) -> &UniformListScrollHandle {
-        &self.handle
-    }
-
     pub fn scroll_to_top(&self) {
         self.handle.scroll_to_item(0, ScrollStrategy::Top);
     }
 
-    /// `list` doit suivre [`ListArea::handle`] (`track_scroll`).
-    pub fn render(&self, colors: &Colors, list: UniformList) -> Div {
+    #[cfg(test)]
+    pub fn scroll_to_item(&self, index: usize) {
+        self.handle.scroll_to_item(index, ScrollStrategy::Top);
+    }
+
+    #[cfg(test)]
+    pub fn offset_y(&self) -> gpui::Pixels {
+        self.handle.0.borrow().base_handle.offset().y
+    }
+
+    /// La liste qui défile, annoncée comme une liste nommée `label`.
+    pub fn render(&self, label: SharedString, colors: &Colors, list: UniformList) -> Stateful<Div> {
         framed(
-            list.size_full(),
+            list.track_scroll(&self.handle).size_full(),
             bar((self.id.clone(), "bar"), &self.handle, colors),
         )
+        .id((self.id.clone(), "list"))
+        .role(Role::List)
+        .aria_label(label)
     }
 }
 

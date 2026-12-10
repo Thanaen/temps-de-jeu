@@ -1,11 +1,12 @@
-//! Onglet Jeux (T052, FR-013) : tous les jeux suivis, triés par temps de jeu
-//! ou par dernière session.
+//! Onglet Jeux (FR-013) : tous les jeux suivis, triés par temps de jeu ou
+//! par dernière session. La recherche par nom, le reste de T052, viendra
+//! s'ajouter au bloc d'en-tête.
 //!
 //! Le bloc d'en-tête (titre, nombre de jeux, tri et en-têtes de colonnes)
 //! reste fixe ; seules les lignes défilent, et seules les lignes visibles
 //! sont dessinées (DESIGN.md, règle 31). La liste est relue à `data_changed`.
-//! « aujourd'hui » et « hier » changent de sens à minuit : un réveil à la
-//! minute suivante redessine l'écran.
+//! « aujourd'hui » et « hier » changent de sens à minuit : l'écran se
+//! réveille chaque minute et se redessine quand le jour a changé.
 
 #[cfg(test)]
 mod tests;
@@ -24,7 +25,7 @@ use tdj_core::format::{NBSP, number};
 use tdj_store::{LibraryGame, LibraryOrder};
 
 use crate::appearance::Appearance;
-use crate::clock::Clock;
+use crate::clock::{Clock, until_next_minute};
 use crate::data::Database;
 use crate::duration::{DurationStyle, duration};
 use crate::feed::Feed;
@@ -56,6 +57,8 @@ pub struct Games {
     order: LibraryOrder,
     list: ListArea,
     sort_focus: [FocusHandle; 2],
+    /// Le jour du dernier dessin : la date des dernières sessions en dépend.
+    today: Date,
     _minute: Task<()>,
 }
 
@@ -71,11 +74,17 @@ impl Games {
                 cx.focus_handle().tab_stop(true),
                 cx.focus_handle().tab_stop(true),
             ],
+            today: cx.global::<Clock>().now().date(),
             _minute: cx.spawn(async move |games, cx| {
                 loop {
-                    let wait = cx.update(|cx| until_next_day(cx.global::<Clock>()));
+                    let wait = cx.update(|cx| until_next_minute(cx.global::<Clock>().now()));
                     cx.background_executor().timer(wait).await;
-                    if games.update(cx, |_, cx| cx.notify()).is_err() {
+                    let alive = games.update(cx, |games, cx| {
+                        if cx.global::<Clock>().now().date() != games.today {
+                            cx.notify();
+                        }
+                    });
+                    if alive.is_err() {
                         break;
                     }
                 }
@@ -96,6 +105,11 @@ impl Games {
             .as_ref()
             .map(|l| l.games.iter().map(|g| g.name.clone()).collect())
             .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn list_for_test(&self) -> ListArea {
+        self.list.clone()
     }
 
     #[cfg(test)]
@@ -126,9 +140,7 @@ impl Games {
         }
         self.order = order;
         if let Some(loaded) = &mut self.loaded {
-            let mut games = loaded.games.as_ref().clone();
-            order.sort(&mut games);
-            loaded.games = Rc::new(games);
+            order.sort(Rc::make_mut(&mut loaded.games).as_mut_slice());
         }
         self.list.scroll_to_top();
         cx.notify();
@@ -202,6 +214,26 @@ impl Games {
     }
 }
 
+/// Les quatre colonnes d'une ligne et des en-têtes : alignées par
+/// construction.
+fn columns(lead: Div, last: impl IntoElement, time: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(space::S4)
+        .child(lead.flex_1().min_w_0())
+        .child(div().flex_none().w(MORE_WIDTH))
+        .child(div().flex_none().w(LAST_WIDTH).child(last))
+        .child(
+            div()
+                .flex_none()
+                .min_w(TIME_WIDTH)
+                .flex()
+                .justify_end()
+                .child(time),
+        )
+}
+
 /// Les en-têtes de colonnes, alignés sur les lignes.
 fn column_headers(i18n: &I18n, colors: &Colors) -> Div {
     let header = |text: Text| {
@@ -211,36 +243,47 @@ fn column_headers(i18n: &I18n, colors: &Colors) -> Div {
             .child(SharedString::from(i18n.text(text)))
     };
     // Le filet sous les en-têtes reste quand les lignes défilent dessous.
-    div()
-        .flex()
-        .gap(space::S4)
-        .pb(space::S2)
-        .border_b_1()
-        .border_color(colors.border_subtle)
-        .child(
-            header(Text::GamesColumnGame)
-                .flex_1()
-                .pl(px(COVER_WIDTH) + space::S4),
-        )
-        .child(div().flex_none().w(MORE_WIDTH))
-        .child(header(Text::GamesSortLast).flex_none().w(LAST_WIDTH))
-        .child(
-            header(Text::GamesSortTime)
-                .flex_none()
-                .min_w(TIME_WIDTH)
-                .flex()
-                .justify_end(),
-        )
+    columns(
+        header(Text::GamesColumnGame).pl(px(COVER_WIDTH) + space::S4),
+        header(Text::GamesSortLast),
+        header(Text::GamesSortTime),
+    )
+    .pb(space::S2)
+    .border_b_1()
+    .border_color(colors.border_subtle)
 }
 
-/// Le temps d'avant le suivi : « 118 h », arrondi à l'heure, ou la durée
-/// entière sous une heure.
-fn before_text(before: Duration, i18n: &I18n) -> String {
-    let minutes = before.as_secs() / 60;
-    if minutes < 60 {
-        i18n.duration(before)
-    } else {
-        format!("{}{NBSP}h", number((minutes + 30) / 60, i18n.lang()))
+/// Le temps d'avant le suivi tel qu'il s'écrit et se lit : la durée
+/// entière sous une heure (« 0 h » ne dirait rien), sinon l'heure arrondie.
+enum Before {
+    Exact(Duration),
+    Hours(u64),
+}
+
+impl Before {
+    fn of(before: Duration) -> Before {
+        let minutes = before.as_secs() / 60;
+        if minutes < 60 {
+            Before::Exact(before)
+        } else {
+            Before::Hours((minutes + 30) / 60)
+        }
+    }
+
+    /// « 118 h », « 41 min ».
+    fn text(&self, i18n: &I18n) -> String {
+        match *self {
+            Before::Exact(before) => i18n.duration(before),
+            Before::Hours(hours) => format!("{}{NBSP}h", number(hours, i18n.lang())),
+        }
+    }
+
+    /// « 118 heures », « 41 minutes ».
+    fn spoken(&self, i18n: &I18n) -> String {
+        match *self {
+            Before::Exact(before) => i18n.duration_spoken(before),
+            Before::Hours(hours) => i18n.count(Counted::SpokenHours, hours),
+        }
     }
 }
 
@@ -254,19 +297,11 @@ fn row_aria(game: &LibraryGame, last: &str, i18n: &I18n) -> String {
             last,
         })
     } else {
-        // Comme à l'écran : la durée entière sous une heure, sinon l'heure
-        // arrondie.
-        let minutes = game.before_tracking.as_secs() / 60;
-        let before = if minutes < 60 {
-            i18n.duration_spoken(game.before_tracking)
-        } else {
-            i18n.count(Counted::SpokenHours, (minutes + 30) / 60)
-        };
         i18n.template(Template::GamesRowAriaBefore {
             name: &game.name,
             duration: &duration,
             last,
-            before: &before,
+            before: &Before::of(game.before_tracking).spoken(i18n),
         })
     }
 }
@@ -277,7 +312,7 @@ fn game_row(index: usize, game: &LibraryGame, today: Date, cx: &App) -> Stateful
     let colors = Appearance::colors(cx);
     let i18n = cx.global::<I18n>();
     let last = match game.last_session {
-        Some(at) => i18n.day_from(at.date(), today),
+        Some(last) => i18n.day_from(last.wall.date(), today),
         None => i18n.text(Text::GamesNever),
     };
     let name = NameStyle {
@@ -300,7 +335,7 @@ fn game_row(index: usize, game: &LibraryGame, today: Date, cx: &App) -> Stateful
                     .line_height(relative(type_size::LINE_HEIGHT_TEXT))
                     .text_color(colors.text_tertiary)
                     .child(SharedString::from(i18n.template(Template::GamesBefore {
-                        duration: &before_text(game.before_tracking, i18n),
+                        duration: &Before::of(game.before_tracking).text(i18n),
                     }))),
             )
         });
@@ -317,63 +352,41 @@ fn game_row(index: usize, game: &LibraryGame, today: Date, cx: &App) -> Stateful
                 .max_w(size::CONTENT_MAX_WIDTH)
                 .px(size::PAGE_MARGIN)
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(space::S4)
-                        .py(space::S2)
-                        .border_b_1()
-                        .border_color(colors.border_subtle)
-                        .child(monogram(&game.name, COVER_WIDTH, &colors))
-                        .child(label)
-                        .child(div().flex_none().w(MORE_WIDTH).h_0())
-                        .child(
-                            div()
-                                .flex_none()
-                                .w(LAST_WIDTH)
-                                .whitespace_nowrap()
-                                .text_size(type_size::SMALL)
-                                .text_color(colors.text_secondary)
-                                .child(SharedString::from(last)),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .min_w(TIME_WIDTH)
-                                .flex()
-                                .justify_end()
-                                .child(duration(
-                                    ("games-time", index),
-                                    game.active,
-                                    &DurationStyle::lead(&colors, FontWeight::NORMAL),
-                                    i18n,
-                                )),
+                    columns(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(space::S4)
+                            .child(monogram(&game.name, COVER_WIDTH, &colors))
+                            .child(label),
+                        div()
+                            .whitespace_nowrap()
+                            .text_size(type_size::SMALL)
+                            .text_color(colors.text_secondary)
+                            .child(SharedString::from(last)),
+                        duration(
+                            ("games-time", index),
+                            game.active,
+                            &DurationStyle::lead(&colors, FontWeight::NORMAL),
+                            i18n,
                         ),
+                    )
+                    .py(space::S2)
+                    .border_b_1()
+                    .border_color(colors.border_subtle),
                 ),
         )
-}
-
-/// Le temps jusqu'au prochain minuit local, plus une seconde de marge.
-fn until_next_day(clock: &Clock) -> Duration {
-    let now = clock.now();
-    let left = now
-        .date()
-        .tomorrow()
-        .map(|day| now.duration_until(day.to_datetime(jiff::civil::Time::midnight())));
-    match left {
-        Ok(left) if !left.is_negative() => left.unsigned_abs() + Duration::from_secs(1),
-        _ => Duration::from_secs(60),
-    }
 }
 
 impl Render for Games {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Games>) -> impl IntoElement {
         let colors = Appearance::colors(cx);
+        self.today = cx.global::<Clock>().now().date();
+        let today = self.today;
         let games = self
             .loaded
             .as_ref()
             .map_or_else(|| Rc::new(Vec::new()), |l| Rc::clone(&l.games));
-        let today = cx.global::<Clock>().now().date();
         let i18n = cx.global::<I18n>();
         let header = div()
             .w_full()
@@ -408,17 +421,10 @@ impl Render for Games {
                 .map(|index| game_row(index, &games[index], today, cx))
                 .collect()
         })
-        .track_scroll(self.list.handle())
         .pb(size::PAGE_MARGIN);
         screen.child(
-            div()
-                .id("games-list-area")
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .role(Role::List)
-                .aria_label(SharedString::from(i18n.text(Text::TabGames)))
-                .child(self.list.render(&colors, list)),
+            self.list
+                .render(i18n.text(Text::TabGames).into(), &colors, list),
         )
     }
 }
