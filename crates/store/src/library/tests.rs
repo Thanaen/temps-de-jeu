@@ -74,6 +74,21 @@ fn the_last_session_order_puts_games_never_played_at_the_end() {
 }
 
 #[test]
+fn games_level_on_time_are_listed_by_name_without_case_or_accents() {
+    let mut history = history();
+    for name in ["oasis", "Zénith", "Écho", "Fable"] {
+        imported(&mut history, name, 30);
+    }
+    let names = |games: &[LibraryGame]| -> Vec<String> {
+        games[3..].iter().map(|g| g.name.clone()).collect()
+    };
+    let mut games = history.read.library().unwrap();
+    assert_eq!(names(&games), ["Écho", "Fable", "oasis", "Zénith"]);
+    LibraryOrder::LastSession.sort(&mut games);
+    assert_eq!(names(&games), ["Écho", "Fable", "oasis", "Zénith"]);
+}
+
+#[test]
 fn the_last_session_is_written_in_its_own_local_time() {
     let history = history();
     // Commencée le samedi 5 à 23 h 30 UTC, soit à 0 h 30 le dimanche à Paris.

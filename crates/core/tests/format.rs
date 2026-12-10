@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use tdj_core::format::{DurationParts, Lang, NBSP, number};
+use tdj_core::format::{DurationParts, Lang, NBSP, number, search_key};
 
 fn minutes(n: u64) -> Duration {
     Duration::from_secs(n * 60)
@@ -82,4 +82,19 @@ fn the_os_language_picks_french_only_for_fr() {
     for tag in ["en-US", "de-DE", "frr", "", "C"] {
         assert_eq!(Lang::from_tag(tag), Lang::En, "{tag}");
     }
+}
+
+#[test]
+fn a_name_compares_without_case_accents_or_ligatures() {
+    assert_eq!(
+        search_key("Œuvre Éternelle"),
+        search_key("oeuvre eternelle")
+    );
+    assert_eq!(search_key("Straße"), "strasse");
+    assert_eq!(search_key("Ærø ﬁnal"), "aero final");
+    assert_eq!(search_key("Ångström"), "angstrom");
+    assert_eq!(search_key("Łódź"), "lodz");
+    assert_eq!(search_key("ゼルダ"), "ゼルダ");
+    assert_eq!(search_key("ΑΒΓ"), "αβγ");
+    assert!(search_key("Écho") < search_key("Fable"));
 }

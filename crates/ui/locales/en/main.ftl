@@ -170,3 +170,32 @@ tray-open = Open Temps de Jeu
 tray-quit = Quit and stop tracking
 tray-idle = Tracking on: no game running
 tray-playing = Now playing: { $name }, { $duration }
+
+# Games tab (FR-013).
+games-sort-label = Sort by
+games-sort-time = Play time
+games-sort-last = Last session
+games-column-game = Game
+games-empty = No games yet. The first recognized game will appear here. No setup needed.
+games-never = None
+# "118 h before tracking": time imported from launchers, kept apart.
+games-before = { $duration } before tracking
+# What a screen reader reads for a row.
+games-row-aria = { $name }, { $duration }, last session: { $last }
+games-row-aria-before = { $name }, { $duration }, last session: { $last }, { $before } before tracking
+
+# Day of a last session: today, yesterday, the weekday within the last six
+# days, otherwise the date.
+day-today = Today
+day-yesterday = Yesterday
+weekday-long =
+    { $weekday ->
+        [1] Monday
+        [2] Tuesday
+        [3] Wednesday
+        [4] Thursday
+        [5] Friday
+        [6] Saturday
+       *[7] Sunday
+    }
+date-with-year = { $date }, { $year }

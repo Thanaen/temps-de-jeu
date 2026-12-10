@@ -176,3 +176,32 @@ tray-open = Ouvrir Temps de Jeu
 tray-quit = Quitter et arrêter le suivi
 tray-idle = Suivi actif : aucun jeu en cours
 tray-playing = En cours : { $name }, { $duration }
+
+# Onglet Jeux (FR-013).
+games-sort-label = Trier par
+games-sort-time = Temps de jeu
+games-sort-last = Dernière session
+games-column-game = Jeu
+games-empty = Aucun jeu pour l’instant. Le premier jeu reconnu apparaîtra ici. Aucun réglage nécessaire.
+games-never = aucune
+# « 118 h avant le suivi » : temps importé des launchers, à part.
+games-before = { $duration } avant le suivi
+# Ce que lit un lecteur d’écran pour une ligne.
+games-row-aria = { $name }, { $duration }, dernière session : { $last }
+games-row-aria-before = { $name }, { $duration }, dernière session : { $last }, { $before } avant le suivi
+
+# Jour d’une dernière session : aujourd’hui, hier, le jour de la semaine
+# dans les six derniers jours, sinon la date.
+day-today = aujourd’hui
+day-yesterday = hier
+weekday-long =
+    { $weekday ->
+        [1] lundi
+        [2] mardi
+        [3] mercredi
+        [4] jeudi
+        [5] vendredi
+        [6] samedi
+       *[7] dimanche
+    }
+date-with-year = { $date } { $year }

@@ -15,6 +15,7 @@ use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
 use rusqlite::types::Type;
+use tdj_core::format::search_key;
 use tdj_core::model::GameId;
 
 use crate::counted::{COUNTED_FROM, GAME_NAME};
@@ -50,21 +51,19 @@ pub enum LibraryOrder {
 }
 
 impl LibraryOrder {
-    /// À égalité, par nom puis par identifiant : l'ordre ne change pas d'une
-    /// lecture à l'autre.
+    /// À égalité, par nom sans casse ni accents (« Écho » avant « Fable »),
+    /// puis par identifiant : l'ordre ne change pas d'une lecture à l'autre.
     pub fn sort(self, games: &mut [LibraryGame]) {
         match self {
-            LibraryOrder::Time => games.sort_by(|a, b| {
-                b.active
-                    .cmp(&a.active)
-                    .then_with(|| a.name.cmp(&b.name))
-                    .then_with(|| a.id.0.cmp(&b.id.0))
+            LibraryOrder::Time => games.sort_by_cached_key(|game| {
+                (Reverse(game.active), search_key(&game.name), game.id.0)
             }),
-            LibraryOrder::LastSession => games.sort_by(|a, b| {
-                Reverse(a.last_session)
-                    .cmp(&Reverse(b.last_session))
-                    .then_with(|| a.name.cmp(&b.name))
-                    .then_with(|| a.id.0.cmp(&b.id.0))
+            LibraryOrder::LastSession => games.sort_by_cached_key(|game| {
+                (
+                    Reverse(game.last_session),
+                    search_key(&game.name),
+                    game.id.0,
+                )
             }),
         }
     }

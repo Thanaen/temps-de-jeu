@@ -65,6 +65,22 @@ fn templates() -> Vec<Template<'static>> {
             name: "Astérie",
             duration: "1 h 00",
         },
+        Template::GamesBefore { duration: "118 h" },
+        Template::GamesRowAria {
+            name: "Astérie",
+            duration: "42 heures",
+            last: "hier",
+        },
+        Template::GamesRowAriaBefore {
+            name: "Astérie",
+            duration: "42 heures",
+            last: "hier",
+            before: "118 heures",
+        },
+        Template::DateWithYear {
+            date: "24\u{a0}oct.",
+            year: "2025",
+        },
     ]
 }
 
@@ -122,6 +138,35 @@ fn short_dates_are_written_in_the_language_of_the_app() {
             time: "10:16"
         }),
         "depuis le\u{a0}13\u{a0}oct., 10:16"
+    );
+}
+
+#[test]
+fn the_day_of_a_last_session_is_written_from_today() {
+    let fr = I18n::new(Lang::Fr);
+    let en = I18n::new(Lang::En);
+    // Le samedi 5 décembre 2026.
+    let today = jiff::civil::date(2026, 12, 5);
+    let ago = |days: i64| today - jiff::ToSpan::days(days);
+    assert_eq!(fr.day_from(today, today), "aujourd’hui");
+    assert_eq!(fr.day_from(ago(1), today), "hier");
+    assert_eq!(fr.day_from(ago(2), today), "jeudi");
+    assert_eq!(fr.day_from(ago(6), today), "dimanche");
+    assert_eq!(fr.day_from(ago(7), today), "28\u{a0}nov.");
+    assert_eq!(
+        fr.day_from(jiff::civil::date(2025, 10, 24), today),
+        "24\u{a0}oct.\u{a0}2025"
+    );
+    assert_eq!(en.day_from(ago(1), today), "Yesterday");
+    assert_eq!(en.day_from(ago(3), today), "Wednesday");
+    assert_eq!(
+        en.day_from(jiff::civil::date(2025, 10, 24), today),
+        "Oct 24, 2025"
+    );
+    // Une session datée après aujourd'hui (horloge reculée) : sa date.
+    assert_eq!(
+        fr.day_from(today + jiff::ToSpan::days(1), today),
+        "6\u{a0}déc."
     );
 }
 
