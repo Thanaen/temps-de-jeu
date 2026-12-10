@@ -26,14 +26,14 @@ use objc2_app_kit::{
 };
 use objc2_core_graphics::{CGEventSource, CGEventSourceStateID, CGEventType};
 use objc2_foundation::{
-    NSActivityOptions, NSCalendar, NSLocale, NSNotification, NSNotificationCenter,
-    NSObjectProtocol, NSProcessInfo, NSString,
+    NSActivityOptions, NSCalendar, NSDateFormatter, NSLocale, NSNotification, NSNotificationCenter,
+    NSObjectProtocol, NSProcessInfo, NSString, ns_string,
 };
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
 use tdj_core::clock::{Clock, SystemClock};
 use tdj_core::platform::{
     ActivitySource, Autostart, AutostartState, DEFAULT_LANGUAGE, Foreground, ForegroundSource,
-    LastInput, PowerEvent, PowerEvents, Regional, RegionalSettings,
+    HourCycle, LastInput, PowerEvent, PowerEvents, Regional, RegionalSettings,
 };
 
 use crate::gamepads::Gamepads;
@@ -263,6 +263,15 @@ impl Regional for MacRegional {
             RegionalSettings {
                 language,
                 first_weekday: first_weekday(NSCalendar::currentCalendar().firstWeekday()),
+                // « j » : l'heure dans le cycle préféré de l'utilisateur, qui
+                // suit le réglage « Heure sur 24 heures » de Réglages Système.
+                hour_cycle: NSDateFormatter::dateFormatFromTemplate_options_locale(
+                    ns_string!("j"),
+                    0,
+                    Some(&NSLocale::currentLocale()),
+                )
+                .and_then(|pattern| HourCycle::of_pattern(&pattern.to_string()))
+                .unwrap_or_default(),
                 reduce_motion: NSWorkspace::sharedWorkspace()
                     .accessibilityDisplayShouldReduceMotion(),
             }

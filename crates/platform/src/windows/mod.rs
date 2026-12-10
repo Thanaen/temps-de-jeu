@@ -20,12 +20,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tdj_core::clock::{Clock, SystemClock, Timestamp};
 use tdj_core::platform::{
     ActivitySource, Autostart, AutostartState, DEFAULT_LANGUAGE, Foreground, ForegroundSource,
-    LastInput, PowerEvent, PowerEvents, Regional, RegionalSettings,
+    HourCycle, LastInput, PowerEvent, PowerEvents, Regional, RegionalSettings,
 };
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Globalization::{
     GetLocaleInfoEx, GetUserPreferredUILanguages, LOCALE_IFIRSTDAYOFWEEK, LOCALE_RETURN_NUMBER,
-    MUI_LANGUAGE_NAME,
+    LOCALE_SSHORTTIME, MUI_LANGUAGE_NAME,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
@@ -344,6 +344,25 @@ fn first_day() -> u32 {
     day
 }
 
+/// Cycle horaire de l'heure courte du format régional de l'utilisateur
+/// (« HH:mm » ou « h:mm tt »).
+fn hour_cycle() -> Option<HourCycle> {
+    let mut buffer = [0u16; 80];
+    // SAFETY : NULL = format de l'utilisateur ; le tampon est local et sa
+    // taille, en caractères UTF-16, est déclarée.
+    let len = unsafe {
+        GetLocaleInfoEx(
+            std::ptr::null(),
+            LOCALE_SSHORTTIME,
+            buffer.as_mut_ptr(),
+            buffer.len() as i32,
+        )
+    };
+    // `len` compte le zéro final ; 0 signale un échec.
+    let pattern = String::from_utf16_lossy(buffer.get(..(len as usize).checked_sub(1)?)?);
+    HourCycle::of_pattern(&pattern)
+}
+
 impl Regional for WindowsRegional {
     fn current(&self) -> RegionalSettings {
         let mut animations = 1i32;
@@ -359,6 +378,7 @@ impl Regional for WindowsRegional {
         RegionalSettings {
             language: display_language().unwrap_or_else(|| DEFAULT_LANGUAGE.to_owned()),
             first_weekday: first_weekday(first_day()),
+            hour_cycle: hour_cycle().unwrap_or_default(),
             reduce_motion: read != 0 && animations == 0,
         }
     }

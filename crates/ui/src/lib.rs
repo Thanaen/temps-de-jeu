@@ -61,7 +61,7 @@ pub use tab::{Screen, Tab};
 /// lisent en lecture seule.
 fn install(cx: &mut App, env: Env, events: Receiver<FeedEvent>, database: Option<PathBuf>) {
     cx.set_global(env);
-    cx.set_global(i18n::I18n::new(env.lang));
+    cx.set_global(i18n::I18n::new(env.lang).with_hour_cycle(env.hour_cycle));
     cx.set_global(appearance::Appearance::dark());
     cx.set_global(clock::Clock::system());
     cx.set_global(data::Database::new(database));

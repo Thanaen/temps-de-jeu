@@ -112,7 +112,7 @@ Dessinés sur la planche « Composants » du canvas.
 
 ## 5. Écriture
 
-- Durées : « 2 h 05 », « 41 min », « moins de 1 min », « 0 min » pour zéro. Dans le graphique de la semaine, faute de place : « < 1 min » ; la valeur exacte est dans l'infobulle. Heure d'horloge au format du système : « 20:12 » ; pour une session commencée un autre jour : « depuis le 13 oct., 10:16 ».
+- Durées : « 2 h 05 », « 41 min », « moins de 1 min », « 0 min » pour zéro. Dans le graphique de la semaine, faute de place : « < 1 min » ; la valeur exacte est dans l'infobulle. Heure d'horloge au format du système : « 20:12 », ou « 8:12 PM » sur 12 heures (AM et PM en capitales dans les deux langues, sans zéro initial, espace insécable avant ; l'espace fine manque aux fontes) ; pour une session commencée un autre jour : « depuis le 13 oct., 10:16 » ou « depuis le 13 oct., 10:16 AM ».
 - Tournures impersonnelles, ni tu ni vous. Aucun jugement, aucun objectif.
 - Écarts : « 2 h 25 de plus que la semaine dernière à ce stade », « Autant que… » sous une minute d'écart, rien si la période précédente n'existe pas.
 - Termes fixés : « Programmes non reconnus », « Programmes écartés », « Proposer de nouveau », « Jeu ouvert » (temps pendant lequel le jeu est resté ouvert), « Avant le suivi », « Suivi actif », « Suivi à l'arrêt » (l'agent n'est plus joignable : point creux, « Le temps de jeu n'est pas mesuré »). Si l'agent parle un autre protocole, le bandeau reste « Suivi actif » et dit « Redémarrer Temps de Jeu pour l'afficher ici ».
