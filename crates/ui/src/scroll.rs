@@ -11,10 +11,13 @@
 //! en-tête fixe au-dessus de ses lignes (DESIGN.md, règle 31).
 
 use gpui::{
-    Div, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, Rgba, ScrollHandle,
-    StatefulInteractiveElement as _, Styled as _, div, point, px,
+    Div, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, Rgba, Role,
+    ScrollHandle, ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, UniformList, UniformListScrollHandle, div, point, px,
 };
-use gpui_component::scroll::{Scrollbar, ScrollbarMode, ScrollbarThumbStyle, ScrollbarTrackStyle};
+use gpui_component::scroll::{
+    Scrollbar, ScrollbarHandle, ScrollbarMode, ScrollbarThumbStyle, ScrollbarTrackStyle,
+};
 
 use crate::theme::{Colors, size};
 
@@ -61,47 +64,99 @@ impl ScrollArea {
     /// La zone prend la place qu'on lui laisse (`flex_1`) ; `content` prend
     /// sa largeur.
     pub fn render(&self, colors: &Colors, content: impl IntoElement) -> Div {
-        let (normal, active) = (colors.data_bar, colors.text_secondary);
-        let thumb = move |style: ScrollbarThumbStyle, color: Rgba| {
-            style
-                .bg(color)
-                .width(size::SCROLLBAR_THUMB)
-                .inset((size::SCROLLBAR_HIT - size::SCROLLBAR_THUMB) / 2.)
-                .radius(size::SCROLLBAR_THUMB / 2.)
-                .min_length(MIN_THUMB)
-        };
-        div()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .overflow_hidden()
-            .child(
-                div()
-                    .id(self.id.clone())
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.handle)
-                    .child(content),
-            )
-            .child(
-                div().absolute().inset_0().child(
-                    Scrollbar::vertical(&self.handle)
-                        .id((self.id.clone(), "bar"))
-                        .mode(ScrollbarMode::Always)
-                        .styles(|styles| {
-                            styles
-                                // Piste posée explicitement : le dessin ne doit
-                                // pas dépendre du thème de gpui-component.
-                                .track(track_style)
-                                .track_hover(track_style)
-                                .track_active(track_style)
-                                .thumb(|style| thumb(style, normal))
-                                .thumb_hover(|style| thumb(style, active))
-                                .thumb_active(|style| thumb(style, active))
-                        }),
-                ),
-            )
+        framed(
+            div()
+                .id(self.id.clone())
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(&self.handle)
+                .child(content),
+            bar((self.id.clone(), "bar"), &self.handle, colors),
+        )
     }
+}
+
+/// Une liste dont seules les lignes visibles sont dessinées (`uniform_list`),
+/// avec la même barre.
+#[derive(Clone)]
+pub struct ListArea {
+    id: ElementId,
+    handle: UniformListScrollHandle,
+}
+
+impl ListArea {
+    pub fn new(id: impl Into<ElementId>) -> ListArea {
+        ListArea {
+            id: id.into(),
+            handle: UniformListScrollHandle::new(),
+        }
+    }
+
+    pub fn scroll_to_top(&self) {
+        self.handle.scroll_to_item(0, ScrollStrategy::Top);
+    }
+
+    #[cfg(test)]
+    pub fn scroll_to_item(&self, index: usize) {
+        self.handle.scroll_to_item(index, ScrollStrategy::Top);
+    }
+
+    #[cfg(test)]
+    pub fn offset_y(&self) -> gpui::Pixels {
+        self.handle.0.borrow().base_handle.offset().y
+    }
+
+    /// La liste qui défile, annoncée comme une liste nommée `label`.
+    pub fn render(&self, label: SharedString, colors: &Colors, list: UniformList) -> Stateful<Div> {
+        framed(
+            list.track_scroll(&self.handle).size_full(),
+            bar((self.id.clone(), "bar"), &self.handle, colors),
+        )
+        .id((self.id.clone(), "list"))
+        .role(Role::List)
+        .aria_label(label)
+    }
+}
+
+/// La zone qui défile et sa barre posée par-dessus, au bord droit.
+fn framed(scrolled: impl IntoElement, bar: Scrollbar) -> Div {
+    div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .overflow_hidden()
+        .child(scrolled)
+        .child(div().absolute().inset_0().child(bar))
+}
+
+fn bar(
+    id: impl Into<ElementId>,
+    handle: &(impl ScrollbarHandle + Clone),
+    colors: &Colors,
+) -> Scrollbar {
+    let (normal, active) = (colors.data_bar, colors.text_secondary);
+    let thumb = move |style: ScrollbarThumbStyle, color: Rgba| {
+        style
+            .bg(color)
+            .width(size::SCROLLBAR_THUMB)
+            .inset((size::SCROLLBAR_HIT - size::SCROLLBAR_THUMB) / 2.)
+            .radius(size::SCROLLBAR_THUMB / 2.)
+            .min_length(MIN_THUMB)
+    };
+    Scrollbar::vertical(handle)
+        .id(id)
+        .mode(ScrollbarMode::Always)
+        .styles(|styles| {
+            styles
+                // Piste posée explicitement : le dessin ne doit pas dépendre
+                // du thème de gpui-component.
+                .track(track_style)
+                .track_hover(track_style)
+                .track_active(track_style)
+                .thumb(|style| thumb(style, normal))
+                .thumb_hover(|style| thumb(style, active))
+                .thumb_active(|style| thumb(style, active))
+        })
 }
 
 #[cfg(test)]

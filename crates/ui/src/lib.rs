@@ -34,6 +34,7 @@ mod placeholder;
 mod placement;
 pub mod screens;
 pub mod scroll;
+mod segmented;
 mod shell;
 mod strip;
 mod tab;

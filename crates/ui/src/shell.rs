@@ -22,6 +22,7 @@ use crate::feed::{Feed, FeedHandle, FeedNow};
 use crate::focus::focus_ring;
 use crate::i18n::{I18n, Text};
 use crate::placeholder::Placeholder;
+use crate::screens::games::Games;
 use crate::screens::home::Home;
 use crate::strip::live_strip;
 use crate::tab::{Screen, Tab};
@@ -45,10 +46,10 @@ pub struct Shell {
     autostart_focus: FocusHandle,
     feed: Entity<Feed>,
     home: Entity<Home>,
+    games: Entity<Games>,
     /// Les écrans des lots suivants : chacun remplacera son écran provisoire
     /// par une entité, comme l'accueil.
     history: Placeholder,
-    games: Placeholder,
     settings: Placeholder,
     unrecognized: Placeholder,
 }
@@ -67,6 +68,7 @@ impl Shell {
         // Le bandeau avance à la seconde : l'entité se notifie, la coquille se redessine.
         cx.observe(&feed, |_, _, cx| cx.notify()).detach();
         let home = cx.new(|cx| Home::new(feed.clone(), cx));
+        let games = cx.new(|cx| Games::new(feed.clone(), cx));
         cx.subscribe(&home, |shell, _, to: &Screen, cx| shell.open(*to, cx))
             .detach();
         Shell {
@@ -78,8 +80,8 @@ impl Shell {
             autostart_focus: cx.focus_handle().tab_stop(true),
             feed,
             home,
+            games,
             history: Placeholder::new("screen-history", Text::TabHistory),
-            games: Placeholder::new("screen-games", Text::TabGames),
             settings: Placeholder::new("screen-settings", Text::TabSettings),
             unrecognized: Placeholder::new("screen-unrecognized", Text::UnrecognizedTitle),
         }
@@ -118,7 +120,7 @@ impl Shell {
         match screen {
             Screen::Tab(Tab::Home) => self.home.update(cx, |home, _| home.scroll_to_top()),
             Screen::Tab(Tab::History) => self.history.scroll_to_top(),
-            Screen::Tab(Tab::Games) => self.games.scroll_to_top(),
+            Screen::Tab(Tab::Games) => self.games.read(cx).scroll_to_top(),
             Screen::Tab(Tab::Settings) => self.settings.scroll_to_top(),
             Screen::Unrecognized => self.unrecognized.scroll_to_top(),
         }
@@ -331,7 +333,7 @@ impl Render for Shell {
         let screen = match self.screen {
             Screen::Tab(Tab::Home) => self.home.clone().into_any_element(),
             Screen::Tab(Tab::History) => self.history.render(cx).into_any_element(),
-            Screen::Tab(Tab::Games) => self.games.render(cx).into_any_element(),
+            Screen::Tab(Tab::Games) => self.games.clone().into_any_element(),
             Screen::Tab(Tab::Settings) => self.settings.render(cx).into_any_element(),
             Screen::Unrecognized => self.unrecognized.render(cx).into_any_element(),
         };

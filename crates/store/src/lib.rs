@@ -11,11 +11,15 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use rusqlite_migration::{M, Migrations};
 
 mod counted;
+mod library;
 mod live;
 mod purge;
 mod stats;
+#[cfg(test)]
+mod test_history;
 mod write;
 
+pub use library::{LastSession, LibraryGame, LibraryOrder};
 pub use live::GameName;
 pub use purge::PurgeReport;
 pub use stats::{DayTotal, GameTotal, WeekStats};

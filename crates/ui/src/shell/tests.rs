@@ -233,15 +233,15 @@ fn a_new_tab_opens_scrolled_to_the_top(cx: &mut TestAppContext) {
     let offset = |cx: &mut VisualTestContext| {
         fixture
             .shell
-            .read_with(cx, |shell, _| shell.games.scroll_y())
+            .read_with(cx, |shell, _| shell.history.scroll_y())
     };
     fixture.shell.update(cx, |shell, _| {
-        shell.games.scroll_to(px(-120.));
+        shell.history.scroll_to(px(-120.));
     });
     assert_eq!(offset(cx), px(-120.));
     fixture
         .shell
-        .update(cx, |shell, cx| shell.select(Tab::Games, cx));
+        .update(cx, |shell, cx| shell.select(Tab::History, cx));
     assert_eq!(offset(cx), px(0.));
 }
 
@@ -412,4 +412,74 @@ fn a_home_without_agent_still_turns_at_midnight(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_secs(300));
     cx.run_until_parked();
     assert_eq!(fixture.home(cx).1.to_string(), "2026-12-07");
+}
+
+/// Les jeux que l'onglet Jeux a lus, dans l'ordre affiché.
+fn games(fixture: &Fixture, cx: &mut VisualTestContext) -> Vec<String> {
+    let games = fixture.shell.read_with(cx, |shell, _| shell.games.clone());
+    games.read_with(cx, |games, _| games.names_for_test())
+}
+
+#[gpui::test]
+fn the_games_tab_lists_every_game_and_sorts_it_both_ways(cx: &mut TestAppContext) {
+    let (mut fixture, cx) = open(cx, SATURDAY_EVENING);
+    fixture.play("Astérie", "2026-11-20", 3 * 3_600_000);
+    fixture.play("Orbite basse", "2026-12-05", 3_600_000);
+    fixture
+        .shell
+        .update(cx, |shell, cx| shell.select(Tab::Games, cx));
+    // La base a changé : l'agent le dit, l'onglet relit.
+    fixture.send(cx, FeedEvent::DataChanged);
+    assert_eq!(games(&fixture, cx), ["Astérie", "Orbite basse"]);
+    // Le tri se choisit au clavier : un seul arrêt de tabulation, sur le
+    // segment actif, et les flèches choisissent en déplaçant le focus.
+    let [by_time, by_last] = fixture
+        .shell
+        .read_with(cx, |shell, cx| shell.games.read(cx).sort_focus_for_test());
+    assert!(tab_to(&fixture, cx, 12, |_| by_time.clone()));
+    cx.simulate_keystrokes("right");
+    assert_eq!(games(&fixture, cx), ["Orbite basse", "Astérie"]);
+    assert!(cx.update(|window, _| by_last.is_focused(window)));
+    cx.simulate_keystrokes("right");
+    assert!(cx.update(|window, _| by_last.is_focused(window)));
+    // Le segment inactif n'est pas un arrêt de tabulation.
+    cx.simulate_keystrokes("shift-tab");
+    assert!(!cx.update(|window, _| by_time.is_focused(window)));
+    cx.simulate_keystrokes("tab");
+    assert!(cx.update(|window, _| by_last.is_focused(window)));
+    cx.simulate_keystrokes("left");
+    assert_eq!(games(&fixture, cx), ["Astérie", "Orbite basse"]);
+    assert!(cx.update(|window, _| by_time.is_focused(window)));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_games_list_opens_scrolled_to_the_top(cx: &mut TestAppContext) {
+    let (mut fixture, cx) = open(cx, SATURDAY_EVENING);
+    for n in 0..40 {
+        fixture.play(&format!("Jeu {n:02}"), "2026-12-05", 60_000 * (n + 1));
+    }
+    fixture.send(cx, FeedEvent::DataChanged);
+    fixture
+        .shell
+        .update(cx, |shell, cx| shell.select(Tab::Games, cx));
+    let list = fixture
+        .shell
+        .read_with(cx, |shell, cx| shell.games.read(cx).list_for_test());
+    let redraw = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    };
+    redraw(cx);
+    list.scroll_to_item(30);
+    redraw(cx);
+    assert!(list.offset_y() < px(-1000.), "{:?}", list.offset_y());
+    fixture
+        .shell
+        .update(cx, |shell, cx| shell.select(Tab::Home, cx));
+    fixture
+        .shell
+        .update(cx, |shell, cx| shell.select(Tab::Games, cx));
+    redraw(cx);
+    assert_eq!(list.offset_y(), px(0.));
 }

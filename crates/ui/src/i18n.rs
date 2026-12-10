@@ -87,6 +87,14 @@ message_ids! {
         TrayOpen => "tray-open",
         TrayQuit => "tray-quit",
         TrayIdle => "tray-idle",
+        GamesSortLabel => "games-sort-label",
+        GamesSortTime => "games-sort-time",
+        GamesSortLast => "games-sort-last",
+        GamesColumnGame => "games-column-game",
+        GamesEmpty => "games-empty",
+        GamesNever => "games-never",
+        DayToday => "day-today",
+        DayYesterday => "day-yesterday",
     }
 }
 
@@ -112,6 +120,7 @@ message_ids! {
         DateLong => "date-long",
         DateShort => "date-short",
         WeekdayShort => "weekday-short",
+        WeekdayLong => "weekday-long",
     }
 }
 
@@ -178,6 +187,27 @@ pub enum Template<'a> {
         name: &'a str,
         duration: &'a str,
     },
+    /// « 118 h avant le suivi ».
+    GamesBefore {
+        duration: &'a str,
+    },
+    /// Une ligne de l'onglet Jeux, pour un lecteur d'écran.
+    GamesRowAria {
+        name: &'a str,
+        duration: &'a str,
+        last: &'a str,
+    },
+    GamesRowAriaBefore {
+        name: &'a str,
+        duration: &'a str,
+        last: &'a str,
+        before: &'a str,
+    },
+    /// « 13 oct. 2025 » : `date` vient de [`I18n::date_short`].
+    DateWithYear {
+        date: &'a str,
+        year: &'a str,
+    },
 }
 
 impl<'a> Template<'a> {
@@ -195,6 +225,10 @@ impl<'a> Template<'a> {
         "chart-day-today",
         "named-duration",
         "tray-playing",
+        "games-before",
+        "games-row-aria",
+        "games-row-aria-before",
+        "date-with-year",
     ];
 
     const fn id(self) -> &'static str {
@@ -209,6 +243,10 @@ impl<'a> Template<'a> {
             Template::ChartDayToday { .. } => "chart-day-today",
             Template::NamedDuration { .. } => "named-duration",
             Template::TrayPlaying { .. } => "tray-playing",
+            Template::GamesBefore { .. } => "games-before",
+            Template::GamesRowAria { .. } => "games-row-aria",
+            Template::GamesRowAriaBefore { .. } => "games-row-aria-before",
+            Template::DateWithYear { .. } => "date-with-year",
         }
     }
 
@@ -242,6 +280,31 @@ impl<'a> Template<'a> {
             | Template::TrayPlaying { name, duration } => {
                 set("name", name);
                 set("duration", duration);
+            }
+            Template::GamesBefore { duration } => set("duration", duration),
+            Template::GamesRowAria {
+                name,
+                duration,
+                last,
+            } => {
+                set("name", name);
+                set("duration", duration);
+                set("last", last);
+            }
+            Template::GamesRowAriaBefore {
+                name,
+                duration,
+                last,
+                before,
+            } => {
+                set("name", name);
+                set("duration", duration);
+                set("last", last);
+                set("before", before);
+            }
+            Template::DateWithYear { date, year } => {
+                set("date", date);
+                set("year", year);
             }
         }
         args
@@ -319,6 +382,27 @@ impl I18n {
     /// Un jour du calendrier, abrégé : « 13 oct. », « Oct 13 ».
     pub fn date_short(&self, day: Date) -> String {
         self.calendar(Calendar::DateShort, day, false)
+    }
+
+    /// Le jour d'une dernière session, vu de `today` : « aujourd'hui »,
+    /// « hier », « jeudi » dans les six derniers jours, sinon « 22 nov. », et
+    /// « 24 oct. 2025 » une autre année.
+    pub fn day_from(&self, day: Date, today: Date) -> String {
+        let days_ago = (today - day).get_days();
+        match days_ago {
+            0 => self.text(Text::DayToday),
+            1 => self.text(Text::DayYesterday),
+            2..=6 => {
+                let mut args = FluentArgs::new();
+                args.set("weekday", i64::from(day.weekday().to_monday_one_offset()));
+                self.format(Calendar::WeekdayLong.id(), Some(&args))
+            }
+            _ if day.year() == today.year() => self.date_short(day),
+            _ => self.template(Template::DateWithYear {
+                date: &self.date_short(day),
+                year: &day.year().to_string(),
+            }),
+        }
     }
 
     /// Le jour de la semaine, abrégé : « lun. », « Mon ».

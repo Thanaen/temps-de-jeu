@@ -2,6 +2,8 @@
 //! comparer « à ce stade » et l'heure d'une session, toutes dans le fuseau de
 //! la machine. Un global GPUI : les tests y posent un instant fixe.
 
+use std::time::Duration;
+
 use gpui::Global;
 use jiff::Timestamp;
 use jiff::civil::{Date, DateTime};
@@ -11,6 +13,15 @@ enum Source {
     System,
     #[cfg(test)]
     Fixed(Timestamp),
+}
+
+/// Le temps jusqu'à la prochaine minute pleine de l'horloge locale, au moins
+/// une milliseconde pour ne pas tourner à vide si le réveil arrive en avance.
+/// Un réveil par minute rattrape aussi une mise en veille : un minuteur
+/// arrêté pendant la veille ne retarde qu'une minute.
+pub fn until_next_minute(now: DateTime) -> Duration {
+    let into_minute = Duration::new(now.second() as u64, now.subsec_nanosecond() as u32);
+    (Duration::from_secs(60) - into_minute).max(Duration::from_millis(1))
 }
 
 pub struct Clock {
