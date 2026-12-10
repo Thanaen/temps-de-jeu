@@ -22,7 +22,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # ubuntu-latest passe à l'image 26.04, dont les sources apt n'ont que
+        # le dépôt Microsoft : les paquets de développement de GPUI y sont
+        # introuvables (« Unable to locate package »). 24.04 jusqu'à ce que
+        # l'image soit réparée.
+        os: [ubuntu-24.04, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
