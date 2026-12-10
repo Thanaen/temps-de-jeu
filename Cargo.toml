@@ -54,7 +54,8 @@ x11rb = "0.13"
 zbus = { version = "6", default-features = false, features = ["default-rt"] }
 futures-lite = "2"
 # 1.7.0 garde ses fils inactifs, réveillés deux fois par seconde (smol-rs/blocking#83) :
-# Cargo.lock reste sur 1.6.2, vérifié par crates/agent/tests/blocking_pool.rs.
+# Cargo.lock reste sur 1.6.2 jusqu'à la publication de smol-rs/blocking#84, vérifié par
+# crates/agent/tests/blocking_pool.rs.
 blocking = "1.6"
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
