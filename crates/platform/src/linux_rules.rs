@@ -153,14 +153,15 @@ fn is_c_locale(name: &str) -> bool {
     matches!(locale_name(name), "C" | "POSIX")
 }
 
-/// Bureau GNOME (« GNOME », « ubuntu:GNOME », « Budgie:GNOME »…). Ailleurs,
+/// Bureau qui suit les réglages `org.gnome.desktop.interface` : GNOME
+/// (« GNOME », « ubuntu:GNOME », « Budgie:GNOME »…) et Pantheon. Ailleurs,
 /// le portail peut encore répondre pour `org.gnome.*`, mais avec la valeur
 /// par défaut du schéma, que personne n'a choisie.
 pub(crate) fn is_gnome(current_desktop: Option<&str>) -> bool {
     current_desktop.is_some_and(|desktop| {
         desktop
             .split(':')
-            .any(|name| name.eq_ignore_ascii_case("gnome"))
+            .any(|name| name.eq_ignore_ascii_case("gnome") || name == "Pantheon")
     })
 }
 
@@ -413,6 +414,7 @@ mod tests {
         assert!(!is_gnome(Some("KDE")));
         assert!(!is_gnome(Some("XFCE")));
         assert!(is_gnome(Some("GNOME-Flashback:GNOME")));
+        assert!(is_gnome(Some("Pantheon")));
         assert!(!is_gnome(Some("X-Cinnamon")));
         assert!(!is_gnome(None));
     }
