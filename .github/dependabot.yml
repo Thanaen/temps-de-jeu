@@ -10,6 +10,11 @@ updates:
     groups:
       cargo-minor:
         update-types: [minor, patch]
+    ignore:
+      # Garde ses fils inactifs, réveillés deux fois par seconde
+      # (smol-rs/blocking#83, docs/perf/boucle-de-suivi.md).
+      - dependency-name: blocking
+        versions: ["1.7.0"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
