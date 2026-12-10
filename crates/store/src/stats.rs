@@ -202,7 +202,7 @@ impl ReadStore {
     }
 }
 
-fn millis(ms: i64) -> Duration {
+pub(crate) fn millis(ms: i64) -> Duration {
     Duration::from_millis(u64::try_from(ms).unwrap_or(0))
 }
 
@@ -220,7 +220,7 @@ fn date_column(row: &Row<'_>, index: usize) -> rusqlite::Result<Date> {
     text.parse().map_err(|e| conversion(index, Type::Text, e))
 }
 
-fn conversion(
+pub(crate) fn conversion(
     index: usize,
     kind: Type,
     error: impl std::error::Error + Send + Sync + 'static,
