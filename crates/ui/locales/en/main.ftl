@@ -186,7 +186,7 @@ games-row-aria-before = { $name }, { $duration }, last session: { $last }, { $be
 # Search field of the Games tab: placeholder and accessible name.
 games-search-label = Search games
 # The cross in the field.
-games-search-clear = Clear search
+search-clear = Clear search
 # "2 of 9 games": $total already agrees in number (games-count).
 games-found = { $shown } of { $total }
 # Search without results; $query is cut at 24 characters.

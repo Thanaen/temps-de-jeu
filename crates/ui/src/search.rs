@@ -2,146 +2,197 @@
 //! loupe, saisie, puis la croix « Vider la recherche » tant que le champ
 //! contient du texte. La saisie, le curseur et la sélection viennent de
 //! gpui-base (research.md R1) ; le cadre, les couleurs et la croix sont ceux
-//! des maquettes.
+//! des maquettes. Le même champ servira à « Fusionner avec… ».
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext as _, Div, Entity, Focusable as _, InteractiveElement as _, MouseButton,
-    ParentElement as _, Pixels, Role, SharedString, Stateful, StatefulInteractiveElement as _,
+    App, AppContext as _, Context, Div, Entity, Focusable as _, InteractiveElement as _,
+    MouseButton, ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _,
     Styled as _, Window, div, px,
 };
-use gpui_base::input::{InputAccessibility, InputEditorStyle, InputState};
+use gpui_base::input::{InputAccessibility, InputEditorStyle, InputEvent, InputState};
+use tdj_core::format::search_key;
 
 use crate::focus::focus_ring;
+use crate::i18n::{I18n, Text};
 use crate::icon::Icon;
 use crate::theme::{Colors, radius, size, space, type_size};
 use crate::tooltip::{Anchor, with_tooltip};
 
-/// L'état d'un champ de recherche : Échap le vide.
-pub fn search_state(window: &mut Window, cx: &mut App) -> Entity<InputState> {
-    cx.new(|cx| InputState::new(window, cx).clean_on_escape())
+/// Hauteur de ligne de la saisie : gpui-base dessine un curseur de 0,85 fois
+/// cette hauteur, soit les 16 px des maquettes.
+const LINE_HEIGHT: gpui::Pixels = px(19.);
+
+#[derive(Clone)]
+pub struct SearchField {
+    state: Entity<InputState>,
 }
 
-/// Vide le champ et y laisse le focus : la croix et « Afficher tous les
-/// jeux ».
-pub fn clear_search(state: &Entity<InputState>, window: &mut Window, cx: &mut App) {
-    state.update(cx, |state, cx| {
-        state.clean(window, cx);
-        state.focus(window, cx);
-    });
-}
+impl SearchField {
+    /// Un champ qu'Échap vide. `on_change` reçoit la saisie telle que la
+    /// compare [`search_key`] : sans espaces autour, en minuscules, sans
+    /// accents ni ligatures.
+    pub fn new<T: 'static>(
+        window: &mut Window,
+        cx: &mut Context<T>,
+        on_change: impl Fn(&mut T, String, &mut Context<T>) + 'static,
+    ) -> SearchField {
+        let state = cx.new(|cx| InputState::new(window, cx).clean_on_escape());
+        cx.subscribe(&state, move |owner, state, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let query = search_key(state.read(cx).value().trim());
+                on_change(owner, query, cx);
+            }
+        })
+        .detach();
+        SearchField { state }
+    }
 
-/// Le champ, de largeur `width`, posé sur `bg_app`. `label` sert de texte
-/// indicatif et de nom accessible ; `clear` nomme la croix.
-pub fn search_field(
-    id: &'static str,
-    state: &Entity<InputState>,
-    width: Pixels,
-    label: String,
-    clear: String,
-    colors: &Colors,
-    window: &mut Window,
-    cx: &mut App,
-) -> Stateful<Div> {
-    let label = SharedString::from(label);
-    state.update(cx, |state, cx| {
-        if *state.presentation().placeholder() != label {
-            state.set_placeholder(label.clone(), window, cx);
-        }
-        state.set_editor_style(InputEditorStyle {
-            foreground: colors.text_primary.into(),
-            muted_foreground: colors.text_tertiary.into(),
-            background: colors.bg_surface.into(),
-            border: colors.border_strong.into(),
-            selection: colors.data_bar.into(),
-            caret: colors.text_primary.into(),
-            ..InputEditorStyle::default()
+    /// La saisie, sans espaces autour.
+    pub fn typed(&self, cx: &App) -> String {
+        self.state.read(cx).value().trim().to_owned()
+    }
+
+    pub fn is_empty(&self, cx: &App) -> bool {
+        self.state.read(cx).text().len() == 0
+    }
+
+    pub fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        self.state.focus_handle(cx).is_focused(window)
+    }
+
+    /// Le focus dans le champ, son texte sélectionné (Ctrl+F ou Cmd+F).
+    pub fn focus_and_select(&self, window: &mut Window, cx: &mut App) {
+        self.state.update(cx, |state, cx| {
+            state.focus(window, cx);
+            state.select_all(window, cx);
         });
-        state.set_accessibility(
-            InputAccessibility::new(Some(Role::SearchInput))
-                .with_label(Some(label.clone()))
-                .with_placeholder(Some(label)),
-        );
-    });
-    let empty = state.read(cx).text().len() == 0;
-    let focused = state.focus_handle(cx).is_focused(window);
-    let ring = focus_ring(colors, colors.bg_app);
-    div()
-        .id(id)
-        .flex_none()
-        .w(width)
-        .h(size::CONTROL_HEIGHT)
-        .flex()
-        .items_center()
-        .gap(space::S2)
-        .pl(px(10.))
-        .rounded(radius::MD)
-        .border_1()
-        .border_color(colors.border_strong)
-        .bg(colors.bg_surface)
-        .hover(|style| style.bg(colors.bg_hover))
-        .when(focused, |field| field.shadow(ring))
-        .text_size(type_size::SMALL)
-        .line_height(px(16.))
-        .text_color(colors.text_primary)
-        .cursor_text()
-        // Un clic dans le cadre, hors du texte, place aussi le focus dans le
-        // champ.
-        .on_mouse_down(MouseButton::Left, {
-            let state = state.clone();
-            move |_, window, cx| {
-                if !window.default_prevented() {
-                    state.update(cx, |state, cx| state.focus(window, cx));
-                    window.prevent_default();
-                }
-            }
-        })
-        .child(Icon::Search.element(px(16.), colors.text_tertiary))
-        .child(div().flex_1().min_w_0().child(state.clone()))
-        .map(|field| {
-            if empty {
-                field.child(div().flex_none().w(space::S2))
-            } else {
-                field.child(clear_button(id, state, clear, colors))
-            }
-        })
-}
+    }
 
-/// La croix : cible de 32 px, hors de l'ordre de tabulation (Échap fait la
-/// même chose).
-fn clear_button(
-    id: &'static str,
-    state: &Entity<InputState>,
-    clear: String,
-    colors: &Colors,
-) -> Stateful<Div> {
-    let clear = SharedString::from(clear);
-    let group = SharedString::from(format!("{id}-clear"));
-    let hover = colors.text_primary;
-    let button = div()
-        .id(group.clone())
-        .group(group.clone())
-        .role(Role::Button)
-        .aria_label(clear.clone())
-        .flex_none()
-        .size(size::CONTROL_HEIGHT)
-        // Sur le contour du champ : la cible fait 32 px sans grandir le champ.
-        .m(px(-1.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(radius::MD)
-        .cursor_pointer()
-        .hover(|style| style.bg(colors.bg_hover))
-        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-        .on_click({
-            let state = state.clone();
-            move |_, window, cx| clear_search(&state, window, cx)
-        })
-        .child(
-            Icon::Close
-                .element(px(16.), colors.text_secondary)
-                .group_hover(group, move |style| style.text_color(hover)),
-        );
-    with_tooltip(button, Anchor::end(), move |_, _| Some(clear.clone()))
+    /// Vide le champ ; `on_change` le saura.
+    pub fn clear(&self, window: &mut Window, cx: &mut App) {
+        if !self.is_empty(cx) {
+            self.state.update(cx, |state, cx| state.clean(window, cx));
+        }
+    }
+
+    /// Vide le champ et y laisse le focus : la croix et « Afficher tous les
+    /// jeux ».
+    pub fn clear_and_focus(&self, window: &mut Window, cx: &mut App) {
+        self.clear(window, cx);
+        self.state.update(cx, |state, cx| state.focus(window, cx));
+    }
+
+    /// Le champ, posé sur `bg_app` ; la largeur est à l'appelant. `label`
+    /// sert de texte indicatif et de nom accessible.
+    pub fn element(
+        &self,
+        id: &'static str,
+        label: String,
+        colors: &Colors,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Stateful<Div> {
+        let label = SharedString::from(label);
+        // Le thème et la langue peuvent changer : le style suit à chaque
+        // dessin (ces deux réglages ne redessinent rien).
+        self.state.update(cx, |state, cx| {
+            if *state.presentation().placeholder() != label {
+                state.set_placeholder(label.clone(), window, cx);
+            }
+            state.set_editor_style(InputEditorStyle {
+                foreground: colors.text_primary.into(),
+                muted_foreground: colors.text_tertiary.into(),
+                background: colors.bg_surface.into(),
+                border: colors.border_strong.into(),
+                selection: colors.data_bar.into(),
+                caret: colors.text_primary.into(),
+                ..InputEditorStyle::default()
+            });
+            state.set_accessibility(
+                InputAccessibility::new(Some(Role::SearchInput))
+                    .with_label(Some(label.clone()))
+                    .with_placeholder(Some(label)),
+            );
+        });
+        let clear = (!self.is_empty(cx))
+            .then(|| self.clear_button(id, cx.global::<I18n>().text(Text::SearchClear), colors));
+        let ring = focus_ring(colors, colors.bg_app);
+        let state = self.state.clone();
+        div()
+            .id(id)
+            .flex_none()
+            .h(size::CONTROL_HEIGHT)
+            .flex()
+            .items_center()
+            .gap(space::S2)
+            .pl(px(10.))
+            .rounded(radius::MD)
+            .border_1()
+            .border_color(colors.border_strong)
+            .bg(colors.bg_surface)
+            .hover(|style| style.bg(colors.bg_hover))
+            .when(self.is_focused(window, cx), |field| field.shadow(ring))
+            .text_size(type_size::SMALL)
+            .line_height(LINE_HEIGHT)
+            .text_color(colors.text_primary)
+            .cursor_text()
+            // Un clic dans le cadre, hors du texte, place aussi le focus dans
+            // le champ.
+            .on_mouse_down(MouseButton::Left, {
+                let state = state.clone();
+                move |_, window, cx| {
+                    if !window.default_prevented() {
+                        state.update(cx, |state, cx| state.focus(window, cx));
+                        window.prevent_default();
+                    }
+                }
+            })
+            .child(Icon::Search.element(px(16.), colors.text_tertiary))
+            .child(div().flex_1().min_w_0().child(state))
+            .map(|field| match clear {
+                Some(clear) => field.child(clear),
+                None => field.child(div().flex_none().w(space::S2)),
+            })
+    }
+
+    /// La croix : cible de 32 px, hors de l'ordre de tabulation (Échap fait
+    /// la même chose).
+    fn clear_button(&self, id: &'static str, label: String, colors: &Colors) -> Stateful<Div> {
+        let label = SharedString::from(label);
+        let group = SharedString::from(format!("{id}-clear"));
+        let hover = colors.text_primary;
+        let field = self.clone();
+        let button = div()
+            .id(group.clone())
+            .group(group.clone())
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .flex_none()
+            .size(size::CONTROL_HEIGHT)
+            // Sur le contour du champ, à droite : la cible fait 32 px sans
+            // grandir le champ.
+            .mt(px(-1.))
+            .mr(px(-1.))
+            .mb(px(-1.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(radius::MD)
+            .cursor_pointer()
+            .hover(|style| style.bg(colors.bg_hover))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_click(move |_, window, cx| field.clear_and_focus(window, cx))
+            .child(
+                Icon::Close
+                    .element(px(16.), colors.text_secondary)
+                    .group_hover(group, move |style| style.text_color(hover)),
+            );
+        with_tooltip(button, Anchor::end(), move |_, _| Some(label.clone()))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn value_for_test(&self, cx: &App) -> String {
+        self.state.read(cx).value().to_string()
+    }
 }

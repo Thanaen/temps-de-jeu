@@ -192,7 +192,7 @@ games-row-aria-before = { $name }, { $duration }, dernière session : { $last }
 # Champ de recherche de l'onglet Jeux : texte indicatif et nom accessible.
 games-search-label = Rechercher un jeu
 # La croix du champ (« effacer » est réservé aux données).
-games-search-clear = Vider la recherche
+search-clear = Vider la recherche
 # « 2 sur 9 jeux » : $total est déjà accordé (games-count).
 games-found = { $shown } sur { $total }
 # Recherche sans résultat ; $query est coupée à 24 caractères.

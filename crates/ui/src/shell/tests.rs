@@ -16,8 +16,7 @@ use tdj_store::{NewSession, Store};
 use super::*;
 use crate::Env;
 use crate::feed::{FeedEvent, Loss};
-use gpui::Focusable as _;
-use gpui_base::input::InputState;
+use crate::search::SearchField;
 
 const ENV: Env = Env {
     lang: Lang::Fr,
@@ -241,9 +240,9 @@ fn a_new_tab_opens_scrolled_to_the_top(cx: &mut TestAppContext) {
         shell.history.scroll_to(px(-120.));
     });
     assert_eq!(offset(cx), px(-120.));
-    fixture
-        .shell
-        .update(cx, |shell, cx| shell.select(Tab::History, cx));
+    fixture.shell.update_in(cx, |shell, window, cx| {
+        shell.select(Tab::History, window, cx)
+    });
     assert_eq!(offset(cx), px(0.));
 }
 
@@ -267,7 +266,7 @@ fn the_unrecognized_link_opens_its_screen_from_the_keyboard(cx: &mut TestAppCont
     // Aucun onglet n'est actif sur cet écran ; un onglet en revient.
     fixture
         .shell
-        .update(cx, |shell, cx| shell.select(Tab::Home, cx));
+        .update_in(cx, |shell, window, cx| shell.select(Tab::Home, window, cx));
     assert_eq!(screen(&fixture, cx), Screen::Tab(Tab::Home));
 }
 
@@ -307,7 +306,7 @@ fn the_autostart_link_goes_once_the_settings_were_seen(cx: &mut TestAppContext) 
     // Retour à l'accueil : le lien a fait son travail.
     fixture
         .shell
-        .update(cx, |shell, cx| shell.select(Tab::Home, cx));
+        .update_in(cx, |shell, window, cx| shell.select(Tab::Home, window, cx));
     // Le focus du lien disparu ne compte plus : on repart du début.
     cx.update(|window, cx| window.blur(cx));
     assert!(!tab_to(&fixture, cx, 10, |s| s.autostart_focus.clone()));
@@ -429,7 +428,7 @@ fn the_games_tab_lists_every_game_and_sorts_it_both_ways(cx: &mut TestAppContext
     fixture.play("Orbite basse", "2026-12-05", 3_600_000);
     fixture
         .shell
-        .update(cx, |shell, cx| shell.select(Tab::Games, cx));
+        .update_in(cx, |shell, window, cx| shell.select(Tab::Games, window, cx));
     // La base a changé : l'agent le dit, l'onglet relit.
     fixture.send(cx, FeedEvent::DataChanged);
     assert_eq!(games(&fixture, cx), ["Astérie", "Orbite basse"]);
@@ -465,7 +464,7 @@ fn the_games_list_opens_scrolled_to_the_top(cx: &mut TestAppContext) {
     fixture.send(cx, FeedEvent::DataChanged);
     fixture
         .shell
-        .update(cx, |shell, cx| shell.select(Tab::Games, cx));
+        .update_in(cx, |shell, window, cx| shell.select(Tab::Games, window, cx));
     let list = fixture
         .shell
         .read_with(cx, |shell, cx| shell.games.read(cx).list_for_test());
@@ -479,15 +478,15 @@ fn the_games_list_opens_scrolled_to_the_top(cx: &mut TestAppContext) {
     assert!(list.offset_y() < px(-1000.), "{:?}", list.offset_y());
     fixture
         .shell
-        .update(cx, |shell, cx| shell.select(Tab::Home, cx));
+        .update_in(cx, |shell, window, cx| shell.select(Tab::Home, window, cx));
     fixture
         .shell
-        .update(cx, |shell, cx| shell.select(Tab::Games, cx));
+        .update_in(cx, |shell, window, cx| shell.select(Tab::Games, window, cx));
     redraw(cx);
     assert_eq!(list.offset_y(), px(0.));
 }
 
-fn search(fixture: &Fixture, cx: &mut VisualTestContext) -> gpui::Entity<InputState> {
+fn search(fixture: &Fixture, cx: &mut VisualTestContext) -> SearchField {
     fixture
         .shell
         .read_with(cx, |shell, cx| shell.games.read(cx).search_for_test())
@@ -495,17 +494,18 @@ fn search(fixture: &Fixture, cx: &mut VisualTestContext) -> gpui::Entity<InputSt
 
 fn search_focused(fixture: &Fixture, cx: &mut VisualTestContext) -> bool {
     let search = search(fixture, cx);
-    cx.update(|window, cx| search.focus_handle(cx).is_focused(window))
+    cx.update(|window, cx| search.is_focused(window, cx))
 }
 
 fn search_value(fixture: &Fixture, cx: &mut VisualTestContext) -> String {
-    search(fixture, cx).read_with(cx, |search, _| search.value().to_string())
+    let search = search(fixture, cx);
+    cx.update(|_, cx| search.value_for_test(cx))
 }
 
 /// Le nombre de jeux écrit à côté du titre.
 fn games_counted(fixture: &Fixture, cx: &mut VisualTestContext) -> String {
     fixture.shell.read_with(cx, |shell, cx| {
-        shell.games.read(cx).counted(cx.global::<I18n>())
+        shell.games.read(cx).count_label(cx.global::<I18n>())
     })
 }
 
@@ -517,7 +517,7 @@ fn three_games(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
     fixture.send(cx, FeedEvent::DataChanged);
     fixture
         .shell
-        .update(cx, |shell, cx| shell.select(Tab::Games, cx));
+        .update_in(cx, |shell, window, cx| shell.select(Tab::Games, window, cx));
     cx.run_until_parked();
     (fixture, cx)
 }
@@ -573,12 +573,10 @@ fn changing_tab_clears_the_games_search(cx: &mut TestAppContext) {
     assert_eq!(games(&fixture, cx), ["Orbite basse"]);
     fixture
         .shell
-        .update(cx, |shell, cx| shell.select(Tab::Home, cx));
+        .update_in(cx, |shell, window, cx| shell.select(Tab::Home, window, cx));
     fixture
         .shell
-        .update(cx, |shell, cx| shell.select(Tab::Games, cx));
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
+        .update_in(cx, |shell, window, cx| shell.select(Tab::Games, window, cx));
     assert_eq!(search_value(&fixture, cx), "");
     assert_eq!(games(&fixture, cx).len(), 3);
 }
@@ -588,7 +586,20 @@ fn ctrl_f_does_nothing_outside_the_games_tab(cx: &mut TestAppContext) {
     let (fixture, cx) = three_games(cx);
     fixture
         .shell
-        .update(cx, |shell, cx| shell.select(Tab::Home, cx));
+        .update_in(cx, |shell, window, cx| shell.select(Tab::Home, window, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes(SEARCH_KEY);
+    assert!(!search_focused(&fixture, cx));
+}
+
+#[gpui::test]
+fn ctrl_f_does_nothing_with_a_single_game(cx: &mut TestAppContext) {
+    let (mut fixture, cx) = open(cx, SATURDAY_EVENING);
+    fixture.play("Astérie", "2026-11-20", 3_600_000);
+    fixture.send(cx, FeedEvent::DataChanged);
+    fixture
+        .shell
+        .update_in(cx, |shell, window, cx| shell.select(Tab::Games, window, cx));
     cx.run_until_parked();
     cx.simulate_keystrokes(SEARCH_KEY);
     assert!(!search_focused(&fixture, cx));

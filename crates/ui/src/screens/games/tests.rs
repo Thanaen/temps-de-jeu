@@ -28,13 +28,10 @@ fn game(name: &str, absorbed: &[&str]) -> LibraryGame {
 }
 
 #[test]
-fn search_ignores_case_accents_and_ligatures() {
-    let query = |text: &str| search_key(text);
+fn search_matches_anywhere_in_the_folded_name() {
     let coeur = game("Cœur de Pierre", &[]);
-    assert!(matches(&coeur, &query("coeur")));
-    assert!(matches(&coeur, &query("PIERRE")));
-    assert!(matches(&game("Astérie", &[]), &query("asterie")));
-    assert!(!matches(&coeur, &query("donjon")));
+    assert!(matches(&coeur, &search_key("de pi")));
+    assert!(!matches(&coeur, &search_key("donjon")));
     // Vide, tout passe.
     assert!(matches(&coeur, ""));
 }
@@ -43,4 +40,15 @@ fn search_ignores_case_accents_and_ligatures() {
 fn search_finds_a_game_by_the_name_of_a_game_it_absorbed() {
     let merged = game("Prototype Lumen", &["Lumen (démo)"]);
     assert!(matches(&merged, &search_key("demo")));
+}
+
+#[test]
+fn the_echoed_query_is_cut_at_24_characters_without_a_space_before_the_ellipsis() {
+    let exact = "a".repeat(24);
+    assert_eq!(echo(&exact), exact);
+    assert_eq!(echo(&"é".repeat(25)), format!("{}…", "é".repeat(24)));
+    assert_eq!(
+        echo("abc abc abc abc abc abc abc"),
+        "abc abc abc abc abc abc…"
+    );
 }

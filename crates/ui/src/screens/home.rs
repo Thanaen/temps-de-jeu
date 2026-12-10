@@ -38,7 +38,7 @@ use crate::feed::Feed;
 use crate::i18n::{Counted, I18n, Template, Text};
 use crate::scroll::ScrollArea;
 use crate::tab::Screen;
-use crate::text::exposed;
+use crate::text::{exposed, notice};
 use crate::theme::{Colors, size, space, type_size};
 use crate::tooltip::{BoundsCell, measure};
 
@@ -258,12 +258,12 @@ impl Home {
             ));
         if games.is_empty() {
             return block.child(
-                exposed("home-no-games", i18n.text(Text::HomeNoGames))
-                    .pt(space::S2)
-                    .max_w(px(640.))
-                    .text_size(type_size::BODY)
-                    .line_height(gpui::relative(1.5))
-                    .text_color(colors.text_secondary),
+                notice(
+                    "home-no-games",
+                    i18n.text(Text::HomeNoGames),
+                    colors.text_secondary,
+                )
+                .pt(space::S2),
             );
         }
         let block = block.child(rank_list(&games[..shown], i18n, colors));

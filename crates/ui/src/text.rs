@@ -3,7 +3,7 @@
 
 use gpui::{
     Div, ElementId, InteractiveElement as _, ParentElement as _, Rgba, Role, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, div, relative,
+    Stateful, StatefulInteractiveElement as _, Styled as _, div, px, relative,
 };
 
 use crate::theme::type_size;
@@ -25,4 +25,18 @@ pub fn exposed(id: impl Into<ElementId>, text: impl Into<SharedString>) -> State
         .role(Role::Label)
         .aria_label(text.clone())
         .child(text)
+}
+
+/// Une phrase qui tient lieu de liste : liste vide, recherche sans résultat.
+/// Texte courant, interligne 1,5, 640 px au plus.
+pub fn notice(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    color: Rgba,
+) -> Stateful<Div> {
+    exposed(id, text)
+        .max_w(px(640.))
+        .text_size(type_size::BODY)
+        .line_height(relative(1.5))
+        .text_color(color)
 }

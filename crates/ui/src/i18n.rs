@@ -94,7 +94,7 @@ message_ids! {
         GamesEmpty => "games-empty",
         GamesNever => "games-never",
         GamesSearchLabel => "games-search-label",
-        GamesSearchClear => "games-search-clear",
+        SearchClear => "search-clear",
         GamesShowAll => "games-show-all",
         DayToday => "day-today",
         DayYesterday => "day-yesterday",
