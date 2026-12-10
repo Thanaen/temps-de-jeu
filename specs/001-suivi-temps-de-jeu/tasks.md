@@ -157,17 +157,17 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 **Test indépendant** : pour un jeu à l'historique connu, chaque chiffre de la fiche et sa place dans chaque tri sont exacts.
 
-### L17 · Onglet Jeux : liste, tri, recherche
+### L17 · Onglet Jeux : liste, tri, recherche (issue #58)
 
 - [ ] T051 [P] [US3] Requêtes de la bibliothèque dans `crates/store/src/library.rs` (tri par temps et par dernière session), avec tests
 - [ ] T052 [US3] Onglet Jeux dans `crates/ui/src/screens/games.rs` : liste virtualisée, tris, champ de recherche (`gpui-component`), état vide (FR-013)
 
-### L18 · Fiche d'un jeu
+### L18 · Fiche d'un jeu (issue #59)
 
 - [ ] T053 [P] [US3] Requêtes de la fiche dans `crates/store/src/game_detail.rs` : temps, sessions, moyenne, première et dernière date, série par jour ou par semaine, `prior_time.total_ms` à part (FR-011)
 - [ ] T054 [US3] Fiche dans `crates/ui/src/screens/game.rs` avec la visualisation du design system et la liste des sessions
 
-### L19 · Jaquettes, noms officiels et réglage « Accès à Internet »
+### L19 · Jaquettes, noms officiels et réglage « Accès à Internet » (issue #60)
 
 - [ ] T055 [US3] Récupération dans `crates/net/src/metadata.rs` : CDN Steam, API produits GOG, caches locaux de Lutris et Heroic ; `game_metadata.status` et `game_metadata.last_attempt_at` (un échec retenté au plus une fois par jour) ; jamais redemandé une fois obtenu (FR-034, FR-035, SC-008)
 - [ ] T056 [US3] Visuel de remplacement et nom détecté hors ligne dans `crates/ui/src/components/cover.rs` (US 3, scénario 5)
@@ -179,12 +179,12 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 **Test indépendant** : avec trois mois d'historique, le calendrier et les comparaisons sont exacts.
 
-### L20 · Calendrier et journée
+### L20 · Calendrier et journée (issue #61)
 
 - [ ] T058 [P] [US4] Requêtes du calendrier par `session.local_date` dans `crates/store/src/history.rs`, session à cheval sur minuit comptée le jour où elle commence (FR-054), avec tests
 - [ ] T059 [US4] Onglet Historique dans `crates/ui/src/screens/history.rs` : calendrier d'intensité, jeux et sessions du jour sélectionné
 
-### L21 · Comparaison de périodes
+### L21 · Comparaison de périodes (issue #62)
 
 - [ ] T060 [P] [US4] Tests de coupure dans `crates/core/tests/periods.rs` : semaine, mois, année ; période en cours coupée au même jour et à la même heure, session à cheval sur la coupure (FR-012)
 - [ ] T061 [US4] Calcul dans `crates/core/src/stats.rs` et affichage de l'écart en mots, sans signe ni couleur (DESIGN.md)
@@ -195,13 +195,13 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 **Test indépendant** : écarter un programme compté à tort, renommer un jeu, vérifier partout ; chaque correction en 2 interactions au plus (SC-007).
 
-### L22 · Programmes non reconnus et programmes écartés
+### L22 · Programmes non reconnus et programmes écartés (issue #63)
 
 - [ ] T062 [P] [US5] Tests des transitions de `program.state` (data-model.md) et du délai d'annulation de 8 s dans `crates/store/tests/corrections.rs`
 - [ ] T063 [US5] Commandes `mark_not_game`, `mark_game`, `restore_dismissed`, `undo` dans l'agent (`crates/agent/src/commands.rs`), avec `program.purge_after` et `session.purge_after` (FR-020, FR-021, FR-024)
 - [ ] T064 [US5] Liste des programmes non reconnus et des programmes écartés, message d'annulation, dans `crates/ui/src/screens/programs.rs`
 
-### L23 · Renommer, fusionner, séparer, supprimer
+### L23 · Renommer, fusionner, séparer, supprimer (issue #64)
 
 - [ ] T065 [P] [US5] Tests : `game.custom_name` repris partout, fusion par `game.merged_into` et séparation qui rend chaque session à son `session.origin_game_id`, suppression de session et de jeu annulables (FR-022, FR-023, FR-025, FR-026)
 - [ ] T066 [US5] Commandes `rename_game`, `merge_games`, `split_game`, `delete_session`, `delete_game` dans `crates/agent/src/commands.rs`
@@ -211,7 +211,7 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 ## Phase 8 : User Story 6, retrouver mon historique passé (P3)
 
-### L24 · Import du temps antérieur
+### L24 · Import du temps antérieur (issue #65)
 
 - [ ] T068 [P] [US6] Tests sur `tests/fixtures/` : temps Steam (`localconfig.vdf`), GOG Galaxy, Lutris (`pga.db`), Heroic ; launcher illisible ignoré sans erreur
 - [ ] T069 [US6] `prior_playtime` de chaque catalogue et import unique au premier lancement, marqué dans `app_state` (`prior_time_imported_at`) pour ne jamais être refait, même après « Tout effacer » (FR-032), dans `crates/agent/src/import.rs`
@@ -220,12 +220,12 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 ## Phase 9 : User Story 7, exporter et effacer mes données (P3)
 
-### L25 · Export CSV et JSON
+### L25 · Export CSV et JSON (issue #66)
 
 - [ ] T070 [P] [US7] Tests : export relu et comparé à la base, jeu résolu après fusion, sessions en attente d'effacement exclues (contracts/export.md)
 - [ ] T071 [US7] Export dans `crates/store/src/export.rs` et bouton « Exporter » des Réglages (FR-031)
 
-### L26 · Tout effacer
+### L26 · Tout effacer (issue #67)
 
 - [ ] T072 [P] [US7] Test : après effacement, plus aucune donnée hors `setting` et `app_state`, cache de jaquettes vidé (FR-026)
 - [ ] T073 [US7] Commande `wipe_all`, seule fenêtre de confirmation de l'app et écran d'après, dans `crates/agent/src/commands.rs` et `crates/ui/src/screens/settings.rs`
@@ -234,11 +234,11 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 ## Phase 10 : Finitions et mesures
 
-### L27 · Banc de sobriété de l'agent
+### L27 · Banc de sobriété de l'agent (issue #68)
 
 - [ ] T074 Banc reproductible dans `benches/agent_idle.rs` : une heure de jeu simulée, CPU, mémoire résidente, réveils par minute, écritures en base ; garde-fous par comptage en CI ; résultats dans `docs/perf/` (SC-006)
 
-### L28 · Mesure du panel de détection
+### L28 · Mesure du panel de détection (issue #69)
 
 - [ ] T075a Sur un vrai Windows, exporter le registre et les manifestes des launchers de T026 (Epic, GOG, Battle.net, EA, Ubisoft), puis, sous Linux et macOS, les fichiers de Lutris, Heroic et de l'App Store (T028), remplacer les fichiers reconstitués par des copies anonymisées, et corriger les catalogues et research.md R7 si le format réel diffère (en particulier EA et Battle.net : vérifier aussi que l'anti-triche d'EA n'est pas pris pour un jeu, et l'encodage des manifestes d'Epic)
 - [ ] T075 Outil `crates/launchers/examples/panel.rs` qui rejoue le panel et le corpus de l'issue #6 et sort le taux de jeux bien nommés et la liste des faux positifs (SC-001, SC-002)
@@ -283,7 +283,7 @@ Ensemble, une fois la phase 2 finie :
 
 ## Lots et issues
 
-Les issues sont ouvertes par vagues pour suivre l'avancement : celles des phases 1 à 4 d'abord, les suivantes quand la vague précédente touche à sa fin. L'epic #8 les liste dans cet ordre.
+Les issues ont été ouvertes par vagues : celles des phases 1 à 4 d'abord, puis celles des phases 5 à 10 à la fin de la vague P1. L'epic #8 les liste dans cet ordre.
 
 | Lot | Titre | Story | Issue |
 | --- | --- | --- | --- |
@@ -303,15 +303,15 @@ Les issues sont ouvertes par vagues pour suivre l'avancement : celles des phases
 | L14 | Écran d'accueil | US2 | #24 |
 | L15 | Zone de notification et popover | US2 | #25 |
 | L16 | Vérification de mise à jour | US2 | #26 |
-| L17 | Onglet Jeux | US3 | vague suivante |
-| L18 | Fiche d'un jeu | US3 | vague suivante |
-| L19 | Jaquettes, noms officiels, Accès à Internet | US3 | vague suivante |
-| L20 | Calendrier et journée | US4 | vague suivante |
-| L21 | Comparaison de périodes | US4 | vague suivante |
-| L22 | Programmes non reconnus et écartés | US5 | vague suivante |
-| L23 | Renommer, fusionner, séparer, supprimer | US5 | vague suivante |
-| L24 | Import du temps antérieur | US6 | vague suivante |
-| L25 | Export CSV et JSON | US7 | vague suivante |
-| L26 | Tout effacer | US7 | vague suivante |
-| L27 | Banc de sobriété de l'agent | Finitions | vague suivante |
-| L28 | Mesure du panel de détection | Finitions | vague suivante |
+| L17 | Onglet Jeux | US3 | #58 |
+| L18 | Fiche d'un jeu | US3 | #59 |
+| L19 | Jaquettes, noms officiels, Accès à Internet | US3 | #60 |
+| L20 | Calendrier et journée | US4 | #61 |
+| L21 | Comparaison de périodes | US4 | #62 |
+| L22 | Programmes non reconnus et écartés | US5 | #63 |
+| L23 | Renommer, fusionner, séparer, supprimer | US5 | #64 |
+| L24 | Import du temps antérieur | US6 | #65 |
+| L25 | Export CSV et JSON | US7 | #66 |
+| L26 | Tout effacer | US7 | #67 |
+| L27 | Banc de sobriété de l'agent | Finitions | #68 |
+| L28 | Mesure du panel de détection | Finitions | #69 |
