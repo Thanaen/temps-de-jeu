@@ -6,7 +6,7 @@ use rusqlite::{OptionalExtension, params};
 use tdj_core::identity::{KnownGame, Title, find_game};
 use tdj_core::launcher::PriorPlaytime;
 use tdj_core::model::{
-    Detection, GameId, Precision, ProgramId, ProgramState, SessionId, SourceKind,
+    Detection, GameId, Launcher, Precision, ProgramId, ProgramState, SessionId, SourceKind,
 };
 
 use crate::{Error, Result, Store};
@@ -89,34 +89,7 @@ impl Store {
     /// reçoivent pas de nouveau titre par leur nom.
     pub fn game_for_title(&mut self, title: &Title, now_ms: i64) -> Result<GameId> {
         let tx = self.conn.transaction()?;
-        let exact: Option<i64> = tx
-            .query_row(
-                "SELECT game_id FROM game_source WHERE launcher = ?1 AND external_id = ?2",
-                params![title.source.as_str(), title.external_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let id = if let Some(id) = exact {
-            GameId(id)
-        } else {
-            let known = known_games(&tx)?;
-            let by_name = find_game(title, &known);
-            let id = match by_name {
-                Some(id) => id,
-                None => {
-                    tx.execute(
-                        "INSERT INTO game (detected_name, created_at) VALUES (?1, ?2)",
-                        params![title.name, now_ms],
-                    )?;
-                    GameId(tx.last_insert_rowid())
-                }
-            };
-            tx.execute(
-                "INSERT INTO game_source (game_id, launcher, external_id) VALUES (?1, ?2, ?3)",
-                params![id.0, title.source.as_str(), title.external_id],
-            )?;
-            id
-        };
+        let id = game_for_title(&tx, title, now_ms)?;
         tx.commit()?;
         Ok(id)
     }
@@ -128,17 +101,29 @@ impl Store {
 
     /// Temps antérieur des launchers (FR-032), avec le nom du jeu chez son
     /// launcher : chaque titre rejoint son jeu, ou en crée un, et son temps
-    /// s'écrit à part des sessions. Pose la marque qui empêche de le refaire,
-    /// même quand il n'y avait rien. Rejoué après une coupure, il réécrit les
-    /// mêmes valeurs.
+    /// s'écrit à part des sessions, en une transaction qui pose aussi la
+    /// marque. Déjà fait, il ne fait rien. Le total d'un launcher compte aussi
+    /// les heures que Temps de Jeu a déjà mesurées pour ce jeu par ce launcher
+    /// (installation d'avant l'import) : elles en sont retirées, pour ne pas
+    /// les compter deux fois.
     pub fn import_prior_time(
         &mut self,
         times: &[(String, PriorPlaytime)],
         now_ms: i64,
     ) -> Result<()> {
-        let mut totals: BTreeMap<(i64, &'static str), i64> = BTreeMap::new();
+        let tx = self.conn.transaction()?;
+        let done: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM app_state WHERE key = ?1)",
+            [PRIOR_TIME_IMPORTED],
+            |row| row.get(0),
+        )?;
+        if done {
+            return Ok(());
+        }
+        let mut totals: BTreeMap<(i64, Launcher), i64> = BTreeMap::new();
         for (name, time) in times {
-            let game = self.game_for_title(
+            let game = game_for_title(
+                &tx,
                 &Title {
                     name: name.clone(),
                     source: SourceKind::Launcher(time.launcher),
@@ -147,21 +132,27 @@ impl Store {
                 now_ms,
             )?;
             let ms = i64::try_from(time.total.as_millis()).unwrap_or(i64::MAX);
-            let total = totals.entry((game.0, time.launcher.as_str())).or_default();
+            let total = totals.entry((game.0, time.launcher)).or_default();
             *total = total.saturating_add(ms);
         }
-        let tx = self.conn.transaction()?;
         for ((game, launcher), total_ms) in totals {
-            tx.execute(
-                "INSERT INTO prior_time (game_id, launcher, total_ms, imported_at)
-                 VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT (game_id, launcher) DO UPDATE SET total_ms = excluded.total_ms",
-                params![game, launcher, total_ms, now_ms],
+            let measured: i64 = tx.query_row(
+                "SELECT COALESCE(SUM(launched_ms), 0) FROM session
+                 WHERE origin_game_id = ?1 AND detection = ?2",
+                params![game, Detection::Launcher(launcher).to_text()],
+                |row| row.get(0),
             )?;
+            let total_ms = total_ms.saturating_sub(measured);
+            if total_ms > 0 {
+                tx.execute(
+                    "INSERT INTO prior_time (game_id, launcher, total_ms, imported_at)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![game, launcher.as_str(), total_ms, now_ms],
+                )?;
+            }
         }
         tx.execute(
-            "INSERT INTO app_state (key, value) VALUES (?1, ?2)
-             ON CONFLICT (key) DO NOTHING",
+            "INSERT INTO app_state (key, value) VALUES (?1, ?2)",
             params![PRIOR_TIME_IMPORTED, now_ms.to_string()],
         )?;
         tx.commit()?;
@@ -302,7 +293,7 @@ impl Store {
 
 /// Les jeux auxquels un titre peut se rattacher par son nom : ni effacés, ni
 /// fusionnés, avec leurs sources.
-fn known_games(tx: &rusqlite::Transaction<'_>) -> Result<Vec<KnownGame>> {
+fn known_games(tx: &rusqlite::Connection) -> Result<Vec<KnownGame>> {
     let mut games: BTreeMap<i64, KnownGame> = BTreeMap::new();
     let mut rows = tx.prepare(
         "SELECT g.id, g.detected_name, s.launcher, s.external_id
@@ -331,6 +322,39 @@ fn known_games(tx: &rusqlite::Transaction<'_>) -> Result<Vec<KnownGame>> {
         }
     }
     Ok(games.into_values().collect())
+}
+
+/// Voir [`Store::game_for_title`], dans la transaction `tx`.
+fn game_for_title(tx: &rusqlite::Connection, title: &Title, now_ms: i64) -> Result<GameId> {
+    let exact: Option<i64> = tx
+        .query_row(
+            "SELECT game_id FROM game_source WHERE launcher = ?1 AND external_id = ?2",
+            params![title.source.as_str(), title.external_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let id = if let Some(id) = exact {
+        GameId(id)
+    } else {
+        let known = known_games(tx)?;
+        let by_name = find_game(title, &known);
+        let id = match by_name {
+            Some(id) => id,
+            None => {
+                tx.execute(
+                    "INSERT INTO game (detected_name, created_at) VALUES (?1, ?2)",
+                    params![title.name, now_ms],
+                )?;
+                GameId(tx.last_insert_rowid())
+            }
+        };
+        tx.execute(
+            "INSERT INTO game_source (game_id, launcher, external_id) VALUES (?1, ?2, ?3)",
+            params![id.0, title.source.as_str(), title.external_id],
+        )?;
+        id
+    };
+    Ok(id)
 }
 
 #[cfg(test)]

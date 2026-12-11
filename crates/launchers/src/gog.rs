@@ -17,7 +17,7 @@ use crate::{CatalogError, LauncherCatalog, installer_path};
 
 const GAMES: &str = r"HKLM\SOFTWARE\WOW6432Node\GOG.com\Games";
 
-pub const CATALOG: RegistryCatalog = RegistryCatalog::new(Launcher::Gog, games);
+const CATALOG: RegistryCatalog = RegistryCatalog::new(Launcher::Gog, games);
 
 /// GOG : les jeux du registre, et le temps de GOG Galaxy.
 pub struct Gog {
@@ -25,6 +25,13 @@ pub struct Gog {
 }
 
 impl Gog {
+    /// Avec la base de GOG Galaxy à cet endroit (tests).
+    pub fn new(galaxy: PathBuf) -> Gog {
+        Gog {
+            galaxy: Some(galaxy),
+        }
+    }
+
     /// D'après `%ProgramData%`, qui n'existe que sous Windows.
     pub fn system() -> Gog {
         Gog {
@@ -55,7 +62,7 @@ impl LauncherCatalog for Gog {
 /// réunis. Galaxy y compte aussi les jeux des autres boutiques qu'on lui a
 /// reliées (`steam_…`, `epic_…`) : seuls ceux de GOG (`gog_<id>`) sont gardés,
 /// les autres viennent de leur propre launcher.
-pub fn galaxy_playtime(db: &Path) -> Result<Vec<PriorPlaytime>, CatalogError> {
+fn galaxy_playtime(db: &Path) -> Result<Vec<PriorPlaytime>, CatalogError> {
     let format = |e: rusqlite::Error| CatalogError::Format {
         path: db.to_owned(),
         message: e.to_string(),
@@ -80,7 +87,11 @@ pub fn galaxy_playtime(db: &Path) -> Result<Vec<PriorPlaytime>, CatalogError> {
             Ok(PriorPlaytime {
                 launcher: Launcher::Gog,
                 external_id: row.get(0)?,
-                total: Duration::from_secs(row.get::<_, i64>(1)?.max(0).unsigned_abs() * 60),
+                total: Duration::from_secs(
+                    u64::try_from(row.get::<_, i64>(1)?)
+                        .unwrap_or(0)
+                        .saturating_mul(60),
+                ),
             })
         })
         .map_err(format)?;

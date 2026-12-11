@@ -21,7 +21,7 @@ pub struct ProgramId(pub i64);
 pub struct SessionId(pub i64);
 
 /// Launcher qui fournit un catalogue de jeux installés (FR-002, research.md R7).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Launcher {
     Steam,
     Epic,

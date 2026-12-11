@@ -435,8 +435,9 @@ fn prior_time_joins_the_game_of_its_title_and_is_marked_once() {
         .unwrap();
     assert_eq!(GameId(gog), hades);
 
-    // Rejoué (coupure avant la fin) : les mêmes valeurs, pas le double.
-    store.import_prior_time(&times, 9).unwrap();
+    // Déjà fait : un second appel ne change rien.
+    let later = [("Hades".to_owned(), prior(Launcher::Steam, "1145360", 900))];
+    store.import_prior_time(&later, 9).unwrap();
     assert_eq!(prior_rows(&store), expected);
     assert_eq!(
         store
@@ -453,4 +454,57 @@ fn an_import_with_nothing_still_marks_it_done() {
     store.import_prior_time(&[], 7).unwrap();
     assert!(store.prior_time_imported().unwrap());
     assert!(prior_rows(&store).is_empty());
+}
+
+/// Une installation d'avant l'import : les heures que Temps de Jeu a déjà
+/// mesurées par Steam sont dans le total de Steam, et en sont retirées.
+#[test]
+fn prior_time_leaves_out_what_was_already_measured_through_that_launcher() {
+    let (_dir, mut store) = store();
+    let hades = store
+        .game_for_title(&title("Hades", steam_kind(), "1145360"), 0)
+        .unwrap();
+    let program = store
+        .find_or_create_program("steam:1145360", "Hades", Some(hades))
+        .unwrap();
+    let id = store.open_session(&new_session(program.id, 1_000)).unwrap();
+    // Vingt minutes de jeu ouvert, dont dix actives.
+    store
+        .close_session(id, &progress(1_201_000, 600_000, 1_200_000))
+        .unwrap();
+    let times = [
+        ("Hades".to_owned(), prior(Launcher::Steam, "1145360", 90)),
+        ("Hades".to_owned(), prior(Launcher::Gog, "1207664663", 15)),
+    ];
+    store.import_prior_time(&times, 5).unwrap();
+    assert_eq!(
+        prior_rows(&store),
+        [
+            ("Hades".to_owned(), "gog".to_owned(), 900_000),
+            ("Hades".to_owned(), "steam".to_owned(), 4_200_000),
+        ]
+    );
+}
+
+#[test]
+fn prior_time_all_measured_already_writes_nothing() {
+    let (_dir, mut store) = store();
+    let hades = store
+        .game_for_title(&title("Hades", steam_kind(), "1145360"), 0)
+        .unwrap();
+    let program = store
+        .find_or_create_program("steam:1145360", "Hades", Some(hades))
+        .unwrap();
+    let id = store.open_session(&new_session(program.id, 1_000)).unwrap();
+    store
+        .close_session(id, &progress(3_601_000, 3_000_000, 3_600_000))
+        .unwrap();
+    store
+        .import_prior_time(
+            &[("Hades".to_owned(), prior(Launcher::Steam, "1145360", 59))],
+            5,
+        )
+        .unwrap();
+    assert!(prior_rows(&store).is_empty());
+    assert!(store.prior_time_imported().unwrap());
 }
