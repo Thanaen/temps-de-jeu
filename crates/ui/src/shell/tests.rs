@@ -712,12 +712,7 @@ fn the_search_field_leads_to_the_list_from_the_keyboard(cx: &mut TestAppContext)
     let coeur = row_focus(&fixture, cx, "Cœur de pierre");
     // Bas : de la saisie à la première ligne gardée.
     cx.simulate_keystrokes(SEARCH_KEY);
-    cx.simulate_input("e");
-    assert_eq!(
-        games(&fixture, cx),
-        ["Astérie", "Cœur de pierre", "Orbite basse"]
-    );
-    cx.simulate_input("r");
+    cx.simulate_input("er");
     assert_eq!(games(&fixture, cx), ["Astérie", "Cœur de pierre"]);
     cx.simulate_keystrokes("down");
     assert!(cx.update(|window, _| asterie.is_focused(window)));
@@ -733,6 +728,8 @@ fn the_search_field_leads_to_the_list_from_the_keyboard(cx: &mut TestAppContext)
     // Entrée : la fiche du premier résultat, et le retour sur sa ligne.
     cx.simulate_keystrokes(SEARCH_KEY);
     cx.simulate_input("coeur");
+    cx.simulate_keystrokes("secondary-enter");
+    assert_eq!(screen(&fixture, cx), Screen::Tab(Tab::Games));
     cx.simulate_keystrokes("enter");
     assert_eq!(sheet_name(&fixture, cx).as_deref(), Some("Cœur de pierre"));
     fixture

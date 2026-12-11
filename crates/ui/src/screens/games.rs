@@ -28,7 +28,6 @@ use gpui::{
     SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window,
     div, px, relative, uniform_list,
 };
-use gpui_base::input::{Enter, Escape, MoveDown};
 use jiff::civil::Date;
 use tdj_core::format::{NBSP, number, search_key};
 use tdj_store::{GameId, LibraryGame, LibraryOrder};
@@ -44,7 +43,7 @@ use crate::i18n::{Counted, I18n, Template, Text};
 use crate::monogram::monogram;
 use crate::name::{NameStyle, name_label};
 use crate::scroll::ListArea;
-use crate::search::SearchField;
+use crate::search::{Enter, Escape, MoveDown, SearchField};
 use crate::segmented::{Segment, segmented};
 use crate::tab::Screen;
 use crate::text::{exposed, notice};
@@ -151,10 +150,9 @@ impl Games {
 
     /// Les jeux que la recherche garde, dans l'ordre du tri.
     fn shown_games(&self) -> impl Iterator<Item = &LibraryGame> {
-        let games = self.loaded.as_ref().map(|l| l.games.as_slice());
-        self.shown
+        self.loaded
             .iter()
-            .filter_map(move |&i| games.and_then(|games| games.get(i)))
+            .flat_map(|l| self.shown.iter().map(move |&i| &l.games[i]))
     }
 
     /// Montre la ligne `row` et y place le focus ; `false` si elle n'existe
@@ -189,15 +187,7 @@ impl Games {
 
     #[cfg(test)]
     pub(crate) fn names_for_test(&self) -> Vec<String> {
-        self.loaded
-            .as_ref()
-            .map(|l| {
-                self.shown
-                    .iter()
-                    .map(|&i| l.games[i].name.clone())
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.shown_games().map(|game| game.name.clone()).collect()
     }
 
     /// Le focus de la ligne du jeu nommé `name`.
@@ -332,7 +322,11 @@ impl Games {
                         cx.stop_propagation();
                     }
                 }))
-                .capture_action(cx.listener(|games, _: &Enter, _, cx| {
+                .capture_action(cx.listener(|games, enter: &Enter, _, cx| {
+                    // Ctrl+Entrée ou Cmd+Entrée n'ouvre rien.
+                    if enter.secondary {
+                        return;
+                    }
                     if let Some(first) = games.shown_games().next().map(|game| game.id) {
                         cx.emit(Screen::Game(first));
                         cx.stop_propagation();

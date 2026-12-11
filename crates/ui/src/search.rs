@@ -10,6 +10,9 @@ use gpui::{
     MouseButton, ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _,
     Styled as _, Window, div, px,
 };
+/// Les gestes du champ qu'un écran peut prendre avant lui, pour le relier à
+/// sa liste (`capture_action` sur [`SearchField::element`]).
+pub use gpui_base::input::{Enter, Escape, MoveDown};
 use gpui_base::input::{InputAccessibility, InputEditorStyle, InputEvent, InputState};
 use tdj_core::format::search_key;
 
