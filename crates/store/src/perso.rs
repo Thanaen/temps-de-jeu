@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::{Result, data_dir, data_dir_overridden};
+use crate::{data_dir, data_dir_overridden};
 
 /// Le dépôt privé et son jeton, posés à la main dans le dossier de données.
 pub const CONFIG_FILE: &str = "perso.toml";
@@ -25,11 +25,6 @@ pub fn installed() -> Option<(PathBuf, PathBuf)> {
     data.join(CONFIG_FILE)
         .exists()
         .then(|| (data.clone(), data.join(DIR)))
-}
-
-/// Le dossier du build perso dans le dossier de données.
-pub fn dir() -> Result<PathBuf> {
-    Ok(data_dir()?.join(DIR))
 }
 
 /// Dépose un retour dans la boîte de `perso` : écrit sous un nom provisoire,

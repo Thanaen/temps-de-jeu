@@ -15,7 +15,8 @@ Le mainteneur se sert de l'app au quotidien dans un build à part, qui se met à
 - Une fois par jour, une copie complète de la base (`VACUUM INTO`), le journal de l'agent et `infos.json` (numéro de build, version, système) partent en un seul commit dans `donnees/` de la branche `main` du dépôt privé.
 - Réglages gagne un champ « Envoyer un retour ». Le texte est déposé dans `perso/retours` du dossier de données ; l'agent en fait une issue du dépôt privé dans la minute, puis supprime le fichier.
 - Le journal (`perso/agent.log`, 1 Mio au plus, puis `agent.log.1`) reçoit les erreurs de l'agent et ses paniques : l'agent n'a pas de sortie d'erreur visible.
-- Après un échec, l'envoi attend 15 minutes avant de réessayer. Un retour est coupé à 60 000 caractères, sous la limite des issues de GitHub.
+- La copie de la base se fait dans le fil d'envoi, par sa propre connexion en lecture : le suivi n'attend pas.
+- Après un échec, l'envoi attend 15 minutes avant de réessayer. Si GitHub crée l'issue mais que sa réponse se perd, le retour repart au prochain essai : il peut alors apparaître deux fois. Un retour est coupé à 60 000 caractères, sous la limite des issues de GitHub.
 - Le dépôt privé garde une copie de la base par jour dans son historique : il grandit d'autant.
 - Réglages n'affiche le champ que si `perso.toml` est présent.
 

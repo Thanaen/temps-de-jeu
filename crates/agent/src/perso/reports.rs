@@ -99,28 +99,39 @@ impl Reports {
         let due = self
             .sent_at
             .is_none_or(|at| wall.as_millisecond() - at >= DAY_MS);
-        let snapshot = if due {
-            snapshot(store, &self.dir)
-                .inspect_err(|e| {
-                    report(format!("build perso : copie de la base : {e}"));
-                    self.next = now + AFTER_FAILURE;
-                })
-                .ok()
+        // La copie se fait dans le fil d'envoi, par une connexion à elle :
+        // sur une grosse base, elle prendrait plus que l'intervalle de
+        // sondage et l'agent y verrait une mise en veille.
+        let database = if due {
+            store.connection().path().map(PathBuf::from)
         } else {
             None
         };
-        if feedback.is_empty() && snapshot.is_none() {
+        if feedback.is_empty() && database.is_none() {
             return;
         }
-        let job = Job {
-            feedback,
-            snapshot,
-            day: TimeZone::system().to_datetime(wall).date().to_string(),
-        };
+        let day = TimeZone::system().to_datetime(wall).date().to_string();
+        let dir = self.dir.clone();
         let send = Arc::clone(&self.send);
         let (answer, pending) = mpsc::channel();
         std::thread::spawn(move || {
-            let _ = answer.send(send(job));
+            let mut errors = Vec::new();
+            let snapshot = database.and_then(|database| {
+                snapshot(&database, &dir)
+                    .inspect_err(|e| errors.push(format!("copie de la base : {e}")))
+                    .ok()
+            });
+            let mut sent = if feedback.is_empty() && snapshot.is_none() {
+                Sent::default()
+            } else {
+                send(Job {
+                    feedback,
+                    snapshot,
+                    day,
+                })
+            };
+            sent.errors.extend(errors);
+            let _ = answer.send(sent);
         });
         self.pending = Some(pending);
     }
@@ -143,13 +154,15 @@ impl Reports {
     }
 }
 
-/// Copie cohérente de la base, faite par SQLite pendant que l'agent écrit.
-fn snapshot(store: &Store, dir: &Path) -> Result<PathBuf, String> {
+/// Copie cohérente de la base, faite par SQLite pendant que l'agent écrit
+/// (journal WAL : la lecture ne le bloque pas).
+fn snapshot(database: &Path, dir: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let path = dir.join(SNAPSHOT_FILE);
     let _ = std::fs::remove_file(&path);
     let target = path.to_str().ok_or("chemin illisible")?;
-    store
+    tdj_store::ReadStore::open(database)
+        .map_err(|e| e.to_string())?
         .connection()
         .execute("VACUUM INTO ?1", [target])
         .map_err(|e| e.to_string())?;
