@@ -54,9 +54,20 @@ fn open<'a>(cx: &'a mut TestAppContext, at: &str) -> (Fixture, &'a mut VisualTes
     let answer = Arc::new(Mutex::new(Ok(Outcome::Done { undo: None })));
     let commands = {
         let (asked, answer) = (Arc::clone(&asked), Arc::clone(&answer));
+        // L'agent écrit le réglage quand il répond qu'il l'a fait.
+        let agent = Mutex::new(Store::open(&path).unwrap());
         Commands::new(Arc::new(move |message| {
+            let answer = answer.lock().unwrap().clone();
+            if let (Ok(Outcome::Done { .. }), UiMessage::SetSetting { key, value, .. }) =
+                (&answer, &message)
+            {
+                let Some(Setting::InternetAccess(on)) = Setting::parse(key, value) else {
+                    panic!("réglage inconnu : {key}");
+                };
+                agent.lock().unwrap().set_internet_access(on).unwrap();
+            }
             asked.lock().unwrap().push(message);
-            answer.lock().unwrap().clone()
+            answer
         }))
     };
     cx.update(|cx| {
@@ -817,8 +828,7 @@ fn the_internet_toggle_asks_the_agent_from_the_keyboard(cx: &mut TestAppContext)
         *fixture.asked.lock().unwrap(),
         [Setting::InternetAccess(false).message(1)]
     );
-    // L'agent l'a écrit : la base et la bascule disent la même chose.
-    fixture.store.set_internet_access(false).unwrap();
+    assert!(!fixture.store.internet_access().unwrap());
     press(cx, "enter");
     cx.run_until_parked();
     assert!(internet_shown(&fixture, cx));
@@ -861,4 +871,19 @@ fn one_click_on_the_internet_toggle_flips_it_once(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(internet_shown(&fixture, cx));
     assert_eq!(fixture.asked.lock().unwrap().len(), 2);
+}
+
+/// Une demande sans réponse à temps peut être écrite plus tard : l'agent le
+/// dit en publiant, et la bascule suit la base.
+#[gpui::test]
+fn a_late_write_by_the_agent_reaches_the_toggle(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx, SATURDAY_EVENING);
+    internet_toggle(&fixture, cx);
+    *fixture.answer.lock().unwrap() = Err("pas de réponse de l'agent".to_owned());
+    press(cx, "space");
+    cx.run_until_parked();
+    assert!(internet_shown(&fixture, cx));
+    fixture.store.set_internet_access(false).unwrap();
+    fixture.send(cx, FeedEvent::DataChanged);
+    assert!(!internet_shown(&fixture, cx));
 }

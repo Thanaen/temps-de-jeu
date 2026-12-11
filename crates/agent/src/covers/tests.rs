@@ -1,4 +1,5 @@
 use std::sync::Mutex;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use tdj_core::identity::Title;
@@ -19,7 +20,7 @@ struct Fake {
 fn fake(answer: Result<Fetched, String>) -> Fake {
     let asked = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&asked);
-    let fetch: Fetch = Arc::new(move |request: &MetadataRequest| {
+    let fetch: Fetch = Arc::new(move |request: &MetadataRequest, _: &dyn Fn() -> bool| {
         seen.lock()
             .unwrap()
             .push((request.launcher, request.external_id.clone()));
@@ -92,12 +93,13 @@ impl Setup {
 /// Sonde jusqu'à ce que la réponse soit rangée ; rend ce que dit le
 /// dernier sondage.
 fn settle(covers: &mut Covers, store: &Store, now_ms: i64) -> bool {
-    let mut named = covers.poll(store, now_ms);
+    let online = store.internet_access().unwrap();
+    let mut named = covers.poll(store, now_ms, online);
     let start = Instant::now();
     while covers.pending.is_some() {
         assert!(start.elapsed() < Duration::from_secs(5), "pas de réponse");
         std::thread::sleep(Duration::from_millis(5));
-        named = covers.poll(store, now_ms);
+        named = covers.poll(store, now_ms, online);
     }
     named
 }
@@ -151,10 +153,32 @@ fn turning_internet_access_back_on_asks_at_the_next_poll() {
     settle(&mut covers, &setup.store, 0);
     setup.store.set_internet_access(true).unwrap();
     settle(&mut covers, &setup.store, 60_000);
-    assert!(fake.asked.lock().unwrap().is_empty(), "encore en attente");
-    covers.wake();
-    settle(&mut covers, &setup.store, 60_000);
     assert_eq!(fake.asked.lock().unwrap().len(), 1);
+}
+
+/// FR-036 : coupé pendant qu'une demande est en route, la requête suivante
+/// de cette demande (l'image) le voit.
+#[test]
+fn a_request_under_way_sees_internet_access_cut() {
+    let mut setup = Setup::new();
+    setup.game("Hades", Launcher::Steam, "1145360");
+    let (release, gate) = mpsc::channel::<()>();
+    let gate = Mutex::new(gate);
+    let seen = Arc::new(Mutex::new(None));
+    let saw = Arc::clone(&seen);
+    let fetch: Fetch = Arc::new(move |_: &MetadataRequest, online: &dyn Fn() -> bool| {
+        gate.lock().unwrap().recv().unwrap();
+        *saw.lock().unwrap() = Some(online());
+        Err("coupé".into())
+    });
+    let mut covers = Covers::new(&setup.store, setup.covers_dir(), fetch);
+    covers.poll(&setup.store, 0, true);
+    assert!(covers.pending.is_some());
+    setup.store.set_internet_access(false).unwrap();
+    covers.set_online(false);
+    release.send(()).unwrap();
+    settle(&mut covers, &setup.store, 0);
+    assert_eq!(*seen.lock().unwrap(), Some(false));
 }
 
 #[test]
@@ -197,7 +221,7 @@ fn games_are_asked_one_after_the_other() {
     let gate = Arc::new(Mutex::new(()));
     let held = gate.lock().unwrap();
     let (count, waiting) = (Arc::clone(&asked), Arc::clone(&gate));
-    let fetch: Fetch = Arc::new(move |_: &MetadataRequest| {
+    let fetch: Fetch = Arc::new(move |_: &MetadataRequest, _: &dyn Fn() -> bool| {
         *count.lock().unwrap() += 1;
         drop(waiting.lock().unwrap());
         found("Nom", false)
@@ -205,7 +229,7 @@ fn games_are_asked_one_after_the_other() {
     let mut covers = Covers::new(&setup.store, setup.covers_dir(), fetch);
     // Tant que la première réponse n'est pas là, rien d'autre ne part.
     for second in 0..20 {
-        covers.poll(&setup.store, second * 1_000);
+        covers.poll(&setup.store, second * 1_000, true);
         std::thread::sleep(Duration::from_millis(2));
     }
     assert_eq!(*asked.lock().unwrap(), 1);
@@ -246,12 +270,12 @@ fn a_game_deleted_during_the_request_leaves_no_file() {
     let gate = Arc::new(Mutex::new(()));
     let held = gate.lock().unwrap();
     let waiting = Arc::clone(&gate);
-    let fetch: Fetch = Arc::new(move |_: &MetadataRequest| {
+    let fetch: Fetch = Arc::new(move |_: &MetadataRequest, _: &dyn Fn() -> bool| {
         drop(waiting.lock().unwrap());
         found("Hades", true)
     });
     let mut covers = Covers::new(&setup.store, setup.covers_dir(), fetch);
-    assert!(!covers.poll(&setup.store, 0));
+    assert!(!covers.poll(&setup.store, 0, true));
     setup
         .store
         .connection()

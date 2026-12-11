@@ -7,6 +7,7 @@
 //! l'identifiant du jeu ; la base n'en garde que le nom de fichier.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, OnceLock};
 
@@ -14,17 +15,19 @@ use tdj_core::model::{GameId, Launcher};
 use tdj_net::metadata::{Cover, Endpoints, Fetched};
 use tdj_store::{MetadataOutcome, MetadataRequest, Store};
 
-use crate::{internet_access, report};
+use crate::report;
 
 /// Le dossier des jaquettes, dans le dossier de données.
 pub const COVERS_DIR: &str = "covers";
 
-/// Tout est à jour, ou l'accès à Internet est coupé : la base n'est relue
-/// qu'au bout de ce délai.
+/// Tout est à jour : la base n'est relue qu'au bout de ce délai.
 const IDLE_MS: i64 = 10 * 60 * 1000;
 
-/// Demande les métadonnées d'un jeu à sa boutique.
-pub type Fetch = Arc<dyn Fn(&MetadataRequest) -> Result<Fetched, String> + Send + Sync>;
+/// Demande les métadonnées d'un jeu à sa boutique. Le second argument dit si
+/// l'accès à Internet est toujours ouvert : relu avant chaque requête qui
+/// suit la première.
+pub type Fetch =
+    Arc<dyn Fn(&MetadataRequest, &dyn Fn() -> bool) -> Result<Fetched, String> + Send + Sync>;
 
 pub struct Covers {
     dir: PathBuf,
@@ -32,6 +35,8 @@ pub struct Covers {
     pending: Option<(MetadataRequest, Receiver<Result<Fetched, String>>)>,
     /// Rien à demander avant cette heure, en millisecondes.
     idle_until: i64,
+    /// « Accès à Internet », partagé avec la requête en cours (FR-036).
+    online: Arc<AtomicBool>,
 }
 
 impl Covers {
@@ -43,6 +48,7 @@ impl Covers {
             fetch,
             pending: None,
             idle_until: i64::MIN,
+            online: Arc::new(AtomicBool::new(false)),
         };
         covers.sweep(store);
         covers
@@ -54,12 +60,12 @@ impl Covers {
     pub fn shops() -> Fetch {
         let endpoints = Endpoints::from_env();
         let client = OnceLock::new();
-        Arc::new(move |request| {
+        Arc::new(move |request, online| {
             let client = client.get_or_init(tdj_net::Client::new);
             let id = &request.external_id;
             match request.launcher {
-                Launcher::Steam => tdj_net::metadata::steam(client, &endpoints, id),
-                Launcher::Gog => tdj_net::metadata::gog(client, &endpoints, id),
+                Launcher::Steam => tdj_net::metadata::steam(client, &endpoints, id, online),
+                Launcher::Gog => tdj_net::metadata::gog(client, &endpoints, id, online),
                 // La base ne demande que ces deux boutiques ; une autre serait
                 // retentée demain plutôt que classée pour de bon.
                 other => return Err(format!("{} : boutique non interrogée", other.as_str())),
@@ -68,9 +74,17 @@ impl Covers {
         })
     }
 
-    /// À chaque sondage : range la réponse arrivée, puis demande le jeu
-    /// suivant. Rend `true` si un nom ou une jaquette vient d'arriver.
-    pub fn poll(&mut self, store: &Store, now_ms: i64) -> bool {
+    /// L'accès à Internet vient de changer : la requête en cours le voit
+    /// avant sa requête suivante.
+    pub fn set_online(&self, online: bool) {
+        self.online.store(online, Ordering::SeqCst);
+    }
+
+    /// À chaque sondage : range la réponse arrivée, puis, si l'accès à
+    /// Internet est ouvert, demande le jeu suivant. Rend `true` si un nom ou
+    /// une jaquette vient d'arriver.
+    pub fn poll(&mut self, store: &Store, now_ms: i64, online: bool) -> bool {
+        self.set_online(online);
         let mut named = false;
         if let Some((request, pending)) = &self.pending {
             match pending.try_recv() {
@@ -86,27 +100,20 @@ impl Covers {
                 }
             }
         }
-        if now_ms >= self.idle_until {
+        // Accès coupé, rien n'est retenu : rouvert, il sert au sondage
+        // suivant.
+        if online && now_ms >= self.idle_until {
             self.ask_next(store, now_ms);
         }
         named
     }
 
-    /// Le prochain sondage demande le jeu suivant sans finir l'attente.
-    pub fn wake(&mut self) {
-        self.idle_until = i64::MIN;
-    }
-
     fn ask_next(&mut self, store: &Store, now_ms: i64) {
-        let next = if internet_access(store) {
-            store
-                .next_metadata_request(now_ms)
-                .inspect_err(|e| report(format!("jaquette : {e}")))
-                .ok()
-                .flatten()
-        } else {
-            None
-        };
+        let next = store
+            .next_metadata_request(now_ms)
+            .inspect_err(|e| report(format!("jaquette : {e}")))
+            .ok()
+            .flatten();
         let Some(request) = next else {
             self.idle_until = now_ms.saturating_add(IDLE_MS);
             self.sweep(store);
@@ -120,10 +127,10 @@ impl Covers {
             return;
         }
         let (answer, pending) = mpsc::channel();
-        let fetch = Arc::clone(&self.fetch);
+        let (fetch, online) = (Arc::clone(&self.fetch), Arc::clone(&self.online));
         let asked = request.clone();
         std::thread::spawn(move || {
-            let _ = answer.send(fetch(&asked));
+            let _ = answer.send(fetch(&asked, &|| online.load(Ordering::SeqCst)));
         });
         self.pending = Some((request, pending));
     }

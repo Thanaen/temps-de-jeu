@@ -58,11 +58,11 @@ use feed::{Feed, FeedEvent, FeedHandle};
 use tdj_platform::popover::{Anchor, PopoverArgs, SHOWN};
 
 pub use env::Env;
+pub use shell::Shell;
+pub use tab::{Screen, Tab};
 
 /// La version de l'app, dite à l'agent et au bas des Réglages.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-pub use shell::Shell;
-pub use tab::{Screen, Tab};
 
 /// Pose les globaux dont la coquille a besoin et raccorde le clavier. Le
 /// thème est le sombre, faute de réglage pour en choisir un autre. `events`

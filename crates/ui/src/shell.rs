@@ -79,7 +79,7 @@ impl Shell {
         let home = cx.new(|cx| Home::new(feed.clone(), cx));
         let games = cx.new(|cx| Games::new(feed.clone(), window, cx));
         let game = cx.new(|cx| GameSheet::new(feed.clone(), cx));
-        let settings = cx.new(Settings::new);
+        let settings = cx.new(|cx| Settings::new(feed.clone(), cx));
         cx.subscribe_in(&home, window, |shell, _, to: &Screen, window, cx| {
             shell.open(*to, window, cx);
         })

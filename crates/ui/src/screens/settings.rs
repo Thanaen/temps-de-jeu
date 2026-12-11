@@ -2,11 +2,13 @@
 //! l'instant le seul « Accès à Internet » (FR-036), avec ce qu'il permet et
 //! ce que voient les services interrogés (FR-034), puis la version de l'app.
 //!
-//! La bascule change d'état au clic et l'agent écrit le réglage ; s'il ne
-//! répond pas ou refuse, elle revient à ce que dit la base.
+//! La bascule change d'état au clic et l'agent écrit le réglage. Une fois
+//! toutes les réponses arrivées, ou quand l'agent dit avoir écrit, elle
+//! reprend ce que dit la base : refusée, perdue ou arrivée tard, une
+//! demande ne la laisse pas mentir.
 
 use gpui::{
-    Context, Div, FocusHandle, FontWeight, IntoElement, ParentElement as _, Render, Role,
+    Context, Div, Entity, FocusHandle, FontWeight, IntoElement, ParentElement as _, Render, Role,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px, relative,
 };
 use tdj_core::protocol::{Outcome, Setting};
@@ -15,32 +17,47 @@ use crate::appearance::Appearance;
 use crate::commands::Commands;
 use crate::data::Database;
 use crate::env::Env;
+use crate::feed::Feed;
 use crate::i18n::{I18n, Text};
 use crate::scroll::ScrollArea;
 use crate::text::exposed;
 use crate::theme::{Colors, size, space, type_size};
-use crate::toggle::Toggle;
+use crate::toggle::{Toggle, ToggleState};
 
 /// La colonne des réglages : la fenêtre minimale moins ses marges, pour
 /// qu'elle s'aligne sur l'icône Réglages.
 const COLUMN_MAX_WIDTH: f32 = 756.;
 /// Environ 90 signes par ligne.
 const DESCRIPTION_MAX_WIDTH: f32 = 560.;
+const DESCRIPTION_LINE_HEIGHT: f32 = 1.45;
 
 pub struct Settings {
     scroll: ScrollArea,
-    internet: bool,
-    /// Bascules de « Accès à Internet » depuis l'ouverture de l'écran.
-    flips: usize,
+    internet: ToggleState,
+    /// Demandes envoyées à l'agent, sans réponse encore.
+    pending: usize,
+    data_version: u64,
     internet_focus: FocusHandle,
 }
 
 impl Settings {
-    pub fn new(cx: &mut Context<Settings>) -> Settings {
+    pub fn new(feed: Entity<Feed>, cx: &mut Context<Settings>) -> Settings {
+        // L'agent publie après avoir écrit un réglage, même une demande
+        // dont la réponse n'a pas été attendue.
+        cx.observe(&feed, |settings, feed, cx| {
+            let version = feed.read(cx).data_version();
+            if version != settings.data_version {
+                settings.data_version = version;
+                settings.sync(cx);
+            }
+        })
+        .detach();
+        let data_version = feed.read(cx).data_version();
         Settings {
             scroll: ScrollArea::new("screen-settings"),
-            internet: stored_internet_access(cx),
-            flips: 0,
+            internet: ToggleState::new(stored_internet_access(cx)),
+            pending: 0,
+            data_version,
             internet_focus: cx.focus_handle().tab_stop(true),
         }
     }
@@ -48,13 +65,12 @@ impl Settings {
     /// À l'ouverture : en haut, le réglage tel que la base le dit.
     pub fn enter(&mut self, cx: &mut Context<Settings>) {
         self.scroll.scroll_to_top();
-        self.internet = stored_internet_access(cx);
-        self.flips = 0;
+        self.internet.reset(stored_internet_access(cx));
     }
 
     #[cfg(test)]
     pub fn internet_access(&self) -> bool {
-        self.internet
+        self.internet.on()
     }
 
     #[cfg(test)]
@@ -63,11 +79,10 @@ impl Settings {
     }
 
     fn set_internet_access(&mut self, on: bool, cx: &mut Context<Settings>) {
-        if on == self.internet {
+        if !self.internet.set(on) {
             return;
         }
-        self.internet = on;
-        self.flips += 1;
+        self.pending += 1;
         cx.notify();
         let sent = cx
             .global::<Commands>()
@@ -80,23 +95,28 @@ impl Settings {
     }
 
     fn answered(&mut self, outcome: Result<Outcome, String>, cx: &mut Context<Settings>) {
+        self.pending -= 1;
         match outcome {
-            Ok(Outcome::Done { .. }) => return,
+            Ok(Outcome::Done { .. }) => {}
             Ok(Outcome::Failed(code)) => {
                 eprintln!("temps-de-jeu : accès à Internet refusé par l'agent : {code:?}");
             }
             Err(e) => eprintln!("temps-de-jeu : accès à Internet : {e}"),
         }
-        let stored = stored_internet_access(cx);
-        if stored != self.internet {
-            self.internet = stored;
-            self.flips += 1;
+        self.sync(cx);
+    }
+
+    /// Reprend ce que dit la base, une fois aucune demande en route.
+    fn sync(&mut self, cx: &mut Context<Settings>) {
+        if self.pending == 0 && self.internet.set(stored_internet_access(cx)) {
             cx.notify();
         }
     }
 }
 
-/// Sans base encore, le réglage vaut sa valeur par défaut : actif.
+/// Sans base encore, le réglage vaut sa valeur par défaut : actif. Une base
+/// illisible le dit aussi, quand l'agent, lui, le tient pour coupé : rien ne
+/// part sur un doute.
 fn stored_internet_access(cx: &Context<Settings>) -> bool {
     cx.global::<Database>()
         .read(|store| store.internet_access())
@@ -117,8 +137,7 @@ impl Render for Settings {
             id: "settings-internet",
             label: i18n.text(Text::SettingsInternet),
             description: format!("{use_text} {privacy}"),
-            on: self.internet,
-            flips: self.flips,
+            state: self.internet,
             focus: &self.internet_focus,
         }
         .render(&colors, reduce_motion, move |on, window, cx| {
@@ -214,7 +233,7 @@ fn item(
                         .children(description.into_iter().map(|paragraph| {
                             div()
                                 .text_size(type_size::SMALL)
-                                .line_height(relative(1.45))
+                                .line_height(relative(DESCRIPTION_LINE_HEIGHT))
                                 .text_color(colors.text_secondary)
                                 .child(SharedString::from(paragraph))
                         })),

@@ -162,13 +162,8 @@ pub fn stop_agent(app_version: &str) -> Result<(), String> {
 /// compte pas : un agent d'une autre version accepte encore `quit`
 /// (contracts/ipc.md), et la fermeture du socket vaut réponse.
 pub fn quit(endpoint: &Endpoint, app_version: &str, wait: Duration) -> Result<(), LinkError> {
-    exchange(
-        endpoint,
-        app_version,
-        UiMessage::Quit { request_id: 1 },
-        wait,
-    )
-    .map(|_| ())
+    let quit = UiMessage::Quit { request_id: 1 };
+    exchange(endpoint, app_version, quit, Versions::Any, wait).map(|_| ())
 }
 
 /// Une commande à l'agent, et sa réponse, le tout au plus `wait`. Un agent
@@ -179,19 +174,29 @@ pub fn ask(
     message: UiMessage,
     wait: Duration,
 ) -> Result<Outcome, LinkError> {
-    exchange(endpoint, app_version, message, wait)?.ok_or_else(|| {
+    exchange(endpoint, app_version, message, Versions::Same, wait)?.ok_or_else(|| {
         let closed = io::Error::new(io::ErrorKind::UnexpectedEof, "l'agent n'a pas répondu");
         LinkError::Unreachable(closed)
     })
 }
 
+/// Les agents à qui une commande peut partir.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Versions {
+    /// Seulement ceux du même protocole.
+    Same,
+    /// Tous : `quit` garde sa forme d'une version à l'autre.
+    Any,
+}
+
 /// Envoie `message` sur une connexion à part, le fil de l'état en direct
-/// n'écrivant pas, et attend la réponse. `None` : le socket s'est fermé
-/// avant.
+/// n'écrivant pas, et attend la réponse. `None` : l'agent a fermé le socket
+/// sans répondre.
 fn exchange(
     endpoint: &Endpoint,
     app_version: &str,
     message: UiMessage,
+    versions: Versions,
     wait: Duration,
 ) -> Result<Option<Outcome>, LinkError> {
     let (done, answered) = std::sync::mpsc::channel();
@@ -202,8 +207,7 @@ fn exchange(
             let agent = connection
                 .hello::<AgentMessage>(&Hello::current(&app_version))
                 .map_err(LinkError::Handshake)?;
-            let quit = matches!(message, UiMessage::Quit { .. });
-            if !quit && agent.protocol != PROTOCOL_VERSION {
+            if versions == Versions::Same && agent.protocol != PROTOCOL_VERSION {
                 return Err(LinkError::ProtocolMismatch(agent));
             }
             connection.send(&message).map_err(LinkError::Handshake)?;

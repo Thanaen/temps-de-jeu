@@ -122,7 +122,7 @@ fn a_steam_game_brings_its_name_and_its_library_capsule() {
             ok("image/jpeg", JPEG),
         ),
     ]);
-    let fetched = steam(&client(), &server.endpoints(), "1145360").unwrap();
+    let fetched = steam(&client(), &server.endpoints(), "1145360", &|| true).unwrap();
     assert_eq!(
         fetched,
         Fetched::Found(Metadata {
@@ -161,7 +161,7 @@ fn an_app_steam_does_not_know_is_unknown() {
         json(r#"{"response":{"store_items":[{"id":7,"success":2}]}}"#),
     )]);
     assert_eq!(
-        steam(&client(), &server.endpoints(), "7").unwrap(),
+        steam(&client(), &server.endpoints(), "7", &|| true).unwrap(),
         Fetched::Unknown
     );
 }
@@ -170,7 +170,7 @@ fn an_app_steam_does_not_know_is_unknown() {
 fn a_missing_steam_api_is_an_error_to_retry() {
     let server = Server::start(vec![]);
     assert!(matches!(
-        steam(&client(), &server.endpoints(), "7"),
+        steam(&client(), &server.endpoints(), "7", &|| true),
         Err(Error::Status(404))
     ));
 }
@@ -179,7 +179,7 @@ fn a_missing_steam_api_is_an_error_to_retry() {
 fn an_empty_steam_answer_is_an_error_to_retry() {
     let server = Server::start(vec![("/steam/items", json(r#"{"response":{}}"#))]);
     assert!(matches!(
-        steam(&client(), &server.endpoints(), "7"),
+        steam(&client(), &server.endpoints(), "7", &|| true),
         Err(Error::Empty)
     ));
 }
@@ -193,7 +193,7 @@ fn a_game_without_capsule_keeps_its_name() {
         ),
     )]);
     assert_eq!(
-        steam(&client(), &server.endpoints(), "9").unwrap(),
+        steam(&client(), &server.endpoints(), "9", &|| true).unwrap(),
         Fetched::Found(Metadata {
             official_name: Some("Brume".into()),
             cover: None,
@@ -210,7 +210,8 @@ fn something_that_is_not_an_image_is_no_cover() {
             ok("text/html", b"<html>maintenance</html>"),
         ),
     ]);
-    let Fetched::Found(found) = steam(&client(), &server.endpoints(), "1145360").unwrap() else {
+    let Fetched::Found(found) = steam(&client(), &server.endpoints(), "1145360", &|| true).unwrap()
+    else {
         panic!("jeu connu");
     };
     assert_eq!(found.cover, None);
@@ -223,7 +224,7 @@ fn a_cover_refused_by_the_server_is_an_error_to_retry() {
         ("/steam/assets/", bare("503 Service Unavailable")),
     ]);
     assert!(matches!(
-        steam(&client(), &server.endpoints(), "1145360"),
+        steam(&client(), &server.endpoints(), "1145360", &|| true),
         Err(Error::Status(503))
     ));
 }
@@ -233,11 +234,11 @@ fn an_id_that_is_not_a_number_never_reaches_the_network() {
     let server = Server::start(vec![]);
     for id in ["", "12a", "1/../2", "-3", "99999999999999999999999"] {
         assert_eq!(
-            steam(&client(), &server.endpoints(), id).unwrap(),
+            steam(&client(), &server.endpoints(), id, &|| true).unwrap(),
             Fetched::Unknown
         );
         assert_eq!(
-            gog(&client(), &server.endpoints(), id).unwrap(),
+            gog(&client(), &server.endpoints(), id, &|| true).unwrap(),
             Fetched::Unknown
         );
     }
@@ -257,7 +258,7 @@ fn a_gog_game_brings_its_title_and_its_box_art() {
         ]
     });
     assert_eq!(
-        gog(&client(), &server.endpoints(), "1207658924").unwrap(),
+        gog(&client(), &server.endpoints(), "1207658924", &|| true).unwrap(),
         Fetched::Found(Metadata {
             official_name: Some("The Witcher: Enhanced Edition".into()),
             cover: Some(Cover {
@@ -282,7 +283,7 @@ fn a_gog_game_without_box_art_keeps_its_title() {
         json(r#"{"_links":{},"_embedded":{"product":{"title":"Brume"}}}"#),
     )]);
     assert_eq!(
-        gog(&client(), &server.endpoints(), "3").unwrap(),
+        gog(&client(), &server.endpoints(), "3", &|| true).unwrap(),
         Fetched::Found(Metadata {
             official_name: Some("Brume".into()),
             cover: None,
@@ -294,7 +295,7 @@ fn a_gog_game_without_box_art_keeps_its_title() {
 fn a_game_gog_does_not_know_is_unknown() {
     let server = Server::start(vec![]);
     assert_eq!(
-        gog(&client(), &server.endpoints(), "42").unwrap(),
+        gog(&client(), &server.endpoints(), "42", &|| true).unwrap(),
         Fetched::Unknown
     );
     assert_eq!(server.request_lines(), ["GET /gog/games/42 HTTP/1.1"]);
@@ -313,4 +314,22 @@ fn formats_are_recognized_by_their_first_bytes() {
     );
     assert_eq!(ImageFormat::sniff(b"GIF89a"), None);
     assert_eq!(ImageFormat::sniff(b""), None);
+}
+
+/// FR-036 : l'accès coupé pendant que la fiche du jeu arrive, l'image ne
+/// part pas, et la demande se retente plus tard.
+#[test]
+fn no_cover_is_asked_once_internet_access_is_off() {
+    let server = Server::start(vec![
+        ("/steam/items", json(HADES)),
+        (
+            "/steam/assets/steam/apps/1145360/library_600x900.jpg",
+            ok("image/jpeg", JPEG),
+        ),
+    ]);
+    assert!(matches!(
+        steam(&client(), &server.endpoints(), "1145360", &|| false),
+        Err(Error::Cut)
+    ));
+    assert_eq!(server.request_lines().len(), 1, "seule la fiche du jeu");
 }

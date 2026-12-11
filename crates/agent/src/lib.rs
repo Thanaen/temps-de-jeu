@@ -111,6 +111,8 @@ struct Running {
     updates: update::Updates,
     /// `None` sans dossier de données où ranger les jaquettes.
     covers: Option<covers::Covers>,
+    /// « Accès à Internet », relu à chaque sondage et à chaque réglage.
+    online: bool,
     due: Instant,
     stopped: bool,
 }
@@ -134,6 +136,7 @@ impl Running {
                     covers::Covers::shops(),
                 )
             });
+        let online = internet_access(agent.store());
         Running {
             agent,
             server,
@@ -141,6 +144,7 @@ impl Running {
             tray: None,
             updates,
             covers,
+            online,
             due: Instant::now(),
             stopped: false,
         }
@@ -168,28 +172,45 @@ impl Running {
     fn tick(&mut self) {
         let tick = self.agent.tick();
         let now_ms = jiff::Timestamp::now().as_millisecond();
+        self.online = internet_access(self.agent.store());
         self.updates.poll(self.agent.store(), now_ms);
+        let online = self.online;
         let named = self
             .covers
             .as_mut()
-            .is_some_and(|covers| covers.poll(self.agent.store(), now_ms));
+            .is_some_and(|covers| covers.poll(self.agent.store(), now_ms, online));
+        self.publish(tick.wrote || named);
+        self.due = Instant::now() + tick.next;
+    }
+
+    /// Donne l'état en direct à l'icône et à l'interface ; `wrote` : les
+    /// écrans relisent la base.
+    fn publish(&mut self, wrote: bool) {
         let live = self.live();
         if let Some(tray) = &mut self.tray {
             tray.show(&live);
         }
-        let now = Instant::now();
-        self.service.publish(live, tick.wrote || named, now);
-        self.due = now + tick.next;
+        self.service.publish(live, wrote, Instant::now());
     }
 
     /// Accès coupé, aucune mise à jour n'est signalée, même trouvée avant
     /// (FR-036).
     fn live(&self) -> tdj_core::protocol::Live {
-        let store = self.agent.store();
         tdj_core::protocol::Live {
-            update_available: self.updates.available().filter(|_| internet_access(store)),
+            update_available: self.updates.available().filter(|_| self.online),
             ..self.agent.live()
         }
+    }
+
+    /// Un réglage vient d'être écrit : la requête de jaquette en route voit
+    /// l'accès coupé avant sa requête suivante, l'interface relit la base et
+    /// l'avis de mise à jour suit, sans attendre le sondage.
+    fn settings_changed(&mut self) {
+        self.online = internet_access(self.agent.store());
+        if let Some(covers) = &self.covers {
+            covers.set_online(self.online);
+        }
+        self.publish(true);
     }
 
     fn handle(&mut self, input: Input) -> Flow {
@@ -198,12 +219,8 @@ impl Running {
                 if let Some(reply) = commands::answer(&command.message, self.agent.store()) {
                     self.service.reply(command.from, reply);
                 }
-                // L'accès rendu, les jaquettes en attente partent au sondage
-                // suivant plutôt qu'à la fin de l'attente.
-                if let (UiMessage::SetSetting { .. }, Some(covers)) =
-                    (&command.message, &mut self.covers)
-                {
-                    covers.wake();
+                if matches!(command.message, UiMessage::SetSetting { .. }) {
+                    self.settings_changed();
                 }
                 command.is_quit()
             }

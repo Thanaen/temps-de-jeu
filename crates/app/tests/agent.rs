@@ -35,6 +35,13 @@ fn agent_reaching(data_dir: &Path, endpoint: &Endpoint, web: &str) -> Command {
         .env(ENDPOINT_ENV, endpoint.as_os_str())
         .env(tdj_net::update::URL_ENV, web)
         .env(tdj_net::metadata::URL_ENV, web)
+        // Derrière un proxy, les requêtes iraient à lui et non à `web`.
+        .env_remove("HTTP_PROXY")
+        .env_remove("http_proxy")
+        .env_remove("HTTPS_PROXY")
+        .env_remove("https_proxy")
+        .env_remove("ALL_PROXY")
+        .env_remove("all_proxy")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -173,7 +180,8 @@ fn nothing_leaves_while_internet_access_is_off() {
     conn.send(&Setting::InternetAccess(true).message(2))
         .unwrap();
     assert_eq!(reply(&mut conn), result(2, Outcome::Done { undo: None }));
-    // Au sondage suivant, dix secondes au plus.
+    // Au sondage suivant, dix secondes au plus ; la marge couvre une
+    // machine de CI chargée.
     let deadline = Instant::now() + Duration::from_secs(25);
     while asked.load(Ordering::SeqCst) == 0 {
         assert!(
