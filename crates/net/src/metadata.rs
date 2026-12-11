@@ -144,11 +144,20 @@ struct SteamAssets {
     library_capsule: Option<String>,
 }
 
-/// Le jeu Steam `appid`, sa jaquette de bibliothèque (300 × 450).
-pub fn steam(client: &Client, endpoints: &Endpoints, appid: &str) -> Result<Fetched, Error> {
+/// Le jeu Steam `appid`, sa jaquette de bibliothèque (300 × 450). `online`
+/// est relu avant chaque requête : l'accès coupé entre-temps, rien ne part.
+pub fn steam(
+    client: &Client,
+    endpoints: &Endpoints,
+    appid: &str,
+    online: &dyn Fn() -> bool,
+) -> Result<Fetched, Error> {
     let Some(appid) = numeric(appid) else {
         return Ok(Fetched::Unknown);
     };
+    if !online() {
+        return Err(Error::Cut);
+    }
     let input = serde_json::json!({
         "ids": [{ "appid": appid }],
         "context": { "country_code": "US" },
@@ -188,7 +197,7 @@ pub fn steam(client: &Client, endpoints: &Endpoints, appid: &str) -> Result<Fetc
     Ok(Fetched::Found(Metadata {
         official_name: item.name.filter(|name| !name.trim().is_empty()),
         cover: cover_url
-            .map(|url| get_image(client, &url))
+            .map(|url| get_image_if(client, &url, online))
             .transpose()?
             .flatten(),
     }))
@@ -223,11 +232,20 @@ struct GogProduct {
     title: Option<String>,
 }
 
-/// Le jeu GOG `id`, sa jaquette verticale (celle de GOG Galaxy).
-pub fn gog(client: &Client, endpoints: &Endpoints, id: &str) -> Result<Fetched, Error> {
+/// Le jeu GOG `id`, sa jaquette verticale (celle de GOG Galaxy). `online`
+/// comme pour [`steam`].
+pub fn gog(
+    client: &Client,
+    endpoints: &Endpoints,
+    id: &str,
+    online: &dyn Fn() -> bool,
+) -> Result<Fetched, Error> {
     let Some(id) = numeric(id) else {
         return Ok(Fetched::Unknown);
     };
+    if !online() {
+        return Err(Error::Cut);
+    }
     let url = format!("{}{id}", endpoints.gog_games);
     let Some(body) = get_text(client, &url, &[])? else {
         return Ok(Fetched::Unknown);
@@ -238,7 +256,7 @@ pub fn gog(client: &Client, endpoints: &Endpoints, id: &str) -> Result<Fetched, 
     let secure = endpoints.gog_games.starts_with("https://");
     let cover = match game.links.and_then(|links| links.box_art) {
         Some(link) if !secure || link.href.starts_with("https://") => {
-            get_image(client, &link.href)?
+            get_image_if(client, &link.href, online)?
         }
         _ => None,
     };
@@ -250,6 +268,18 @@ pub fn gog(client: &Client, endpoints: &Endpoints, id: &str) -> Result<Fetched, 
             .filter(|title| !title.trim().is_empty()),
         cover,
     }))
+}
+
+/// L'image, si l'accès à Internet est toujours ouvert.
+fn get_image_if(
+    client: &Client,
+    url: &str,
+    online: &dyn Fn() -> bool,
+) -> Result<Option<Cover>, Error> {
+    if !online() {
+        return Err(Error::Cut);
+    }
+    get_image(client, url)
 }
 
 /// Le corps d'une réponse 200, `None` sur 404.

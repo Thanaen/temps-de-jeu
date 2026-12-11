@@ -52,7 +52,7 @@ Chaque commande porte un `request_id`. Les commandes annulables renvoient un `un
 | `undo` | `undo_token` | | |
 | `restore_dismissed` | `program_id` | FR-024 | non |
 | `wipe_all` | `confirmed: true` | FR-026 | non, confirmation dans l'interface |
-| `set_setting` | `key`, `value` | FR-036 | non |
+| `set_setting` | `key`, `value` : `internet_access`, `1` ou `0` ; toute autre paire est refusée (`invalid`) | FR-036 | non |
 | `refresh_metadata` | `game_id` | FR-035 | non |
 | `quit` | | « Quitter et arrêter le suivi » | non |
 

@@ -20,6 +20,7 @@ mod banners;
 mod button;
 mod chart;
 mod clock;
+mod commands;
 mod data;
 mod duration;
 pub mod env;
@@ -41,6 +42,7 @@ mod shell;
 mod strip;
 mod tab;
 mod text;
+mod toggle;
 mod tooltip;
 
 use std::path::PathBuf;
@@ -51,6 +53,7 @@ use gpui::{
     WindowKind, WindowOptions, px, size,
 };
 
+use commands::Commands;
 use feed::{Feed, FeedEvent, FeedHandle};
 use tdj_platform::popover::{Anchor, PopoverArgs, SHOWN};
 
@@ -58,11 +61,20 @@ pub use env::Env;
 pub use shell::Shell;
 pub use tab::{Screen, Tab};
 
+/// La version de l'app, dite à l'agent et au bas des Réglages.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// Pose les globaux dont la coquille a besoin et raccorde le clavier. Le
 /// thème est le sombre, faute de réglage pour en choisir un autre. `events`
 /// apporte l'état en direct de l'agent, `database` est la base que les écrans
-/// lisent en lecture seule.
-fn install(cx: &mut App, env: Env, events: Receiver<FeedEvent>, database: Option<PathBuf>) {
+/// lisent en lecture seule, `commands` ce qui porte les commandes à l'agent.
+fn install(
+    cx: &mut App,
+    env: Env,
+    events: Receiver<FeedEvent>,
+    database: Option<PathBuf>,
+    commands: Commands,
+) {
     // Le champ de recherche vient de gpui-base : ses raccourcis et son thème,
     // dont on ne garde qu'un curseur fixe (design-system.md, section 4).
     gpui_base::init(cx);
@@ -72,6 +84,7 @@ fn install(cx: &mut App, env: Env, events: Receiver<FeedEvent>, database: Option
     cx.set_global(appearance::Appearance::dark());
     cx.set_global(clock::Clock::system());
     cx.set_global(data::Database::new(database));
+    cx.set_global(commands);
     let feed = Feed::start(events, cx);
     cx.set_global(FeedHandle(feed));
     Shell::bind_keys(cx);
@@ -83,12 +96,18 @@ fn install(cx: &mut App, env: Env, events: Receiver<FeedEvent>, database: Option
 pub fn run(launch_agent: impl FnOnce() -> std::io::Result<()> + Send + 'static) {
     let (events_tx, events) = async_channel::unbounded();
     std::thread::spawn(move || {
-        agent_client::run(launch_agent, env!("CARGO_PKG_VERSION"), &events_tx);
+        agent_client::run(launch_agent, VERSION, &events_tx);
     });
     let database = tdj_store::database_path().ok();
     gpui_platform::application().run(move |cx: &mut App| {
         fonts::register(cx);
-        install(cx, Env::detect(), events, database);
+        install(
+            cx,
+            Env::detect(),
+            events,
+            database,
+            Commands::agent(VERSION),
+        );
         let min = Size {
             width: theme::size::WINDOW_MIN_WIDTH,
             height: theme::size::WINDOW_MIN_HEIGHT,
@@ -124,7 +143,7 @@ pub fn run_popover(args: PopoverArgs) {
         // L'agent a lancé le popover : s'il ne répond pas, il s'est arrêté
         // entre-temps, et ce n'est pas au popover de le relancer.
         let no_launch = || Err(std::io::Error::other("le popover ne relance pas l'agent"));
-        agent_client::run(no_launch, env!("CARGO_PKG_VERSION"), &events_tx);
+        agent_client::run(no_launch, VERSION, &events_tx);
     });
     let (closed_tx, closed) = async_channel::bounded::<()>(1);
     std::thread::spawn(move || {
@@ -136,7 +155,13 @@ pub fn run_popover(args: PopoverArgs) {
         // Ni Dock ni barre des menus pour un popover (macOS).
         cx.set_activation_policy(gpui::ActivationPolicy::Accessory);
         fonts::register(cx);
-        install(cx, Env::detect(), events, database);
+        install(
+            cx,
+            Env::detect(),
+            events,
+            database,
+            Commands::agent(VERSION),
+        );
         screens::popover::Popover::bind_keys(cx);
         cx.spawn(async move |cx| {
             let _ = closed.recv().await;
@@ -177,7 +202,7 @@ pub fn run_popover(args: PopoverArgs) {
                 }
             }),
             stop_tracking: Box::new(|| {
-                if let Err(e) = agent_client::stop_agent(env!("CARGO_PKG_VERSION")) {
+                if let Err(e) = agent_client::stop_agent(VERSION) {
                     eprintln!("temps-de-jeu : arrêt du suivi : {e}");
                 }
             }),

@@ -266,3 +266,9 @@ date-month =
     } { $day }
 day-today-phrase = today
 day-yesterday-phrase = yesterday
+
+# Settings.
+settings-internet = Internet access
+settings-internet-use = Used to fetch covers and official names, without asking for them again once received, and to check for updates. With access off, tracking and statistics work as before; covers and names already received are kept, new games don’t get any, and no update is shown.
+# FR-034: what the services queried see.
+settings-internet-privacy = No request contains play time or any personal identifier; requests for covers and names contain only what identifies the game. Each service contacted sees this computer’s IP address and, for a cover or a name, the requested game.

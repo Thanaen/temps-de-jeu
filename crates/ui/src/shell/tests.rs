@@ -1,8 +1,11 @@
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_channel::Sender;
-use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
+use gpui::{
+    KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext, point,
+};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -10,11 +13,12 @@ use tdj_core::format::Lang;
 use tdj_core::identity::Title;
 use tdj_core::model::{Detection, GameId, Launcher, Precision, SourceKind};
 use tdj_core::platform::{AutostartState, HourCycle, Weekday};
-use tdj_core::protocol::{CurrentSession, Live};
+use tdj_core::protocol::{CurrentSession, ErrorCode, Live, Outcome, Setting, UiMessage};
 use tdj_store::{NewSession, Store};
 
 use super::*;
 use crate::Env;
+use crate::commands::Commands;
 use crate::feed::{FeedEvent, Loss};
 use crate::search::SearchField;
 
@@ -30,6 +34,10 @@ struct Fixture {
     events: Sender<FeedEvent>,
     _dir: tempfile::TempDir,
     store: Store,
+    /// Les commandes envoyées à l'agent, qui n'est pas là.
+    asked: Arc<Mutex<Vec<UiMessage>>>,
+    /// La réponse qu'il leur fait.
+    answer: Arc<Mutex<Result<Outcome, String>>>,
 }
 
 fn instant(text: &str) -> Timestamp {
@@ -42,8 +50,28 @@ fn open<'a>(cx: &'a mut TestAppContext, at: &str) -> (Fixture, &'a mut VisualTes
     let path: PathBuf = dir.path().join("t.db");
     let store = Store::open(&path).unwrap();
     let (events, inbox) = async_channel::unbounded();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let answer = Arc::new(Mutex::new(Ok(Outcome::Done { undo: None })));
+    let commands = {
+        let (asked, answer) = (Arc::clone(&asked), Arc::clone(&answer));
+        // L'agent écrit le réglage quand il répond qu'il l'a fait.
+        let agent = Mutex::new(Store::open(&path).unwrap());
+        Commands::new(Arc::new(move |message| {
+            let answer = answer.lock().unwrap().clone();
+            if let (Ok(Outcome::Done { .. }), UiMessage::SetSetting { key, value, .. }) =
+                (&answer, &message)
+            {
+                let Some(Setting::InternetAccess(on)) = Setting::parse(key, value) else {
+                    panic!("réglage inconnu : {key}");
+                };
+                agent.lock().unwrap().set_internet_access(on).unwrap();
+            }
+            asked.lock().unwrap().push(message);
+            answer
+        }))
+    };
     cx.update(|cx| {
-        crate::install(cx, ENV, inbox, Some(path));
+        crate::install(cx, ENV, inbox, Some(path), commands);
         cx.set_global(Clock::fixed(instant(at), TimeZone::UTC));
     });
     let (shell, cx) = cx.add_window_view(Shell::new);
@@ -52,6 +80,8 @@ fn open<'a>(cx: &'a mut TestAppContext, at: &str) -> (Fixture, &'a mut VisualTes
         events,
         _dir: dir,
         store,
+        asked,
+        answer,
     };
     (fixture, cx)
 }
@@ -748,4 +778,112 @@ fn the_search_keys_do_nothing_without_a_result(cx: &mut TestAppContext) {
     assert_eq!(screen(&fixture, cx), Screen::Tab(Tab::Games));
     assert!(search_focused(&fixture, cx));
     assert_eq!(search_value(&fixture, cx), "donjon");
+}
+
+fn internet_shown(fixture: &Fixture, cx: &mut VisualTestContext) -> bool {
+    fixture
+        .shell
+        .read_with(cx, |shell, cx| shell.settings.read(cx).internet_access())
+}
+
+/// Les Réglages ouverts, le focus amené au clavier sur la bascule « Accès à
+/// Internet ».
+fn internet_toggle(fixture: &Fixture, cx: &mut VisualTestContext) {
+    fixture.shell.update_in(cx, |shell, window, cx| {
+        shell.select(Tab::Settings, window, cx)
+    });
+    let focus = fixture.shell.read_with(cx, |shell, cx| {
+        shell.settings.read(cx).internet_focus().clone()
+    });
+    for _ in 0..8 {
+        cx.simulate_keystrokes("tab");
+        if cx.update(|window, _| focus.is_focused(window)) {
+            return;
+        }
+    }
+    panic!("Tab n'atteint pas la bascule");
+}
+
+#[gpui::test]
+fn the_settings_show_internet_access_as_stored(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx, SATURDAY_EVENING);
+    internet_toggle(&fixture, cx);
+    assert!(internet_shown(&fixture, cx), "actif par défaut");
+    fixture.store.set_internet_access(false).unwrap();
+    fixture
+        .shell
+        .update_in(cx, |shell, window, cx| shell.select(Tab::Home, window, cx));
+    internet_toggle(&fixture, cx);
+    assert!(!internet_shown(&fixture, cx));
+}
+
+#[gpui::test]
+fn the_internet_toggle_asks_the_agent_from_the_keyboard(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx, SATURDAY_EVENING);
+    internet_toggle(&fixture, cx);
+    press(cx, "space");
+    cx.run_until_parked();
+    assert!(!internet_shown(&fixture, cx));
+    assert_eq!(
+        *fixture.asked.lock().unwrap(),
+        [Setting::InternetAccess(false).message(1)]
+    );
+    assert!(!fixture.store.internet_access().unwrap());
+    press(cx, "enter");
+    cx.run_until_parked();
+    assert!(internet_shown(&fixture, cx));
+    assert_eq!(fixture.asked.lock().unwrap().len(), 2);
+}
+
+#[gpui::test]
+fn a_refused_toggle_comes_back_to_the_stored_value(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx, SATURDAY_EVENING);
+    internet_toggle(&fixture, cx);
+    for answer in [
+        Err("agent injoignable".to_owned()),
+        Ok(Outcome::Failed(ErrorCode::Internal)),
+    ] {
+        *fixture.answer.lock().unwrap() = answer;
+        press(cx, "space");
+        cx.run_until_parked();
+        assert!(internet_shown(&fixture, cx), "la base dit actif");
+    }
+    assert_eq!(fixture.asked.lock().unwrap().len(), 2);
+}
+
+/// À la souris, la piste comme le bord de la cible de 44 × 32 basculent, une
+/// seule fois par clic.
+#[gpui::test]
+fn one_click_on_the_internet_toggle_flips_it_once(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx, SATURDAY_EVENING);
+    internet_toggle(&fixture, cx);
+    let track = cx.debug_bounds("settings-internet-track").unwrap();
+    let target = cx.debug_bounds("settings-internet").unwrap();
+    assert_eq!((target.size.width, target.size.height), (px(44.), px(32.)));
+    cx.simulate_click(track.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(!internet_shown(&fixture, cx));
+    assert_eq!(fixture.asked.lock().unwrap().len(), 1);
+    // Le bord de la cible, hors de la piste.
+    let edge = point(target.left() + px(1.), target.top() + px(1.));
+    assert!(!track.contains(&edge));
+    cx.simulate_click(edge, Modifiers::none());
+    cx.run_until_parked();
+    assert!(internet_shown(&fixture, cx));
+    assert_eq!(fixture.asked.lock().unwrap().len(), 2);
+}
+
+/// Une demande sans réponse à temps peut être écrite plus tard : l'agent le
+/// dit en publiant, et la bascule suit la base.
+#[gpui::test]
+fn a_late_write_by_the_agent_reaches_the_toggle(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx, SATURDAY_EVENING);
+    internet_toggle(&fixture, cx);
+    *fixture.answer.lock().unwrap() = Err("pas de réponse de l'agent".to_owned());
+    press(cx, "space");
+    cx.run_until_parked();
+    assert!(internet_shown(&fixture, cx));
+    fixture.store.set_internet_access(false).unwrap();
+    fixture.send(cx, FeedEvent::DataChanged);
+    assert!(!internet_shown(&fixture, cx));
 }

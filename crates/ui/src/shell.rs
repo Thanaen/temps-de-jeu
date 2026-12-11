@@ -25,6 +25,7 @@ use crate::placeholder::Placeholder;
 use crate::screens::game::GameSheet;
 use crate::screens::games::Games;
 use crate::screens::home::Home;
+use crate::screens::settings::Settings;
 use crate::strip::live_strip;
 use crate::tab::{Screen, Tab};
 use crate::theme::{Colors, font, radius, size, space, type_size};
@@ -55,10 +56,10 @@ pub struct Shell {
     home: Entity<Home>,
     games: Entity<Games>,
     game: Entity<GameSheet>,
+    settings: Entity<Settings>,
     /// Les écrans des lots suivants : chacun remplacera son écran provisoire
     /// par une entité, comme l'accueil.
     history: Placeholder,
-    settings: Placeholder,
     unrecognized: Placeholder,
 }
 
@@ -78,6 +79,7 @@ impl Shell {
         let home = cx.new(|cx| Home::new(feed.clone(), cx));
         let games = cx.new(|cx| Games::new(feed.clone(), window, cx));
         let game = cx.new(|cx| GameSheet::new(feed.clone(), cx));
+        let settings = cx.new(|cx| Settings::new(feed.clone(), cx));
         cx.subscribe_in(&home, window, |shell, _, to: &Screen, window, cx| {
             shell.open(*to, window, cx);
         })
@@ -102,8 +104,8 @@ impl Shell {
             home,
             games,
             game,
+            settings,
             history: Placeholder::new("screen-history", Text::TabHistory),
-            settings: Placeholder::new("screen-settings", Text::TabSettings),
             unrecognized: Placeholder::new("screen-unrecognized", Text::UnrecognizedTitle),
         }
     }
@@ -163,7 +165,7 @@ impl Shell {
                     window.focus(game.back_focus(), cx);
                 });
             }
-            Screen::Tab(Tab::Settings) => self.settings.scroll_to_top(),
+            Screen::Tab(Tab::Settings) => self.settings.update(cx, Settings::enter),
             Screen::Unrecognized => self.unrecognized.scroll_to_top(),
         }
     }
@@ -382,7 +384,7 @@ impl Render for Shell {
             Screen::Tab(Tab::Home) => self.home.clone().into_any_element(),
             Screen::Tab(Tab::History) => self.history.render(cx).into_any_element(),
             Screen::Tab(Tab::Games) => self.games.clone().into_any_element(),
-            Screen::Tab(Tab::Settings) => self.settings.render(cx).into_any_element(),
+            Screen::Tab(Tab::Settings) => self.settings.clone().into_any_element(),
             Screen::Unrecognized => self.unrecognized.render(cx).into_any_element(),
             Screen::Game(_) => self.game.clone().into_any_element(),
         };

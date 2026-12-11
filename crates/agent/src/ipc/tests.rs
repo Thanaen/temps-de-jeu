@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use tdj_core::model::{GameId, Precision};
 use tdj_core::platform::AutostartState;
-use tdj_core::protocol::CurrentSession;
+use tdj_core::protocol::{CommandResult, CurrentSession, ErrorCode, Outcome};
 use tdj_platform::ipc::Endpoint;
 
 use crate::inbox::{self, Inbox};
@@ -173,14 +173,12 @@ fn commands_are_answered_on_their_own_connection() {
     .unwrap();
     let command = fx.next_command();
     assert!(!command.is_quit());
-    fx.service.reply(command.from, command.answer().unwrap());
-    assert_eq!(
-        next(&mut ui),
-        AgentMessage::Result(CommandResult {
-            request_id: 4,
-            outcome: Outcome::Failed(ErrorCode::Internal)
-        })
-    );
+    let reply = AgentMessage::Result(CommandResult {
+        request_id: 4,
+        outcome: Outcome::Failed(ErrorCode::Internal),
+    });
+    fx.service.reply(command.from, reply.clone());
+    assert_eq!(next(&mut ui), reply);
 }
 
 #[test]
@@ -189,7 +187,11 @@ fn close_lets_the_last_reply_out() {
     let mut ui = fx.connect();
     ui.send(&UiMessage::Quit { request_id: 7 }).unwrap();
     let command = fx.next_command();
-    fx.service.reply(command.from, command.answer().unwrap());
+    let done = CommandResult {
+        request_id: 7,
+        outcome: Outcome::Done { undo: None },
+    };
+    fx.service.reply(command.from, AgentMessage::Result(done));
     fx.service.close();
     assert!(matches!(next(&mut ui), AgentMessage::Result(r) if r.request_id == 7));
 }
