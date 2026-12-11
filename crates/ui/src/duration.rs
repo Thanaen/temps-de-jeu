@@ -3,7 +3,8 @@
 //! 32 px, l'unité passe à 42 % du corps, sans descendre sous 13 px. Une durée
 //! ne se coupe jamais, ne rétrécit jamais et ne s'arrondit pas (DESIGN.md,
 //! règle 12), sauf les heures arrondies d'un graphique de 100 h et plus
-//! ([`rounded_hours`]).
+//! ([`rounded_hours`]) et le temps compté par un launcher ([`approximate`]).
+//! Le nombre de sessions ([`numeral`]) emprunte les mêmes chiffres.
 
 use std::time::Duration;
 

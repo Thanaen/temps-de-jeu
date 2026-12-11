@@ -54,6 +54,19 @@ pub struct ChartColumn {
     pub current: bool,
 }
 
+impl ChartColumn {
+    /// Un jour : « ven. » sous la barre, « vendredi 4 décembre » dans
+    /// l'infobulle.
+    pub fn day(date: Date, active: Option<Duration>, today: bool, i18n: &I18n) -> ChartColumn {
+        ChartColumn {
+            label: i18n.weekday_short(date),
+            name: i18n.date_long(date),
+            active,
+            current: today,
+        }
+    }
+}
+
 /// Un graphique : ses colonnes et ce qui le décrit.
 pub struct Chart<'a> {
     pub id: &'static str,
@@ -165,14 +178,14 @@ fn column_text(
 /// Une colonne : sa barre et son nom, et l'infobulle de l'un et de l'autre.
 fn column(
     index: usize,
-    day: &ChartColumn,
+    slot: &ChartColumn,
     chart: &Chart<'_>,
     scale: Duration,
     rounded: bool,
     i18n: &I18n,
     colors: &Colors,
 ) -> Stateful<Div> {
-    let strong = day.current;
+    let strong = slot.current;
     let height: f32 = size::CHART_HEIGHT.into();
     let label = div()
         .px(px(4.))
@@ -190,7 +203,7 @@ fn column(
         } else {
             colors.text_tertiary
         })
-        .child(SharedString::from(day.label.clone()));
+        .child(SharedString::from(slot.label.clone()));
     let mut plot = div()
         .w_full()
         .h(px(height + VALUE_ROOM))
@@ -209,10 +222,10 @@ fn column(
         .flex_col()
         .items_center()
         .gap(space::S1);
-    if let Some(active) = day.active {
+    if let Some(active) = slot.active {
         let bar = if active.is_zero() {
             // Zéro veut dire « mesuré, et rien joué » : un trait, pas une barre.
-            div().h(px(2.)).bg(if day.current {
+            div().h(px(2.)).bg(if slot.current {
                 colors.accent
             } else {
                 colors.data_bar_muted
@@ -222,16 +235,16 @@ fn column(
                 .h(px(bar_height(active, scale, height)))
                 .rounded_tl(radius::SM)
                 .rounded_tr(radius::SM)
-                .bg(if day.current {
+                .bg(if slot.current {
                     colors.accent
                 } else {
                     colors.data_bar
                 })
         };
         plot = plot
-            .child(value(day, active, rounded, i18n, colors, index))
+            .child(value(slot, active, rounded, i18n, colors, index))
             .child(bar.w_full().max_w(chart.bar_max_width));
-        let tip = SharedString::from(column_text(day, chart.period, active, i18n, false));
+        let tip = SharedString::from(column_text(slot, chart.period, active, i18n, false));
         column = with_tooltip(column, Anchor::start(), move |_, _| Some(tip.clone()));
     }
     column.child(plot).child(label)
@@ -241,12 +254,7 @@ fn column(
 pub fn week_chart(days: &[ChartDay], i18n: &I18n, colors: &Colors) -> Div {
     let columns: Vec<ChartColumn> = days
         .iter()
-        .map(|day| ChartColumn {
-            label: i18n.weekday_short(day.date),
-            name: i18n.date_long(day.date),
-            active: day.active,
-            current: day.today,
-        })
+        .map(|day| ChartColumn::day(day.date, day.active, day.today, i18n))
         .collect();
     bar_chart(
         &Chart {

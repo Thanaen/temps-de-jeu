@@ -42,7 +42,7 @@ pub fn notice(
 }
 
 /// Étiquette d'une valeur (« Aujourd'hui »), lue avec elle.
-pub fn label(id: &'static str, text: String, colors: &Colors) -> Stateful<Div> {
+pub fn label(id: impl Into<ElementId>, text: String, colors: &Colors) -> Stateful<Div> {
     let text = SharedString::from(text);
     div()
         .id(id)

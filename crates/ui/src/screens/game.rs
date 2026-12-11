@@ -43,9 +43,9 @@ use crate::text::{exposed, label, notice};
 use crate::theme::{Colors, size, space, type_size};
 use crate::tooltip::{Anchor, with_tooltip};
 
-pub use model::Grouping;
 use model::{
-    SHOWN_SESSIONS, SheetView, day_columns, launcher_name, meta, session_day, week_columns,
+    Expand, SESSION_PAGE, SHOWN_SESSIONS, SheetView, day_columns, expand, meta, session_day,
+    week_columns,
 };
 
 /// Côté du visuel du jeu.
@@ -65,8 +65,11 @@ pub struct GameSheet {
     /// plus rien.
     game: Option<GameId>,
     loaded: Option<Loaded>,
-    grouping: Grouping,
-    expanded: bool,
+    /// Par semaine d'abord : c'est l'évolution dans le temps que la fiche
+    /// raconte (FR-011).
+    period: Period,
+    /// Sessions montrées : 5, puis par pages de 50.
+    shown: usize,
     scroll: ScrollArea,
     back_focus: FocusHandle,
     group_focus: [FocusHandle; 2],
@@ -92,8 +95,8 @@ impl GameSheet {
             feed,
             game: None,
             loaded: None,
-            grouping: Grouping::default(),
-            expanded: false,
+            period: Period::Week,
+            shown: SHOWN_SESSIONS,
             scroll: ScrollArea::new("screen-game"),
             back_focus: cx.focus_handle().tab_stop(true),
             group_focus: [
@@ -125,8 +128,8 @@ impl GameSheet {
     pub fn show(&mut self, game: GameId, cx: &mut Context<GameSheet>) {
         if self.game != Some(game) {
             self.loaded = None;
-            self.grouping = Grouping::default();
-            self.expanded = false;
+            self.period = Period::Week;
+            self.shown = SHOWN_SESSIONS;
         }
         self.game = Some(game);
         self.scroll.scroll_to_top();
@@ -223,21 +226,19 @@ impl GameSheet {
         cx: &Context<GameSheet>,
     ) -> Div {
         let first_weekday = cx.global::<Env>().first_weekday;
-        let (title, period, columns) = match self.grouping {
-            Grouping::Weeks => (
+        let (title, columns) = match self.period {
+            Period::Week => (
                 Text::GameChartWeeks,
-                Period::Week,
                 week_columns(view, self.today, first_weekday, i18n),
             ),
-            Grouping::Days => (
+            Period::Day => (
                 Text::GameChartDays,
-                Period::Day,
                 day_columns(view, self.today, first_weekday, i18n),
             ),
         };
         let segments = [
-            (Grouping::Days, Text::GameGroupDays),
-            (Grouping::Weeks, Text::GameGroupWeeks),
+            (Period::Day, Text::GameGroupDays),
+            (Period::Week, Text::GameGroupWeeks),
         ]
         .into_iter()
         .zip(&self.group_focus)
@@ -252,13 +253,13 @@ impl GameSheet {
             "game-grouping",
             i18n.text(Text::GameGroupLabel),
             segments,
-            self.grouping,
+            self.period,
             colors,
-            move |grouping, _, cx| {
+            move |period, _, cx| {
                 sheet
                     .update(cx, |sheet, cx| {
-                        if sheet.grouping != grouping {
-                            sheet.grouping = grouping;
+                        if sheet.period != period {
+                            sheet.period = period;
                             cx.notify();
                         }
                     })
@@ -279,7 +280,7 @@ impl GameSheet {
                 &Chart {
                     id: "game-chart",
                     title: title.clone(),
-                    period,
+                    period: self.period,
                     columns: &columns,
                     bar_max_width: size::CHART_BAR_MAX_WIDTH_HISTORY,
                 },
@@ -301,12 +302,8 @@ impl GameSheet {
         cx: &Context<GameSheet>,
     ) -> Div {
         let sessions = &view.detail.sessions;
-        let collapsible = sessions.len() > SHOWN_SESSIONS;
-        let shown = if self.expanded || !collapsible {
-            sessions.len()
-        } else {
-            SHOWN_SESSIONS
-        };
+        let shown = self.shown.min(sessions.len());
+        let button = expand(sessions.len(), shown);
         let rows = sessions[..shown]
             .iter()
             .enumerate()
@@ -315,6 +312,7 @@ impl GameSheet {
                     index,
                     session,
                     view.session_active(index),
+                    view.is_ongoing(index),
                     self.today,
                     i18n,
                     colors,
@@ -342,24 +340,31 @@ impl GameSheet {
                     .flex()
                     .flex_col()
                     .child(list)
-                    .when(collapsible, |block| {
-                        let text = if self.expanded {
-                            i18n.text(Text::HomeCollapse)
-                        } else {
-                            i18n.count(Counted::GameAllSessions, sessions.len() as u64)
+                    .children(button.map(|button| {
+                        let text = match button {
+                            Expand::All(total) => {
+                                i18n.count(Counted::GameAllSessions, total as u64)
+                            }
+                            Expand::More(more) => {
+                                i18n.count(Counted::GameMoreSessions, more as u64)
+                            }
+                            Expand::Collapse => i18n.text(Text::HomeCollapse),
                         };
-                        block.child(expander(
+                        expander(
                             "game-sessions-expander",
                             text,
-                            self.expanded,
+                            button == Expand::Collapse,
                             &self.expander_focus,
                             colors,
-                            cx.listener(|sheet, _: &ClickEvent, _, cx| {
-                                sheet.expanded = !sheet.expanded;
+                            cx.listener(move |sheet, _: &ClickEvent, _, cx| {
+                                sheet.shown = match button {
+                                    Expand::Collapse => SHOWN_SESSIONS,
+                                    _ => sheet.shown + SESSION_PAGE,
+                                };
                                 cx.notify();
                             }),
-                        ))
-                    }),
+                        )
+                    })),
             );
         let style = column.style();
         style.flex_grow = Some(1.);
@@ -502,10 +507,10 @@ fn stats(view: &SheetView<'_>, i18n: &I18n, colors: &Colors, degraded: bool) -> 
             .iter()
             .enumerate()
             .map(|(index, prior)| {
-                let launcher = launcher_name(prior.launcher);
+                let launcher = prior.launcher.display_name();
                 stat(
                     label(
-                        "game-before",
+                        ("game-before", index),
                         i18n.template(Template::GameBefore { launcher }),
                         colors,
                     ),
@@ -528,13 +533,14 @@ fn session_row(
     index: usize,
     session: &GameSession,
     active: std::time::Duration,
+    ongoing: bool,
     today: Date,
     i18n: &I18n,
     colors: &Colors,
 ) -> Stateful<Div> {
     let day = session_day(session.started.date(), today, i18n);
     let from = i18n.clock_time(session.started);
-    let times = if session.is_open {
+    let times = if ongoing {
         format!("{from} – {}", i18n.text(Text::GameOngoing))
     } else {
         format!("{from} – {}", i18n.clock_time(session.ended))
@@ -549,7 +555,7 @@ fn session_row(
         .text_size(type_size::SMALL)
         .line_height(relative(type_size::LINE_HEIGHT_TEXT))
         .map(|line| {
-            if session.is_open {
+            if ongoing {
                 line.text_color(colors.accent_text)
                     .font_weight(FontWeight::SEMIBOLD)
             } else {

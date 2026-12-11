@@ -21,9 +21,9 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window, div, px, relative,
-    uniform_list,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, Role,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window,
+    div, px, relative, uniform_list,
 };
 use jiff::civil::Date;
 use tdj_core::format::{NBSP, number, search_key};
@@ -135,16 +135,22 @@ impl Games {
     }
 
     /// Retour de la fiche de `game` : la recherche et la place dans la liste
-    /// restent, et le focus revient sur la ligne du jeu s'il est encore là.
+    /// restent, et le focus revient sur la ligne du jeu. Un jeu effacé ou
+    /// fusionné entre-temps la laisse à la première ligne.
     pub fn come_back(&self, game: GameId, window: &mut Window, cx: &mut App) {
         let Some(loaded) = &self.loaded else {
             return;
         };
-        let Some(row) = self.shown.iter().position(|&i| loaded.games[i].id == game) else {
+        let row = self
+            .shown
+            .iter()
+            .position(|&i| loaded.games[i].id == game)
+            .unwrap_or(0);
+        let Some(&index) = self.shown.get(row) else {
             return;
         };
         self.list.reveal(row);
-        if let Some(focus) = self.row_focus.get(&game) {
+        if let Some(focus) = self.row_focus.get(&loaded.games[index].id) {
             window.focus(focus, cx);
         }
     }
@@ -218,13 +224,14 @@ impl Games {
         }
         if let Some(mut games) = cx.global::<Database>().read(|store| store.library()) {
             self.order.sort(&mut games);
-            let mut focus = std::mem::take(Rc::make_mut(&mut self.row_focus));
+            let previous = Rc::clone(&self.row_focus);
             self.row_focus = Rc::new(
                 games
                     .iter()
                     .map(|game| {
-                        let handle = focus
-                            .remove(&game.id)
+                        let handle = previous
+                            .get(&game.id)
+                            .cloned()
                             .unwrap_or_else(|| cx.focus_handle().tab_stop(true));
                         (game.id, handle)
                     })
@@ -516,16 +523,28 @@ fn row_aria(game: &LibraryGame, last: &str, i18n: &I18n) -> String {
     }
 }
 
-/// Une ligne : visuel, nom (et temps d'avant le suivi), dernière session,
-/// temps de jeu. Un clic, ou Entrée quand elle a le focus, ouvre la fiche.
-fn game_row(
-    index: usize,
-    game: &LibraryGame,
-    focus: Option<&FocusHandle>,
-    today: Date,
+/// Ce qu'une ligne sait de la liste pour s'ouvrir et passer le focus à ses
+/// voisines.
+struct RowNav {
+    focus: FocusHandle,
+    previous: Option<FocusHandle>,
+    next: Option<FocusHandle>,
+    list: ListArea,
     screen: WeakEntity<Games>,
-    cx: &App,
-) -> Stateful<Div> {
+}
+
+/// Une ligne : visuel, nom (et temps d'avant le suivi), dernière session,
+/// temps de jeu. Un clic, ou Entrée quand elle a le focus, ouvre la fiche ;
+/// les flèches haut et bas passent à la ligne voisine, même hors de la vue
+/// (seules les lignes visibles sont dessinées, Tab ne les atteint pas).
+fn game_row(index: usize, game: &LibraryGame, nav: RowNav, today: Date, cx: &App) -> Stateful<Div> {
+    let RowNav {
+        focus,
+        previous,
+        next,
+        list,
+        screen,
+    } = nav;
     let colors = Appearance::colors(cx);
     let id = game.id;
     let i18n = cx.global::<I18n>();
@@ -573,7 +592,19 @@ fn game_row(
                 .child(
                     div()
                         .id(("games-open", index))
-                        .when_some(focus, |row, focus| row.track_focus(focus))
+                        .track_focus(&focus)
+                        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                            let (target, row) = match event.keystroke.key.as_str() {
+                                "up" => (previous.as_ref(), index.checked_sub(1)),
+                                "down" => (next.as_ref(), Some(index + 1)),
+                                _ => return,
+                            };
+                            if let (Some(target), Some(row)) = (target, row) {
+                                list.reveal(row);
+                                window.focus(target, cx);
+                                cx.stop_propagation();
+                            }
+                        })
                         .mx(-ROW_BLEED)
                         .px(ROW_BLEED)
                         .rounded(radius::MD)
@@ -659,18 +690,23 @@ impl Render for Games {
         }
         let row_focus = Rc::clone(&self.row_focus);
         let screen_entity = cx.entity().downgrade();
+        let area = self.list.clone();
         let list = uniform_list("games-list", shown.len(), move |range, _, cx| {
+            let focus_at = |row: Option<usize>| {
+                let index = *shown.get(row?)?;
+                row_focus.get(&games[index].id).cloned()
+            };
             range
-                .map(|index| {
-                    let game = &games[shown[index]];
-                    game_row(
-                        index,
-                        game,
-                        row_focus.get(&game.id),
-                        today,
-                        screen_entity.clone(),
-                        cx,
-                    )
+                .filter_map(|row| {
+                    let game = &games[shown[row]];
+                    let nav = RowNav {
+                        focus: row_focus.get(&game.id)?.clone(),
+                        previous: focus_at(row.checked_sub(1)),
+                        next: focus_at(Some(row + 1)),
+                        list: area.clone(),
+                        screen: screen_entity.clone(),
+                    };
+                    Some(game_row(row, game, nav, today, cx))
                 })
                 .collect()
         })

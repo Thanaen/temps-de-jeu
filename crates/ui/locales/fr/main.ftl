@@ -246,6 +246,11 @@ game-all-sessions =
         [one] La session
        *[other] Les { $number } sessions
     }
+game-more-sessions =
+    { $count ->
+        [one] { $number } session de plus
+       *[other] { $number } sessions de plus
+    }
 week-of = semaine du { $date }
 chart-week-current = { $date } : { $duration } (cette semaine)
 chart-weeks-hours-caption = Par semaine, en heures

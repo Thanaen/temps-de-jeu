@@ -690,3 +690,17 @@ fn a_game_deleted_while_its_sheet_is_shown_returns_to_the_games_tab(cx: &mut Tes
     assert_eq!(screen(&fixture, cx), Screen::Tab(Tab::Games));
     assert_eq!(games(&fixture, cx), ["Astérie", "Cœur de pierre"]);
 }
+
+#[gpui::test]
+fn arrows_move_between_game_rows(cx: &mut TestAppContext) {
+    let (fixture, cx) = three_games(cx);
+    let asterie = row_focus(&fixture, cx, "Astérie");
+    let coeur = row_focus(&fixture, cx, "Cœur de pierre");
+    assert!(tab_to(&fixture, cx, 12, |_| asterie.clone()));
+    cx.simulate_keystrokes("down");
+    assert!(cx.update(|window, _| coeur.is_focused(window)));
+    cx.simulate_keystrokes("up up");
+    assert!(cx.update(|window, _| asterie.is_focused(window)));
+    press(cx, "enter");
+    assert_eq!(sheet_name(&fixture, cx).as_deref(), Some("Astérie"));
+}

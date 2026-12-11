@@ -82,7 +82,8 @@ fn a_merged_game_brings_its_sessions_and_its_time_before_tracking() {
     let history = history();
     history.sql(
         "INSERT INTO prior_time (game_id, launcher, total_ms, imported_at)
-         VALUES (?1, 'steam', ?2, 0), (?3, 'steam', ?4, 0), (?3, 'gog', ?5, 0)",
+         VALUES (?1, 'steam', ?2, 0), (?3, 'steam', ?4, 0), (?3, 'gog', ?5, 0),
+                (?3, 'itch', ?5, 0)",
         params![
             history.asterie.0,
             10 * HOUR,
@@ -100,16 +101,18 @@ fn a_merged_game_brings_its_sessions_and_its_time_before_tracking() {
     assert_eq!(asterie.sessions.len(), 5);
     // Le temps importé n'entre pas dans le temps de jeu.
     assert_eq!(asterie.active, hours(7) + hours(1) / 2);
+    // Dans l'ordre des launchers, comme la ligne sous le nom ; un launcher
+    // que cette version ne connaît pas est laissé de côté.
     assert_eq!(
         asterie.before_tracking,
         [
             PriorTime {
-                launcher: Launcher::Gog,
-                total: hours(2)
-            },
-            PriorTime {
                 launcher: Launcher::Steam,
                 total: hours(11)
+            },
+            PriorTime {
+                launcher: Launcher::Gog,
+                total: hours(2)
             },
         ]
     );

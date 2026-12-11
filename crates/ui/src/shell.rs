@@ -86,11 +86,9 @@ impl Shell {
             shell.open(*to, window, cx);
         })
         .detach();
+        // La fiche fermée ne relit plus la base : elle n'émet qu'à l'écran.
         cx.subscribe_in(&game, window, |shell, _, to: &Screen, window, cx| {
-            // Un jeu disparu pendant qu'on regarde une autre page ne la quitte pas.
-            if matches!(shell.screen, Screen::Game(_)) {
-                shell.open(*to, window, cx);
-            }
+            shell.open(*to, window, cx);
         })
         .detach();
         Shell {

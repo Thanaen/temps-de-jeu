@@ -12,7 +12,6 @@ use std::time::Duration;
 use jiff::Timestamp;
 use jiff::civil::DateTime;
 use rusqlite::OptionalExtension;
-use rusqlite::types::Type;
 use tdj_core::model::{GameId, Launcher, SessionId};
 
 use crate::counted::{COUNTED_FROM, GAME_NAME};
@@ -166,34 +165,38 @@ impl ReadStore {
             // Catalogue, émulateur ou ajout à la main : pas un launcher.
             launchers.extend(Launcher::parse(&row?));
         }
-        launchers.sort_by_key(|l| Launcher::ALL.iter().position(|x| x == l));
+        launchers.sort_by_key(|l| launcher_rank(*l));
         Ok(launchers)
     }
 
     /// Le temps importé du jeu et des jeux fusionnés dans le sien, par
-    /// launcher.
+    /// launcher, dans l'ordre de [`Launcher::ALL`] comme `launchers`. Un
+    /// launcher inconnu de cette version est laissé de côté, comme dans
+    /// `detail_launchers` : la fiche s'affiche quand même.
     fn detail_prior_time(&self, id: GameId) -> Result<Vec<PriorTime>> {
         let mut statement = self.conn.prepare(
             "SELECT p.launcher, SUM(p.total_ms)
              FROM prior_time p JOIN game g ON g.id = p.game_id
              WHERE COALESCE(g.merged_into, g.id) = ?1 AND g.purge_after IS NULL
-             GROUP BY p.launcher ORDER BY p.launcher",
+             GROUP BY p.launcher",
         )?;
         let rows = statement.query_map([id.0], |row| {
-            let launcher: String = row.get(0)?;
-            Ok(PriorTime {
-                launcher: Launcher::parse(&launcher).ok_or_else(|| {
-                    rusqlite::Error::FromSqlConversionFailure(
-                        0,
-                        Type::Text,
-                        format!("launcher inconnu : {launcher}").into(),
-                    )
-                })?,
-                total: millis(row.get(1)?),
-            })
+            Ok((row.get::<_, String>(0)?, millis(row.get(1)?)))
         })?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        let mut prior = Vec::new();
+        for row in rows {
+            let (launcher, total) = row?;
+            if let Some(launcher) = Launcher::parse(&launcher) {
+                prior.push(PriorTime { launcher, total });
+            }
+        }
+        prior.sort_by_key(|p| launcher_rank(p.launcher));
+        Ok(prior)
     }
+}
+
+fn launcher_rank(launcher: Launcher) -> Option<usize> {
+    Launcher::ALL.iter().position(|l| *l == launcher)
 }
 
 #[cfg(test)]

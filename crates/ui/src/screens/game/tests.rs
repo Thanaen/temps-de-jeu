@@ -179,6 +179,10 @@ fn the_session_in_progress_advances_with_the_live_state() {
     let i18n = I18n::new(Lang::Fr);
     let days = day_columns(&view, date("2026-12-10"), Weekday::Monday, &i18n);
     assert_eq!(days[3].active, Some(minutes(25)));
+    assert!(view.is_ongoing(0) && !view.is_ongoing(1));
+    // Sans le direct (agent arrêté), une session restée ouverte n'est pas
+    // « en cours ».
+    assert!(!SheetView::new(&game, None).is_ongoing(0));
     // Un autre jeu en cours, ou une session pas encore écrite : rien ne bouge.
     let other = live(open.started_at, 25, 2);
     assert_eq!(SheetView::new(&game, Some(&other)).active(), minutes(40));
@@ -200,4 +204,29 @@ fn a_session_line_starts_with_its_day_capitalized() {
         session_day(date("2025-10-24"), today, &i18n),
         "Ven. 24\u{a0}oct.\u{a0}2025"
     );
+}
+
+#[test]
+fn the_live_session_is_found_even_when_it_is_not_the_latest() {
+    // Un jeu fusionné et le sien ouverts ensemble : le direct mesure le plus ancien.
+    let newer = session(3, "2026-12-10T20:30", 5, true);
+    let older = session(2, "2026-12-10T20:00", 10, true);
+    let game = detail(vec![newer, older]);
+    let now = live(older.started_at, 25, 1);
+    let view = SheetView::new(&game, Some(&now));
+    assert!(view.is_ongoing(1) && !view.is_ongoing(0));
+    assert_eq!(view.session_active(1), minutes(25));
+    assert_eq!(view.session_active(0), minutes(5));
+    assert_eq!(view.active(), minutes(30));
+}
+
+#[test]
+fn the_session_list_grows_by_pages() {
+    assert_eq!(expand(5, 5), None);
+    assert_eq!(expand(31, 5), Some(Expand::All(31)));
+    assert_eq!(expand(31, 31), Some(Expand::Collapse));
+    assert_eq!(expand(120, 5), Some(Expand::More(SESSION_PAGE)));
+    assert_eq!(expand(120, 55), Some(Expand::More(SESSION_PAGE)));
+    assert_eq!(expand(120, 105), Some(Expand::All(120)));
+    assert_eq!(expand(120, 120), Some(Expand::Collapse));
 }

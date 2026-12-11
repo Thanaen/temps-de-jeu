@@ -10,7 +10,6 @@
 use std::time::Duration;
 
 use jiff::civil::Date;
-use tdj_core::model::Launcher;
 use tdj_core::platform::Weekday;
 use tdj_core::week::Week;
 use tdj_store::GameDetail;
@@ -25,36 +24,44 @@ pub const WEEK_SLOTS: usize = 8;
 /// Sessions montrées avant « Les 31 sessions ».
 pub const SHOWN_SESSIONS: usize = 5;
 
-/// Les deux regroupements du graphique ; les semaines d'abord : c'est
-/// l'évolution dans le temps que la fiche raconte (FR-011).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Grouping {
-    Days,
-    #[default]
-    Weeks,
+/// Sessions ajoutées à chaque dépliage : la liste n'est pas virtualisée et
+/// se redessine à chaque seconde de jeu, elle grandit par pages.
+pub const SESSION_PAGE: usize = 50;
+
+/// Ce que dit le bouton sous la liste.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Expand {
+    /// « Les 31 sessions » : la suite tient en une page.
+    All(usize),
+    /// « 50 sessions de plus ».
+    More(usize),
+    /// « Réduire la liste ».
+    Collapse,
 }
 
-/// Le nom d'un launcher, tel que ses joueurs l'écrivent : un nom propre, le
-/// même dans toutes les langues.
-pub fn launcher_name(launcher: Launcher) -> &'static str {
-    match launcher {
-        Launcher::Steam => "Steam",
-        Launcher::Epic => "Epic Games Store",
-        Launcher::Gog => "GOG",
-        Launcher::BattleNet => "Battle.net",
-        Launcher::Ea => "EA app",
-        Launcher::Ubisoft => "Ubisoft Connect",
-        Launcher::Lutris => "Lutris",
-        Launcher::Heroic => "Heroic",
-        Launcher::MacAppStore => "Mac App Store",
+/// Le bouton sous une liste de `total` sessions dont `shown` sont montrées ;
+/// `None` quand la liste tient sans lui.
+pub fn expand(total: usize, shown: usize) -> Option<Expand> {
+    if total <= SHOWN_SESSIONS {
+        None
+    } else if shown >= total {
+        Some(Expand::Collapse)
+    } else if total - shown <= SESSION_PAGE {
+        Some(Expand::All(total))
+    } else {
+        Some(Expand::More(SESSION_PAGE))
     }
 }
 
-/// L'avance du direct sur la base, pour la session ouverte du jeu.
+/// La session en cours du jeu, et l'avance du direct sur la base.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ahead {
+    /// Son rang dans `sessions`.
+    pub index: usize,
     pub by: Duration,
-    /// Le jour où la session a commencé, qui reçoit l'avance (FR-054).
+    /// Le jour où elle a commencé, qui reçoit l'avance (FR-054). C'est sa
+    /// date locale : l'heure murale de début est prise au fuseau de la
+    /// session, comme `local_date`.
     pub day: Date,
 }
 
@@ -66,25 +73,36 @@ pub struct SheetView<'a> {
 }
 
 impl<'a> SheetView<'a> {
-    /// L'avance ne vaut que pour la session ouverte du jeu affiché, déjà
+    /// L'avance ne vaut que pour la session en cours du jeu affiché, déjà
     /// dans la base : rien si le jeu en cours est un autre.
     pub fn new(detail: &'a GameDetail, live: Option<&LiveNow>) -> SheetView<'a> {
         let ahead = live
             .and_then(|live| live.current.as_ref())
             .filter(|current| current.game_id == detail.id)
             .and_then(|current| {
-                let open = detail.last_session().filter(|session| {
+                // Deux sessions du jeu peuvent être ouvertes à la fois (un jeu
+                // fusionné et le sien) : celle du direct n'est pas forcément
+                // la plus récente.
+                let index = detail.sessions.iter().position(|session| {
                     session.is_open
                         && session.started_at.as_millisecond() == current.session_started_at
                 })?;
-                let by = Duration::from_millis(current.active_ms.max(0) as u64)
-                    .saturating_sub(open.active);
-                (!by.is_zero()).then(|| Ahead {
-                    by,
+                let open = &detail.sessions[index];
+                Some(Ahead {
+                    index,
+                    by: Duration::from_millis(current.active_ms.max(0) as u64)
+                        .saturating_sub(open.active),
                     day: open.started.date(),
                 })
             });
         SheetView { detail, ahead }
+    }
+
+    /// La session de rang `index` est celle que l'agent mesure en ce
+    /// moment. Une session restée ouverte quand l'agent ne répond plus
+    /// n'est pas « en cours ».
+    pub fn is_ongoing(&self, index: usize) -> bool {
+        self.ahead.is_some_and(|a| a.index == index)
     }
 
     fn by(&self) -> Duration {
@@ -110,7 +128,7 @@ impl<'a> SheetView<'a> {
     /// Temps actif de la session de rang `index` (0 : la plus récente).
     pub fn session_active(&self, index: usize) -> Duration {
         let stored = self.detail.sessions[index].active;
-        if index == 0 {
+        if self.is_ongoing(index) {
             stored + self.by()
         } else {
             stored
@@ -139,7 +157,7 @@ pub fn meta(view: &SheetView<'_>, today: Date, i18n: &I18n) -> Vec<String> {
     let detail = view.detail;
     let mut parts = Vec::new();
     if !detail.launchers.is_empty() {
-        let names: Vec<_> = detail.launchers.iter().map(|l| launcher_name(*l)).collect();
+        let names: Vec<_> = detail.launchers.iter().map(|l| l.display_name()).collect();
         parts.push(names.join(", "));
     }
     let (Some(first), Some(last)) = (detail.first_session(), detail.last_session()) else {
@@ -222,12 +240,12 @@ pub fn day_columns(
         .into_iter()
         .map(|date| {
             let measured = date <= today && start.is_some_and(|start| start <= date);
-            ChartColumn {
-                label: i18n.weekday_short(date),
-                name: i18n.date_long(date),
-                active: measured.then(|| view.played(date, date)),
-                current: date == today,
-            }
+            ChartColumn::day(
+                date,
+                measured.then(|| view.played(date, date)),
+                date == today,
+                i18n,
+            )
         })
         .collect()
 }

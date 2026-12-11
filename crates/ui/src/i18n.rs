@@ -130,6 +130,7 @@ message_ids! {
         SpokenHours => "duration-spoken-hours",
         SpokenMinutes => "duration-spoken-minutes",
         GameAllSessions => "game-all-sessions",
+        GameMoreSessions => "game-more-sessions",
     }
 }
 
@@ -155,7 +156,8 @@ impl Counted {
             | Counted::OthersWeek
             | Counted::UnrecognizedPrograms
             | Counted::UnrecognizedWaiting
-            | Counted::GameAllSessions => "count",
+            | Counted::GameAllSessions
+            | Counted::GameMoreSessions => "count",
             Counted::SpokenHours => "hours",
             Counted::SpokenMinutes => "minutes",
         }
