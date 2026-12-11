@@ -77,6 +77,10 @@ impl Perso {
             api,
             token: config.token,
         };
+        log(&format_args!(
+            "agent du build {build} démarré (pid {})",
+            std::process::id()
+        ));
         let online = Arc::new(AtomicBool::new(false));
         let versions = dir.join("versions");
         let send = reports::github(repo.clone(), build, dir.clone(), Arc::clone(&online));
@@ -111,6 +115,18 @@ impl Perso {
     }
 }
 
+/// L'agent s'arrête normalement (mise à jour, « Quitter ») : un journal qui
+/// s'interrompt sans cette ligne dit que le processus a été tué, ou que
+/// Windows a fermé la session (tao quitte alors sans rien libérer).
+impl Drop for Perso {
+    fn drop(&mut self) {
+        log(&format_args!(
+            "arrêt de l'agent (pid {})",
+            std::process::id()
+        ));
+    }
+}
+
 /// Ouvre le journal, et y fait aussi écrire une panique.
 fn start_log(dir: &Path) {
     if std::fs::create_dir_all(dir).is_err() || LOG.set(dir.join(LOG_FILE)).is_err() {
@@ -131,12 +147,15 @@ pub fn log(line: &dyn Display) {
     if std::fs::metadata(path).is_ok_and(|m| m.len() > LOG_LIMIT) {
         let _ = std::fs::rename(path, path.with_extension("log.1"));
     }
+    // Une seule écriture par ligne : l'agent qui se remplace et le nouveau
+    // écrivent au même moment.
+    let text = format!("{} {line}\n", jiff::Timestamp::now());
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
     {
-        let _ = writeln!(file, "{} {line}", jiff::Timestamp::now());
+        let _ = file.write_all(text.as_bytes());
     }
 }
 
