@@ -38,6 +38,15 @@ pub(crate) fn report(e: impl Display) {
     eprintln!("temps-de-jeu : {e}");
 }
 
+/// « Accès à Internet » (FR-036). Illisible, le réglage vaut coupé : pas de
+/// requête sur un doute.
+pub(crate) fn internet_access(store: &Store) -> bool {
+    store
+        .internet_access()
+        .inspect_err(|e| report(format!("lecture de l'accès à Internet : {e}")))
+        .unwrap_or(false)
+}
+
 /// Point d'entrée de `temps-de-jeu --agent`.
 pub fn run(app_version: &'static str) -> ExitCode {
     let endpoint = match tdj_store::data_dir() {

@@ -70,6 +70,8 @@ pub enum Error {
     Status(u16),
     /// Réponse illisible.
     Body(serde_json::Error),
+    /// Réponse lisible mais vide : la demande a sans doute été refusée.
+    Empty,
 }
 
 impl fmt::Display for Error {
@@ -78,6 +80,7 @@ impl fmt::Display for Error {
             Error::Http(e) => write!(f, "requête : {e}"),
             Error::Status(status) => write!(f, "réponse HTTP {status}"),
             Error::Body(e) => write!(f, "réponse illisible : {e}"),
+            Error::Empty => f.write_str("réponse vide"),
         }
     }
 }

@@ -163,15 +163,15 @@ pub fn steam(client: &Client, endpoints: &Endpoints, appid: &str) -> Result<Fetc
         return Ok(Fetched::Unknown);
     };
     let items: SteamItems = serde_json::from_str(&body).map_err(Error::Body)?;
-    let Some(item) = items
-        .response
-        .store_items
-        .into_iter()
-        .next()
-        .filter(|item| item.success == 1)
-    else {
-        return Ok(Fetched::Unknown);
+    // Un jeu inconnu revient avec `success` différent de 1 ; une liste
+    // vide dit plutôt que la demande elle-même n'a pas été comprise : à
+    // retenter, pas à classer pour de bon.
+    let Some(item) = items.response.store_items.into_iter().next() else {
+        return Err(Error::Empty);
     };
+    if item.success != 1 {
+        return Ok(Fetched::Unknown);
+    }
     let cover_url = item.assets.and_then(|assets| {
         let format = assets.asset_url_format?;
         let file = assets.library_capsule?;
@@ -231,9 +231,14 @@ pub fn gog(client: &Client, endpoints: &Endpoints, id: &str) -> Result<Fetched, 
         return Ok(Fetched::Unknown);
     };
     let game: GogGame = serde_json::from_str(&body).map_err(Error::Body)?;
+    // L'adresse de l'image vient de la réponse : en HTTPS seulement, comme
+    // l'API elle-même (un serveur de test local reste en HTTP).
+    let secure = endpoints.gog_games.starts_with("https://");
     let cover = match game.links.and_then(|links| links.box_art) {
-        Some(link) => get_image(client, &link.href)?,
-        None => None,
+        Some(link) if !secure || link.href.starts_with("https://") => {
+            get_image(client, &link.href)?
+        }
+        _ => None,
     };
     Ok(Fetched::Found(Metadata {
         official_name: game

@@ -9,9 +9,10 @@ use crate::{GameId, Result, Store};
 /// Un échec est retenté au plus une fois par jour (FR-035).
 pub const RETRY_AFTER_MS: i64 = 24 * 60 * 60 * 1000;
 
-/// Les boutiques qu'on sait interroger, dans l'ordre où l'on choisit quand
-/// un jeu en a plusieurs.
-pub const ONLINE_LAUNCHERS: [Launcher; 2] = [Launcher::Steam, Launcher::Gog];
+/// Les boutiques qu'on sait interroger ; Steam d'abord quand un jeu a les
+/// deux.
+const FIRST_SHOP: Launcher = Launcher::Steam;
+const SECOND_SHOP: Launcher = Launcher::Gog;
 
 /// Ce qu'il faut demander pour un jeu.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,8 +54,8 @@ impl Store {
                  ORDER BY g.id, CASE s.launcher WHEN ?1 THEN 0 ELSE 1 END
                  LIMIT 1",
                 params![
-                    ONLINE_LAUNCHERS[0].as_str(),
-                    ONLINE_LAUNCHERS[1].as_str(),
+                    FIRST_SHOP.as_str(),
+                    SECOND_SHOP.as_str(),
                     now_ms - RETRY_AFTER_MS
                 ],
                 |row| {

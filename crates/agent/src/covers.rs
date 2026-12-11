@@ -10,11 +10,11 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, OnceLock};
 
-use tdj_core::model::Launcher;
-use tdj_net::metadata::{Endpoints, Fetched};
+use tdj_core::model::{GameId, Launcher};
+use tdj_net::metadata::{Cover, Endpoints, Fetched};
 use tdj_store::{MetadataOutcome, MetadataRequest, Store};
 
-use crate::report;
+use crate::{internet_access, report};
 
 /// Le dossier des jaquettes, dans le dossier de données.
 pub const COVERS_DIR: &str = "covers";
@@ -60,7 +60,9 @@ impl Covers {
             match request.launcher {
                 Launcher::Steam => tdj_net::metadata::steam(client, &endpoints, id),
                 Launcher::Gog => tdj_net::metadata::gog(client, &endpoints, id),
-                _ => Ok(Fetched::Unknown),
+                // La base ne demande que ces deux boutiques ; une autre serait
+                // retentée demain plutôt que classée pour de bon.
+                other => return Err(format!("{} : boutique non interrogée", other.as_str())),
             }
             .map_err(|e| e.to_string())
         })
@@ -130,26 +132,17 @@ impl Covers {
     ) -> bool {
         let outcome = match answer {
             Ok(Fetched::Unknown) => MetadataOutcome::Unavailable,
-            Ok(Fetched::Found(found)) => {
-                let cover_file = match found.cover {
-                    Some(cover) => {
-                        let name = format!("{}.{}", request.game.0, cover.format.extension());
-                        match write_atomically(&self.dir, &name, &cover.bytes) {
-                            Ok(()) => Some(name),
-                            // Retenté demain, comme une requête ratée.
-                            Err(e) => {
-                                report(format!("jaquette : {e}"));
-                                return false;
-                            }
-                        }
-                    }
-                    None => None,
-                };
-                MetadataOutcome::Fetched {
+            Ok(Fetched::Found(found)) => match self.save_cover(request.game, found.cover) {
+                Ok(cover_file) => MetadataOutcome::Fetched {
                     official_name: found.official_name,
                     cover_file,
+                },
+                // Retenté demain, comme une requête ratée.
+                Err(e) => {
+                    report(format!("jaquette : {e}"));
+                    return false;
                 }
-            }
+            },
             Err(e) => {
                 report(format!("jaquette : {e}"));
                 return false;
@@ -167,6 +160,16 @@ impl Covers {
                 false
             }
         }
+    }
+
+    /// Écrit la jaquette du jeu et rend son nom de fichier.
+    fn save_cover(&self, game: GameId, cover: Option<Cover>) -> std::io::Result<Option<String>> {
+        let Some(cover) = cover else {
+            return Ok(None);
+        };
+        let name = format!("{}.{}", game.0, cover.format.extension());
+        write_atomically(&self.dir, &name, &cover.bytes)?;
+        Ok(Some(name))
     }
 
     /// Retire les fichiers que la base ne cite plus.
@@ -196,14 +199,6 @@ fn write_atomically(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()>
     let partial = dir.join(format!("{name}.part"));
     std::fs::write(&partial, bytes)?;
     std::fs::rename(&partial, dir.join(name))
-}
-
-/// Illisible, le réglage vaut coupé : pas de requête sur un doute.
-fn internet_access(store: &Store) -> bool {
-    store
-        .internet_access()
-        .inspect_err(|e| report(format!("lecture de l'accès à Internet : {e}")))
-        .unwrap_or(false)
 }
 
 #[cfg(test)]

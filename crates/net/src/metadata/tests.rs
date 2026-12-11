@@ -164,11 +164,15 @@ fn an_app_steam_does_not_know_is_unknown() {
         steam(&client(), &server.endpoints(), "7").unwrap(),
         Fetched::Unknown
     );
+}
+
+#[test]
+fn an_empty_steam_answer_is_an_error_to_retry() {
     let server = Server::start(vec![("/steam/items", json(r#"{"response":{}}"#))]);
-    assert_eq!(
-        steam(&client(), &server.endpoints(), "7").unwrap(),
-        Fetched::Unknown
-    );
+    assert!(matches!(
+        steam(&client(), &server.endpoints(), "7"),
+        Err(Error::Empty)
+    ));
 }
 
 #[test]

@@ -122,7 +122,7 @@ Jamais compté dans le calendrier ni dans les totaux par période (US 6, scénar
 | --- | --- | --- |
 | `game_id` | INTEGER PK → game.id | |
 | `official_name` | TEXT NULL | |
-| `cover_file` | TEXT NULL | nom du fichier dans le dossier `covers` des données (`<id du jeu>.jpg`) |
+| `cover_file` | TEXT NULL | nom du fichier dans le dossier `covers` des données (`<id du jeu>.jpg`, `.png` ou `.webp`) |
 | `status` | TEXT NOT NULL | `fetched`, `failed`, `unavailable` |
 | `last_attempt_at` | INTEGER NOT NULL | un échec est retenté au plus une fois par jour (FR-035) |
 

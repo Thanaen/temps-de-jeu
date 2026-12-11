@@ -2,8 +2,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use tdj_core::identity::Title;
-use tdj_core::model::{GameId, SourceKind};
-use tdj_net::metadata::{Cover, ImageFormat, Metadata};
+use tdj_core::model::SourceKind;
+use tdj_net::metadata::{ImageFormat, Metadata};
 
 use super::*;
 
@@ -177,17 +177,25 @@ fn games_are_asked_one_after_the_other() {
     let mut setup = Setup::new();
     let a = setup.game("a", Launcher::Steam, "1");
     let b = setup.game("b", Launcher::Gog, "2");
-    let fake = fake(found("Nom", false));
-    let mut covers = setup.covers(&fake);
-    covers.poll(&setup.store, 0);
-    // Un seul jeu en route ; la réponse du premier rangée, le second part au
-    // même sondage.
-    while fake.asked.lock().unwrap().len() < 2 {
-        covers.poll(&setup.store, 0);
-        std::thread::sleep(Duration::from_millis(5));
+    let asked = Arc::new(Mutex::new(0));
+    let gate = Arc::new(Mutex::new(()));
+    let held = gate.lock().unwrap();
+    let (count, waiting) = (Arc::clone(&asked), Arc::clone(&gate));
+    let fetch: Fetch = Arc::new(move |_: &MetadataRequest| {
+        *count.lock().unwrap() += 1;
+        drop(waiting.lock().unwrap());
+        found("Nom", false)
+    });
+    let mut covers = Covers::new(&setup.store, setup.covers_dir(), fetch);
+    // Tant que la première réponse n'est pas là, rien d'autre ne part.
+    for second in 0..20 {
+        covers.poll(&setup.store, second * 1_000);
+        std::thread::sleep(Duration::from_millis(2));
     }
-    settle(&mut covers, &setup.store, 0);
-    assert_eq!(fake.asked.lock().unwrap().len(), 2);
+    assert_eq!(*asked.lock().unwrap(), 1);
+    drop(held);
+    settle(&mut covers, &setup.store, 30_000);
+    assert_eq!(*asked.lock().unwrap(), 2);
     assert_eq!((setup.name(a), setup.name(b)), ("Nom".into(), "Nom".into()));
     assert!(setup.files().is_empty());
 }
