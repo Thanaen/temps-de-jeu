@@ -138,6 +138,7 @@ where
             };
             recognizer.key_for(store, info, fullscreen_for, wall, mono)
         });
+        self.recognizer.release(observation.running.keys());
         self.watch(&observation);
         self.write(events);
         for (key, open) in &mut self.open {
