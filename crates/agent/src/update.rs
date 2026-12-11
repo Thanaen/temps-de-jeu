@@ -44,17 +44,11 @@ impl Updates {
         }
     }
 
-    /// GitHub Releases, par `tdj_net`. Dans un build de débogage,
-    /// `TDJ_UPDATE_URL` remplace l'adresse.
-    pub fn github() -> Fetch {
-        let url = std::env::var(tdj_net::update::URL_ENV)
-            .ok()
-            .filter(|_| cfg!(debug_assertions))
-            .unwrap_or_else(|| tdj_net::update::LATEST_RELEASE.to_owned());
-        let client = tdj_net::Client::new();
+    /// La dernière version publiée, par le relais de `tdj_net`.
+    pub fn relay() -> Fetch {
+        let relay = tdj_net::Relay::new();
         Arc::new(move |etag| {
-            tdj_net::update::latest_release(&client, &url, etag.as_deref())
-                .map_err(|e| e.to_string())
+            tdj_net::update::latest_release(&relay, etag.as_deref()).map_err(|e| e.to_string())
         })
     }
 
@@ -136,7 +130,7 @@ fn due(checked_at: Option<i64>, now_ms: i64) -> bool {
     checked_at.is_none_or(|at| now_ms - at >= DAY_MS || now_ms < at)
 }
 
-/// La version d'une étiquette de GitHub (`v1.2.0` → `1.2.0`), si elle est
+/// La version d'une étiquette de version publiée (`v1.2.0` → `1.2.0`), si elle est
 /// plus récente que `current`. Une étiquette illisible ou de pré-version
 /// (`-beta.1`) n'est jamais plus récente ; une version publiée l'est d'une
 /// pré-version de même numéro.

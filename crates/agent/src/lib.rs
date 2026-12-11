@@ -129,7 +129,7 @@ impl Running {
         doorbell: &Doorbell,
     ) -> Running {
         let service = ipc::Service::start(Arc::clone(&server), app_version, doorbell.clone());
-        let updates = update::Updates::new(agent.store(), app_version, update::Updates::github());
+        let updates = update::Updates::new(agent.store(), app_version, update::Updates::relay());
         let covers = tdj_store::data_dir()
             .inspect_err(|e| report(format!("jaquettes : {e}")))
             .ok()
@@ -137,7 +137,7 @@ impl Running {
                 covers::Covers::new(
                     agent.store(),
                     dir.join(covers::COVERS_DIR),
-                    covers::Covers::shops(),
+                    covers::Covers::relay(),
                 )
             });
         let online = internet_access(agent.store());

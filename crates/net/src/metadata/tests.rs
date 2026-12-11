@@ -1,130 +1,31 @@
-use std::io::{BufRead as _, BufReader, Write as _};
-use std::net::TcpListener;
-use std::sync::mpsc;
-use std::thread;
-
 use super::*;
+use crate::fake_relay::{Server, bare, json, nobody_listening, ok};
 
 const JPEG: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0, 0, 16, b'J', b'F', b'I', b'F'];
 
-fn client() -> Client {
-    Client::with_proxy(None)
+fn steam(server: &Server, id: &str) -> Result<Fetched, Error> {
+    fetch(&server.relay(), Shop::Steam, id, &|| true)
 }
 
-/// Un serveur local : chaque requête reçoit la réponse de la première route
-/// dont le chemin commence par le sien, sinon 404. Rend l'adresse et les
-/// lignes de requête reçues.
-struct Server {
-    base: String,
-    requests: mpsc::Receiver<Vec<String>>,
+fn gog(server: &Server, id: &str) -> Result<Fetched, Error> {
+    fetch(&server.relay(), Shop::Gog, id, &|| true)
 }
 
-impl Server {
-    fn start(routes: Vec<(&'static str, Vec<u8>)>) -> Server {
-        Server::routed(|_| routes)
-    }
-
-    /// Des routes qui citent l'adresse du serveur.
-    fn routed(routes: impl FnOnce(&str) -> Vec<(&'static str, Vec<u8>)>) -> Server {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let routes = routes(&base);
-        let (sent, requests) = mpsc::channel();
-        thread::spawn(move || {
-            for stream in listener.incoming() {
-                let stream = stream.unwrap();
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut request = Vec::new();
-                loop {
-                    let mut line = String::new();
-                    if reader.read_line(&mut line).unwrap() == 0 {
-                        break;
-                    }
-                    let line = line.trim_end().to_owned();
-                    if line.is_empty() {
-                        break;
-                    }
-                    request.push(line);
-                }
-                let path = request[0].split(' ').nth(1).unwrap_or("").to_owned();
-                let response = routes
-                    .iter()
-                    .find(|(prefix, _)| path.starts_with(prefix))
-                    .map(|(_, response)| response.clone())
-                    .unwrap_or_else(|| bare("404 Not Found"));
-                // Noté avant de répondre : le client n'a sa réponse qu'une
-                // fois la requête rangée.
-                if sent.send(request).is_err() {
-                    break;
-                }
-                let mut stream = stream;
-                stream.write_all(&response).unwrap();
-            }
-        });
-        Server { base, requests }
-    }
-
-    fn endpoints(&self) -> Endpoints {
-        Endpoints::under(&format!("{}/", self.base))
-    }
-
-    /// Les lignes de requête reçues jusqu'ici, dans l'ordre.
-    fn request_lines(&self) -> Vec<String> {
-        self.requests.try_iter().map(|r| r[0].clone()).collect()
-    }
+fn hades() -> Server {
+    Server::start(vec![
+        (
+            "/v1/steam/1145360",
+            json(r#"{"known":true,"name":"Hades","cover":true}"#),
+        ),
+        ("/v1/steam/1145360/cover", ok("image/jpeg", JPEG)),
+    ])
 }
-
-fn ok(content_type: &str, body: &[u8]) -> Vec<u8> {
-    let mut response = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    )
-    .into_bytes();
-    response.extend_from_slice(body);
-    response
-}
-
-fn json(body: &str) -> Vec<u8> {
-    ok("application/json", body.as_bytes())
-}
-
-/// `%7B` → `{` ; assez pour un paramètre que l'on a soi-même encodé.
-fn percent_decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            out.push(u8::from_str_radix(&text[i + 1..i + 3], 16).unwrap());
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).unwrap()
-}
-
-fn bare(status: &str) -> Vec<u8> {
-    format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes()
-}
-
-const HADES: &str = r#"{"response":{"store_items":[{"item_type":0,"id":1145360,"success":1,
-    "name":"Hades","assets":{"asset_url_format":"steam/apps/1145360/${FILENAME}?t=1758127023",
-    "library_capsule":"library_600x900.jpg","library_capsule_2x":"library_600x900_2x.jpg"}}]}}"#;
 
 #[test]
-fn a_steam_game_brings_its_name_and_its_library_capsule() {
-    let server = Server::start(vec![
-        ("/steam/items", json(HADES)),
-        (
-            "/steam/assets/steam/apps/1145360/library_600x900.jpg",
-            ok("image/jpeg", JPEG),
-        ),
-    ]);
-    let fetched = steam(&client(), &server.endpoints(), "1145360", &|| true).unwrap();
+fn a_game_brings_its_name_and_its_cover() {
+    let server = hades();
     assert_eq!(
-        fetched,
+        steam(&server, "1145360").unwrap(),
         Fetched::Found(Metadata {
             official_name: Some("Hades".into()),
             cover: Some(Cover {
@@ -133,172 +34,172 @@ fn a_steam_game_brings_its_name_and_its_library_capsule() {
             }),
         })
     );
-    let lines = server.request_lines();
-    assert_eq!(lines.len(), 2);
-    // FR-034 : l'identifiant du jeu, et rien d'autre qu'un pays fixe.
-    let (path, query) = lines[0].split(' ').nth(1).unwrap().split_once('?').unwrap();
-    assert_eq!(path, "/steam/items");
-    let input = query.strip_prefix("input_json=").expect("seul paramètre");
-    let input: serde_json::Value = serde_json::from_str(&percent_decode(input)).unwrap();
+    // FR-034 : la boutique et l'identifiant du jeu, rien d'autre.
+    let requests = server.requests();
     assert_eq!(
-        input,
-        serde_json::json!({
-            "ids": [{ "appid": 1145360 }],
-            "context": { "country_code": "US" },
-            "data_request": { "include_assets": true },
-        })
+        requests.iter().map(|r| r[0].as_str()).collect::<Vec<_>>(),
+        [
+            "GET /v1/steam/1145360 HTTP/1.1",
+            "GET /v1/steam/1145360/cover HTTP/1.1"
+        ]
     );
-    assert_eq!(
-        lines[1],
-        "GET /steam/assets/steam/apps/1145360/library_600x900.jpg?t=1758127023 HTTP/1.1"
-    );
+    for request in &requests {
+        let mut names: Vec<String> = request[1..]
+            .iter()
+            .map(|line| line.split(':').next().unwrap().to_ascii_lowercase())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["accept", "accept-encoding", "host", "user-agent"]);
+        assert!(request.contains(&"user-agent: temps-de-jeu".to_owned()));
+    }
 }
 
 #[test]
-fn an_app_steam_does_not_know_is_unknown() {
+fn a_gog_game_is_asked_under_gog() {
     let server = Server::start(vec![(
-        "/steam/items",
-        json(r#"{"response":{"store_items":[{"id":7,"success":2}]}}"#),
+        "/v1/gog/1207658924",
+        json(r#"{"known":true,"name":"The Witcher: Enhanced Edition","cover":false}"#),
     )]);
     assert_eq!(
-        steam(&client(), &server.endpoints(), "7", &|| true).unwrap(),
-        Fetched::Unknown
-    );
-}
-
-#[test]
-fn a_missing_steam_api_is_an_error_to_retry() {
-    let server = Server::start(vec![]);
-    assert!(matches!(
-        steam(&client(), &server.endpoints(), "7", &|| true),
-        Err(Error::Status(404))
-    ));
-}
-
-#[test]
-fn an_empty_steam_answer_is_an_error_to_retry() {
-    let server = Server::start(vec![("/steam/items", json(r#"{"response":{}}"#))]);
-    assert!(matches!(
-        steam(&client(), &server.endpoints(), "7", &|| true),
-        Err(Error::Empty)
-    ));
-}
-
-#[test]
-fn a_game_without_capsule_keeps_its_name() {
-    let server = Server::start(vec![(
-        "/steam/items",
-        json(
-            r#"{"response":{"store_items":[{"success":1,"name":"Brume","assets":{"asset_url_format":"steam/apps/9/${FILENAME}"}}]}}"#,
-        ),
-    )]);
-    assert_eq!(
-        steam(&client(), &server.endpoints(), "9", &|| true).unwrap(),
+        gog(&server, "1207658924").unwrap(),
         Fetched::Found(Metadata {
-            official_name: Some("Brume".into()),
+            official_name: Some("The Witcher: Enhanced Edition".into()),
             cover: None,
         })
     );
+    assert_eq!(server.request_lines(), ["GET /v1/gog/1207658924 HTTP/1.1"]);
 }
 
 #[test]
-fn something_that_is_not_an_image_is_no_cover() {
-    let server = Server::start(vec![
-        ("/steam/items", json(HADES)),
-        (
-            "/steam/assets/",
-            ok("text/html", b"<html>maintenance</html>"),
-        ),
-    ]);
-    let Fetched::Found(found) = steam(&client(), &server.endpoints(), "1145360", &|| true).unwrap()
-    else {
-        panic!("jeu connu");
-    };
-    assert_eq!(found.cover, None);
+fn a_game_sheet_without_cover_field_has_no_cover() {
+    let server = Server::start(vec![(
+        "/v1/steam/7",
+        json(r#"{"known":true,"name":"Portal"}"#),
+    )]);
+    assert_eq!(
+        steam(&server, "7").unwrap(),
+        Fetched::Found(Metadata {
+            official_name: Some("Portal".into()),
+            cover: None,
+        })
+    );
+    assert_eq!(server.request_lines().len(), 1);
+}
+
+/// FR-034 : une redirection du relais n'est jamais suivie, elle mènerait
+/// peut-être chez une boutique avec l'adresse IP de l'ordinateur.
+#[test]
+fn a_redirect_is_never_followed() {
+    let server = Server::start(vec![(
+        "/v1/steam/7",
+        crate::fake_relay::response("302 Found", &[("Location", "/v1/steam/8")], b""),
+    )]);
+    assert!(matches!(steam(&server, "7"), Err(Error::Status(302))));
+    assert_eq!(server.request_lines(), ["GET /v1/steam/7 HTTP/1.1"]);
 }
 
 #[test]
-fn a_cover_refused_by_the_server_is_an_error_to_retry() {
-    let server = Server::start(vec![
-        ("/steam/items", json(HADES)),
-        ("/steam/assets/", bare("503 Service Unavailable")),
-    ]);
+fn a_game_the_shop_does_not_know_is_unknown() {
+    let server = Server::start(vec![("/v1/steam/7", json(r#"{"known":false}"#))]);
+    assert_eq!(steam(&server, "7").unwrap(), Fetched::Unknown);
+}
+
+#[test]
+fn a_game_without_name_or_cover_is_still_found() {
+    let server = Server::start(vec![(
+        "/v1/gog/3",
+        json(r#"{"known":true,"name":"  ","cover":false}"#),
+    )]);
+    assert_eq!(
+        gog(&server, "3").unwrap(),
+        Fetched::Found(Metadata {
+            official_name: None,
+            cover: None,
+        })
+    );
+    assert_eq!(server.request_lines().len(), 1, "pas de jaquette demandée");
+}
+
+/// Le relais absent, en panne ou plein : à retenter plus tard, jamais un jeu
+/// inconnu.
+#[test]
+fn a_relay_that_does_not_answer_well_is_an_error_to_retry() {
+    for (response, expected) in [
+        (bare("404 Not Found"), 404),
+        (bare("502 Bad Gateway"), 502),
+        (bare("503 Service Unavailable"), 503),
+        (bare("429 Too Many Requests"), 429),
+    ] {
+        let server = Server::start(vec![("/v1/steam/7", response)]);
+        assert!(matches!(steam(&server, "7"), Err(Error::Status(s)) if s == expected));
+    }
+    let server = Server::start(vec![("/v1/steam/7", json("<html>"))]);
+    assert!(matches!(steam(&server, "7"), Err(Error::Body(_))));
+}
+
+#[test]
+fn nobody_listening_is_an_error_to_retry() {
     assert!(matches!(
-        steam(&client(), &server.endpoints(), "1145360", &|| true),
-        Err(Error::Status(503))
+        fetch(&nobody_listening(), Shop::Steam, "7", &|| true),
+        Err(Error::Http(_))
     ));
+}
+
+#[test]
+fn a_missing_cover_is_no_cover() {
+    for cover in [bare("404 Not Found"), ok("text/html", b"<html>")] {
+        let server = Server::start(vec![
+            (
+                "/v1/steam/1145360",
+                json(r#"{"known":true,"name":"Hades","cover":true}"#),
+            ),
+            ("/v1/steam/1145360/cover", cover),
+        ]);
+        let Fetched::Found(found) = steam(&server, "1145360").unwrap() else {
+            panic!("jeu connu");
+        };
+        assert_eq!(found.official_name.as_deref(), Some("Hades"));
+        assert_eq!(found.cover, None);
+    }
+}
+
+#[test]
+fn a_cover_refused_by_the_relay_is_an_error_to_retry() {
+    let server = Server::start(vec![
+        (
+            "/v1/steam/1145360",
+            json(r#"{"known":true,"name":"Hades","cover":true}"#),
+        ),
+        ("/v1/steam/1145360/cover", bare("503 Service Unavailable")),
+    ]);
+    assert!(matches!(steam(&server, "1145360"), Err(Error::Status(503))));
 }
 
 #[test]
 fn an_id_that_is_not_a_number_never_reaches_the_network() {
     let server = Server::start(vec![]);
-    for id in ["", "12a", "1/../2", "-3", "99999999999999999999999"] {
-        assert_eq!(
-            steam(&client(), &server.endpoints(), id, &|| true).unwrap(),
-            Fetched::Unknown
-        );
-        assert_eq!(
-            gog(&client(), &server.endpoints(), id, &|| true).unwrap(),
-            Fetched::Unknown
-        );
+    for id in [
+        "",
+        "0",
+        "000",
+        "12a",
+        "1/../2",
+        "-3",
+        "1099511627776",
+        "99999999999999999999999",
+    ] {
+        assert_eq!(steam(&server, id).unwrap(), Fetched::Unknown);
+        assert_eq!(gog(&server, id).unwrap(), Fetched::Unknown);
     }
     assert!(server.request_lines().is_empty());
 }
 
+/// Le relais n'accepte qu'une écriture par jeu : sans zéro en tête.
 #[test]
-fn a_gog_game_brings_its_title_and_its_box_art() {
-    let server = Server::routed(|base| {
-        let body = format!(
-            r#"{{"_links":{{"self":{{"href":"x"}},"boxArtImage":{{"href":"{base}/images/box.jpg"}}}},
-                "_embedded":{{"product":{{"id":1207658924,"title":"The Witcher: Enhanced Edition"}}}}}}"#
-        );
-        vec![
-            ("/gog/games/1207658924", json(&body)),
-            ("/images/box.jpg", ok("image/jpeg", JPEG)),
-        ]
-    });
-    assert_eq!(
-        gog(&client(), &server.endpoints(), "1207658924", &|| true).unwrap(),
-        Fetched::Found(Metadata {
-            official_name: Some("The Witcher: Enhanced Edition".into()),
-            cover: Some(Cover {
-                bytes: JPEG.to_vec(),
-                format: ImageFormat::Jpeg,
-            }),
-        })
-    );
-    assert_eq!(
-        server.request_lines(),
-        [
-            "GET /gog/games/1207658924 HTTP/1.1",
-            "GET /images/box.jpg HTTP/1.1"
-        ]
-    );
-}
-
-#[test]
-fn a_gog_game_without_box_art_keeps_its_title() {
-    let server = Server::start(vec![(
-        "/gog/games/3",
-        json(r#"{"_links":{},"_embedded":{"product":{"title":"Brume"}}}"#),
-    )]);
-    assert_eq!(
-        gog(&client(), &server.endpoints(), "3", &|| true).unwrap(),
-        Fetched::Found(Metadata {
-            official_name: Some("Brume".into()),
-            cover: None,
-        })
-    );
-}
-
-#[test]
-fn a_game_gog_does_not_know_is_unknown() {
-    let server = Server::start(vec![]);
-    assert_eq!(
-        gog(&client(), &server.endpoints(), "42", &|| true).unwrap(),
-        Fetched::Unknown
-    );
-    assert_eq!(server.request_lines(), ["GET /gog/games/42 HTTP/1.1"]);
+fn an_id_is_written_without_leading_zeros() {
+    let server = Server::start(vec![("/v1/steam/42", json(r#"{"known":false}"#))]);
+    assert_eq!(steam(&server, "0042").unwrap(), Fetched::Unknown);
+    assert_eq!(server.request_lines(), ["GET /v1/steam/42 HTTP/1.1"]);
 }
 
 #[test]
@@ -320,13 +221,7 @@ fn formats_are_recognized_by_their_first_bytes() {
 /// part pas, et la demande se retente plus tard.
 #[test]
 fn no_cover_is_asked_once_internet_access_is_off() {
-    let server = Server::start(vec![
-        ("/steam/items", json(HADES)),
-        (
-            "/steam/assets/steam/apps/1145360/library_600x900.jpg",
-            ok("image/jpeg", JPEG),
-        ),
-    ]);
+    let server = hades();
     // Ouvert pour la fiche, coupé avant l'image.
     let asked = std::cell::Cell::new(0);
     let online = || {
@@ -334,14 +229,14 @@ fn no_cover_is_asked_once_internet_access_is_off() {
         asked.get() == 1
     };
     assert!(matches!(
-        steam(&client(), &server.endpoints(), "1145360", &online),
+        fetch(&server.relay(), Shop::Steam, "1145360", &online),
         Err(Error::Cut)
     ));
     assert_eq!(server.request_lines().len(), 1, "seule la fiche du jeu");
     // Coupé avant même la fiche : rien ne part.
-    let server = Server::start(vec![("/gog/games/42", json("{}"))]);
+    let server = Server::start(vec![]);
     assert!(matches!(
-        gog(&client(), &server.endpoints(), "42", &|| false),
+        fetch(&server.relay(), Shop::Gog, "42", &|| false),
         Err(Error::Cut)
     ));
     assert!(server.request_lines().is_empty());

@@ -46,6 +46,10 @@ Questions soulevées par la conception du design system.
 - Q : « Tout effacer » efface-t-il aussi les réglages, et le temps des launchers est-il réimporté ensuite ? → R : Les réglages sont gardés, et rien n'est réimporté (FR-026, FR-032).
 - Q : Peut-on chercher dans la liste des jeux, et écarter plusieurs programmes d'un coup ? → R : Recherche oui ; les programmes non reconnus se traitent un par un (FR-013, FR-021).
 
+### Session 2026-12-11
+
+- Q : Les requêtes réseau révèlent-elles à quels jeux joue l'utilisateur ? → R : Oui, au service interrogé, avec l'adresse IP. Elles passent donc par un relais du projet, sans journal, qui seul voit l'adresse IP ; les boutiques et GitHub ne voient que le relais (FR-034, FR-038).
+
 ## Scénarios utilisateur et tests *(obligatoire)*
 
 ### User Story 1 : Le suivi se fait tout seul (Priorité : P1)
@@ -231,11 +235,11 @@ Chaque cas renvoie à l'exigence qui le tranche.
 - **FR-030** : Toutes les données de jeu DOIVENT rester sur la machine. Le système NE DOIT envoyer aucune donnée d'usage ni d'historique, et NE DOIT demander aucun compte.
 - **FR-031** : Le système DOIT permettre l'export complet de l'historique, en CSV et en JSON : toutes les sessions avec les champs de l'entité Session, et les temps antérieurs.
 - **FR-032** : Au premier lancement, le système DOIT importer comme temps antérieur le temps de jeu connu des launchers, lorsqu'il est lisible sur la machine. Un launcher dont le temps n'est pas lisible DOIT être ignoré sans erreur. Cet import NE DOIT avoir lieu qu'une fois : il NE DOIT PAS être refait après un effacement de l'ensemble des données (FR-026).
-- **FR-034** : Le système PEUT récupérer sur Internet la jaquette et le nom officiel des jeux reconnus. Ces requêtes NE DOIVENT contenir que ce qui identifie le jeu demandé, jamais de temps de jeu ni d'identifiant de l'utilisateur. Le service interrogé voit nécessairement l'adresse IP de la machine et le jeu demandé ; l'app DOIT le dire à l'endroit où l'accès réseau se règle.
+- **FR-034** : Le système PEUT récupérer sur Internet la jaquette et le nom officiel des jeux reconnus. Ces requêtes NE DOIVENT contenir que ce qui identifie le jeu demandé, jamais de temps de jeu ni d'identifiant de l'utilisateur. Elles DOIVENT passer par le relais du projet (contrat : [contracts/proxy.md](./contracts/proxy.md)), pour que les boutiques ne voient pas l'adresse IP de la machine. Le relais voit l'adresse IP et le jeu demandé : il NE DOIT rien en garder, et NE DOIT transmettre aux services que ce qui identifie le jeu ou la demande. Son hébergeur garde l'adresse et le chemin demandé dans un journal technique, au plus un jour. Si le relais ne répond pas, l'app NE DOIT PAS s'adresser directement aux boutiques ; elle redemande plus tard (FR-035). L'app DOIT dire qui voit quoi à l'endroit où l'accès réseau se règle.
 - **FR-035** : Une fois les métadonnées d'un jeu récupérées, le système NE DOIT PAS les redemander, sauf si l'utilisateur le demande. Une récupération échouée PEUT être retentée plus tard.
 - **FR-036** : L'utilisateur DOIT pouvoir couper tout accès réseau de l'app (FR-034 et FR-038) par un seul réglage ; l'app DOIT alors rester entièrement fonctionnelle.
 - **FR-037** : La détection des jeux DOIT fonctionner sans réseau, et la liste des programmes qui tournent NE DOIT jamais quitter la machine.
-- **FR-038** : Le système PEUT vérifier sur Internet s'il existe une nouvelle version de l'app. Cette requête NE DOIT contenir aucune donnée d'usage ni identifiant de l'utilisateur, et NE DOIT PAS avoir lieu plus d'une fois par jour. L'existence d'une nouvelle version DOIT être signalée dans la fenêtre de l'app, jamais par une notification.
+- **FR-038** : Le système PEUT vérifier sur Internet s'il existe une nouvelle version de l'app. Cette requête NE DOIT contenir aucune donnée d'usage ni identifiant de l'utilisateur, DOIT passer par le même relais (FR-034), et NE DOIT PAS avoir lieu plus d'une fois par jour. L'existence d'une nouvelle version DOIT être signalée dans la fenêtre de l'app, jamais par une notification.
 
 **Posture du produit**
 - **FR-040** : Le système NE DOIT PAS restreindre, bloquer, alerter ni agir sur les jeux ou sur l'utilisateur. Il DOIT présenter les chiffres sans jugement de valeur.

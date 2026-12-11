@@ -114,7 +114,7 @@ fn field<'a>(value: &'a Value, pointer: &str) -> Result<&'a str, Error> {
     value
         .pointer(pointer)
         .and_then(Value::as_str)
-        .ok_or(Error::Empty)
+        .ok_or_else(|| Error::Body(serde::de::Error::custom(format!("champ {pointer} absent"))))
 }
 
 /// Ouvre une issue dans le dépôt privé : un retour écrit depuis l'app.

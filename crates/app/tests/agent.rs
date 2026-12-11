@@ -18,23 +18,21 @@ use tdj_core::protocol::{
 use tdj_platform::ipc::{Connection, ENDPOINT_ENV, Endpoint};
 use tdj_store::Store;
 
-/// Pas de requête vers GitHub, Steam ni GOG pendant les tests : personne
-/// n'écoute ici.
+/// Pas de requête vers le relais pendant les tests : personne n'écoute ici.
 const NOBODY: &str = "http://127.0.0.1:9/";
 
 fn agent_command(data_dir: &Path, endpoint: &Endpoint) -> Command {
     agent_reaching(data_dir, endpoint, NOBODY)
 }
 
-/// L'agent, ses requêtes vers GitHub, Steam et GOG envoyées à `web`.
+/// L'agent, ses requêtes vers le relais envoyées à `web`.
 fn agent_reaching(data_dir: &Path, endpoint: &Endpoint, web: &str) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_temps-de-jeu"));
     command
         .arg("--agent")
         .env("TDJ_DATA_DIR", data_dir)
         .env(ENDPOINT_ENV, endpoint.as_os_str())
-        .env(tdj_net::update::URL_ENV, web)
-        .env(tdj_net::metadata::URL_ENV, web)
+        .env(tdj_net::RELAY_ENV, web)
         // Derrière un proxy, les requêtes iraient à lui et non à `web`.
         .env_remove("HTTP_PROXY")
         .env_remove("http_proxy")
