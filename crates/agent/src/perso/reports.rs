@@ -1,0 +1,244 @@
+//! Données du jour et retours, envoyés au dépôt privé. Une fois par jour,
+//! une copie complète de la base, le journal de l'agent et quelques
+//! informations sur la machine partent en un seul commit. Chaque retour écrit
+//! depuis l'interface (un fichier texte dans `perso/retours`) y devient une
+//! issue.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::{Duration, Instant};
+
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+use tdj_net::perso::{File, Repo};
+use tdj_store::Store;
+
+use crate::report;
+
+/// Heure du dernier envoi réussi des données du jour, en millisecondes.
+const SENT_AT_FILE: &str = "donnees-envoyees-le";
+const SNAPSHOT_FILE: &str = "base.sqlite3";
+/// Branche du dépôt privé qui reçoit les données.
+const BRANCH: &str = "main";
+
+const LOOK_EVERY: Duration = Duration::from_secs(60);
+/// Après un échec, on attend avant de retenter : un jeton expiré ne doit pas
+/// faire une requête par minute.
+const AFTER_FAILURE: Duration = Duration::from_secs(15 * 60);
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// Ce qu'un envoi doit faire.
+#[derive(Debug)]
+pub(super) struct Job {
+    pub feedback: Vec<PathBuf>,
+    /// La copie de la base, si les données du jour sont dues.
+    pub snapshot: Option<PathBuf>,
+    /// Date locale, pour le message du commit.
+    pub day: String,
+}
+
+/// Ce qu'un envoi a fait.
+#[derive(Debug, Default)]
+pub(super) struct Sent {
+    /// Les retours devenus des issues.
+    pub feedback: Vec<PathBuf>,
+    pub daily: bool,
+    pub errors: Vec<String>,
+}
+
+pub(super) type SendFn = Arc<dyn Fn(Job) -> Sent + Send + Sync>;
+
+pub(super) struct Reports {
+    dir: PathBuf,
+    send: SendFn,
+    next: Instant,
+    sent_at: Option<i64>,
+    pending: Option<Receiver<Sent>>,
+}
+
+impl Reports {
+    /// `dir` : le dossier du build perso.
+    pub fn new(dir: PathBuf, send: SendFn) -> Reports {
+        let sent_at = std::fs::read_to_string(dir.join(SENT_AT_FILE))
+            .ok()
+            .and_then(|text| text.trim().parse().ok());
+        Reports {
+            dir,
+            send,
+            next: Instant::now(),
+            sent_at,
+            pending: None,
+        }
+    }
+
+    /// À chaque sondage : range le résultat de l'envoi en cours, ou, au plus
+    /// une fois par minute, lance celui des retours en attente et des
+    /// données du jour si elles sont dues.
+    pub fn poll(&mut self, store: &Store, online: bool, now: Instant, wall: Timestamp) {
+        if let Some(pending) = &self.pending {
+            match pending.try_recv() {
+                Ok(sent) => {
+                    self.pending = None;
+                    self.keep(sent, now, wall);
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    self.pending = None;
+                    report("build perso : envoi interrompu");
+                }
+            }
+            return;
+        }
+        if !online || now < self.next {
+            return;
+        }
+        self.next = now + LOOK_EVERY;
+        let feedback = tdj_store::perso::waiting_feedback(&self.dir);
+        let due = self
+            .sent_at
+            .is_none_or(|at| wall.as_millisecond() - at >= DAY_MS);
+        let snapshot = if due {
+            snapshot(store, &self.dir)
+                .inspect_err(|e| {
+                    report(format!("build perso : copie de la base : {e}"));
+                    self.next = now + AFTER_FAILURE;
+                })
+                .ok()
+        } else {
+            None
+        };
+        if feedback.is_empty() && snapshot.is_none() {
+            return;
+        }
+        let job = Job {
+            feedback,
+            snapshot,
+            day: TimeZone::system().to_datetime(wall).date().to_string(),
+        };
+        let send = Arc::clone(&self.send);
+        let (answer, pending) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = answer.send(send(job));
+        });
+        self.pending = Some(pending);
+    }
+
+    fn keep(&mut self, sent: Sent, now: Instant, wall: Timestamp) {
+        for path in &sent.feedback {
+            let _ = std::fs::remove_file(path);
+        }
+        if sent.daily {
+            let at = wall.as_millisecond();
+            self.sent_at = Some(at);
+            let _ = std::fs::write(self.dir.join(SENT_AT_FILE), at.to_string());
+        }
+        if !sent.errors.is_empty() {
+            self.next = now + AFTER_FAILURE;
+        }
+        for e in sent.errors {
+            report(format!("build perso : {e}"));
+        }
+    }
+}
+
+/// Copie cohérente de la base, faite par SQLite pendant que l'agent écrit.
+fn snapshot(store: &Store, dir: &Path) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let path = dir.join(SNAPSHOT_FILE);
+    let _ = std::fs::remove_file(&path);
+    let target = path.to_str().ok_or("chemin illisible")?;
+    store
+        .connection()
+        .execute("VACUUM INTO ?1", [target])
+        .map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+/// Titre d'une issue : la première ligne du retour, raccourcie.
+fn title(text: &str) -> String {
+    let first = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("Retour");
+    let mut title: String = first.chars().take(72).collect();
+    if first.chars().count() > 72 {
+        title.push('…');
+    }
+    title
+}
+
+/// L'envoi au dépôt privé, par `tdj_net`. `online` : « Accès à Internet »,
+/// relu avant chaque envoi (FR-036).
+pub(super) fn github(repo: Repo, build: u64, dir: PathBuf, online: Arc<AtomicBool>) -> SendFn {
+    let client = tdj_net::Client::new();
+    Arc::new(move |job| {
+        let mut sent = Sent::default();
+        let cut = || !online.load(Ordering::Relaxed);
+        for path in job.feedback {
+            if cut() {
+                break;
+            }
+            let text = match std::fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(e) => {
+                    sent.errors.push(format!("retour {} : {e}", path.display()));
+                    continue;
+                }
+            };
+            let body = format!("{text}\n\n---\nBuild perso {build}");
+            match tdj_net::perso::open_issue(&client, &repo, &title(&text), &body) {
+                Ok(()) => sent.feedback.push(path),
+                Err(e) => sent.errors.push(format!("envoi d'un retour : {e}")),
+            }
+        }
+        if let Some(snapshot) = job.snapshot {
+            // Coupé en route : les données partiront au prochain essai.
+            if !cut() {
+                let message = format!("Données du {}", job.day);
+                match daily_files(&snapshot, &dir, build).and_then(|files| {
+                    tdj_net::perso::commit_files(&client, &repo, BRANCH, &message, &files)
+                        .map_err(|e| e.to_string())
+                }) {
+                    Ok(()) => sent.daily = true,
+                    Err(e) => sent.errors.push(format!("données du jour : {e}")),
+                }
+            }
+            let _ = std::fs::remove_file(&snapshot);
+        }
+        sent
+    })
+}
+
+/// La copie de la base, le journal et les informations sur la machine.
+fn daily_files(snapshot: &Path, dir: &Path, build: u64) -> Result<Vec<File>, String> {
+    let mut files = vec![File {
+        path: format!("donnees/{SNAPSHOT_FILE}"),
+        bytes: std::fs::read(snapshot).map_err(|e| e.to_string())?,
+    }];
+    for log in super::channel::log_files(dir) {
+        if let (Ok(bytes), Some(name)) = (std::fs::read(&log), log.file_name()) {
+            files.push(File {
+                path: format!("donnees/{}", name.to_string_lossy()),
+                bytes,
+            });
+        }
+    }
+    let infos = serde_json::json!({
+        "build": build,
+        "version": env!("CARGO_PKG_VERSION"),
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "envoye_le": Timestamp::now().to_string(),
+    });
+    files.push(File {
+        path: "donnees/infos.json".to_owned(),
+        bytes: serde_json::to_vec_pretty(&infos).map_err(|e| e.to_string())?,
+    });
+    Ok(files)
+}
+
+#[cfg(test)]
+mod tests;

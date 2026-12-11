@@ -1,13 +1,27 @@
 # Build perso
 
-Le mainteneur se sert de l'app au quotidien dans un build à part, qui se met à jour seul. Ce build n'est jamais publié ici ; il est compilé avec la fonction Cargo `perso`, éteinte par défaut. Un build public ne compile aucune de ses lignes : FR-030 reste vrai pour lui.
+Le mainteneur se sert de l'app au quotidien dans un build à part, qui se met à jour seul et lui envoie ses données et ses retours, dans un dépôt privé que lui seul lit. Ce build n'est jamais publié ici ; il est compilé avec la fonction Cargo `perso`, éteinte par défaut. Un build public ne compile aucune de ses lignes : FR-030 reste vrai pour lui.
 
 ## Mise à jour
 
-- L'agent cherche toutes les heures une version plus récente dans un dépôt GitHub privé (`crates/agent/src/perso/channel.rs`). Il la télécharge, vérifie l'empreinte SHA-256 que GitHub donne pour le fichier, et la pose dans `perso/` du dossier de données.
-- Dès qu'aucune session n'est ouverte, il garde une copie de son exécutable (`perso/precedent`), le remplace par la nouvelle version, lance le nouvel agent (`--agent --restart`) puis s'arrête. Le nouvel agent attend jusqu'à 30 s que l'ancien ait rendu le socket.
+- L'agent cherche toutes les heures une version plus récente dans un dépôt GitHub privé (`crates/agent/src/perso/update.rs`). Il la télécharge, vérifie l'empreinte SHA-256 que GitHub donne pour le fichier, et la pose dans `perso/versions/` du dossier de données.
+- Dès qu'aucune session n'est ouverte, il garde une copie de son exécutable (`perso/versions/precedent`), le remplace par la nouvelle version, lance le nouvel agent (`--agent --restart`) puis s'arrête. Le nouvel agent attend jusqu'à 30 s que l'ancien ait rendu le socket.
 - En cas d'échec, l'agent continue sur l'ancienne version, et l'exécutable sur le disque reste utilisable : la copie le remet en place si le remplacement l'a laissé vide.
-- Rien ne se passe si « Accès à Internet » est coupé (FR-036), si l'exécutable n'a pas de numéro de build (`TDJ_PERSO_BUILD`, posé par la CI), si `TDJ_DATA_DIR` désigne un dossier de test, ou si `perso.toml` manque.
+
+## Données et retours
+
+`crates/agent/src/perso/reports.rs` :
+
+- Une fois par jour, une copie complète de la base (`VACUUM INTO`), le journal de l'agent et `infos.json` (numéro de build, version, système) partent en un seul commit dans `donnees/` de la branche `main` du dépôt privé.
+- Réglages gagne un champ « Envoyer un retour ». Le texte est déposé dans `perso/retours` du dossier de données ; l'agent en fait une issue du dépôt privé dans la minute, puis supprime le fichier.
+- Le journal (`perso/agent.log`, 1 Mio au plus, puis `agent.log.1`) reçoit les erreurs de l'agent et ses paniques : l'agent n'a pas de sortie d'erreur visible.
+- Après un échec, l'envoi attend 15 minutes avant de réessayer. Un retour est coupé à 60 000 caractères, sous la limite des issues de GitHub.
+- Le dépôt privé garde une copie de la base par jour dans son historique : il grandit d'autant.
+- Réglages n'affiche le champ que si `perso.toml` est présent.
+
+## Quand il ne se passe rien
+
+Rien de tout cela si « Accès à Internet » est coupé (FR-036), si l'exécutable n'a pas de numéro de build (`TDJ_PERSO_BUILD`, posé par la CI), si `TDJ_DATA_DIR` désigne un dossier de test, ou si `perso.toml` manque.
 
 ## `perso.toml`
 
@@ -18,11 +32,11 @@ repo = "propriétaire/dépôt-privé"
 token = "jeton GitHub limité à ce dépôt"
 ```
 
-Le jeton est un jeton à accès fin, limité au seul dépôt privé. Lire les versions demande l'accès en lecture au contenu.
+Le jeton est un jeton à accès fin, limité au seul dépôt privé, avec le contenu (versions et données) et les issues (retours) en lecture et écriture. Ce droit d'écriture permet aussi de publier une version : qui lit ce fichier peut faire installer un exécutable à l'app. Il reste donc sur la machine, hors de toute sauvegarde partagée. Une erreur de lecture de `perso.toml` est notée sans le détail, qui recopierait la ligne fautive, peut-être celle du jeton.
 
 ## Compilation
 
-`.github/workflows/perso.yml` part quand la CI de main a réussi. Il compile l'exécutable Windows du commit validé et le publie dans le dépôt privé sous l'étiquette `perso-<numéro de build>`, en gardant les cinq dernières versions. Il ne fait rien sans les secrets `PERSO_REPO` (`propriétaire/nom`) et `PERSO_TOKEN` (jeton à accès fin limité à ce dépôt, contenu en lecture et écriture). Seules l'étape qui vérifie leur présence et celle qui publie les reçoivent.
+`.github/workflows/perso.yml` part quand la CI de main a réussi. Il compile l'exécutable Windows du commit validé, s'il est encore en tête de main, et le publie dans le dépôt privé sous l'étiquette `perso-<numéro de build>`, en gardant les cinq dernières versions. Il ne fait rien sans les secrets `PERSO_REPO` (`propriétaire/nom`) et `PERSO_TOKEN` (jeton à accès fin limité à ce dépôt, contenu en lecture et écriture). Seules l'étape qui vérifie leur présence et celle qui publie les reçoivent.
 
 Le numéro de build est celui du workflow : recréer le workflow le remettrait à 1, et l'app installée ne verrait plus de version plus récente. Le dépôt privé doit avoir au moins un commit.
 
@@ -32,4 +46,4 @@ Le numéro de build est celui du workflow : recréer le workflow le remettrait �
 TDJ_PERSO_BUILD=1 cargo build -p temps-de-jeu --features perso
 ```
 
-Une clé `api = "http://127.0.0.1:<port>"` dans `perso.toml` remplace l'adresse du dépôt dans l'API de GitHub par un serveur local qui sert `/releases/latest` et l'exécutable.
+Une clé `api = "http://127.0.0.1:<port>"` dans `perso.toml` remplace l'adresse du dépôt dans l'API de GitHub par un serveur local.

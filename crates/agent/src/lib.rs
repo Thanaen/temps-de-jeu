@@ -39,6 +39,7 @@ pub use run::{Agent, Tick};
 /// s'arrête pas pour autant.
 pub(crate) fn report(e: impl Display) {
     eprintln!("temps-de-jeu : {e}");
+    perso::log(&e);
 }
 
 /// « Accès à Internet » (FR-036). Illisible, le réglage vaut coupé : pas de
@@ -115,7 +116,7 @@ struct Running {
     /// « Accès à Internet », relu à chaque sondage et à chaque réglage.
     online: bool,
     /// `None` hors du build perso installé (docs/perso.md).
-    self_update: Option<perso::SelfUpdate>,
+    perso: Option<perso::Perso>,
     due: Instant,
     stopped: bool,
 }
@@ -148,7 +149,7 @@ impl Running {
             updates,
             covers,
             online,
-            self_update: perso::SelfUpdate::load(),
+            perso: perso::Perso::load(),
             due: Instant::now(),
             stopped: false,
         }
@@ -178,8 +179,8 @@ impl Running {
         let now_ms = jiff::Timestamp::now().as_millisecond();
         self.online = internet_access(self.agent.store());
         self.updates.poll(self.agent.store(), now_ms);
-        if let Some(self_update) = &mut self.self_update {
-            self_update.poll(self.online, Instant::now());
+        if let Some(perso) = &mut self.perso {
+            perso.poll(self.agent.store(), self.online, Instant::now());
         }
         let online = self.online;
         let named = self
@@ -217,8 +218,8 @@ impl Running {
         if let Some(covers) = &self.covers {
             covers.set_online(self.online);
         }
-        if let Some(self_update) = &self.self_update {
-            self_update.set_online(self.online);
+        if let Some(perso) = &self.perso {
+            perso.set_online(self.online);
         }
         self.publish(true);
     }
@@ -249,9 +250,9 @@ impl Running {
     fn update_self(&mut self) -> Flow {
         let agent = &self.agent;
         let restarted = self
-            .self_update
+            .perso
             .as_mut()
-            .is_some_and(|update| update.restart(|| agent.live().current.is_none()));
+            .is_some_and(|perso| perso.restart(|| agent.live().current.is_none()));
         if restarted {
             self.stop();
             Flow::Stop

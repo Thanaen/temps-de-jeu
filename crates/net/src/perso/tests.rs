@@ -187,3 +187,121 @@ fn the_token_does_not_follow_a_redirect_to_another_host() {
             .any(|line| line.starts_with("authorization:"))
     );
 }
+
+/// Un serveur local qui sert `responses` à autant de requêtes, l'une après
+/// l'autre, et rend pour chacune sa première ligne et son corps.
+fn serve_many(responses: Vec<Vec<u8>>) -> (String, mpsc::Receiver<(String, String)>) {
+    use std::io::Read as _;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let (sent, received) = mpsc::channel();
+    thread::spawn(move || {
+        for response in responses {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut first, mut length) = (String::new(), 0);
+            reader.read_line(&mut first).unwrap();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let line = line.trim_end().to_ascii_lowercase();
+                if line.is_empty() {
+                    break;
+                }
+                if let Some(n) = line.strip_prefix("content-length: ") {
+                    length = n.parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let mut stream = stream;
+            stream.write_all(&response).unwrap();
+            let _ = sent.send((
+                first.trim_end().to_owned(),
+                String::from_utf8(body).unwrap(),
+            ));
+        }
+    });
+    (base, received)
+}
+
+fn created(body: &str) -> Vec<u8> {
+    format!(
+        "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .into_bytes()
+}
+
+#[test]
+fn files_are_written_in_one_commit_on_top_of_the_branch() {
+    let (base, requests) = serve_many(vec![
+        ok("application/json", br#"{"object":{"sha":"parent"}}"#),
+        ok("application/json", br#"{"tree":{"sha":"arbre"}}"#),
+        created(r#"{"sha":"blob1"}"#),
+        created(r#"{"sha":"blob2"}"#),
+        created(r#"{"sha":"nouvel-arbre"}"#),
+        created(r#"{"sha":"commit"}"#),
+        ok("application/json", br#"{"object":{"sha":"commit"}}"#),
+    ]);
+    let files = [
+        File {
+            path: "donnees/base.sqlite3".to_owned(),
+            bytes: b"SQLite".to_vec(),
+        },
+        File {
+            path: "donnees/infos.json".to_owned(),
+            bytes: b"{}".to_vec(),
+        },
+    ];
+    commit_files(&client(), &repo(base), "main", "Données du jour", &files).unwrap();
+    let requests: Vec<_> = requests.iter().take(7).collect();
+    let lines: Vec<_> = requests.iter().map(|(line, _)| line.as_str()).collect();
+    assert_eq!(
+        lines,
+        [
+            "GET /git/ref/heads/main HTTP/1.1",
+            "GET /git/commits/parent HTTP/1.1",
+            "POST /git/blobs HTTP/1.1",
+            "POST /git/blobs HTTP/1.1",
+            "POST /git/trees HTTP/1.1",
+            "POST /git/commits HTTP/1.1",
+            "PATCH /git/refs/heads/main HTTP/1.1",
+        ]
+    );
+    let blob: serde_json::Value = serde_json::from_str(&requests[2].1).unwrap();
+    assert_eq!(blob["content"], "U1FMaXRl");
+    let tree: serde_json::Value = serde_json::from_str(&requests[4].1).unwrap();
+    assert_eq!(tree["base_tree"], "arbre");
+    assert_eq!(tree["tree"][1]["path"], "donnees/infos.json");
+    assert_eq!(tree["tree"][1]["sha"], "blob2");
+    let commit: serde_json::Value = serde_json::from_str(&requests[5].1).unwrap();
+    assert_eq!(commit["parents"][0], "parent");
+    let moved: serde_json::Value = serde_json::from_str(&requests[6].1).unwrap();
+    assert_eq!(moved["sha"], "commit");
+}
+
+#[test]
+fn a_refused_step_stops_the_commit() {
+    let (base, requests) = serve_many(vec![bare("404 Not Found")]);
+    let files = [File {
+        path: "a".to_owned(),
+        bytes: Vec::new(),
+    }];
+    assert!(matches!(
+        commit_files(&client(), &repo(base), "main", "m", &files),
+        Err(Error::Status(404))
+    ));
+    assert_eq!(requests.iter().count(), 1);
+}
+
+#[test]
+fn feedback_becomes_an_issue() {
+    let (base, requests) = serve_many(vec![created(r#"{"number":1}"#)]);
+    open_issue(&client(), &repo(base), "Retour", "Le graphe saute.").unwrap();
+    let (line, body) = requests.recv().unwrap();
+    assert_eq!(line, "POST /issues HTTP/1.1");
+    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["title"], "Retour");
+    assert_eq!(body["body"], "Le graphe saute.");
+}

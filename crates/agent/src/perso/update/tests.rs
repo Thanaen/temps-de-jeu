@@ -8,7 +8,7 @@ fn fetch(dir: &Path, answers: Vec<Option<u64>>) -> (Fetch, Arc<Mutex<Vec<u64>>>)
     let asked = Arc::new(Mutex::new(Vec::new()));
     let answers = Mutex::new(answers.into_iter());
     let (dir, seen) = (dir.to_owned(), Arc::clone(&asked));
-    let fetch: Fetch = Arc::new(move |newer_than, _online| {
+    let fetch: Fetch = Arc::new(move |newer_than| {
         seen.lock().unwrap().push(newer_than);
         let Some(number) = answers.lock().unwrap().next().flatten() else {
             return Ok(None);

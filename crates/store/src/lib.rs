@@ -15,6 +15,8 @@ mod game_detail;
 mod library;
 mod live;
 mod metadata;
+#[cfg(feature = "perso")]
+pub mod perso;
 mod purge;
 mod stats;
 #[cfg(test)]

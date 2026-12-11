@@ -14,6 +14,10 @@ rusqlite.workspace = true
 rusqlite_migration.workspace = true
 jiff.workspace = true
 
+[features]
+# Build perso du mainteneur (docs/perso.md). Jamais dans un build public.
+perso = []
+
 [dev-dependencies]
 tempfile.workspace = true
 

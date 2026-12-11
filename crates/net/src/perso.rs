@@ -1,11 +1,14 @@
 //! Build perso (fonction `perso`, éteinte dans les builds publics,
-//! docs/perso.md) : la dernière version publiée dans un dépôt GitHub privé,
-//! et son téléchargement. Le dépôt et le jeton viennent d'un fichier posé à
-//! la main sur la machine, jamais du code.
+//! docs/perso.md) : la dernière version publiée dans un dépôt GitHub privé et
+//! son téléchargement, puis l'envoi des données et des retours dans ce même
+//! dépôt. Le dépôt et le jeton viennent d'un fichier posé à la main sur la
+//! machine, jamais du code.
 
 use std::time::Duration;
 
+use base64::Engine as _;
 use serde::Deserialize;
+use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 use crate::{Client, Error};
@@ -16,10 +19,10 @@ pub const TAG_PREFIX: &str = "perso-";
 /// Un exécutable plus gros que ça n'est pas celui de l'app.
 const ASSET_LIMIT: u64 = 512 * 1024 * 1024;
 const BODY_LIMIT: u64 = 1024 * 1024;
-/// Le téléchargement de l'exécutable n'a pas de délai global, qu'une
-/// connexion lente dépasserait à chaque essai : seulement un délai entre deux
-/// lectures.
-const READ_TIMEOUT: Duration = Duration::from_secs(60);
+/// Délai d'une lecture ou d'une écriture sur la connexion. L'exécutable et
+/// la copie de la base n'ont pas de délai global, qu'une connexion lente
+/// dépasserait à chaque essai.
+const TRANSFER_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Le dépôt privé, par son adresse dans l'API
 /// (`https://api.github.com/repos/<propriétaire>/<nom>`), et le jeton qui le
@@ -30,20 +33,161 @@ pub struct Repo {
     pub token: String,
 }
 
+#[derive(Clone, Copy)]
+enum Method {
+    Post,
+    Patch,
+}
+
 impl Repo {
+    /// Jeton, version de l'API, et délais d'un transfert long.
+    fn authorize<B>(&self, request: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
+        request
+            .header("Authorization", &format!("Bearer {}", self.token))
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .config()
+            .timeout_global(None)
+            .timeout_connect(Some(TRANSFER_TIMEOUT))
+            .timeout_per_read(Some(TRANSFER_TIMEOUT))
+            .timeout_per_write(Some(TRANSFER_TIMEOUT))
+            .build()
+    }
+
     fn get(
         &self,
         client: &Client,
         url: &str,
         accept: &str,
     ) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
-        client
-            .agent
-            .get(url)
-            .header("Accept", accept)
-            .header("Authorization", &format!("Bearer {}", self.token))
-            .header("X-GitHub-Api-Version", "2022-11-28")
+        self.authorize(client.agent.get(url).header("Accept", accept))
     }
+
+    /// Envoie `body` en JSON à `path` (sous l'adresse du dépôt) et rend la
+    /// réponse, si son statut est `expected`.
+    fn send(
+        &self,
+        client: &Client,
+        method: Method,
+        path: &str,
+        body: &Value,
+        expected: u16,
+    ) -> Result<Value, Error> {
+        let url = format!("{}{path}", self.api);
+        let request = match method {
+            Method::Post => client.agent.post(&url),
+            Method::Patch => client.agent.patch(&url),
+        };
+        let mut response = self
+            .authorize(request.header("Accept", "application/vnd.github+json"))
+            .content_type("application/json")
+            .send(body.to_string())?;
+        read_json(&mut response, expected)
+    }
+
+    fn read(&self, client: &Client, path: &str) -> Result<Value, Error> {
+        let url = format!("{}{path}", self.api);
+        let mut response = self
+            .get(client, &url, "application/vnd.github+json")
+            .call()?;
+        read_json(&mut response, 200)
+    }
+}
+
+fn read_json(
+    response: &mut ureq::http::Response<ureq::Body>,
+    expected: u16,
+) -> Result<Value, Error> {
+    let status = response.status().as_u16();
+    if status != expected {
+        return Err(Error::Status(status));
+    }
+    let body = response
+        .body_mut()
+        .with_config()
+        .limit(BODY_LIMIT)
+        .read_to_string()?;
+    serde_json::from_str(&body).map_err(Error::Body)
+}
+
+/// Un champ texte d'une réponse de l'API, par son chemin JSON.
+fn field<'a>(value: &'a Value, pointer: &str) -> Result<&'a str, Error> {
+    value
+        .pointer(pointer)
+        .and_then(Value::as_str)
+        .ok_or(Error::Empty)
+}
+
+/// Ouvre une issue dans le dépôt privé : un retour écrit depuis l'app.
+pub fn open_issue(client: &Client, repo: &Repo, title: &str, body: &str) -> Result<(), Error> {
+    repo.send(
+        client,
+        Method::Post,
+        "/issues",
+        &json!({ "title": title, "body": body }),
+        201,
+    )
+    .map(drop)
+}
+
+/// Un fichier à écrire dans le dépôt privé.
+pub struct File {
+    /// Chemin dans le dépôt, avec des `/`.
+    pub path: String,
+    pub bytes: Vec<u8>,
+}
+
+/// Écrit `files` dans la branche `branch` du dépôt privé, en un seul commit
+/// par-dessus le dernier.
+pub fn commit_files(
+    client: &Client,
+    repo: &Repo,
+    branch: &str,
+    message: &str,
+    files: &[File],
+) -> Result<(), Error> {
+    let head = repo.read(client, &format!("/git/ref/heads/{branch}"))?;
+    let parent = field(&head, "/object/sha")?.to_owned();
+    let commit = repo.read(client, &format!("/git/commits/{parent}"))?;
+    let base_tree = field(&commit, "/tree/sha")?.to_owned();
+    let mut tree = Vec::with_capacity(files.len());
+    for file in files {
+        let content = base64::engine::general_purpose::STANDARD.encode(&file.bytes);
+        let blob = repo.send(
+            client,
+            Method::Post,
+            "/git/blobs",
+            &json!({ "content": content, "encoding": "base64" }),
+            201,
+        )?;
+        tree.push(json!({
+            "path": file.path,
+            "mode": "100644",
+            "type": "blob",
+            "sha": field(&blob, "/sha")?,
+        }));
+    }
+    let tree = repo.send(
+        client,
+        Method::Post,
+        "/git/trees",
+        &json!({ "base_tree": base_tree, "tree": tree }),
+        201,
+    )?;
+    let commit = repo.send(
+        client,
+        Method::Post,
+        "/git/commits",
+        &json!({ "message": message, "tree": field(&tree, "/sha")?, "parents": [parent] }),
+        201,
+    )?;
+    repo.send(
+        client,
+        Method::Patch,
+        &format!("/git/refs/heads/{branch}"),
+        &json!({ "sha": field(&commit, "/sha")? }),
+        200,
+    )
+    .map(drop)
 }
 
 /// Adresse d'un dépôt GitHub dans l'API ; `name` : `propriétaire/nom`.
@@ -122,10 +266,6 @@ pub fn latest(client: &Client, repo: &Repo, asset: &str) -> Result<Option<Build>
 pub fn download(client: &Client, repo: &Repo, build: &Build) -> Result<Vec<u8>, Error> {
     let mut response = repo
         .get(client, &build.url, "application/octet-stream")
-        .config()
-        .timeout_global(None)
-        .timeout_per_read(Some(READ_TIMEOUT))
-        .build()
         .call()?;
     if response.status().as_u16() != 200 {
         return Err(Error::Status(response.status().as_u16()));

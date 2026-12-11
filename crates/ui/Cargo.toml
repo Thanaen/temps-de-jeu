@@ -7,6 +7,11 @@ rust-version.workspace = true
 publish.workspace = true
 repository.workspace = true
 
+[features]
+# Build perso du mainteneur (docs/perso.md) : « Envoyer un retour » dans
+# Réglages. Jamais dans un build public.
+perso = ["tdj-store/perso"]
+
 [dependencies]
 tdj-core.workspace = true
 tdj-platform.workspace = true

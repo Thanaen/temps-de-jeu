@@ -24,6 +24,8 @@ use crate::text::exposed;
 use crate::theme::{Colors, size, space, type_size};
 use crate::toggle::{Toggle, ToggleState};
 
+mod feedback;
+
 /// La colonne des réglages : la fenêtre minimale moins ses marges, pour
 /// qu'elle s'aligne sur l'icône Réglages.
 const COLUMN_MAX_WIDTH: f32 = 756.;
@@ -38,6 +40,8 @@ pub struct Settings {
     pending: usize,
     data_version: u64,
     internet_focus: FocusHandle,
+    /// Build perso : « Envoyer un retour ».
+    feedback: feedback::Feedback,
 }
 
 impl Settings {
@@ -59,6 +63,7 @@ impl Settings {
             pending: 0,
             data_version,
             internet_focus: cx.focus_handle().tab_stop(true),
+            feedback: feedback::Feedback::new(cx),
         }
     }
 
@@ -124,8 +129,9 @@ fn stored_internet_access(cx: &Context<Settings>) -> bool {
 }
 
 impl Render for Settings {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Settings>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> impl IntoElement {
         let colors = Appearance::colors(cx);
+        let feedback = self.feedback.element(&colors, window, cx);
         let i18n = cx.global::<I18n>();
         let reduce_motion = cx.global::<Env>().reduce_motion;
         let use_text = i18n.text(Text::SettingsInternetUse);
@@ -172,6 +178,7 @@ impl Render for Settings {
                                 &colors,
                             )),
                     )
+                    .children(feedback)
                     .child(footer_line(footer, &colors)),
             );
         self.scroll.render(&colors, content)

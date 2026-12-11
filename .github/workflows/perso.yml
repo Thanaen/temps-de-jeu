@@ -14,11 +14,6 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# Seul le dernier main compte : une nouvelle CI passée annule le build en cours.
-concurrency:
-  group: perso
-  cancel-in-progress: true
-
 permissions:
   contents: read
 
@@ -35,40 +30,55 @@ jobs:
         && github.event.workflow_run.head_repository.full_name == github.repository)
       || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: windows-latest
+    # Seul le dernier main compte : un nouveau build annule celui en cours.
+    # Sur le job, à côté de son `if:` : une CI ratée ou annulée n'annule pas
+    # un build valide.
+    concurrency:
+      group: perso
+      cancel-in-progress: true
     env:
       # Lu à la compilation : l'app installée se compare aux versions publiées.
       TDJ_PERSO_BUILD: ${{ github.run_number }}
     steps:
-      - name: Secrets présents
-        id: on
+      # Rien sans les secrets. Une CI relancée sur un ancien commit ne publie
+      # pas non plus du vieux code sous un numéro plus récent : seul le
+      # dernier main se publie.
+      - name: À publier
+        id: go
         shell: bash
         env:
           PERSO_REPO: ${{ secrets.PERSO_REPO }}
           PERSO_TOKEN: ${{ secrets.PERSO_TOKEN }}
+          COMMIT: ${{ github.event.workflow_run.head_sha || github.sha }}
         run: |
-          if [ -n "$PERSO_REPO" ] && [ -n "$PERSO_TOKEN" ]; then
-            echo "on=true" >> "$GITHUB_OUTPUT"
-          else
+          if [ -z "$PERSO_REPO" ] || [ -z "$PERSO_TOKEN" ]; then
             echo "Pas de secrets PERSO_REPO et PERSO_TOKEN : rien à publier."
+            exit 0
           fi
+          tip=$(git ls-remote "https://github.com/$GITHUB_REPOSITORY" refs/heads/main | cut -f1)
+          if [ "$tip" != "$COMMIT" ]; then
+            echo "main est passé à $tip : rien à publier pour $COMMIT."
+            exit 0
+          fi
+          echo "go=true" >> "$GITHUB_OUTPUT"
 
       # Le commit que la CI a validé, pas le main du moment.
       - uses: actions/checkout@v7
-        if: steps.on.outputs.on == 'true'
+        if: steps.go.outputs.go == 'true'
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@stable
-        if: steps.on.outputs.on == 'true'
+        if: steps.go.outputs.go == 'true'
 
       - uses: Swatinem/rust-cache@v2
-        if: steps.on.outputs.on == 'true'
+        if: steps.go.outputs.go == 'true'
         with:
           shared-key: perso
 
       - name: cargo build --release
-        if: steps.on.outputs.on == 'true'
+        if: steps.go.outputs.go == 'true'
         run: cargo build --release --locked -p temps-de-jeu --features perso
 
       # GitHub calcule l'empreinte SHA-256 de chaque fichier publié ; l'app
@@ -76,7 +86,7 @@ jobs:
       # garde les cinq dernières versions. Les sorties de gh partent dans
       # /dev/null : elles contiennent l'adresse du dépôt privé.
       - name: Publication dans le dépôt privé
-        if: steps.on.outputs.on == 'true'
+        if: steps.go.outputs.go == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.PERSO_TOKEN }}

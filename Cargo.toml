@@ -69,6 +69,8 @@ fluent-bundle = "0.16"
 # téléchargé, et remplacement de l'exécutable en marche.
 sha2 = "0.10"
 self-replace = "1.5"
+# Build perso : contenu des fichiers envoyés au dépôt privé.
+base64 = "0.22"
 fluent-syntax = "0.12"
 unic-langid = "0.9"
 
