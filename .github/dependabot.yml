@@ -15,6 +15,10 @@ updates:
       # (smol-rs/blocking#83, docs/perf/boucle-de-suivi.md).
       - dependency-name: blocking
         versions: ["= 1.7.0"]
+      # Suit la version tirée par GPUI (gpui-pre-linux, zed-xim) : une autre
+      # version compilerait x11rb-protocol deux fois (Cargo.toml).
+      - dependency-name: x11rb
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
