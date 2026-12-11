@@ -5,6 +5,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+pub mod metadata;
 pub mod update;
 
 /// Demandé par GitHub ; le même pour toutes les installations, sans version.
