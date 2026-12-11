@@ -189,12 +189,12 @@ impl Store {
 
     /// Point de contrôle d'une session ouverte (toutes les 60 s, R3) : un
     /// arrêt brutal ne perd que ce qui suit le dernier point.
-    ///
-    /// `is_open` reste hors du SET : SQLite réécrit l'index partiel
-    /// `session_open` dès que la colonne y figure, même à valeur égale, ce
-    /// qui doublait les pages écrites chaque minute (docs/perf/ecritures-du-suivi.md).
     pub fn checkpoint_session(&self, id: SessionId, progress: &SessionProgress) -> Result<()> {
         self.update_open_session(
+            // is_open hors du SET : la citer, même à valeur égale, réécrit
+            // l'index partiel session_open et ajoute une trame au journal à
+            // chaque point (docs/perf/ecritures-du-suivi.md). MAX : une
+            // horloge murale qui recule ne place pas la fin avant le début.
             "UPDATE session SET ended_at = MAX(?2, started_at), active_ms = ?3, launched_ms = ?4,
                                 precision = ?5
              WHERE id = ?1 AND is_open = 1",
@@ -215,8 +215,8 @@ impl Store {
     }
 
     /// `sql` prend l'identifiant en ?1, puis la fin, les deux durées et la
-    /// précision ; `MAX(?2, started_at)` garde la fin après le début quand
-    /// l'horloge murale recule.
+    /// précision, et ne touche que la session si elle est encore ouverte
+    /// (`AND is_open = 1`) : sinon, `SessionNotOpen`.
     fn update_open_session(
         &self,
         sql: &str,

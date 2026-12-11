@@ -351,50 +351,28 @@ fn open_sessions_are_closed_at_their_last_checkpoint() {
 }
 
 /// Garde-fou des écritures du suivi (docs/perf/ecritures-du-suivi.md) : un
-/// point de contrôle, chaque minute de jeu, ajoute une seule page au journal.
+/// point de contrôle, chaque minute de jeu, ajoute une seule trame au journal.
 #[test]
-fn a_checkpoint_writes_a_single_page() {
-    let (dir, mut store) = store();
-    let game = store
-        .game_for_title(&title("Hades", SourceKind::Catalog, "hades"), 0)
-        .unwrap();
+fn a_checkpoint_adds_a_single_wal_frame() {
+    let (_dir, store) = store();
     let program = store
-        .find_or_create_program("steam:1145360", "Hades.exe", Some(game))
+        .find_or_create_program("/opt/x/x.bin", "x.bin", None)
         .unwrap();
-    for i in 0..200 {
-        let id = store
-            .open_session(&new_session(program.id, i * 10_000))
-            .unwrap();
+    let id = store.open_session(&new_session(program.id, 1_000)).unwrap();
+    // (bloqué, trames dans le journal, trames recopiées dans la base)
+    let wal_checkpoint = |mode: &str| -> (i64, i64, i64) {
         store
-            .close_session(id, &progress(i * 10_000 + 5_000, 4_000, 5_000))
-            .unwrap();
-    }
-    let id = store
-        .open_session(&new_session(program.id, 9_000_000))
-        .unwrap();
-    let conn = store.connection();
-    let page_size: i64 = conn
-        .query_row("PRAGMA page_size", [], |r| r.get(0))
-        .unwrap();
-    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
-        .unwrap();
-    let wal = || {
-        std::fs::metadata(dir.path().join("t.db-wal"))
+            .connection()
+            .query_row(&format!("PRAGMA wal_checkpoint({mode})"), [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
             .unwrap()
-            .len() as i64
     };
+    assert_eq!(wal_checkpoint("TRUNCATE"), (0, 0, 0));
 
     store
-        .checkpoint_session(id, &progress(9_060_000, 50_000, 60_000))
-        .unwrap();
-    let before = wal();
-    store
-        .checkpoint_session(id, &progress(9_120_000, 100_000, 120_000))
+        .checkpoint_session(id, &progress(61_000, 50_000, 60_000))
         .unwrap();
 
-    assert_eq!(
-        wal() - before,
-        page_size + 24,
-        "une trame de journal par point"
-    );
+    assert_eq!(wal_checkpoint("PASSIVE").1, 1, "une trame par point");
 }

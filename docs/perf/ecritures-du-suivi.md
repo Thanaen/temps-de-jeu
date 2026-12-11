@@ -38,14 +38,17 @@ Le volume écrit baisse de 29 %, les appels de moitié, sur chaque exécution. L
 
 ## Ce qui reste
 
-20 Kio par point : la trame (deux pages du journal) et l'index du journal (trois pages : en-tête, numéro de page de la trame, case de la table de hachage). Pour descendre plus bas, il faudrait :
+20 Kio par point : la trame (deux pages du journal) et l'index du journal (trois pages : en-tête, numéro de page de la trame, case de la table de hachage). Les pistes écartées, toutes sous le seuil de 20 % ou contraires à la spec :
 
-- écrire moins souvent, ce que FR-007 interdit ;
-- tenir l'index du journal en mémoire (`locking_mode = EXCLUSIVE`), ce qui empêcherait l'interface, un autre processus, de lire la base ;
-- réduire la taille des pages de la base, ce qui ne change rien au disque : il écrit par blocs de 4 Kio.
+- écrire moins souvent : FR-007 l'interdit ;
+- tenir l'index du journal en mémoire (`locking_mode = EXCLUSIVE`) : l'interface, un autre processus, ne pourrait plus lire la base ;
+- réduire la taille des pages de la base : une trame de 1 048 octets tient le plus souvent dans une page du cache, soit environ 4,25 pages par point au lieu de 5 (15 %), pour une base à reconstruire hors WAL (`VACUUM`) ;
+- supprimer l'index `session_open`, qui ne sert qu'au démarrage (`close_open_sessions`) : il coûte une trame à l'ouverture et une à la clôture d'une session, deux par partie contre 60 par heure de points de contrôle.
 
-Le secteur est donc à son plancher. 1,2 Mo par heure de jeu reste négligeable pour un SSD.
+1,2 Mo par heure de jeu reste négligeable pour un SSD.
+
+Relevé au passage, hors de ce secteur : avec `synchronous = NORMAL`, un point de contrôle n'est pas forcé sur le disque, et une coupure de courant peut perdre plus d'une minute (#77).
 
 ## Garde-fou
 
-`a_checkpoint_writes_a_single_page` (tdj-store) : après 200 sessions, un point de contrôle fait grandir le journal d'exactement une trame (taille de page + 24 octets). C'est un comptage, pas un chronomètre. Il échoue avec `is_open` remis dans le SET (8 240 octets au lieu de 4 120).
+`a_checkpoint_adds_a_single_wal_frame` (tdj-store) : journal vidé, un point de contrôle y laisse exactement une trame (`PRAGMA wal_checkpoint` la compte). C'est un comptage, pas un chronomètre. Il échoue avec `is_open` remis dans le SET (deux trames). Il garde aussi contre un futur index sur une colonne écrite à chaque point.
