@@ -98,6 +98,23 @@ message_ids! {
         GamesShowAll => "games-show-all",
         DayToday => "day-today",
         DayYesterday => "day-yesterday",
+        DayTodayPhrase => "day-today-phrase",
+        DayYesterdayPhrase => "day-yesterday-phrase",
+        ChartWeeksHoursCaption => "chart-weeks-hours-caption",
+        GamePlayTime => "game-play-time",
+        GamePlayTimeTip => "game-play-time-tip",
+        GamePlayTimeTipDegraded => "game-play-time-tip-degraded",
+        GameSessions => "game-sessions",
+        GameAverage => "game-average",
+        GameOpen => "game-open",
+        GameOpenTip => "game-open-tip",
+        GameNoSession => "game-no-session",
+        GameChartWeeks => "game-chart-weeks",
+        GameChartDays => "game-chart-days",
+        GameGroupLabel => "game-group-label",
+        GameGroupDays => "game-group-days",
+        GameGroupWeeks => "game-group-weeks",
+        GameOngoing => "game-ongoing",
     }
 }
 
@@ -112,6 +129,7 @@ message_ids! {
         UnrecognizedWaiting => "unrecognized-waiting",
         SpokenHours => "duration-spoken-hours",
         SpokenMinutes => "duration-spoken-minutes",
+        GameAllSessions => "game-all-sessions",
     }
 }
 
@@ -124,6 +142,7 @@ message_ids! {
         DateShort => "date-short",
         WeekdayShort => "weekday-short",
         WeekdayLong => "weekday-long",
+        DateMonth => "date-month",
     }
 }
 
@@ -135,7 +154,8 @@ impl Counted {
             | Counted::OthersToday
             | Counted::OthersWeek
             | Counted::UnrecognizedPrograms
-            | Counted::UnrecognizedWaiting => "count",
+            | Counted::UnrecognizedWaiting
+            | Counted::GameAllSessions => "count",
             Counted::SpokenHours => "hours",
             Counted::SpokenMinutes => "minutes",
         }
@@ -221,6 +241,45 @@ pub enum Template<'a> {
         date: &'a str,
         year: &'a str,
     },
+    ChartWeekCurrent {
+        date: &'a str,
+        duration: &'a str,
+    },
+    /// « semaine du 30 novembre » : `date` vient de [`I18n::date_month`].
+    WeekOf {
+        date: &'a str,
+    },
+    /// « le 22 nov. », après un nom.
+    DayOn {
+        date: &'a str,
+    },
+    GameSince {
+        date: &'a str,
+    },
+    /// `when` : « aujourd'hui », « jeudi », « le 22 nov. ».
+    GameLast {
+        when: &'a str,
+    },
+    GameOneSession {
+        when: &'a str,
+    },
+    /// « Avant le suivi (Steam) ».
+    GameBefore {
+        launcher: &'a str,
+    },
+    GameBeforeTip {
+        launcher: &'a str,
+    },
+    /// « Ven. 4 déc. » avant la majuscule.
+    SessionDay {
+        weekday: &'a str,
+        date: &'a str,
+    },
+    SessionAria {
+        day: &'a str,
+        times: &'a str,
+        duration: &'a str,
+    },
 }
 
 impl<'a> Template<'a> {
@@ -244,6 +303,16 @@ impl<'a> Template<'a> {
         "games-found",
         "games-no-match",
         "date-with-year",
+        "chart-week-current",
+        "week-of",
+        "day-on",
+        "game-since",
+        "game-last",
+        "game-one-session",
+        "game-before",
+        "game-before-tip",
+        "session-day",
+        "session-aria",
     ];
 
     const fn id(self) -> &'static str {
@@ -264,6 +333,16 @@ impl<'a> Template<'a> {
             Template::GamesFound { .. } => "games-found",
             Template::GamesNoMatch { .. } => "games-no-match",
             Template::DateWithYear { .. } => "date-with-year",
+            Template::ChartWeekCurrent { .. } => "chart-week-current",
+            Template::WeekOf { .. } => "week-of",
+            Template::DayOn { .. } => "day-on",
+            Template::GameSince { .. } => "game-since",
+            Template::GameLast { .. } => "game-last",
+            Template::GameOneSession { .. } => "game-one-session",
+            Template::GameBefore { .. } => "game-before",
+            Template::GameBeforeTip { .. } => "game-before-tip",
+            Template::SessionDay { .. } => "session-day",
+            Template::SessionAria { .. } => "session-aria",
         }
     }
 
@@ -289,7 +368,9 @@ impl<'a> Template<'a> {
                 set("duration", duration);
             }
             Template::UpdateAvailable { version } => set("version", version),
-            Template::ChartDay { date, duration } | Template::ChartDayToday { date, duration } => {
+            Template::ChartDay { date, duration }
+            | Template::ChartDayToday { date, duration }
+            | Template::ChartWeekCurrent { date, duration } => {
                 set("date", date);
                 set("duration", duration);
             }
@@ -327,6 +408,26 @@ impl<'a> Template<'a> {
             Template::DateWithYear { date, year } => {
                 set("date", date);
                 set("year", year);
+            }
+            Template::WeekOf { date } | Template::DayOn { date } | Template::GameSince { date } => {
+                set("date", date);
+            }
+            Template::GameLast { when } | Template::GameOneSession { when } => set("when", when),
+            Template::GameBefore { launcher } | Template::GameBeforeTip { launcher } => {
+                set("launcher", launcher);
+            }
+            Template::SessionDay { weekday, date } => {
+                set("weekday", weekday);
+                set("date", date);
+            }
+            Template::SessionAria {
+                day,
+                times,
+                duration,
+            } => {
+                set("day", day);
+                set("times", times);
+                set("duration", duration);
             }
         }
         args
@@ -423,6 +524,24 @@ impl I18n {
             _ => self.template(Template::DateWithYear {
                 date: &self.date_short(day),
                 year: &day.year().to_string(),
+            }),
+        }
+    }
+
+    /// Un jour du mois, sans jour de la semaine : « 30 novembre ».
+    pub fn date_month(&self, day: Date) -> String {
+        self.calendar(Calendar::DateMonth, day, false)
+    }
+
+    /// Le jour d'une dernière session dans une phrase : « dernière session
+    /// aujourd'hui », « … jeudi », « … le 22 nov. ».
+    pub fn day_phrase(&self, day: Date, today: Date) -> String {
+        match (today - day).get_days() {
+            0 => self.text(Text::DayTodayPhrase),
+            1 => self.text(Text::DayYesterdayPhrase),
+            2..=6 => self.day_from(day, today),
+            _ => self.template(Template::DayOn {
+                date: &self.day_from(day, today),
             }),
         }
     }

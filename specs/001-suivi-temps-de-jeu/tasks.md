@@ -164,8 +164,8 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 ### L18 · Fiche d'un jeu (issue #59)
 
-- [ ] T053 [P] [US3] Requêtes de la fiche dans `crates/store/src/game_detail.rs` : temps, sessions, moyenne, première et dernière date, série par jour ou par semaine, `prior_time.total_ms` à part (FR-011)
-- [ ] T054 [US3] Fiche dans `crates/ui/src/screens/game.rs` avec la visualisation du design system et la liste des sessions
+- [x] T053 [P] [US3] Requêtes de la fiche dans `crates/store/src/game_detail.rs` : temps, sessions, moyenne, première et dernière date, série par jour ou par semaine, `prior_time.total_ms` à part (FR-011)
+- [x] T054 [US3] Fiche dans `crates/ui/src/screens/game.rs` avec la visualisation du design system et la liste des sessions
 
 ### L19 · Jaquettes, noms officiels et réglage « Accès à Internet » (issue #60)
 

@@ -2,11 +2,11 @@
 //! écrans : une phrase d'aide, une légende, un détail.
 
 use gpui::{
-    Div, ElementId, InteractiveElement as _, ParentElement as _, Rgba, Role, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, div, px, relative,
+    Div, ElementId, FontWeight, InteractiveElement as _, ParentElement as _, Rgba, Role,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, div, px, relative,
 };
 
-use crate::theme::type_size;
+use crate::theme::{Colors, type_size};
 
 pub fn small(text: impl Into<SharedString>, color: Rgba) -> Div {
     div()
@@ -39,4 +39,18 @@ pub fn notice(
         .text_size(type_size::BODY)
         .line_height(relative(1.5))
         .text_color(color)
+}
+
+/// Étiquette d'une valeur (« Aujourd'hui »), lue avec elle.
+pub fn label(id: &'static str, text: String, colors: &Colors) -> Stateful<Div> {
+    let text = SharedString::from(text);
+    div()
+        .id(id)
+        .role(Role::Label)
+        .aria_label(text.clone())
+        .text_size(type_size::BODY)
+        .font_weight(FontWeight::MEDIUM)
+        .line_height(relative(type_size::LINE_HEIGHT_TEXT))
+        .text_color(colors.text_secondary)
+        .child(text)
 }

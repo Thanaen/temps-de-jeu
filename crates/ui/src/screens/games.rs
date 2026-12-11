@@ -6,22 +6,28 @@
 //! sont dessinées (DESIGN.md, règle 31). La liste est relue à `data_changed`.
 //! « aujourd'hui » et « hier » changent de sens à minuit : l'écran se
 //! réveille chaque minute et se redessine quand le jour a changé.
+//!
+//! Une ligne s'ouvre d'un clic, ou d'Entrée quand elle a le focus : la fiche
+//! du jeu (T054). Au retour, la recherche et la place dans la liste restent,
+//! et le focus revient sur la ligne du jeu.
 
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, Context, Div, Entity, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Role, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Task, Window, div, px, relative, uniform_list,
+    App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window, div, px, relative,
+    uniform_list,
 };
 use jiff::civil::Date;
 use tdj_core::format::{NBSP, number, search_key};
-use tdj_store::{LibraryGame, LibraryOrder};
+use tdj_store::{GameId, LibraryGame, LibraryOrder};
 
 use crate::appearance::Appearance;
 use crate::button::secondary_button;
@@ -29,14 +35,16 @@ use crate::clock::{Clock, until_next_minute};
 use crate::data::Database;
 use crate::duration::{DurationStyle, duration};
 use crate::feed::Feed;
+use crate::focus::inset_focus_ring;
 use crate::i18n::{Counted, I18n, Template, Text};
 use crate::monogram::monogram;
 use crate::name::{NameStyle, name_label};
 use crate::scroll::ListArea;
 use crate::search::SearchField;
 use crate::segmented::{Segment, segmented};
+use crate::tab::Screen;
 use crate::text::{exposed, notice};
-use crate::theme::{Colors, size, space, type_size};
+use crate::theme::{Colors, radius, size, space, type_size};
 
 /// Largeur de la colonne « Dernière session ».
 const LAST_WIDTH: gpui::Pixels = px(140.);
@@ -46,6 +54,9 @@ const TIME_WIDTH: gpui::Pixels = px(96.);
 const COVER_WIDTH: f32 = 32.;
 /// Place du bouton « … » du menu Corriger, réservée (DESIGN.md, règle 1).
 const MORE_WIDTH: gpui::Pixels = px(32.);
+/// Le fond du survol d'une ligne déborde d'autant de chaque côté ; le
+/// contenu ne bouge pas (design-system.md, « Ligne de jeu »).
+const ROW_BLEED: gpui::Pixels = px(12.);
 /// Longueur de la saisie redite dans « Aucun jeu ne correspond à … ».
 const QUERY_ECHO_CHARS: usize = 24;
 
@@ -66,12 +77,18 @@ pub struct Games {
     /// tri ou frappe.
     shown: Rc<Vec<usize>>,
     list: ListArea,
+    /// Le focus de chaque ligne, par jeu : il suit le jeu quand le tri ou
+    /// la recherche le déplacent.
+    row_focus: Rc<HashMap<GameId, FocusHandle>>,
     sort_focus: [FocusHandle; 2],
     show_all_focus: FocusHandle,
     /// Le jour du dernier dessin : la date des dernières sessions en dépend.
     today: Date,
     _minute: Task<()>,
 }
+
+/// Une ligne ouvre la fiche de son jeu.
+impl EventEmitter<Screen> for Games {}
 
 impl Games {
     pub fn new(feed: Entity<Feed>, window: &mut Window, cx: &mut Context<Games>) -> Games {
@@ -85,6 +102,7 @@ impl Games {
             query: String::new(),
             shown: Rc::default(),
             list: ListArea::new("screen-games"),
+            row_focus: Rc::default(),
             sort_focus: [
                 cx.focus_handle().tab_stop(true),
                 cx.focus_handle().tab_stop(true),
@@ -116,6 +134,21 @@ impl Games {
         self.search.clear(window, cx);
     }
 
+    /// Retour de la fiche de `game` : la recherche et la place dans la liste
+    /// restent, et le focus revient sur la ligne du jeu s'il est encore là.
+    pub fn come_back(&self, game: GameId, window: &mut Window, cx: &mut App) {
+        let Some(loaded) = &self.loaded else {
+            return;
+        };
+        let Some(row) = self.shown.iter().position(|&i| loaded.games[i].id == game) else {
+            return;
+        };
+        self.list.reveal(row);
+        if let Some(focus) = self.row_focus.get(&game) {
+            window.focus(focus, cx);
+        }
+    }
+
     /// Ctrl+F ou Cmd+F : le focus dans le champ, son texte sélectionné.
     /// Sans champ, rien ne bouge.
     pub fn focus_search(&self, window: &mut Window, cx: &mut App) {
@@ -142,6 +175,18 @@ impl Games {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// Le focus de la ligne du jeu nommé `name`.
+    #[cfg(test)]
+    pub(crate) fn row_focus_for_test(&self, name: &str) -> Option<FocusHandle> {
+        let game = self
+            .loaded
+            .as_ref()?
+            .games
+            .iter()
+            .find(|g| g.name == name)?;
+        self.row_focus.get(&game.id).cloned()
     }
 
     #[cfg(test)]
@@ -173,6 +218,18 @@ impl Games {
         }
         if let Some(mut games) = cx.global::<Database>().read(|store| store.library()) {
             self.order.sort(&mut games);
+            let mut focus = std::mem::take(Rc::make_mut(&mut self.row_focus));
+            self.row_focus = Rc::new(
+                games
+                    .iter()
+                    .map(|game| {
+                        let handle = focus
+                            .remove(&game.id)
+                            .unwrap_or_else(|| cx.focus_handle().tab_stop(true));
+                        (game.id, handle)
+                    })
+                    .collect(),
+            );
             self.loaded = Some(Loaded {
                 version,
                 games: Rc::new(games),
@@ -460,9 +517,17 @@ fn row_aria(game: &LibraryGame, last: &str, i18n: &I18n) -> String {
 }
 
 /// Une ligne : visuel, nom (et temps d'avant le suivi), dernière session,
-/// temps de jeu.
-fn game_row(index: usize, game: &LibraryGame, today: Date, cx: &App) -> Stateful<Div> {
+/// temps de jeu. Un clic, ou Entrée quand elle a le focus, ouvre la fiche.
+fn game_row(
+    index: usize,
+    game: &LibraryGame,
+    focus: Option<&FocusHandle>,
+    today: Date,
+    screen: WeakEntity<Games>,
+    cx: &App,
+) -> Stateful<Div> {
     let colors = Appearance::colors(cx);
+    let id = game.id;
     let i18n = cx.global::<I18n>();
     let last = match game.last_session {
         Some(last) => i18n.day_from(last.wall.date(), today),
@@ -492,6 +557,7 @@ fn game_row(index: usize, game: &LibraryGame, today: Date, cx: &App) -> Stateful
                     }))),
             )
         });
+    let ring = inset_focus_ring(&colors);
     div()
         .id(("games-row", index))
         .role(Role::ListItem)
@@ -505,28 +571,42 @@ fn game_row(index: usize, game: &LibraryGame, today: Date, cx: &App) -> Stateful
                 .max_w(size::CONTENT_MAX_WIDTH)
                 .px(size::PAGE_MARGIN)
                 .child(
-                    columns(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::S4)
-                            .child(monogram(&game.name, COVER_WIDTH, &colors))
-                            .child(label),
-                        div()
-                            .whitespace_nowrap()
-                            .text_size(type_size::SMALL)
-                            .text_color(colors.text_secondary)
-                            .child(SharedString::from(last)),
-                        duration(
-                            ("games-time", index),
-                            game.active,
-                            &DurationStyle::lead(&colors, FontWeight::NORMAL),
-                            i18n,
+                    div()
+                        .id(("games-open", index))
+                        .when_some(focus, |row, focus| row.track_focus(focus))
+                        .mx(-ROW_BLEED)
+                        .px(ROW_BLEED)
+                        .rounded(radius::MD)
+                        .cursor_pointer()
+                        .hover(|style| style.bg(colors.bg_hover))
+                        .focus_visible(move |style| style.shadow(ring.clone()))
+                        .on_click(move |_: &ClickEvent, _, cx| {
+                            screen.update(cx, |_, cx| cx.emit(Screen::Game(id))).ok();
+                        })
+                        .child(
+                            columns(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(space::S4)
+                                    .child(monogram(&game.name, COVER_WIDTH, &colors))
+                                    .child(label),
+                                div()
+                                    .whitespace_nowrap()
+                                    .text_size(type_size::SMALL)
+                                    .text_color(colors.text_secondary)
+                                    .child(SharedString::from(last)),
+                                duration(
+                                    ("games-time", index),
+                                    game.active,
+                                    &DurationStyle::lead(&colors, FontWeight::NORMAL),
+                                    i18n,
+                                ),
+                            )
+                            .py(space::S2)
+                            .border_b_1()
+                            .border_color(colors.border_subtle),
                         ),
-                    )
-                    .py(space::S2)
-                    .border_b_1()
-                    .border_color(colors.border_subtle),
                 ),
         )
 }
@@ -577,9 +657,21 @@ impl Render for Games {
         if shown.is_empty() {
             return screen;
         }
+        let row_focus = Rc::clone(&self.row_focus);
+        let screen_entity = cx.entity().downgrade();
         let list = uniform_list("games-list", shown.len(), move |range, _, cx| {
             range
-                .map(|index| game_row(index, &games[shown[index]], today, cx))
+                .map(|index| {
+                    let game = &games[shown[index]];
+                    game_row(
+                        index,
+                        game,
+                        row_focus.get(&game.id),
+                        today,
+                        screen_entity.clone(),
+                        cx,
+                    )
+                })
                 .collect()
         })
         .pb(size::PAGE_MARGIN);

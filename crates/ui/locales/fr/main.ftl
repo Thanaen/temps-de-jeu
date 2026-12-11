@@ -214,3 +214,58 @@ weekday-long =
        *[7] dimanche
     }
 date-with-year = { $date } { $year }
+
+# Fiche d'un jeu.
+game-play-time = Temps de jeu
+game-play-time-tip = Temps actif : jeu au premier plan, avec une action dans les 5 dernières minutes.
+game-play-time-tip-degraded = Temps actif : le jeu tourne, avec une action dans les 5 dernières minutes. Ce système n’indique pas quelle fenêtre est au premier plan.
+game-sessions = Sessions
+game-average = Session moyenne
+game-open = Jeu ouvert
+game-open-tip = Temps pendant lequel le jeu est resté ouvert, pauses comprises.
+game-before = Avant le suivi ({ $launcher })
+game-before-tip = Temps compté par { $launcher } avant le début du suivi.
+game-no-session = Aucune session depuis le début du suivi. Les prochaines apparaîtront ici.
+game-chart-weeks = Temps de jeu par semaine
+game-chart-days = Temps de jeu par jour
+game-group-label = Regrouper par
+game-group-days = Jours
+game-group-weeks = Semaines
+game-ongoing = en cours
+# Ligne sous le nom : « Steam · suivi depuis le 12 oct. 2026 · dernière session aujourd’hui ».
+game-since = suivi depuis le { $date }
+game-last = dernière session { $when }
+game-one-session = une session, { $when }
+# Un jour écrit en date (« 22 nov. ») prend « le » après un nom : « dernière session le 22 nov. ».
+day-on = le { $date }
+# Jour d’une session de la fiche : « Ven. 4 déc. ».
+session-day = { $weekday } { $date }
+session-aria = { $day }, { $times } : { $duration }
+game-all-sessions =
+    { $count ->
+        [one] La session
+       *[other] Les { $number } sessions
+    }
+week-of = semaine du { $date }
+chart-week-current = { $date } : { $duration } (cette semaine)
+chart-weeks-hours-caption = Par semaine, en heures
+date-month =
+    { $day ->
+        [1] 1er
+       *[other] { $day }
+    } { $month ->
+        [1] janvier
+        [2] février
+        [3] mars
+        [4] avril
+        [5] mai
+        [6] juin
+        [7] juillet
+        [8] août
+        [9] septembre
+        [10] octobre
+        [11] novembre
+       *[12] décembre
+    }
+day-today-phrase = aujourd’hui
+day-yesterday-phrase = hier

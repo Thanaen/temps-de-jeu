@@ -604,3 +604,89 @@ fn ctrl_f_does_nothing_with_a_single_game(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(SEARCH_KEY);
     assert!(!search_focused(&fixture, cx));
 }
+
+fn row_focus(fixture: &Fixture, cx: &mut VisualTestContext, name: &str) -> FocusHandle {
+    fixture.shell.read_with(cx, |shell, cx| {
+        shell
+            .games
+            .read(cx)
+            .row_focus_for_test(name)
+            .expect("ligne du jeu")
+    })
+}
+
+fn sheet_name(fixture: &Fixture, cx: &mut VisualTestContext) -> Option<String> {
+    fixture.shell.read_with(cx, |shell, cx| {
+        shell
+            .game
+            .read(cx)
+            .detail_for_test()
+            .map(|detail| detail.name.clone())
+    })
+}
+
+#[gpui::test]
+fn enter_on_a_game_opens_its_sheet_under_the_games_tab(cx: &mut TestAppContext) {
+    let (fixture, cx) = three_games(cx);
+    let coeur = row_focus(&fixture, cx, "Cœur de pierre");
+    assert!(tab_to(&fixture, cx, 12, |_| coeur.clone()));
+    press(cx, "enter");
+    assert!(matches!(screen(&fixture, cx), Screen::Game(_)));
+    assert_eq!(screen(&fixture, cx).tab(), Some(Tab::Games));
+    assert_eq!(sheet_name(&fixture, cx).as_deref(), Some("Cœur de pierre"));
+    // Le focus passe au lien « Jeux », qui ramène à la liste et à la ligne.
+    let back = fixture
+        .shell
+        .read_with(cx, |shell, cx| shell.game.read(cx).back_focus().clone());
+    assert!(cx.update(|window, _| back.is_focused(window)));
+    press(cx, "enter");
+    assert_eq!(screen(&fixture, cx), Screen::Tab(Tab::Games));
+    cx.run_until_parked();
+    assert!(cx.update(|window, _| coeur.is_focused(window)));
+}
+
+#[gpui::test]
+fn the_games_search_survives_a_round_trip_to_a_sheet(cx: &mut TestAppContext) {
+    let (fixture, cx) = three_games(cx);
+    cx.simulate_keystrokes(SEARCH_KEY);
+    cx.simulate_input("orb");
+    assert_eq!(games(&fixture, cx), ["Orbite basse"]);
+    let orbite = row_focus(&fixture, cx, "Orbite basse");
+    assert!(tab_to(&fixture, cx, 12, |_| orbite.clone()));
+    press(cx, "enter");
+    assert_eq!(sheet_name(&fixture, cx).as_deref(), Some("Orbite basse"));
+    // Le lien « Jeux » et l'onglet Jeux ramènent tous deux à la recherche.
+    fixture
+        .shell
+        .update_in(cx, |shell, window, cx| shell.select(Tab::Games, window, cx));
+    assert_eq!(search_value(&fixture, cx), "orb");
+    assert_eq!(games(&fixture, cx), ["Orbite basse"]);
+    // Changer d'onglet, lui, efface la recherche.
+    fixture
+        .shell
+        .update_in(cx, |shell, window, cx| shell.select(Tab::Home, window, cx));
+    fixture
+        .shell
+        .update_in(cx, |shell, window, cx| shell.select(Tab::Games, window, cx));
+    assert_eq!(search_value(&fixture, cx), "");
+}
+
+#[gpui::test]
+fn a_game_deleted_while_its_sheet_is_shown_returns_to_the_games_tab(cx: &mut TestAppContext) {
+    let (fixture, cx) = three_games(cx);
+    let orbite = row_focus(&fixture, cx, "Orbite basse");
+    assert!(tab_to(&fixture, cx, 12, |_| orbite.clone()));
+    press(cx, "enter");
+    assert!(matches!(screen(&fixture, cx), Screen::Game(_)));
+    fixture
+        .store
+        .connection()
+        .execute(
+            "UPDATE game SET purge_after = 9 WHERE detected_name = 'Orbite basse'",
+            [],
+        )
+        .unwrap();
+    fixture.send(cx, FeedEvent::DataChanged);
+    assert_eq!(screen(&fixture, cx), Screen::Tab(Tab::Games));
+    assert_eq!(games(&fixture, cx), ["Astérie", "Cœur de pierre"]);
+}

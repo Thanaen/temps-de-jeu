@@ -5,6 +5,7 @@ use gpui::{Pixels, Rgba, Styled as _, Svg, svg};
 
 #[derive(Debug, Clone, Copy)]
 pub enum Icon {
+    Back,
     ChevronRight,
     ChevronDown,
     ChevronUp,
@@ -20,6 +21,7 @@ pub enum Icon {
 impl Icon {
     fn data(self) -> &'static [u8] {
         match self {
+            Icon::Back => include_bytes!("../assets/icons/arrow-left.svg"),
             Icon::ChevronRight => include_bytes!("../assets/icons/chevron-right.svg"),
             Icon::ChevronDown => include_bytes!("../assets/icons/chevron-down.svg"),
             Icon::ChevronUp => include_bytes!("../assets/icons/chevron-up.svg"),

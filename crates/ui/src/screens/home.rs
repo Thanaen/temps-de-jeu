@@ -36,14 +36,15 @@ use crate::duration::{DurationStyle, duration};
 use crate::env::Env;
 use crate::feed::Feed;
 use crate::i18n::{Counted, I18n, Template, Text};
+use crate::link::expander;
 use crate::scroll::ScrollArea;
 use crate::tab::Screen;
-use crate::text::{exposed, notice};
+use crate::text::{exposed, label, notice};
 use crate::theme::{Colors, size, space, type_size};
 use crate::tooltip::{BoundsCell, measure};
 
 use model::{Compare, HomeView};
-use parts::{expander, label, rank_list, ready_card, today_lines};
+use parts::{rank_list, ready_card, today_lines};
 
 /// Ce que la base a donné, et quand.
 struct Loaded {
@@ -276,6 +277,7 @@ impl Home {
             i18n.count(Counted::OthersWeek, (games.len() - shown) as u64)
         };
         block.child(div().mt(space::S1).flex().child(expander(
+            "rank-expander",
             text,
             self.expanded,
             &self.expander_focus,

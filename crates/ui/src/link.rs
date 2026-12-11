@@ -73,3 +73,51 @@ pub fn text_link(
                 .group_hover(id, move |style| style.text_color(hover)),
         )
 }
+
+/// « ← Jeux » : la flèche avant le texte, sur une ligne de 32 px.
+pub fn back_link(
+    id: &'static str,
+    label: String,
+    focus: &FocusHandle,
+    colors: &Colors,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let (rest, hover) = (colors.text_secondary, colors.text_primary);
+    let label = SharedString::from(label);
+    link(id, focus, colors.bg_app, colors, on_click)
+        .aria_label(label.clone())
+        .self_start()
+        .gap(space::S2)
+        .h(size::CONTROL_HEIGHT)
+        .text_size(type_size::SMALL)
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rest)
+        .hover(move |style| style.text_color(hover))
+        .child(
+            Icon::Back
+                .element(px(16.), rest)
+                .group_hover(id, move |style| style.text_color(hover)),
+        )
+        .child(label)
+}
+
+/// « et 4 autres jeux cette semaine », « Les 31 sessions » : déplie la
+/// liste sur place.
+pub fn expander(
+    id: &'static str,
+    text: String,
+    open: bool,
+    focus: &FocusHandle,
+    colors: &Colors,
+    on_click: impl Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> Stateful<Div> {
+    let icon = if open {
+        Icon::ChevronUp
+    } else {
+        Icon::ChevronDown
+    };
+    text_link(id, text, icon, focus, colors.bg_app, colors, on_click)
+        .role(Role::Button)
+        .aria_expanded(open)
+        .self_start()
+}

@@ -96,6 +96,11 @@ impl ListArea {
         self.handle.scroll_to_item(0, ScrollStrategy::Top);
     }
 
+    /// Fait défiler juste assez pour montrer la ligne `index`.
+    pub fn reveal(&self, index: usize) {
+        self.handle.scroll_to_item(index, ScrollStrategy::Nearest);
+    }
+
     #[cfg(test)]
     pub fn scroll_to_item(&self, index: usize) {
         self.handle.scroll_to_item(index, ScrollStrategy::Top);

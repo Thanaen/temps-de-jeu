@@ -1,6 +1,5 @@
-use jiff::civil::date;
+use jiff::civil::{Date, date};
 use rusqlite::params;
-use tdj_core::platform::Weekday;
 
 use super::*;
 use crate::test_history::*;
@@ -25,6 +24,7 @@ fn the_sheet_sums_every_counted_session_of_the_game() {
     let asterie = detail(&history, history.asterie);
 
     assert_eq!(asterie.name, "Astérie");
+    assert_eq!(asterie.launchers, [Launcher::Steam]);
     assert_eq!(
         sessions(&asterie),
         [
@@ -36,7 +36,6 @@ fn the_sheet_sums_every_counted_session_of_the_game() {
     );
     assert_eq!(asterie.active, hours(7));
     assert_eq!(asterie.launched, hours(7));
-    assert_eq!(asterie.average(), Some(hours(7) / 4));
     assert_eq!(
         asterie.first_session().map(|s| s.started.date()),
         Some(date(2026, 11, 24))
@@ -49,7 +48,7 @@ fn the_sheet_sums_every_counted_session_of_the_game() {
 }
 
 #[test]
-fn days_and_weeks_follow_the_local_date_where_a_session_starts() {
+fn days_follow_the_local_date_where_a_session_starts() {
     let history = history();
     // Commencée le 1er décembre à 23 h, finie le 2 : comptée le 1er (FR-054).
     history.play(
@@ -76,15 +75,6 @@ fn days_and_weeks_follow_the_local_date_where_a_session_starts() {
             (date(2026, 12, 4), 120),
         ]
     );
-    let weeks: Vec<(Date, u64)> = asterie
-        .weeks(Weekday::Monday)
-        .iter()
-        .map(|w| (w.week.first(), w.active.as_secs() / 60))
-        .collect();
-    assert_eq!(
-        weeks,
-        [(date(2026, 11, 23), 240), (date(2026, 11, 30), 300)]
-    );
 }
 
 #[test]
@@ -108,6 +98,7 @@ fn a_merged_game_brings_its_sessions_and_its_time_before_tracking() {
     let asterie = detail(&history, history.asterie);
 
     assert_eq!(asterie.sessions.len(), 5);
+    // Le temps importé n'entre pas dans le temps de jeu.
     assert_eq!(asterie.active, hours(7) + hours(1) / 2);
     assert_eq!(
         asterie.before_tracking,
@@ -122,8 +113,6 @@ fn a_merged_game_brings_its_sessions_and_its_time_before_tracking() {
             },
         ]
     );
-    // Le temps importé n'entre ni dans le temps de jeu ni dans la moyenne.
-    assert_eq!(asterie.average(), Some((hours(7) + hours(1) / 2) / 5));
     // Le jeu fusionné n'a plus de fiche à lui.
     assert_eq!(history.read.game_detail(history.prototype).unwrap(), None);
 }
@@ -146,7 +135,7 @@ fn nothing_being_deleted_is_shown() {
 }
 
 #[test]
-fn a_game_known_only_from_its_launcher_has_no_session_and_no_average() {
+fn a_game_known_only_from_its_launcher_has_no_session() {
     let history = history();
     let game = history.prototype;
     history.sql(
@@ -163,7 +152,6 @@ fn a_game_known_only_from_its_launcher_has_no_session_and_no_average() {
     assert!(prototype.sessions.is_empty());
     assert!(prototype.days.is_empty());
     assert_eq!(prototype.active, Duration::ZERO);
-    assert_eq!(prototype.average(), None);
     assert_eq!(prototype.first_session(), None);
     assert_eq!(
         prototype.before_tracking,

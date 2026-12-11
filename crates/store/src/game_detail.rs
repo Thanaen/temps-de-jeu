@@ -7,16 +7,13 @@
 //! compté. Le temps importé des launchers reste à part : il n'entre ni dans
 //! le temps de jeu, ni dans la moyenne, ni dans la série (FR-011, FR-032).
 
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 use jiff::Timestamp;
-use jiff::civil::{Date, DateTime};
+use jiff::civil::DateTime;
 use rusqlite::OptionalExtension;
 use rusqlite::types::Type;
 use tdj_core::model::{GameId, Launcher, SessionId};
-use tdj_core::platform::Weekday;
-use tdj_core::week::Week;
 
 use crate::counted::{COUNTED_FROM, GAME_NAME};
 use crate::stats::{DayTotal, date_column, millis, timestamp, wall_time};
@@ -27,6 +24,9 @@ use crate::{ReadStore, Result};
 pub struct GameDetail {
     pub id: GameId,
     pub name: String,
+    /// Les launchers qui le connaissent, le sien et ceux des jeux fusionnés
+    /// dans le sien, dans l'ordre de [`Launcher::ALL`].
+    pub launchers: Vec<Launcher>,
     /// Temps actif de ses sessions comptées.
     pub active: Duration,
     /// Temps pendant lequel il est resté ouvert, pauses comprises (« Jeu
@@ -65,20 +65,7 @@ pub struct GameSession {
     pub is_open: bool,
 }
 
-/// Temps actif d'une semaine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WeekTotal {
-    pub week: Week,
-    pub active: Duration,
-}
-
 impl GameDetail {
-    /// Durée moyenne d'une session, `None` sans session.
-    pub fn average(&self) -> Option<Duration> {
-        let count = u32::try_from(self.sessions.len()).ok().filter(|n| *n > 0)?;
-        Some(self.active / count)
-    }
-
     /// La première session, la plus ancienne.
     pub fn first_session(&self) -> Option<&GameSession> {
         self.sessions.last()
@@ -87,23 +74,6 @@ impl GameDetail {
     /// La dernière session, la plus récente.
     pub fn last_session(&self) -> Option<&GameSession> {
         self.sessions.first()
-    }
-
-    /// Les jours joués regroupés par semaine, de la plus ancienne à la plus
-    /// récente. Une semaine sans session n'a pas de ligne.
-    pub fn weeks(&self, first_weekday: Weekday) -> Vec<WeekTotal> {
-        let mut weeks: BTreeMap<Date, WeekTotal> = BTreeMap::new();
-        for day in &self.days {
-            let week = Week::containing(day.date, first_weekday);
-            weeks
-                .entry(week.first())
-                .or_insert(WeekTotal {
-                    week,
-                    active: Duration::ZERO,
-                })
-                .active += day.active;
-        }
-        weeks.into_values().collect()
     }
 }
 
@@ -120,6 +90,7 @@ impl ReadStore {
         let detail = GameDetail {
             id,
             name,
+            launchers: self.detail_launchers(id)?,
             active: sessions.iter().map(|s| s.active).sum(),
             launched: sessions.iter().map(|s| s.launched).sum(),
             before_tracking: self.detail_prior_time(id)?,
@@ -181,6 +152,22 @@ impl ReadStore {
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    fn detail_launchers(&self, id: GameId) -> Result<Vec<Launcher>> {
+        let mut statement = self.conn.prepare(
+            "SELECT DISTINCT s.launcher
+             FROM game_source s JOIN game g ON g.id = s.game_id
+             WHERE COALESCE(g.merged_into, g.id) = ?1 AND g.purge_after IS NULL",
+        )?;
+        let rows = statement.query_map([id.0], |row| row.get::<_, String>(0))?;
+        let mut launchers = Vec::new();
+        for row in rows {
+            // Catalogue, émulateur ou ajout à la main : pas un launcher.
+            launchers.extend(Launcher::parse(&row?));
+        }
+        launchers.sort_by_key(|l| Launcher::ALL.iter().position(|x| x == l));
+        Ok(launchers)
     }
 
     /// Le temps importé du jeu et des jeux fusionnés dans le sien, par

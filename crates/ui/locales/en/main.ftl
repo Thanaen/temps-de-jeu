@@ -208,3 +208,55 @@ weekday-long =
        *[7] Sunday
     }
 date-with-year = { $date }, { $year }
+
+# Game page.
+game-play-time = Play time
+game-play-time-tip = Active time: game in the foreground, with input in the last 5 minutes.
+game-play-time-tip-degraded = Active time: game running, with input in the last 5 minutes. This system does not report which window is in the foreground.
+game-sessions = Sessions
+game-average = Average session
+game-open = Game open
+game-open-tip = Time the game stayed open, breaks included.
+game-before = Before tracking ({ $launcher })
+game-before-tip = Time counted by { $launcher } before tracking started.
+game-no-session = No sessions since tracking started. New ones will appear here.
+game-chart-weeks = Play time per week
+game-chart-days = Play time per day
+game-group-label = Group by
+game-group-days = Days
+game-group-weeks = Weeks
+game-ongoing = ongoing
+# Line under the name: "Steam · tracked since Oct 12, 2026 · last session today".
+game-since = tracked since { $date }
+game-last = last session { $when }
+game-one-session = one session, { $when }
+# A day written as a date ("Nov 22") takes "on" after a noun: "last session on Nov 22".
+day-on = on { $date }
+# Day of a session on the game page: "Fri, Dec 4".
+session-day = { $weekday }, { $date }
+session-aria = { $day }, { $times }: { $duration }
+game-all-sessions =
+    { $count ->
+        [one] The session
+       *[other] All { $number } sessions
+    }
+week-of = week of { $date }
+chart-week-current = { $date }: { $duration } (this week)
+chart-weeks-hours-caption = Per week, in hours
+date-month =
+    { $month ->
+        [1] January
+        [2] February
+        [3] March
+        [4] April
+        [5] May
+        [6] June
+        [7] July
+        [8] August
+        [9] September
+        [10] October
+        [11] November
+       *[12] December
+    } { $day }
+day-today-phrase = today
+day-yesterday-phrase = yesterday
