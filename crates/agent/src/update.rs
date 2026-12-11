@@ -9,7 +9,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use tdj_net::update::Fetched;
 use tdj_store::Store;
 
-use crate::report;
+use crate::{internet_access, report};
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
@@ -129,14 +129,6 @@ fn write(store: &Store, key: &str, value: &str) -> bool {
         .set_app_state(key, value)
         .inspect_err(|e| report(format!("écriture de {key} : {e}")))
         .is_ok()
-}
-
-/// Illisible, le réglage vaut coupé : pas de requête sur un doute.
-fn internet_access(store: &Store) -> bool {
-    store
-        .internet_access()
-        .inspect_err(|e| report(format!("lecture de l'accès à Internet : {e}")))
-        .unwrap_or(false)
 }
 
 /// Un jour depuis la dernière requête, ou une horloge revenue en arrière.

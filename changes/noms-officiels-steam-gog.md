@@ -1,0 +1,2 @@
+fr: Les jeux de Steam et de GOG prennent leur nom officiel, et leur jaquette est téléchargée une fois pour toutes. La requête ne contient que l'identifiant du jeu dans sa boutique, et n'a pas lieu quand l'accès à Internet est coupé.
+en: Steam and GOG games take their official name, and their cover is downloaded once and for all. The request contains only the game's ID in its store, and is not made when Internet access is turned off.

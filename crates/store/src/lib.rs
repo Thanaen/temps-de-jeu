@@ -14,6 +14,7 @@ mod counted;
 mod game_detail;
 mod library;
 mod live;
+mod metadata;
 mod purge;
 mod stats;
 #[cfg(test)]
@@ -23,6 +24,7 @@ mod write;
 pub use game_detail::{GameDetail, GameSession, PriorTime};
 pub use library::{LastSession, LibraryGame, LibraryOrder};
 pub use live::GameName;
+pub use metadata::{MetadataOutcome, MetadataRequest, RETRY_AFTER_MS};
 pub use purge::PurgeReport;
 pub use stats::{DayTotal, GameTotal, WeekStats};
 pub use tdj_core::model::{GameId, ProgramId, SessionId};

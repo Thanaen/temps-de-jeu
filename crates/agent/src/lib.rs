@@ -19,6 +19,7 @@ use inbox::{Doorbell, Input};
 use system::SystemAgent;
 use tray::{Texts, Tray};
 
+mod covers;
 mod inbox;
 mod ipc;
 #[cfg(any(windows, target_os = "macos", test))]
@@ -35,6 +36,15 @@ pub use run::{Agent, Tick};
 /// s'arrête pas pour autant.
 pub(crate) fn report(e: impl Display) {
     eprintln!("temps-de-jeu : {e}");
+}
+
+/// « Accès à Internet » (FR-036). Illisible, le réglage vaut coupé : pas de
+/// requête sur un doute.
+pub(crate) fn internet_access(store: &Store) -> bool {
+    store
+        .internet_access()
+        .inspect_err(|e| report(format!("lecture de l'accès à Internet : {e}")))
+        .unwrap_or(false)
 }
 
 /// Point d'entrée de `temps-de-jeu --agent`.
@@ -97,6 +107,8 @@ struct Running {
     /// `None` sans zone de notification.
     tray: Option<Tray>,
     updates: update::Updates,
+    /// `None` sans dossier de données où ranger les jaquettes.
+    covers: Option<covers::Covers>,
     due: Instant,
     stopped: bool,
 }
@@ -110,12 +122,23 @@ impl Running {
     ) -> Running {
         let service = ipc::Service::start(Arc::clone(&server), app_version, doorbell.clone());
         let updates = update::Updates::new(agent.store(), app_version, update::Updates::github());
+        let covers = tdj_store::data_dir()
+            .inspect_err(|e| report(format!("jaquettes : {e}")))
+            .ok()
+            .map(|dir| {
+                covers::Covers::new(
+                    agent.store(),
+                    dir.join(covers::COVERS_DIR),
+                    covers::Covers::shops(),
+                )
+            });
         Running {
             agent,
             server,
             service,
             tray: None,
             updates,
+            covers,
             due: Instant::now(),
             stopped: false,
         }
@@ -144,12 +167,16 @@ impl Running {
         let tick = self.agent.tick();
         let now_ms = jiff::Timestamp::now().as_millisecond();
         self.updates.poll(self.agent.store(), now_ms);
+        let named = self
+            .covers
+            .as_mut()
+            .is_some_and(|covers| covers.poll(self.agent.store(), now_ms));
         let live = self.live();
         if let Some(tray) = &mut self.tray {
             tray.show(&live);
         }
         let now = Instant::now();
-        self.service.publish(live, tick.wrote, now);
+        self.service.publish(live, tick.wrote || named, now);
         self.due = now + tick.next;
     }
 

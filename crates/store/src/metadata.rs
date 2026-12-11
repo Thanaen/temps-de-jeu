@@ -1,0 +1,136 @@
+//! Métadonnées des jeux (FR-034, FR-035, data-model.md `game_metadata`) :
+//! quel jeu demander à sa boutique, et ce qu'elle a rendu.
+
+use rusqlite::{OptionalExtension as _, params};
+use tdj_core::model::Launcher;
+
+use crate::{GameId, Result, Store};
+
+/// Un échec est retenté au plus une fois par jour (FR-035).
+pub const RETRY_AFTER_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// Les boutiques qu'on sait interroger ; Steam d'abord quand un jeu a les
+/// deux.
+const FIRST_SHOP: Launcher = Launcher::Steam;
+const SECOND_SHOP: Launcher = Launcher::Gog;
+
+/// Ce qu'il faut demander pour un jeu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetadataRequest {
+    pub game: GameId,
+    pub launcher: Launcher,
+    pub external_id: String,
+}
+
+/// L'issue d'une demande.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MetadataOutcome {
+    /// La boutique a répondu ; nom et jaquette peuvent manquer. Jamais
+    /// redemandé (SC-008).
+    Fetched {
+        official_name: Option<String>,
+        cover_file: Option<String>,
+    },
+    /// La boutique ne connaît pas le jeu. Jamais redemandé.
+    Unavailable,
+}
+
+impl Store {
+    /// Le prochain jeu à demander : un jeu de Steam ou de GOG, ni fusionné ni
+    /// en attente de suppression, jamais demandé, ou dont la dernière
+    /// tentative a échoué il y a plus d'un jour (ou plus tard que
+    /// maintenant, si l'horloge a reculé). Le plus ancien d'abord.
+    pub fn next_metadata_request(&self, now_ms: i64) -> Result<Option<MetadataRequest>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT g.id, s.launcher, s.external_id
+                 FROM game g
+                 JOIN game_source s ON s.game_id = g.id
+                 LEFT JOIN game_metadata md ON md.game_id = g.id
+                 WHERE g.merged_into IS NULL AND g.purge_after IS NULL
+                   AND s.launcher IN (?1, ?2)
+                   AND (md.game_id IS NULL
+                        OR (md.status = 'failed'
+                            -- Une tentative datée du futur : l'horloge a
+                            -- reculé depuis, on ne l'attend pas.
+                            AND (md.last_attempt_at <= ?3 OR md.last_attempt_at > ?4)))
+                 ORDER BY g.id, CASE s.launcher WHEN ?1 THEN 0 ELSE 1 END
+                 LIMIT 1",
+                params![
+                    FIRST_SHOP.as_str(),
+                    SECOND_SHOP.as_str(),
+                    now_ms - RETRY_AFTER_MS,
+                    now_ms
+                ],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        Ok(row.and_then(|(game, launcher, external_id)| {
+            Some(MetadataRequest {
+                game: GameId(game),
+                launcher: Launcher::parse(&launcher)?,
+                external_id,
+            })
+        }))
+    }
+
+    /// Noté avant la requête, comme un échec : un agent arrêté pendant
+    /// qu'elle part ne la refait pas avant un jour.
+    pub fn note_metadata_attempt(&self, game: GameId, now_ms: i64) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO game_metadata (game_id, status, last_attempt_at)
+             VALUES (?1, 'failed', ?2)
+             ON CONFLICT (game_id) DO UPDATE
+                 SET status = 'failed', last_attempt_at = excluded.last_attempt_at",
+            params![game.0, now_ms],
+        )?;
+        Ok(())
+    }
+
+    /// Range la réponse de la boutique. Rend `false` si le jeu a disparu
+    /// entre-temps.
+    pub fn set_metadata(
+        &self,
+        game: GameId,
+        outcome: &MetadataOutcome,
+        now_ms: i64,
+    ) -> Result<bool> {
+        let (status, official_name, cover_file) = match outcome {
+            MetadataOutcome::Fetched {
+                official_name,
+                cover_file,
+            } => ("fetched", official_name.as_deref(), cover_file.as_deref()),
+            MetadataOutcome::Unavailable => ("unavailable", None, None),
+        };
+        let changed = self.conn.execute(
+            "INSERT INTO game_metadata (game_id, official_name, cover_file, status, last_attempt_at)
+             SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (SELECT 1 FROM game WHERE id = ?1)
+             ON CONFLICT (game_id) DO UPDATE
+                 SET official_name = excluded.official_name,
+                     cover_file = excluded.cover_file,
+                     status = excluded.status,
+                     last_attempt_at = excluded.last_attempt_at",
+            params![game.0, official_name, cover_file, status, now_ms],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Les fichiers de jaquette que la base cite encore.
+    pub fn cover_files(&self) -> Result<Vec<String>> {
+        Ok(self
+            .conn
+            .prepare("SELECT cover_file FROM game_metadata WHERE cover_file IS NOT NULL")?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+#[cfg(test)]
+mod tests;

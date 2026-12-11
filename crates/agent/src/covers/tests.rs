@@ -1,0 +1,247 @@
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use tdj_core::identity::Title;
+use tdj_core::model::SourceKind;
+use tdj_net::metadata::{ImageFormat, Metadata};
+
+use super::*;
+
+const DAY_MS: i64 = tdj_store::RETRY_AFTER_MS;
+const JPEG: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0];
+
+/// Une fausse boutique : rend `answer` et note ce qu'on lui demande.
+struct Fake {
+    asked: Arc<Mutex<Vec<(Launcher, String)>>>,
+    fetch: Fetch,
+}
+
+fn fake(answer: Result<Fetched, String>) -> Fake {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&asked);
+    let fetch: Fetch = Arc::new(move |request: &MetadataRequest| {
+        seen.lock()
+            .unwrap()
+            .push((request.launcher, request.external_id.clone()));
+        answer.clone()
+    });
+    Fake { asked, fetch }
+}
+
+fn found(name: &str, cover: bool) -> Result<Fetched, String> {
+    Ok(Fetched::Found(Metadata {
+        official_name: Some(name.into()),
+        cover: cover.then(|| Cover {
+            bytes: JPEG.to_vec(),
+            format: ImageFormat::Jpeg,
+        }),
+    }))
+}
+
+struct Setup {
+    dir: tempfile::TempDir,
+    store: Store,
+}
+
+impl Setup {
+    fn new() -> Setup {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("tdj.db")).unwrap();
+        Setup { dir, store }
+    }
+
+    fn covers_dir(&self) -> PathBuf {
+        self.dir.path().join(COVERS_DIR)
+    }
+
+    fn covers(&self, fake: &Fake) -> Covers {
+        Covers::new(&self.store, self.covers_dir(), Arc::clone(&fake.fetch))
+    }
+
+    fn game(&mut self, name: &str, launcher: Launcher, id: &str) -> GameId {
+        self.store
+            .game_for_title(
+                &Title {
+                    name: name.into(),
+                    source: SourceKind::Launcher(launcher),
+                    external_id: id.into(),
+                },
+                0,
+            )
+            .unwrap()
+    }
+
+    fn files(&self) -> Vec<String> {
+        let mut files: Vec<String> = std::fs::read_dir(self.covers_dir())
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        files.sort();
+        files
+    }
+
+    fn name(&self, game: GameId) -> String {
+        self.store.game_name(game).unwrap().unwrap().name
+    }
+}
+
+/// Sonde jusqu'à ce que la réponse soit rangée ; rend ce que dit le
+/// dernier sondage.
+fn settle(covers: &mut Covers, store: &Store, now_ms: i64) -> bool {
+    let mut named = covers.poll(store, now_ms);
+    let start = Instant::now();
+    while covers.pending.is_some() {
+        assert!(start.elapsed() < Duration::from_secs(5), "pas de réponse");
+        std::thread::sleep(Duration::from_millis(5));
+        named = covers.poll(store, now_ms);
+    }
+    named
+}
+
+#[test]
+fn a_steam_game_gets_its_name_and_cover_once() {
+    let mut setup = Setup::new();
+    let hades = setup.game("hades.exe", Launcher::Steam, "1145360");
+    let fake = fake(found("Hades", true));
+    let mut covers = setup.covers(&fake);
+    assert!(settle(&mut covers, &setup.store, 1_000));
+    assert_eq!(setup.name(hades), "Hades");
+    let file = format!("{}.jpg", hades.0);
+    assert_eq!(setup.files(), std::slice::from_ref(&file));
+    assert_eq!(std::fs::read(setup.covers_dir().join(&file)).unwrap(), JPEG);
+    // SC-008 : jamais redemandé, même après un redémarrage, des jours plus
+    // tard.
+    let mut restarted = setup.covers(&fake);
+    assert!(!settle(&mut restarted, &setup.store, 30 * DAY_MS));
+    assert_eq!(
+        *fake.asked.lock().unwrap(),
+        [(Launcher::Steam, "1145360".to_owned())]
+    );
+    assert_eq!(setup.files(), [file]);
+}
+
+#[test]
+fn nothing_leaves_when_internet_access_is_off() {
+    let mut setup = Setup::new();
+    setup.game("Hades", Launcher::Steam, "1145360");
+    setup.store.set_internet_access(false).unwrap();
+    let fake = fake(found("Hades", true));
+    let mut covers = setup.covers(&fake);
+    for minute in 0..30 {
+        settle(&mut covers, &setup.store, minute * 60_000);
+    }
+    assert!(fake.asked.lock().unwrap().is_empty());
+    // Rallumé : au plus dix minutes plus tard.
+    setup.store.set_internet_access(true).unwrap();
+    settle(&mut covers, &setup.store, 40 * 60_000);
+    assert_eq!(fake.asked.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_failure_is_retried_the_next_day_only() {
+    let mut setup = Setup::new();
+    let hades = setup.game("hades.exe", Launcher::Steam, "1145360");
+    let fake = fake(Err("délai dépassé".into()));
+    let mut covers = setup.covers(&fake);
+    assert!(!settle(&mut covers, &setup.store, 0));
+    for hour in 1..24 {
+        settle(&mut covers, &setup.store, hour * 3_600_000);
+    }
+    assert_eq!(fake.asked.lock().unwrap().len(), 1);
+    settle(&mut covers, &setup.store, DAY_MS + 3_600_000);
+    assert_eq!(fake.asked.lock().unwrap().len(), 2);
+    assert_eq!(setup.name(hades), "hades.exe");
+    assert!(setup.files().is_empty());
+}
+
+#[test]
+fn a_game_the_shop_does_not_know_is_never_asked_again() {
+    let mut setup = Setup::new();
+    setup.game("Brume", Launcher::Gog, "42");
+    let fake = fake(Ok(Fetched::Unknown));
+    let mut covers = setup.covers(&fake);
+    assert!(!settle(&mut covers, &setup.store, 0));
+    settle(&mut covers, &setup.store, 10 * DAY_MS);
+    assert_eq!(
+        *fake.asked.lock().unwrap(),
+        [(Launcher::Gog, "42".to_owned())]
+    );
+}
+
+#[test]
+fn games_are_asked_one_after_the_other() {
+    let mut setup = Setup::new();
+    let a = setup.game("a", Launcher::Steam, "1");
+    let b = setup.game("b", Launcher::Gog, "2");
+    let asked = Arc::new(Mutex::new(0));
+    let gate = Arc::new(Mutex::new(()));
+    let held = gate.lock().unwrap();
+    let (count, waiting) = (Arc::clone(&asked), Arc::clone(&gate));
+    let fetch: Fetch = Arc::new(move |_: &MetadataRequest| {
+        *count.lock().unwrap() += 1;
+        drop(waiting.lock().unwrap());
+        found("Nom", false)
+    });
+    let mut covers = Covers::new(&setup.store, setup.covers_dir(), fetch);
+    // Tant que la première réponse n'est pas là, rien d'autre ne part.
+    for second in 0..20 {
+        covers.poll(&setup.store, second * 1_000);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(*asked.lock().unwrap(), 1);
+    drop(held);
+    settle(&mut covers, &setup.store, 30_000);
+    assert_eq!(*asked.lock().unwrap(), 2);
+    assert_eq!((setup.name(a), setup.name(b)), ("Nom".into(), "Nom".into()));
+    assert!(setup.files().is_empty());
+}
+
+#[test]
+fn covers_of_deleted_games_are_removed() {
+    let mut setup = Setup::new();
+    let hades = setup.game("Hades", Launcher::Steam, "1");
+    let celeste = setup.game("Celeste", Launcher::Steam, "2");
+    let fake = fake(found("Nom", true));
+    let mut covers = setup.covers(&fake);
+    settle(&mut covers, &setup.store, 0);
+    settle(&mut covers, &setup.store, 0);
+    assert_eq!(
+        setup.files(),
+        [format!("{}.jpg", hades.0), format!("{}.jpg", celeste.0)]
+    );
+    std::fs::write(setup.covers_dir().join("9.jpg.part"), b"coupe").unwrap();
+    setup
+        .store
+        .connection()
+        .execute("DELETE FROM game WHERE id = ?1", [hades.0])
+        .unwrap();
+    setup.covers(&fake);
+    assert_eq!(setup.files(), [format!("{}.jpg", celeste.0)]);
+}
+
+#[test]
+fn a_game_deleted_during_the_request_leaves_no_file() {
+    let mut setup = Setup::new();
+    let hades = setup.game("Hades", Launcher::Steam, "1");
+    let gate = Arc::new(Mutex::new(()));
+    let held = gate.lock().unwrap();
+    let waiting = Arc::clone(&gate);
+    let fetch: Fetch = Arc::new(move |_: &MetadataRequest| {
+        drop(waiting.lock().unwrap());
+        found("Hades", true)
+    });
+    let mut covers = Covers::new(&setup.store, setup.covers_dir(), fetch);
+    assert!(!covers.poll(&setup.store, 0));
+    setup
+        .store
+        .connection()
+        .execute("DELETE FROM game WHERE id = ?1", [hades.0])
+        .unwrap();
+    drop(held);
+    assert!(!settle(&mut covers, &setup.store, 0));
+    assert!(setup.files().is_empty());
+}

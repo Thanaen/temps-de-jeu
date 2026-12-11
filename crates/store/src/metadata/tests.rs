@@ -1,0 +1,169 @@
+use tdj_core::identity::Title;
+use tdj_core::model::SourceKind;
+
+use super::*;
+
+const DAY: i64 = RETRY_AFTER_MS;
+
+fn store() -> (tempfile::TempDir, Store) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("t.db")).unwrap();
+    (dir, store)
+}
+
+fn game(store: &mut Store, name: &str, source: SourceKind, id: &str) -> GameId {
+    store
+        .game_for_title(
+            &Title {
+                name: name.into(),
+                source,
+                external_id: id.into(),
+            },
+            0,
+        )
+        .unwrap()
+}
+
+fn steam() -> SourceKind {
+    SourceKind::Launcher(Launcher::Steam)
+}
+
+fn gog() -> SourceKind {
+    SourceKind::Launcher(Launcher::Gog)
+}
+
+fn next(store: &Store, now_ms: i64) -> Option<(GameId, Launcher, String)> {
+    store
+        .next_metadata_request(now_ms)
+        .unwrap()
+        .map(|r| (r.game, r.launcher, r.external_id))
+}
+
+fn fetched(name: &str, cover: Option<&str>) -> MetadataOutcome {
+    MetadataOutcome::Fetched {
+        official_name: Some(name.into()),
+        cover_file: cover.map(str::to_owned),
+    }
+}
+
+#[test]
+fn only_steam_and_gog_games_are_asked_oldest_first() {
+    let (_dir, mut store) = store();
+    let _epic = game(
+        &mut store,
+        "Brume",
+        SourceKind::Launcher(Launcher::Epic),
+        "brume",
+    );
+    let _catalog = game(&mut store, "Lumen", SourceKind::Catalog, "lumen");
+    let witcher = game(&mut store, "The Witcher", gog(), "1207658924");
+    let hades = game(&mut store, "Hades", steam(), "1145360");
+    assert_eq!(
+        next(&store, 0),
+        Some((witcher, Launcher::Gog, "1207658924".into()))
+    );
+    store
+        .set_metadata(witcher, &MetadataOutcome::Unavailable, 0)
+        .unwrap();
+    assert_eq!(
+        next(&store, 0),
+        Some((hades, Launcher::Steam, "1145360".into()))
+    );
+    store
+        .set_metadata(hades, &fetched("Hades", Some("1.jpg")), 0)
+        .unwrap();
+    assert_eq!(next(&store, 10 * DAY), None);
+}
+
+#[test]
+fn a_failure_is_retried_after_a_day_and_never_a_success() {
+    let (_dir, mut store) = store();
+    let hades = game(&mut store, "Hades", steam(), "1145360");
+    store.note_metadata_attempt(hades, 1_000).unwrap();
+    assert_eq!(next(&store, 1_000 + DAY - 1), None);
+    assert_eq!(next(&store, 1_000 + DAY).map(|n| n.0), Some(hades));
+    store
+        .set_metadata(hades, &fetched("Hades", None), 1_000 + DAY)
+        .unwrap();
+    assert_eq!(next(&store, 100 * DAY), None);
+    let (name, cover, status): (Option<String>, Option<String>, String) = store
+        .connection()
+        .query_row(
+            "SELECT official_name, cover_file, status FROM game_metadata WHERE game_id = ?1",
+            [hades.0],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (name.as_deref(), cover, status.as_str()),
+        (Some("Hades"), None, "fetched")
+    );
+}
+
+#[test]
+fn merged_and_deleted_games_are_not_asked() {
+    let (_dir, mut store) = store();
+    let a = game(&mut store, "Hades", steam(), "1");
+    let b = game(&mut store, "Hades II", steam(), "2");
+    store
+        .connection()
+        .execute("UPDATE game SET merged_into = ?1 WHERE id = ?2", [b.0, a.0])
+        .unwrap();
+    store
+        .connection()
+        .execute("UPDATE game SET purge_after = 5 WHERE id = ?1", [b.0])
+        .unwrap();
+    assert_eq!(next(&store, 0), None);
+}
+
+#[test]
+fn a_game_with_two_shops_is_asked_to_steam() {
+    let (_dir, mut store) = store();
+    let hades = game(&mut store, "Hades", gog(), "2");
+    store
+        .connection()
+        .execute(
+            "INSERT INTO game_source (game_id, launcher, external_id) VALUES (?1, 'steam', '1145360')",
+            [hades.0],
+        )
+        .unwrap();
+    assert_eq!(
+        next(&store, 0),
+        Some((hades, Launcher::Steam, "1145360".into()))
+    );
+}
+
+#[test]
+fn a_game_gone_before_the_answer_is_not_recreated() {
+    let (_dir, mut store) = store();
+    let hades = game(&mut store, "Hades", steam(), "1");
+    store
+        .connection()
+        .execute("DELETE FROM game WHERE id = ?1", [hades.0])
+        .unwrap();
+    assert!(
+        !store
+            .set_metadata(hades, &fetched("Hades", Some("1.jpg")), 0)
+            .unwrap()
+    );
+    assert!(store.cover_files().unwrap().is_empty());
+}
+
+#[test]
+fn the_official_name_is_shown_and_covers_are_listed() {
+    let (_dir, mut store) = store();
+    let hades = game(&mut store, "hades.exe", steam(), "1");
+    store
+        .set_metadata(hades, &fetched("Hades", Some("1.jpg")), 0)
+        .unwrap();
+    assert_eq!(store.game_name(hades).unwrap().unwrap().name, "Hades");
+    assert_eq!(store.cover_files().unwrap(), ["1.jpg"]);
+}
+
+#[test]
+fn a_failure_dated_in_the_future_is_retried_after_the_clock_went_back() {
+    let (_dir, mut store) = store();
+    let hades = game(&mut store, "Hades", steam(), "1");
+    store.note_metadata_attempt(hades, 400 * DAY).unwrap();
+    assert_eq!(next(&store, 10 * DAY).map(|n| n.0), Some(hades));
+}
