@@ -19,7 +19,7 @@ Aucune dépendance hors de la bibliothèque standard. Le relais n'écrit aucun j
 Projet Vercel relié à ce dépôt :
 
 - **Root Directory** : `proxy`. Le préréglage Go (`vercel.json`, `"framework": "go"`) compile `main.go` et le lance avec `PORT`.
-- `ignoreCommand` ne redéploie que si `proxy/` a changé depuis le dernier déploiement (`VERCEL_GIT_PREVIOUS_SHA` ; vide ou introuvable, le déploiement a lieu).
+- `ignoreCommand` ne déploie que si `proxy/` a changé depuis le dernier déploiement de la branche (`VERCEL_GIT_PREVIOUS_SHA`), ou dans le dernier commit d'une branche jamais déployée : les autres PR du dépôt ne déclenchent rien. Un commit introuvable fait échouer `git diff`, et le déploiement a lieu.
 - Domaine : `temps-de-jeu.thanaen.dev`, un enregistrement `CNAME` vers Vercel chez le fournisseur DNS de `thanaen.dev`.
 - Aucune variable d'environnement, aucun secret.
 - Journaux : Vercel garde un journal technique des requêtes (1 heure sur Hobby, 1 jour sur Pro) qu'on ne peut pas couper. N'ajoutez ni drain de journaux, ni Observability Plus, ni Web Analytics à ce projet.
