@@ -10,6 +10,9 @@
 //! Une ligne s'ouvre d'un clic, ou d'Entrée quand elle a le focus : la fiche
 //! du jeu (T054). Au retour, la recherche et la place dans la liste restent,
 //! et le focus revient sur la ligne du jeu.
+//!
+//! Dans le champ de recherche, Bas passe à la première ligne, Entrée ouvre le
+//! premier résultat, et Échap, le champ déjà vide, rend le focus à la liste.
 
 #[cfg(test)]
 mod tests;
@@ -40,7 +43,7 @@ use crate::i18n::{Counted, I18n, Template, Text};
 use crate::monogram::monogram;
 use crate::name::{NameStyle, name_label};
 use crate::scroll::ListArea;
-use crate::search::SearchField;
+use crate::search::{Enter, Escape, MoveDown, SearchField};
 use crate::segmented::{Segment, segmented};
 use crate::tab::Screen;
 use crate::text::{exposed, notice};
@@ -138,21 +141,33 @@ impl Games {
     /// restent, et le focus revient sur la ligne du jeu. Un jeu effacé ou
     /// fusionné entre-temps la laisse à la première ligne.
     pub fn come_back(&self, game: GameId, window: &mut Window, cx: &mut App) {
-        let Some(loaded) = &self.loaded else {
-            return;
-        };
         let row = self
-            .shown
-            .iter()
-            .position(|&i| loaded.games[i].id == game)
+            .shown_games()
+            .position(|shown| shown.id == game)
             .unwrap_or(0);
-        let Some(&index) = self.shown.get(row) else {
-            return;
+        self.focus_row(row, window, cx);
+    }
+
+    /// Les jeux que la recherche garde, dans l'ordre du tri.
+    fn shown_games(&self) -> impl Iterator<Item = &LibraryGame> {
+        self.loaded
+            .iter()
+            .flat_map(|l| self.shown.iter().map(move |&i| &l.games[i]))
+    }
+
+    /// Montre la ligne `row` et y place le focus ; `false` si elle n'existe
+    /// pas.
+    fn focus_row(&self, row: usize, window: &mut Window, cx: &mut App) -> bool {
+        let Some(focus) = self
+            .shown_games()
+            .nth(row)
+            .and_then(|game| self.row_focus.get(&game.id))
+        else {
+            return false;
         };
         self.list.reveal(row);
-        if let Some(focus) = self.row_focus.get(&loaded.games[index].id) {
-            window.focus(focus, cx);
-        }
+        window.focus(focus, cx);
+        true
     }
 
     /// Ctrl+F ou Cmd+F : le focus dans le champ, son texte sélectionné.
@@ -172,15 +187,7 @@ impl Games {
 
     #[cfg(test)]
     pub(crate) fn names_for_test(&self) -> Vec<String> {
-        self.loaded
-            .as_ref()
-            .map(|l| {
-                self.shown
-                    .iter()
-                    .map(|&i| l.games[i].name.clone())
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.shown_games().map(|game| game.name.clone()).collect()
     }
 
     /// Le focus de la ligne du jeu nommé `name`.
@@ -309,6 +316,27 @@ impl Games {
             self.search
                 .element("games-search", label, colors, window, cx)
                 .w(size::SEARCH_FIELD_WIDTH)
+                // Avant le champ : un geste qui sert ici ne lui parvient pas.
+                .capture_action(cx.listener(|games, _: &MoveDown, window, cx| {
+                    if games.focus_row(0, window, cx) {
+                        cx.stop_propagation();
+                    }
+                }))
+                .capture_action(cx.listener(|games, enter: &Enter, _, cx| {
+                    // Ctrl+Entrée ou Cmd+Entrée n'ouvre rien.
+                    if enter.secondary {
+                        return;
+                    }
+                    if let Some(first) = games.shown_games().next().map(|game| game.id) {
+                        cx.emit(Screen::Game(first));
+                        cx.stop_propagation();
+                    }
+                }))
+                .capture_action(cx.listener(|games, _: &Escape, window, cx| {
+                    if games.search.is_empty(cx) && games.focus_row(0, window, cx) {
+                        cx.stop_propagation();
+                    }
+                }))
         });
         let i18n = cx.global::<I18n>();
         let counted = self.count_label(i18n);

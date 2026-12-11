@@ -704,3 +704,48 @@ fn arrows_move_between_game_rows(cx: &mut TestAppContext) {
     press(cx, "enter");
     assert_eq!(sheet_name(&fixture, cx).as_deref(), Some("Astérie"));
 }
+
+#[gpui::test]
+fn the_search_field_leads_to_the_list_from_the_keyboard(cx: &mut TestAppContext) {
+    let (fixture, cx) = three_games(cx);
+    let asterie = row_focus(&fixture, cx, "Astérie");
+    let coeur = row_focus(&fixture, cx, "Cœur de pierre");
+    // Bas : de la saisie à la première ligne gardée.
+    cx.simulate_keystrokes(SEARCH_KEY);
+    cx.simulate_input("er");
+    assert_eq!(games(&fixture, cx), ["Astérie", "Cœur de pierre"]);
+    cx.simulate_keystrokes("down");
+    assert!(cx.update(|window, _| asterie.is_focused(window)));
+    assert_eq!(search_value(&fixture, cx), "er");
+    // Premier Échap : le champ se vide, le focus y reste ; le second rend le
+    // focus à la liste.
+    cx.simulate_keystrokes(SEARCH_KEY);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(search_value(&fixture, cx), "");
+    assert!(search_focused(&fixture, cx));
+    cx.simulate_keystrokes("escape");
+    assert!(cx.update(|window, _| asterie.is_focused(window)));
+    // Entrée : la fiche du premier résultat, et le retour sur sa ligne.
+    cx.simulate_keystrokes(SEARCH_KEY);
+    cx.simulate_input("coeur");
+    cx.simulate_keystrokes("secondary-enter");
+    assert_eq!(screen(&fixture, cx), Screen::Tab(Tab::Games));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(sheet_name(&fixture, cx).as_deref(), Some("Cœur de pierre"));
+    fixture
+        .shell
+        .update_in(cx, |shell, window, cx| shell.select(Tab::Games, window, cx));
+    cx.run_until_parked();
+    assert!(cx.update(|window, _| coeur.is_focused(window)));
+}
+
+#[gpui::test]
+fn the_search_keys_do_nothing_without_a_result(cx: &mut TestAppContext) {
+    let (fixture, cx) = three_games(cx);
+    cx.simulate_keystrokes(SEARCH_KEY);
+    cx.simulate_input("donjon");
+    cx.simulate_keystrokes("down enter");
+    assert_eq!(screen(&fixture, cx), Screen::Tab(Tab::Games));
+    assert!(search_focused(&fixture, cx));
+    assert_eq!(search_value(&fixture, cx), "donjon");
+}
