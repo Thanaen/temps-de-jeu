@@ -576,11 +576,11 @@ fn game_row(index: usize, game: &LibraryGame, nav: RowNav, today: Date, cx: &App
                     }))),
             )
         });
+    let aria = SharedString::from(row_aria(game, &last, i18n));
     let ring = inset_focus_ring(&colors);
     div()
         .id(("games-row", index))
         .role(Role::ListItem)
-        .aria_label(SharedString::from(row_aria(game, &last, i18n)))
         .w_full()
         .flex()
         .justify_center()
@@ -592,6 +592,8 @@ fn game_row(index: usize, game: &LibraryGame, nav: RowNav, today: Date, cx: &App
                 .child(
                     div()
                         .id(("games-open", index))
+                        .role(Role::Link)
+                        .aria_label(aria)
                         .track_focus(&focus)
                         .on_key_down(move |event: &KeyDownEvent, window, cx| {
                             let (target, row) = match event.keystroke.key.as_str() {
