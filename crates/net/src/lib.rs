@@ -6,6 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub mod metadata;
+#[cfg(feature = "perso")]
+pub mod perso;
 pub mod update;
 
 /// Demandé par GitHub ; le même pour toutes les installations, sans version.
@@ -75,6 +77,9 @@ pub enum Error {
     /// L'accès à Internet a été coupé entre deux requêtes (FR-036) : la
     /// suivante n'est pas partie.
     Cut,
+    /// Empreinte absente, illisible, ou différente de celle du fichier reçu
+    /// (build perso).
+    Digest,
 }
 
 impl fmt::Display for Error {
@@ -85,6 +90,7 @@ impl fmt::Display for Error {
             Error::Body(e) => write!(f, "réponse illisible : {e}"),
             Error::Empty => f.write_str("réponse vide"),
             Error::Cut => f.write_str("accès à Internet coupé"),
+            Error::Digest => f.write_str("empreinte absente ou différente"),
         }
     }
 }
