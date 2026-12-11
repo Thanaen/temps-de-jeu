@@ -191,6 +191,21 @@ fn the_session_in_progress_advances_with_the_live_state() {
 }
 
 #[test]
+fn a_session_is_read_without_abbreviations() {
+    let i18n = I18n::new(Lang::Fr);
+    let today = date("2026-12-11");
+    assert_eq!(session_day_spoken(today, today, &i18n), "aujourd’hui");
+    assert_eq!(
+        session_day_spoken(date("2026-12-04"), today, &i18n),
+        "vendredi 4\u{a0}décembre"
+    );
+    assert_eq!(
+        session_day_spoken(date("2025-10-24"), today, &i18n),
+        "vendredi 24\u{a0}octobre\u{a0}2025"
+    );
+}
+
+#[test]
 fn a_session_line_starts_with_its_day_capitalized() {
     let i18n = I18n::new(Lang::Fr);
     let today = date("2026-12-11");

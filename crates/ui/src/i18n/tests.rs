@@ -111,8 +111,14 @@ fn templates() -> Vec<Template<'static>> {
         },
         Template::SessionAria {
             day: "vendredi 4\u{a0}décembre",
-            times: "20:40 – 23:41",
+            from: "20:40",
+            to: "23:41",
             duration: "3\u{a0}heures",
+        },
+        Template::SessionAriaOngoing {
+            day: "aujourd’hui",
+            from: "20:12",
+            duration: "41\u{a0}minutes",
         },
     ]
 }

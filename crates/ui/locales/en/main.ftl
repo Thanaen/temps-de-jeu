@@ -221,7 +221,7 @@ game-before = Before tracking ({ $launcher })
 game-before-tip = Time counted by { $launcher } before tracking started.
 game-no-session = No sessions since tracking started. New ones will appear here.
 game-chart-weeks = Play time per week
-game-chart-days = Play time per day
+game-chart-days = Play time per day this week
 game-group-label = Group by
 game-group-days = Days
 game-group-weeks = Weeks
@@ -234,7 +234,8 @@ game-one-session = one session, { $when }
 day-on = on { $date }
 # Day of a session on the game page: "Fri, Dec 4".
 session-day = { $weekday }, { $date }
-session-aria = { $day }, { $times }: { $duration }
+session-aria = { $day }, { $from } to { $to }: { $duration }
+session-aria-ongoing = { $day }, since { $from }, ongoing: { $duration }
 game-all-sessions =
     { $count ->
         [one] The session
@@ -247,7 +248,7 @@ game-more-sessions =
     }
 week-of = week of { $date }
 chart-week-current = { $date }: { $duration } (this week)
-chart-weeks-hours-caption = Per week, in hours
+chart-weeks-hours-caption = In hours
 date-month =
     { $month ->
         [1] January

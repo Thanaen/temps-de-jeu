@@ -227,7 +227,7 @@ game-before = Avant le suivi ({ $launcher })
 game-before-tip = Temps compté par { $launcher } avant le début du suivi.
 game-no-session = Aucune session depuis le début du suivi. Les prochaines apparaîtront ici.
 game-chart-weeks = Temps de jeu par semaine
-game-chart-days = Temps de jeu par jour
+game-chart-days = Temps de jeu par jour cette semaine
 game-group-label = Regrouper par
 game-group-days = Jours
 game-group-weeks = Semaines
@@ -240,7 +240,8 @@ game-one-session = une session, { $when }
 day-on = le { $date }
 # Jour d’une session de la fiche : « Ven. 4 déc. ».
 session-day = { $weekday } { $date }
-session-aria = { $day }, { $times } : { $duration }
+session-aria = { $day }, de { $from } à { $to } : { $duration }
+session-aria-ongoing = { $day }, depuis { $from }, en cours : { $duration }
 game-all-sessions =
     { $count ->
         [one] La session
@@ -248,12 +249,12 @@ game-all-sessions =
     }
 game-more-sessions =
     { $count ->
-        [one] { $number } session de plus
-       *[other] { $number } sessions de plus
+        [one] { $number } session de plus
+       *[other] { $number } sessions de plus
     }
 week-of = semaine du { $date }
 chart-week-current = { $date } : { $duration } (cette semaine)
-chart-weeks-hours-caption = Par semaine, en heures
+chart-weeks-hours-caption = En heures
 date-month =
     { $day ->
         [1] 1er

@@ -45,7 +45,7 @@ use crate::tooltip::{Anchor, with_tooltip};
 
 use model::{
     Expand, SESSION_PAGE, SHOWN_SESSIONS, SheetView, day_columns, expand, meta, session_day,
-    week_columns,
+    session_day_spoken, week_columns,
 };
 
 /// Côté du visuel du jeu.
@@ -545,11 +545,22 @@ fn session_row(
     } else {
         format!("{from} – {}", i18n.clock_time(session.ended))
     };
-    let aria = i18n.template(Template::SessionAria {
-        day: &day,
-        times: &times,
-        duration: &i18n.duration_spoken(active),
-    });
+    let spoken_day = session_day_spoken(session.started.date(), today, i18n);
+    let spoken = i18n.duration_spoken(active);
+    let aria = if ongoing {
+        i18n.template(Template::SessionAriaOngoing {
+            day: &spoken_day,
+            from: &from,
+            duration: &spoken,
+        })
+    } else {
+        i18n.template(Template::SessionAria {
+            day: &spoken_day,
+            from: &from,
+            to: &i18n.clock_time(session.ended),
+            duration: &spoken,
+        })
+    };
     let hours = div()
         .whitespace_nowrap()
         .text_size(type_size::SMALL)

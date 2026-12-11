@@ -273,6 +273,20 @@ pub fn session_day(day: Date, today: Date, i18n: &I18n) -> String {
     capitalized(&text)
 }
 
+/// Le jour d'une session pour un lecteur d'écran : « aujourd'hui »,
+/// « hier », sinon la date entière, « vendredi 4 décembre », et l'année
+/// quand ce n'est pas celle-ci.
+pub fn session_day_spoken(day: Date, today: Date, i18n: &I18n) -> String {
+    match (today - day).get_days() {
+        0 | 1 => i18n.day_from(day, today),
+        _ if day.year() == today.year() => i18n.date_long(day),
+        _ => i18n.template(Template::DateWithYear {
+            date: &i18n.date_long(day),
+            year: &day.year().to_string(),
+        }),
+    }
+}
+
 fn capitalized(text: &str) -> String {
     let mut chars = text.chars();
     match chars.next() {

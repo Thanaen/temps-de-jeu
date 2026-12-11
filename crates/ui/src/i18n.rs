@@ -277,9 +277,17 @@ pub enum Template<'a> {
         weekday: &'a str,
         date: &'a str,
     },
+    /// `day` : « aujourd'hui », « vendredi 4 décembre » : le texte lu
+    /// n'abrège rien.
     SessionAria {
         day: &'a str,
-        times: &'a str,
+        from: &'a str,
+        to: &'a str,
+        duration: &'a str,
+    },
+    SessionAriaOngoing {
+        day: &'a str,
+        from: &'a str,
         duration: &'a str,
     },
 }
@@ -315,6 +323,7 @@ impl<'a> Template<'a> {
         "game-before-tip",
         "session-day",
         "session-aria",
+        "session-aria-ongoing",
     ];
 
     const fn id(self) -> &'static str {
@@ -345,6 +354,7 @@ impl<'a> Template<'a> {
             Template::GameBeforeTip { .. } => "game-before-tip",
             Template::SessionDay { .. } => "session-day",
             Template::SessionAria { .. } => "session-aria",
+            Template::SessionAriaOngoing { .. } => "session-aria-ongoing",
         }
     }
 
@@ -424,11 +434,22 @@ impl<'a> Template<'a> {
             }
             Template::SessionAria {
                 day,
-                times,
+                from,
+                to,
                 duration,
             } => {
                 set("day", day);
-                set("times", times);
+                set("from", from);
+                set("to", to);
+                set("duration", duration);
+            }
+            Template::SessionAriaOngoing {
+                day,
+                from,
+                duration,
+            } => {
+                set("day", day);
+                set("from", from);
                 set("duration", duration);
             }
         }
