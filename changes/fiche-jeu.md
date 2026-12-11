@@ -1,2 +1,2 @@
-fr: Chaque jeu a sa fiche, ouverte depuis l'onglet Jeux : temps de jeu, sessions, session moyenne, temps où le jeu est resté ouvert, temps d'avant le suivi, graphique par semaine ou par jour et liste des sessions.
-en: Each game has its own page, opened from the Games tab: play time, sessions, average session, time the game stayed open, time before tracking, a chart by week or by day, and the list of sessions.
+fr: Chaque jeu a sa fiche, ouverte depuis l'onglet Jeux : temps de jeu, sessions, session moyenne, temps où le jeu est resté ouvert, temps d'avant le suivi, graphique par semaine ou par jour et liste des sessions. Un lecteur d'écran annonce chaque ligne de Jeux comme un lien vers cette fiche.
+en: Each game has its own page, opened from the Games tab: play time, sessions, average session, time the game stayed open, time before tracking, a chart by week or by day, and the list of sessions. Screen readers announce each row of the Games tab as a link to that page.

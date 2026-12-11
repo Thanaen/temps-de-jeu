@@ -123,14 +123,11 @@ impl GameSheet {
         }
     }
 
-    /// Ouvre la fiche de `game`, en haut ; un autre jeu repart des semaines
-    /// et de la liste repliée.
+    /// Ouvre la fiche de `game`, en haut, par semaine, la liste repliée.
     pub fn show(&mut self, game: GameId, cx: &mut Context<GameSheet>) {
-        if self.game != Some(game) {
-            self.loaded = None;
-            self.period = Period::Week;
-            self.shown = SHOWN_SESSIONS;
-        }
+        self.loaded = None;
+        self.period = Period::Week;
+        self.shown = SHOWN_SESSIONS;
         self.game = Some(game);
         self.scroll.scroll_to_top();
         self.refresh(cx);
