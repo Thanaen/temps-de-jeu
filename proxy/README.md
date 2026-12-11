@@ -1,0 +1,25 @@
+# Relais réseau de Temps de Jeu
+
+Petit serveur Go par lequel passent toutes les requêtes Internet de l'app : nom officiel et jaquette des jeux Steam et GOG, et dernière version publiée. Steam, GOG et GitHub ne voient que l'adresse du relais, jamais celle de l'utilisateur à côté de ses jeux.
+
+Le contrat (adresses, réponses, durées de cache, garanties) est dans [`specs/001-suivi-temps-de-jeu/contracts/proxy.md`](../specs/001-suivi-temps-de-jeu/contracts/proxy.md).
+
+## Développer
+
+```sh
+go test -race ./...
+PORT=3000 go run .
+curl http://localhost:3000/v1/release/latest
+```
+
+Aucune dépendance hors de la bibliothèque standard. Le relais n'écrit aucun journal : n'ajoutez pas de `log.Print` sur le chemin d'une requête.
+
+## Déployer
+
+Projet Vercel relié à ce dépôt :
+
+- **Root Directory** : `proxy`. Le préréglage Go (`vercel.json`, `"framework": "go"`) compile `main.go` et le lance avec `PORT`.
+- `ignoreCommand` ne redéploie que si `proxy/` a changé.
+- Domaine : `temps-de-jeu.thanaen.dev`, un enregistrement `CNAME` vers Vercel chez le fournisseur DNS de `thanaen.dev`.
+- Aucune variable d'environnement, aucun secret.
+- Journaux : Vercel garde un journal technique des requêtes (1 heure sur Hobby, 1 jour sur Pro) qu'on ne peut pas couper. N'ajoutez ni drain de journaux, ni Observability Plus, ni Web Analytics à ce projet.
