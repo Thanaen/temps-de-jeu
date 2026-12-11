@@ -12,6 +12,7 @@ use tdj_net::perso::Repo;
 use tdj_platform::ipc::{BindError, Endpoint, Server};
 use tdj_platform::spawn::{AGENT_ARG, spawn_detached};
 
+use super::log;
 use crate::report;
 
 /// Copie de l'exécutable remplacé, dans le dossier du build perso.
@@ -50,6 +51,8 @@ pub(super) struct SelfUpdate {
     next: Instant,
     pending: Option<Receiver<Result<Option<Staged>, String>>>,
     staged: Option<Staged>,
+    /// La version posée attend la fin d'une session de jeu ; noté une fois.
+    waiting: bool,
 }
 
 impl SelfUpdate {
@@ -62,6 +65,7 @@ impl SelfUpdate {
             next: Instant::now(),
             pending: None,
             staged: None,
+            waiting: false,
         }
     }
 
@@ -77,6 +81,8 @@ impl SelfUpdate {
             self.pending = None;
             match answer {
                 Ok(Some(staged)) => {
+                    log(&format_args!("version {} téléchargée", staged.number));
+                    self.waiting = false;
                     clear_downloads(&self.dir, Some(&staged.path));
                     self.staged = Some(staged);
                 }
@@ -104,12 +110,23 @@ impl SelfUpdate {
     /// d'échec, il continue sur l'ancienne version, et l'exécutable sur le
     /// disque reste utilisable.
     pub fn restart(&mut self, idle: impl FnOnce() -> bool) -> bool {
-        if self.staged.is_none() || !idle() {
+        let Some(number) = self.staged.as_ref().map(|s| s.number) else {
+            return false;
+        };
+        if !idle() {
+            if !self.waiting {
+                self.waiting = true;
+                log(&format_args!(
+                    "version {number} : attend la fin de la session de jeu"
+                ));
+            }
             return false;
         }
         let Some(staged) = self.staged.take() else {
             return false;
         };
+        self.waiting = false;
+        log(&format_args!("remplacement par la version {number}"));
         let replaced = std::env::current_exe()
             .map_err(|e| format!("exécutable en marche : {e}"))
             .and_then(|exe| replace(&exe, &staged, &self.dir.join(PREVIOUS)).map(|()| exe));
@@ -124,7 +141,12 @@ impl SelfUpdate {
         // Lancé avant l'arrêt : s'il ne part pas, l'ancien agent continue de
         // suivre. Le nouveau attend que l'ancien ait rendu le socket.
         match spawn_detached(&exe, [AGENT_ARG, RESTART_ARG]) {
-            Ok(()) => true,
+            Ok(()) => {
+                log(&format_args!(
+                    "version {number} lancée, arrêt de l'ancien agent"
+                ));
+                true
+            }
             Err(e) => {
                 report(format!("build perso : relance ratée : {e}"));
                 false

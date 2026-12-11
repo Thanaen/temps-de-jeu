@@ -15,6 +15,7 @@ use jiff::tz::TimeZone;
 use tdj_net::perso::{File, Repo};
 use tdj_store::Store;
 
+use super::log;
 use crate::report;
 
 /// Heure du dernier envoi réussi des données du jour, en millisecondes.
@@ -140,7 +141,11 @@ impl Reports {
         for path in &sent.feedback {
             let _ = std::fs::remove_file(path);
         }
+        if !sent.feedback.is_empty() {
+            log(&format_args!("{} retour(s) envoyé(s)", sent.feedback.len()));
+        }
         if sent.daily {
+            log(&"données du jour envoyées");
             let at = wall.as_millisecond();
             self.sent_at = Some(at);
             let _ = std::fs::write(self.dir.join(SENT_AT_FILE), at.to_string());
