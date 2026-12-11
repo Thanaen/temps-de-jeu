@@ -25,3 +25,7 @@ echo '{"feature_directory":"specs/001-suivi-temps-de-jeu"}' > .specify/feature.j
 ```
 
 Les scripts de spec-kit installés ici sont en shell : sous Windows, il faut Git Bash ou WSL.
+
+## Licence
+
+[MIT](LICENSE). Les polices embarquées dans `crates/ui/assets/fonts/` restent sous SIL OFL 1.1 ; leurs licences sont dans les fichiers `OFL-*.txt` du même dossier.
