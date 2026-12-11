@@ -189,6 +189,15 @@ games-before = { $duration } avant le suivi
 # Ce que lit un lecteur d’écran pour une ligne.
 games-row-aria = { $name }, { $duration }, dernière session : { $last }
 games-row-aria-before = { $name }, { $duration }, dernière session : { $last }, { $before } avant le suivi
+# Champ de recherche de l'onglet Jeux : texte indicatif et nom accessible.
+games-search-label = Rechercher un jeu
+# La croix du champ (« effacer » est réservé aux données).
+search-clear = Vider la recherche
+# « 2 sur 9 jeux » : $total est déjà accordé (games-count).
+games-found = { $shown } sur { $total }
+# Recherche sans résultat ; $query est coupée à 24 caractères.
+games-no-match = Aucun jeu ne correspond à « { $query } ».
+games-show-all = Afficher tous les jeux
 
 # Jour d’une dernière session : aujourd’hui, hier, le jour de la semaine
 # dans les six derniers jours, sinon la date.

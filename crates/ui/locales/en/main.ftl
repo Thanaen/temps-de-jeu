@@ -183,6 +183,15 @@ games-before = { $duration } before tracking
 # What a screen reader reads for a row.
 games-row-aria = { $name }, { $duration }, last session: { $last }
 games-row-aria-before = { $name }, { $duration }, last session: { $last }, { $before } before tracking
+# Search field of the Games tab: placeholder and accessible name.
+games-search-label = Search games
+# The cross in the field.
+search-clear = Clear search
+# "2 of 9 games": $total already agrees in number (games-count).
+games-found = { $shown } of { $total }
+# Search without results; $query is cut at 24 characters.
+games-no-match = No games match "{ $query }".
+games-show-all = Show all games
 
 # Day of a last session: today, yesterday, the weekday within the last six
 # days, otherwise the date.

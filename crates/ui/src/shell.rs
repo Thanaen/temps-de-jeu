@@ -29,7 +29,13 @@ use crate::tab::{Screen, Tab};
 use crate::theme::{Colors, font, radius, size, space, type_size};
 use crate::tooltip::{Anchor, with_tooltip};
 
-actions!(shell, [FocusNext, FocusPrevious]);
+actions!(shell, [FocusNext, FocusPrevious, FocusSearch]);
+
+/// Ctrl+F, ou Cmd+F sous macOS : la recherche de l'onglet Jeux.
+#[cfg(target_os = "macos")]
+const SEARCH_KEY: &str = "cmd-f";
+#[cfg(not(target_os = "macos"))]
+const SEARCH_KEY: &str = "ctrl-f";
 
 const SETTINGS_ICON: &[u8] = include_bytes!("../assets/icons/settings.svg");
 
@@ -68,9 +74,11 @@ impl Shell {
         // Le bandeau avance à la seconde : l'entité se notifie, la coquille se redessine.
         cx.observe(&feed, |_, _, cx| cx.notify()).detach();
         let home = cx.new(|cx| Home::new(feed.clone(), cx));
-        let games = cx.new(|cx| Games::new(feed.clone(), cx));
-        cx.subscribe(&home, |shell, _, to: &Screen, cx| shell.open(*to, cx))
-            .detach();
+        let games = cx.new(|cx| Games::new(feed.clone(), window, cx));
+        cx.subscribe_in(&home, window, |shell, _, to: &Screen, window, cx| {
+            shell.open(*to, window, cx);
+        })
+        .detach();
         Shell {
             screen: Screen::Tab(Tab::Home),
             settings_seen: false,
@@ -87,11 +95,13 @@ impl Shell {
         }
     }
 
-    /// Raccorde Tab et Maj+Tab : GPUI ne le fait pas de lui-même.
+    /// Raccorde Tab et Maj+Tab, que GPUI ne raccorde pas de lui-même, et
+    /// Ctrl+F ou Cmd+F, la recherche de l'onglet Jeux.
     pub fn bind_keys(cx: &mut App) {
         cx.bind_keys([
             gpui::KeyBinding::new("tab", FocusNext, None),
             gpui::KeyBinding::new("shift-tab", FocusPrevious, None),
+            gpui::KeyBinding::new(SEARCH_KEY, FocusSearch, None),
         ]);
     }
 
@@ -99,28 +109,30 @@ impl Shell {
         self.screen
     }
 
-    pub fn select(&mut self, tab: Tab, cx: &mut Context<Self>) {
-        self.open(Screen::Tab(tab), cx);
+    pub fn select(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        self.open(Screen::Tab(tab), window, cx);
     }
 
     /// Un onglet, un lien de l'accueil ou un signal de la fenêtre.
-    pub fn open(&mut self, screen: Screen, cx: &mut Context<Self>) {
+    pub fn open(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
         if screen == Screen::Tab(Tab::Settings) {
             self.settings_seen = true;
         }
         if screen != self.screen {
             self.screen = screen;
-            self.scroll_to_top(screen, cx);
+            self.enter(screen, window, cx);
             cx.notify();
         }
     }
 
-    /// Chaque écran s'ouvre en haut.
-    fn scroll_to_top(&self, screen: Screen, cx: &mut Context<Self>) {
+    /// Chaque écran s'ouvre en haut ; Jeux s'ouvre aussi sans recherche.
+    fn enter(&self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
         match screen {
             Screen::Tab(Tab::Home) => self.home.update(cx, |home, _| home.scroll_to_top()),
             Screen::Tab(Tab::History) => self.history.scroll_to_top(),
-            Screen::Tab(Tab::Games) => self.games.read(cx).scroll_to_top(),
+            Screen::Tab(Tab::Games) => {
+                self.games.update(cx, |games, cx| games.enter(window, cx));
+            }
             Screen::Tab(Tab::Settings) => self.settings.scroll_to_top(),
             Screen::Unrecognized => self.unrecognized.scroll_to_top(),
         }
@@ -146,7 +158,9 @@ impl Shell {
             .rounded(radius::MD)
             .cursor_pointer()
             .focus_visible(move |style| style.shadow(ring))
-            .on_click(cx.listener(move |shell, _: &ClickEvent, _, cx| shell.select(tab, cx)))
+            .on_click(cx.listener(move |shell, _: &ClickEvent, window, cx| {
+                shell.select(tab, window, cx);
+            }))
     }
 
     /// Un onglet : toute la hauteur de la barre se clique, le libellé de 32 px
@@ -175,7 +189,9 @@ impl Shell {
             .flex()
             .items_center()
             .cursor_pointer()
-            .on_click(cx.listener(move |shell, _: &ClickEvent, _, cx| shell.select(tab, cx)))
+            .on_click(cx.listener(move |shell, _: &ClickEvent, window, cx| {
+                shell.select(tab, window, cx);
+            }))
             .when(on, |slot| {
                 slot.child(
                     div()
@@ -245,7 +261,9 @@ impl Shell {
                 &self.unrecognized_focus,
                 i18n,
                 colors,
-                cx.listener(|shell, _: &ClickEvent, _, cx| shell.open(Screen::Unrecognized, cx)),
+                cx.listener(|shell, _: &ClickEvent, window, cx| {
+                    shell.open(Screen::Unrecognized, window, cx);
+                }),
             ));
         }
         if let Some(version) = now.live().and_then(|live| live.update_available.as_deref()) {
@@ -307,8 +325,8 @@ impl Shell {
                 &self.autostart_focus,
                 i18n,
                 colors,
-                cx.listener(|shell, _: &ClickEvent, _, cx| {
-                    shell.open(Screen::Tab(Tab::Settings), cx);
+                cx.listener(|shell, _: &ClickEvent, window, cx| {
+                    shell.open(Screen::Tab(Tab::Settings), window, cx);
                 }),
             ));
         }
@@ -350,6 +368,13 @@ impl Render for Shell {
             .text_color(colors.text_primary)
             .on_action(cx.listener(|_, _: &FocusNext, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPrevious, window, cx| window.focus_prev(cx)))
+            .on_action(cx.listener(|shell, _: &FocusSearch, window, cx| {
+                if shell.screen == Screen::Tab(Tab::Games) {
+                    shell
+                        .games
+                        .update(cx, |games, cx| games.focus_search(window, cx));
+                }
+            }))
             .child(self.tab_bar(&now, &colors, cx))
             .child(strip)
             .child(screen)

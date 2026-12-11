@@ -17,6 +17,7 @@ pub mod theme;
 pub mod agent_client;
 pub mod appearance;
 mod banners;
+mod button;
 mod chart;
 mod clock;
 mod data;
@@ -34,6 +35,7 @@ mod placeholder;
 mod placement;
 pub mod screens;
 pub mod scroll;
+mod search;
 mod segmented;
 mod shell;
 mod strip;
@@ -61,6 +63,10 @@ pub use tab::{Screen, Tab};
 /// apporte l'état en direct de l'agent, `database` est la base que les écrans
 /// lisent en lecture seule.
 fn install(cx: &mut App, env: Env, events: Receiver<FeedEvent>, database: Option<PathBuf>) {
+    // Le champ de recherche vient de gpui-base : ses raccourcis et son thème,
+    // dont on ne garde qu'un curseur fixe (design-system.md, section 4).
+    gpui_base::init(cx);
+    gpui_base::Theme::global_mut(cx).cursor_blink = gpui_base::input::CursorBlink::steady();
     cx.set_global(env);
     cx.set_global(i18n::I18n::new(env.lang).with_hour_cycle(env.hour_cycle));
     cx.set_global(appearance::Appearance::dark());

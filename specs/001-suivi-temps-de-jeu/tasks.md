@@ -159,8 +159,8 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 ### L17 · Onglet Jeux : liste, tri, recherche (issue #58)
 
-- [ ] T051 [P] [US3] Requêtes de la bibliothèque dans `crates/store/src/library.rs` (tri par temps et par dernière session), avec tests
-- [ ] T052 [US3] Onglet Jeux dans `crates/ui/src/screens/games.rs` : liste virtualisée, tris, champ de recherche (`gpui-component`), état vide (FR-013)
+- [x] T051 [P] [US3] Requêtes de la bibliothèque dans `crates/store/src/library.rs` (tri par temps et par dernière session), avec tests
+- [x] T052 [US3] Onglet Jeux dans `crates/ui/src/screens/games.rs` : liste virtualisée, tris, champ de recherche (`gpui-component`), état vide (FR-013)
 
 ### L18 · Fiche d'un jeu (issue #59)
 

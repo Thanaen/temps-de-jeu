@@ -7544,6 +7544,7 @@ dependencies = [
  "async-channel",
  "fluent-bundle",
  "fluent-syntax",
+ "gpui-base",
  "gpui-component",
  "gpui-pre",
  "gpui-pre-platform",

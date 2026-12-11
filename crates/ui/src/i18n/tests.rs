@@ -77,6 +77,11 @@ fn templates() -> Vec<Template<'static>> {
             last: "hier",
             before: "118 heures",
         },
+        Template::GamesFound {
+            shown: "2",
+            total: "9\u{a0}jeux",
+        },
+        Template::GamesNoMatch { query: "donjon" },
         Template::DateWithYear {
             date: "24\u{a0}oct.",
             year: "2025",
