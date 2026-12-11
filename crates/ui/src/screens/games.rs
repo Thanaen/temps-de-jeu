@@ -119,15 +119,16 @@ impl Games {
     /// Ctrl+F ou Cmd+F : le focus dans le champ, son texte sélectionné.
     /// Sans champ, rien ne bouge.
     pub fn focus_search(&self, window: &mut Window, cx: &mut App) {
-        if self.has_search() {
+        if self.has_search(window, cx) {
             self.search.focus_and_select(window, cx);
         }
     }
 
-    /// Le champ se montre dès deux jeux, et reste tant qu'il filtre : une
-    /// fusion pendant une recherche ne doit pas laisser un filtre sans champ.
-    fn has_search(&self) -> bool {
-        self.count() > 1 || !self.query.is_empty()
+    /// Le champ se montre dès deux jeux, et reste tant qu'il filtre ou qu'il
+    /// a le focus : une fusion pendant une recherche ne doit laisser ni un
+    /// filtre sans champ, ni le focus sur un champ disparu.
+    fn has_search(&self, window: &Window, cx: &App) -> bool {
+        self.count() > 1 || !self.query.is_empty() || self.search.is_focused(window, cx)
     }
 
     #[cfg(test)]
@@ -239,7 +240,7 @@ impl Games {
 
     fn title_row(&self, colors: &Colors, window: &mut Window, cx: &mut Context<Games>) -> Div {
         let count = self.count();
-        let search = self.has_search().then(|| {
+        let search = self.has_search(window, cx).then(|| {
             let label = cx.global::<I18n>().text(Text::GamesSearchLabel);
             self.search
                 .element("games-search", label, colors, window, cx)

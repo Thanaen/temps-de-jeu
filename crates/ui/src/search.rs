@@ -19,9 +19,10 @@ use crate::icon::Icon;
 use crate::theme::{Colors, radius, size, space, type_size};
 use crate::tooltip::{Anchor, with_tooltip};
 
-/// Hauteur de ligne de la saisie : gpui-base dessine un curseur de 0,85 fois
-/// cette hauteur, soit les 16 px des maquettes.
-const LINE_HEIGHT: gpui::Pixels = px(19.);
+/// Hauteur de ligne de la saisie. gpui-base dessine un curseur de 0,85 fois
+/// cette hauteur, centré dans la ligne, et GPUI arrondit chacun de ses bords
+/// au pixel : 18 px donnent les 16 px des maquettes (mesuré).
+const LINE_HEIGHT: gpui::Pixels = px(18.);
 
 #[derive(Clone)]
 pub struct SearchField {
