@@ -476,7 +476,7 @@ fn program_names(agent: &TestAgent) -> Vec<String> {
 /// dure tant que l'un d'eux tourne (FR-003). Son gestionnaire de plantage
 /// n'est même pas un programme suivi.
 #[test]
-fn two_programs_of_one_game_share_one_session() {
+fn two_programs_of_one_game_share_one_session_and_its_crash_handler_is_ignored() {
     let dir = tempfile::tempdir().unwrap();
     let mut world = World::new(START);
     let steam = FakeSteam::default();
@@ -523,7 +523,10 @@ fn two_programs_of_one_game_share_one_session() {
     assert_eq!(rows(&agent).len(), 1, "{:?}", rows(&agent));
     let live = agent.live();
     assert_eq!(name(&live), Some("Prototype Lumen"));
-    assert!(live.today_active_ms <= 125_000, "{live:?}");
+    assert!(
+        (110_000..=125_000).contains(&live.today_active_ms),
+        "{live:?}"
+    );
 
     // L'exécutable lancé en premier se ferme, l'autre tourne encore : la
     // session continue.
@@ -546,4 +549,15 @@ fn two_programs_of_one_game_share_one_session() {
     )));
     play(&mut agent, &mut world, 10, |_| {});
     assert_eq!(rows(&agent).len(), 2);
+    let carrier: String = agent
+        .store
+        .connection()
+        .query_row(
+            "SELECT p.display_name FROM session s JOIN program p ON p.id = s.program_id
+             ORDER BY s.id DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(carrier, "LumenHelper");
 }

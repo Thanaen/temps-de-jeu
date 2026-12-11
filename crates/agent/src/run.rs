@@ -47,7 +47,8 @@ struct OpenSession {
     local_date: String,
     /// Temps actif du dernier point de contrôle écrit.
     written_active_ms: i64,
-    /// Processus du programme au dernier sondage.
+    /// Processus de la session au dernier sondage : ceux de tous les
+    /// programmes du jeu qui tournent.
     pids: Vec<u32>,
 }
 
@@ -69,6 +70,11 @@ pub struct Agent<C, P, F, A, W, S> {
     recognizer: Recognizer,
     open: BTreeMap<ProgramKey, OpenSession>,
     unopened: BTreeMap<ProgramKey, PendingOpen>,
+    /// Clé de suivi de chaque jeu qui tourne : l'identité du premier de ses
+    /// programmes vu. Ses autres programmes la prennent aussi, pour qu'un jeu
+    /// n'ait qu'une session quand plusieurs de ses exécutables tournent
+    /// (FR-003).
+    leads: HashMap<GameId, ProgramKey>,
     /// Processus au premier plan en plein écran, et depuis quand (R8, règle 6).
     fullscreen: Option<(u32, Monotonic)>,
     foreground: Foreground,
@@ -113,6 +119,7 @@ where
             recognizer,
             open: BTreeMap::new(),
             unopened: BTreeMap::new(),
+            leads: HashMap::new(),
             fullscreen: None,
             foreground: Foreground::Other,
             degraded: false,
@@ -130,15 +137,22 @@ where
         let wall = self.probe.clock.now();
         self.recognizer.refresh_if_due(mono);
         let fullscreen = self.fullscreen;
-        let (recognizer, store) = (&mut self.recognizer, &mut self.store);
+        let (recognizer, store, leads) = (&mut self.recognizer, &mut self.store, &mut self.leads);
         let (observation, events) = self.probe.step(&mut self.tracker, |info| {
             let fullscreen_for = match fullscreen {
                 Some((pid, since)) if pid == info.pid => mono.since(since),
                 _ => Duration::ZERO,
             };
-            recognizer.key_for(store, info, fullscreen_for, wall, mono)
+            let identity = recognizer.key_for(store, info, fullscreen_for, wall, mono)?;
+            Some(match recognizer.tracked(&identity).and_then(|t| t.game) {
+                Some(game) => leads.entry(game).or_insert(identity).clone(),
+                None => identity,
+            })
         });
-        self.recognizer.release(observation.running.keys());
+        // Un jeu qui ne tourne plus rend sa clé : au prochain lancement, la
+        // session prend le programme vu en premier cette fois-là.
+        self.leads
+            .retain(|_, key| observation.running.contains_key(key));
         self.watch(&observation);
         self.write(events);
         for (key, open) in &mut self.open {

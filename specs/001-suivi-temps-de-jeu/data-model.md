@@ -101,7 +101,7 @@ Une période continue pendant laquelle un programme suivi (jeu ou non reconnu) t
 Règles :
 - `0 <= active_ms <= launched_ms` et `started_at <= ended_at`. Les durées viennent d'une horloge monotone et les instants de l'horloge murale : si celle-ci recule pendant la session, `launched_ms` peut dépasser `ended_at - started_at`, et la fin n'est jamais placée avant le début.
 - Une session de moins d'une minute est gardée (FR-006).
-- Un jeu n'a qu'une session ouverte à la fois, même quand plusieurs de ses exécutables tournent ensemble (FR-003) : elle porte le programme vu en premier et dure tant que l'un d'eux tourne.
+- Un jeu n'a qu'une session ouverte à la fois, même quand plusieurs de ses exécutables tournent ensemble (FR-003) : elle porte un de ces programmes (le premier vu au sondage, sans ordre garanti entre deux exécutables apparus au même sondage) et dure tant que l'un d'eux tourne. Le regroupement suit le jeu d'origine : deux jeux fusionnés gardent chacun leur session.
 - Au démarrage de l'agent, toute session `is_open = 1` est close à son `ended_at` (FR-007).
 - Jeu d'une session pour les stats : `COALESCE(game.merged_into, game.id)` du jeu d'origine.
 

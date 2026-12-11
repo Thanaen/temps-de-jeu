@@ -62,11 +62,6 @@ pub struct Recognizer {
     /// catalogues. Leur ancienne décision sert jusque-là : une session
     /// ouverte garde son programme.
     stale: HashSet<String>,
-    /// Clé de suivi de chaque jeu qui tourne : celle du premier de ses
-    /// programmes vu. Les autres la prennent aussi, pour qu'un jeu n'ait
-    /// qu'une session même quand plusieurs de ses exécutables tournent
-    /// (FR-003).
-    shared: HashMap<GameId, ProgramKey>,
 }
 
 impl Recognizer {
@@ -78,7 +73,6 @@ impl Recognizer {
             loaded_at: now,
             cache: HashMap::new(),
             stale: HashSet::new(),
-            shared: HashMap::new(),
         };
         recognizer.reload(now);
         recognizer
@@ -129,34 +123,11 @@ impl Recognizer {
         }
     }
 
-    /// Clé de suivi du processus, ou `None` s'il n'est pas suivi : celle de
-    /// son jeu quand un autre programme du même jeu tourne déjà, sinon son
-    /// identité. `fullscreen_for` : durée d'affilée du processus en plein
-    /// écran au premier plan. `wall` date les jeux créés ; `mono` cadence la
-    /// relecture des catalogues.
+    /// Clé de suivi du processus, ou `None` s'il n'est pas suivi.
+    /// `fullscreen_for` : durée d'affilée du processus en plein écran au
+    /// premier plan. `wall` date les jeux créés ; `mono` cadence la relecture
+    /// des catalogues.
     pub fn key_for(
-        &mut self,
-        store: &mut Store,
-        info: &ProcessInfo,
-        fullscreen_for: Duration,
-        wall: Timestamp,
-        mono: Monotonic,
-    ) -> Option<ProgramKey> {
-        let identity = self.identity_for(store, info, fullscreen_for, wall, mono)?;
-        match self.tracked(&identity).and_then(|tracked| tracked.game) {
-            Some(game) => Some(self.shared.entry(game).or_insert(identity).clone()),
-            None => Some(identity),
-        }
-    }
-
-    /// Oublie la clé des jeux qui ne tournent plus : au prochain lancement,
-    /// la session prend le programme vu en premier cette fois-là.
-    pub fn release<'a>(&mut self, running: impl IntoIterator<Item = &'a ProgramKey>) {
-        let running: HashSet<&ProgramKey> = running.into_iter().collect();
-        self.shared.retain(|_, key| running.contains(key));
-    }
-
-    fn identity_for(
         &mut self,
         store: &mut Store,
         info: &ProcessInfo,
