@@ -125,7 +125,7 @@ impl Running {
         doorbell: &Doorbell,
     ) -> Running {
         let service = ipc::Service::start(Arc::clone(&server), app_version, doorbell.clone());
-        let updates = update::Updates::new(agent.store(), app_version, update::Updates::github());
+        let updates = update::Updates::new(agent.store(), app_version, update::Updates::relay());
         let covers = tdj_store::data_dir()
             .inspect_err(|e| report(format!("jaquettes : {e}")))
             .ok()

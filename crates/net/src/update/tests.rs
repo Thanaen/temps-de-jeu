@@ -10,11 +10,11 @@ fn client() -> Client {
     Client::with_proxy(None)
 }
 
-/// Un serveur local qui sert `response` à une seule requête et rend ce
+/// Un faux relais local qui sert `response` à une seule requête et rend ce
 /// qu'il a reçu.
 fn serve(response: &str) -> (String, mpsc::Receiver<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/releases/latest", listener.local_addr().unwrap());
+    let url = format!("http://{}/", listener.local_addr().unwrap());
     let response = response.to_owned();
     let (sent, received) = mpsc::channel();
     thread::spawn(move || {
@@ -60,7 +60,7 @@ fn header_names(request: &[String]) -> Vec<String> {
 
 #[test]
 fn the_latest_release_and_its_etag() {
-    let body = r#"{"tag_name":"v1.2.0","name":"Temps de Jeu 1.2.0","assets":[]}"#;
+    let body = r#"{"tag":"v1.2.0"}"#;
     let (url, request) = serve(&ok(body, "\"abc\""));
     let fetched = latest_release(&client(), &url, None).unwrap();
     assert_eq!(
@@ -71,7 +71,7 @@ fn the_latest_release_and_its_etag() {
         }
     );
     let request = request.recv().unwrap();
-    assert_eq!(request[0], "GET /releases/latest HTTP/1.1");
+    assert_eq!(request[0], "GET /v1/release/latest HTTP/1.1");
 }
 
 /// FR-038 : rien qui identifie la personne ou l'installation, pas même la
@@ -100,20 +100,23 @@ fn the_request_carries_nothing_about_the_user() {
 
 #[test]
 fn no_release_yet() {
-    let (url, _request) = serve(&bare("404 Not Found"));
+    let (url, _request) = serve(&ok(r#"{"tag":null}"#, "\"x\""));
     assert_eq!(
         latest_release(&client(), &url, None).unwrap(),
         Fetched::NoRelease
     );
 }
 
+/// Un relais absent ou en panne n'est jamais « aucune version publiée ».
 #[test]
 fn a_refusal_is_an_error() {
-    let (url, _request) = serve(&bare("403 Forbidden"));
-    assert!(matches!(
-        latest_release(&client(), &url, None),
-        Err(Error::Status(403))
-    ));
+    for (status, code) in [("404 Not Found", 404), ("502 Bad Gateway", 502)] {
+        let (url, _request) = serve(&bare(status));
+        assert!(matches!(
+            latest_release(&client(), &url, None),
+            Err(Error::Status(s)) if s == code
+        ));
+    }
 }
 
 #[test]

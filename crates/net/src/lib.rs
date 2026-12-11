@@ -1,5 +1,7 @@
 //! Accès réseau de Temps de Jeu (research.md R11) : un client HTTP, que seul
 //! l'agent appelle, et seulement si « Accès à Internet » est actif (FR-036).
+//! Toutes les requêtes vont au relais du projet (contracts/proxy.md) : Steam,
+//! GOG et GitHub ne voient jamais l'adresse IP de l'utilisateur.
 
 use std::fmt;
 use std::sync::Arc;
@@ -8,8 +10,24 @@ use std::time::Duration;
 pub mod metadata;
 pub mod update;
 
-/// Demandé par GitHub ; le même pour toutes les installations, sans version.
+/// Le même pour toutes les installations, sans version.
 const USER_AGENT: &str = "temps-de-jeu";
+
+/// Le relais du projet, par lequel passent toutes les requêtes.
+pub const RELAY: &str = "https://temps-de-jeu.thanaen.dev/";
+
+/// Remplace [`RELAY`] dans un build de débogage : les tests de l'app
+/// pointent ainsi l'agent vers une adresse locale.
+pub const RELAY_ENV: &str = "TDJ_RELAY_URL";
+
+/// L'adresse du relais, qui finit par `/` : [`RELAY`], ou celle de
+/// [`RELAY_ENV`] dans un build de débogage.
+pub fn relay() -> String {
+    std::env::var(RELAY_ENV)
+        .ok()
+        .filter(|_| cfg!(debug_assertions))
+        .unwrap_or_else(|| RELAY.to_owned())
+}
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -70,8 +88,6 @@ pub enum Error {
     Status(u16),
     /// Réponse illisible.
     Body(serde_json::Error),
-    /// Réponse lisible mais vide : la demande a sans doute été refusée.
-    Empty,
     /// L'accès à Internet a été coupé entre deux requêtes (FR-036) : la
     /// suivante n'est pas partie.
     Cut,
@@ -83,7 +99,6 @@ impl fmt::Display for Error {
             Error::Http(e) => write!(f, "requête : {e}"),
             Error::Status(status) => write!(f, "réponse HTTP {status}"),
             Error::Body(e) => write!(f, "réponse illisible : {e}"),
-            Error::Empty => f.write_str("réponse vide"),
             Error::Cut => f.write_str("accès à Internet coupé"),
         }
     }

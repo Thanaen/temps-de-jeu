@@ -44,16 +44,12 @@ impl Updates {
         }
     }
 
-    /// GitHub Releases, par `tdj_net`. Dans un build de débogage,
-    /// `TDJ_UPDATE_URL` remplace l'adresse.
-    pub fn github() -> Fetch {
-        let url = std::env::var(tdj_net::update::URL_ENV)
-            .ok()
-            .filter(|_| cfg!(debug_assertions))
-            .unwrap_or_else(|| tdj_net::update::LATEST_RELEASE.to_owned());
+    /// La dernière version publiée, par le relais de `tdj_net`.
+    pub fn relay() -> Fetch {
+        let relay = tdj_net::relay();
         let client = tdj_net::Client::new();
         Arc::new(move |etag| {
-            tdj_net::update::latest_release(&client, &url, etag.as_deref())
+            tdj_net::update::latest_release(&client, &relay, etag.as_deref())
                 .map_err(|e| e.to_string())
         })
     }
