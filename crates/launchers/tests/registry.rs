@@ -164,3 +164,33 @@ fn the_machine_registry_reads_keys_and_values() {
             .any(|k| k.eq_ignore_ascii_case("Uninstall"))
     );
 }
+
+#[test]
+fn gog_galaxy_time_of_gog_games_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("galaxy-2.0.db");
+    let sql = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/gog/galaxy.sql"),
+    )
+    .unwrap();
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch(&sql)
+        .unwrap();
+    assert_eq!(
+        gog::galaxy_playtime(&db).unwrap(),
+        [tdj_core::launcher::PriorPlaytime {
+            launcher: Launcher::Gog,
+            external_id: "1207664663".into(),
+            total: std::time::Duration::from_secs(130 * 60),
+        }]
+    );
+}
+
+#[test]
+fn an_unreadable_gog_galaxy_base_is_an_error_not_an_empty_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("galaxy-2.0.db");
+    std::fs::write(&db, "pas une base").unwrap();
+    assert!(gog::galaxy_playtime(&db).is_err());
+}

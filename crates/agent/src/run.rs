@@ -92,7 +92,8 @@ where
     /// Clôt les sessions restées ouvertes par un arrêt brutal et purge les
     /// échéances passées (FR-007), puis inscrit le démarrage automatique au
     /// premier lancement (FR-001) et le réécrit tant qu'il est actif, pour
-    /// qu'il suive l'app déplacée.
+    /// qu'il suive l'app déplacée. Au premier lancement aussi, importe le
+    /// temps déjà connu des launchers (FR-032).
     pub fn start(
         probe: Probe<C, P, F, A, W>,
         autostart: S,
@@ -103,6 +104,10 @@ where
         let now = probe.clock.now();
         store.on_agent_start(now.0)?;
         ensure_autostart(&autostart, &store, now);
+        // Un import manqué sera retenté au prochain démarrage.
+        if let Err(e) = crate::import::prior_time_once(&mut store, &catalogs, now.0) {
+            report(e);
+        }
         let recognizer = Recognizer::new(catalogs, probe.clock.monotonic());
         let unrecognized = store.unrecognized_pending()?;
         Ok(Agent {

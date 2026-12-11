@@ -214,8 +214,8 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 ### L24 · Import du temps antérieur (issue #65)
 
-- [ ] T068 [P] [US6] Tests sur `tests/fixtures/` : temps Steam (`localconfig.vdf`), GOG Galaxy, Lutris (`pga.db`), Heroic ; launcher illisible ignoré sans erreur
-- [ ] T069 [US6] `prior_playtime` de chaque catalogue et import unique au premier lancement, marqué dans `app_state` (`prior_time_imported_at`) pour ne jamais être refait, même après « Tout effacer » (FR-032), dans `crates/agent/src/import.rs`
+- [x] T068 [P] [US6] Tests sur `tests/fixtures/` : temps Steam (`localconfig.vdf`), GOG Galaxy, Lutris (`pga.db`), Heroic ; launcher illisible ignoré sans erreur
+- [x] T069 [US6] `prior_playtime` de chaque catalogue et import unique au premier lancement, marqué dans `app_state` (`prior_time_imported_at`) pour ne jamais être refait, même après « Tout effacer » (FR-032), dans `crates/agent/src/import.rs`
 
 ---
 

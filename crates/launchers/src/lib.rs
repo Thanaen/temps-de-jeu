@@ -89,7 +89,7 @@ pub fn system_catalogs() -> Vec<Box<dyn LauncherCatalog>> {
     }
     if cfg!(windows) {
         catalogs.push(Box::new(epic::Epic::system()));
-        catalogs.push(Box::new(gog::CATALOG));
+        catalogs.push(Box::new(gog::Gog::system()));
         catalogs.push(Box::new(battlenet::CATALOG));
         catalogs.push(Box::new(ea::CATALOG));
         catalogs.push(Box::new(ubisoft::CATALOG));

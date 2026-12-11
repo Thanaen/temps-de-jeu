@@ -20,6 +20,9 @@ anonymisées et corrige le code si le format réel diffère.
   interrompue (`bIsIncompleteInstall`).
 - `gog/games.reg` : `HKLM\SOFTWARE\WOW6432Node\GOG.com\Games`, un jeu et un
   contenu additionnel (`dependsOn`).
+- `gog/galaxy.sql` : table `GameTimes` de `galaxy-2.0.db` (GOG Galaxy 2.0) :
+  un jeu GOG joué sur deux comptes, un jeu GOG jamais lancé, et des jeux
+  d'autres boutiques reliées à Galaxy.
 - `battlenet/uninstall.reg` : entrées de désinstallation de deux jeux
   (`Blizzard Uninstaller.exe --uid=…`), de l'app Battle.net et d'un
   programme sans rapport.

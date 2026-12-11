@@ -376,3 +376,81 @@ fn a_checkpoint_adds_a_single_wal_frame() {
 
     assert_eq!(wal_checkpoint("PASSIVE").1, 1, "une trame par point");
 }
+
+fn prior(launcher: Launcher, id: &str, minutes: u64) -> tdj_core::launcher::PriorPlaytime {
+    tdj_core::launcher::PriorPlaytime {
+        launcher,
+        external_id: id.into(),
+        total: std::time::Duration::from_secs(minutes * 60),
+    }
+}
+
+fn prior_rows(store: &Store) -> Vec<(String, String, i64)> {
+    store
+        .conn
+        .prepare(
+            "SELECT g.detected_name, p.launcher, p.total_ms FROM prior_time p
+             JOIN game g ON g.id = p.game_id ORDER BY g.detected_name, p.launcher",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+#[test]
+fn prior_time_joins_the_game_of_its_title_and_is_marked_once() {
+    let (_dir, mut store) = store();
+    let hades = store
+        .game_for_title(&title("Hades", steam_kind(), "1145360"), 0)
+        .unwrap();
+    assert!(!store.prior_time_imported().unwrap());
+    let times = [
+        ("Hades".to_owned(), prior(Launcher::Steam, "1145360", 90)),
+        ("Hades".to_owned(), prior(Launcher::Gog, "1207664663", 30)),
+        ("Celeste".to_owned(), prior(Launcher::Steam, "504230", 600)),
+    ];
+    store.import_prior_time(&times, 5).unwrap();
+    assert!(store.prior_time_imported().unwrap());
+    let expected = vec![
+        ("Celeste".to_owned(), "steam".to_owned(), 36_000_000),
+        ("Hades".to_owned(), "gog".to_owned(), 1_800_000),
+        ("Hades".to_owned(), "steam".to_owned(), 5_400_000),
+    ];
+    assert_eq!(prior_rows(&store), expected);
+    // Le GOG de Hades a rejoint le jeu déjà connu par son nom.
+    let games: i64 = store
+        .conn
+        .query_row("SELECT COUNT(*) FROM game", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(games, 2);
+    let gog: i64 = store
+        .conn
+        .query_row(
+            "SELECT game_id FROM prior_time WHERE launcher = 'gog'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(GameId(gog), hades);
+
+    // Rejoué (coupure avant la fin) : les mêmes valeurs, pas le double.
+    store.import_prior_time(&times, 9).unwrap();
+    assert_eq!(prior_rows(&store), expected);
+    assert_eq!(
+        store
+            .app_state("prior_time_imported_at")
+            .unwrap()
+            .as_deref(),
+        Some("5")
+    );
+}
+
+#[test]
+fn an_import_with_nothing_still_marks_it_done() {
+    let (_dir, mut store) = store();
+    store.import_prior_time(&[], 7).unwrap();
+    assert!(store.prior_time_imported().unwrap());
+    assert!(prior_rows(&store).is_empty());
+}

@@ -4,11 +4,16 @@ use std::collections::BTreeMap;
 
 use rusqlite::{OptionalExtension, params};
 use tdj_core::identity::{KnownGame, Title, find_game};
+use tdj_core::launcher::PriorPlaytime;
 use tdj_core::model::{
     Detection, GameId, Precision, ProgramId, ProgramState, SessionId, SourceKind,
 };
 
 use crate::{Error, Result, Store};
+
+/// Clé de `app_state` posée par l'import du temps des launchers (FR-032) :
+/// il n'a lieu qu'une fois, et pas après « Tout effacer ».
+const PRIOR_TIME_IMPORTED: &str = "prior_time_imported_at";
 
 /// Un programme tel que la base le connaît.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,6 +119,53 @@ impl Store {
         };
         tx.commit()?;
         Ok(id)
+    }
+
+    /// L'import du temps des launchers (FR-032) a-t-il déjà eu lieu ?
+    pub fn prior_time_imported(&self) -> Result<bool> {
+        Ok(self.app_state(PRIOR_TIME_IMPORTED)?.is_some())
+    }
+
+    /// Temps antérieur des launchers (FR-032), avec le nom du jeu chez son
+    /// launcher : chaque titre rejoint son jeu, ou en crée un, et son temps
+    /// s'écrit à part des sessions. Pose la marque qui empêche de le refaire,
+    /// même quand il n'y avait rien. Rejoué après une coupure, il réécrit les
+    /// mêmes valeurs.
+    pub fn import_prior_time(
+        &mut self,
+        times: &[(String, PriorPlaytime)],
+        now_ms: i64,
+    ) -> Result<()> {
+        let mut totals: BTreeMap<(i64, &'static str), i64> = BTreeMap::new();
+        for (name, time) in times {
+            let game = self.game_for_title(
+                &Title {
+                    name: name.clone(),
+                    source: SourceKind::Launcher(time.launcher),
+                    external_id: time.external_id.clone(),
+                },
+                now_ms,
+            )?;
+            let ms = i64::try_from(time.total.as_millis()).unwrap_or(i64::MAX);
+            let total = totals.entry((game.0, time.launcher.as_str())).or_default();
+            *total = total.saturating_add(ms);
+        }
+        let tx = self.conn.transaction()?;
+        for ((game, launcher), total_ms) in totals {
+            tx.execute(
+                "INSERT INTO prior_time (game_id, launcher, total_ms, imported_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (game_id, launcher) DO UPDATE SET total_ms = excluded.total_ms",
+                params![game, launcher, total_ms, now_ms],
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO app_state (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO NOTHING",
+            params![PRIOR_TIME_IMPORTED, now_ms.to_string()],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Un programme non reconnu que le catalogue ou un launcher reconnaît
