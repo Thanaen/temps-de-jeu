@@ -1,5 +1,5 @@
 //! Jaquettes et noms officiels (FR-034, FR-035, research.md R11) : un jeu
-//! à la fois, demandé à sa boutique sur un fil à part, et seulement si
+//! à la fois, demandé au relais du projet sur un fil à part, et seulement si
 //! « Accès à Internet » est actif (FR-036). Ce qui a été obtenu n'est
 //! jamais redemandé (SC-008) ; un échec l'est au plus une fois par jour.
 //!
@@ -7,12 +7,12 @@
 //! l'identifiant du jeu ; la base n'en garde que le nom de fichier.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::sync::{Arc, OnceLock};
 
 use tdj_core::model::{GameId, Launcher};
-use tdj_net::metadata::{Cover, Endpoints, Fetched};
+use tdj_net::metadata::{Cover, Fetched, Shop};
 use tdj_store::{MetadataOutcome, MetadataRequest, Store};
 
 use crate::report;
@@ -23,7 +23,7 @@ pub const COVERS_DIR: &str = "covers";
 /// Tout est à jour : la base n'est relue qu'au bout de ce délai.
 const IDLE_MS: i64 = 10 * 60 * 1000;
 
-/// Demande les métadonnées d'un jeu à sa boutique. Le second argument dit si
+/// Demande les métadonnées d'un jeu au relais. Le second argument dit si
 /// l'accès à Internet est toujours ouvert : relu avant chaque requête.
 pub type Fetch =
     Arc<dyn Fn(&MetadataRequest, &dyn Fn() -> bool) -> Result<Fetched, String> + Send + Sync>;
@@ -53,23 +53,19 @@ impl Covers {
         covers
     }
 
-    /// Les boutiques, par `tdj_net`. Le client n'est créé qu'à la première
-    /// requête : coupé, l'accès à Internet ne lit pas même les certificats
-    /// du système.
-    pub fn shops() -> Fetch {
-        let endpoints = Endpoints::from_env();
-        let client = OnceLock::new();
+    /// Steam et GOG, par le relais de `tdj_net`.
+    pub fn relay() -> Fetch {
+        let relay = tdj_net::Relay::new();
         Arc::new(move |request, online| {
-            let client = client.get_or_init(tdj_net::Client::new);
-            let id = &request.external_id;
-            match request.launcher {
-                Launcher::Steam => tdj_net::metadata::steam(client, &endpoints, id, online),
-                Launcher::Gog => tdj_net::metadata::gog(client, &endpoints, id, online),
+            let shop = match request.launcher {
+                Launcher::Steam => Shop::Steam,
+                Launcher::Gog => Shop::Gog,
                 // La base ne demande que ces deux boutiques ; une autre serait
                 // retentée demain plutôt que classée pour de bon.
                 other => return Err(format!("{} : boutique non interrogée", other.as_str())),
-            }
-            .map_err(|e| e.to_string())
+            };
+            tdj_net::metadata::fetch(&relay, shop, &request.external_id, online)
+                .map_err(|e| e.to_string())
         })
     }
 
