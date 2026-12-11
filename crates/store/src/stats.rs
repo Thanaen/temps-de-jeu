@@ -218,7 +218,7 @@ fn wall_ms(wall: DateTime) -> i64 {
         .as_millisecond()
 }
 
-fn date_column(row: &Row<'_>, index: usize) -> rusqlite::Result<Date> {
+pub(crate) fn date_column(row: &Row<'_>, index: usize) -> rusqlite::Result<Date> {
     let text: String = row.get(index)?;
     text.parse().map_err(|e| conversion(index, Type::Text, e))
 }
