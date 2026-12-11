@@ -12,26 +12,12 @@ use tdj_store::GameTotal;
 use crate::duration::{DurationStyle, duration};
 use crate::i18n::{Counted, I18n, Template, Text};
 use crate::icon::Icon;
-use crate::link::{link, text_link};
+use crate::link::link;
 use crate::monogram::monogram;
 use crate::name::{NameStyle, name_label};
 use crate::text::{exposed, small};
 use crate::theme::{Colors, radius, space, type_size};
 use crate::tooltip::BoundsCell;
-
-/// Étiquette d'une valeur (« Aujourd'hui »), lue avec elle.
-pub fn label(id: &'static str, text: String, colors: &Colors) -> Stateful<Div> {
-    let text = SharedString::from(text);
-    div()
-        .id(id)
-        .role(Role::Label)
-        .aria_label(text.clone())
-        .text_size(type_size::BODY)
-        .font_weight(FontWeight::MEDIUM)
-        .line_height(relative(type_size::LINE_HEIGHT_TEXT))
-        .text_color(colors.text_secondary)
-        .child(text)
-}
 
 /// Ce que lit un lecteur d'écran pour un jeu et sa durée.
 fn spoken(game: &GameTotal, i18n: &I18n) -> SharedString {
@@ -179,33 +165,6 @@ pub fn rank_list(games: &[GameTotal], i18n: &I18n, colors: &Colors) -> Stateful<
                 .enumerate()
                 .map(|(i, game)| rank_row(i, game, top, i18n, colors)),
         )
-}
-
-/// « et 4 autres jeux cette semaine » : déplie la liste sur place.
-pub fn expander(
-    text: String,
-    open: bool,
-    focus: &FocusHandle,
-    colors: &Colors,
-    on_click: impl Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
-) -> Stateful<Div> {
-    let icon = if open {
-        Icon::ChevronUp
-    } else {
-        Icon::ChevronDown
-    };
-    text_link(
-        "rank-expander",
-        text,
-        icon,
-        focus,
-        colors.bg_app,
-        colors,
-        on_click,
-    )
-    .role(Role::Button)
-    .aria_expanded(open)
-    .self_start()
 }
 
 /// Bloc « Tout est prêt », tant qu'aucune session n'est mesurée. Le fond

@@ -86,6 +86,40 @@ fn templates() -> Vec<Template<'static>> {
             date: "24\u{a0}oct.",
             year: "2025",
         },
+        Template::ChartWeekCurrent {
+            date: "semaine du 30\u{a0}novembre",
+            duration: "5\u{a0}h\u{a0}10",
+        },
+        Template::WeekOf {
+            date: "30\u{a0}novembre",
+        },
+        Template::DayOn {
+            date: "22\u{a0}nov.",
+        },
+        Template::GameSince {
+            date: "12\u{a0}oct. 2026",
+        },
+        Template::GameLast {
+            when: "aujourd’hui",
+        },
+        Template::GameOneSession { when: "hier" },
+        Template::GameBefore { launcher: "Steam" },
+        Template::GameBeforeTip { launcher: "Steam" },
+        Template::SessionDay {
+            weekday: "ven.",
+            date: "4\u{a0}déc.",
+        },
+        Template::SessionAria {
+            day: "vendredi 4\u{a0}décembre",
+            from: "20:40",
+            to: "23:41",
+            duration: "3\u{a0}heures",
+        },
+        Template::SessionAriaOngoing {
+            day: "aujourd’hui",
+            from: "20:12",
+            duration: "41\u{a0}minutes",
+        },
     ]
 }
 

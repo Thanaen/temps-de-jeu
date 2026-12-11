@@ -22,6 +22,7 @@ use crate::feed::{Feed, FeedHandle, FeedNow};
 use crate::focus::focus_ring;
 use crate::i18n::{I18n, Text};
 use crate::placeholder::Placeholder;
+use crate::screens::game::GameSheet;
 use crate::screens::games::Games;
 use crate::screens::home::Home;
 use crate::strip::live_strip;
@@ -53,6 +54,7 @@ pub struct Shell {
     feed: Entity<Feed>,
     home: Entity<Home>,
     games: Entity<Games>,
+    game: Entity<GameSheet>,
     /// Les écrans des lots suivants : chacun remplacera son écran provisoire
     /// par une entité, comme l'accueil.
     history: Placeholder,
@@ -75,7 +77,17 @@ impl Shell {
         cx.observe(&feed, |_, _, cx| cx.notify()).detach();
         let home = cx.new(|cx| Home::new(feed.clone(), cx));
         let games = cx.new(|cx| Games::new(feed.clone(), window, cx));
+        let game = cx.new(|cx| GameSheet::new(feed.clone(), cx));
         cx.subscribe_in(&home, window, |shell, _, to: &Screen, window, cx| {
+            shell.open(*to, window, cx);
+        })
+        .detach();
+        cx.subscribe_in(&games, window, |shell, _, to: &Screen, window, cx| {
+            shell.open(*to, window, cx);
+        })
+        .detach();
+        // La fiche fermée ne relit plus la base : elle n'émet qu'à l'écran.
+        cx.subscribe_in(&game, window, |shell, _, to: &Screen, window, cx| {
             shell.open(*to, window, cx);
         })
         .detach();
@@ -89,6 +101,7 @@ impl Shell {
             feed,
             home,
             games,
+            game,
             history: Placeholder::new("screen-history", Text::TabHistory),
             settings: Placeholder::new("screen-settings", Text::TabSettings),
             unrecognized: Placeholder::new("screen-unrecognized", Text::UnrecognizedTitle),
@@ -119,19 +132,36 @@ impl Shell {
             self.settings_seen = true;
         }
         if screen != self.screen {
-            self.screen = screen;
-            self.enter(screen, window, cx);
+            let from = std::mem::replace(&mut self.screen, screen);
+            if matches!(from, Screen::Game(_)) {
+                self.game.update(cx, |game, _| game.close());
+            }
+            self.enter(screen, from, window, cx);
             cx.notify();
         }
     }
 
-    /// Chaque écran s'ouvre en haut ; Jeux s'ouvre aussi sans recherche.
-    fn enter(&self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
+    /// Chaque écran s'ouvre en haut ; Jeux s'ouvre aussi sans recherche, sauf
+    /// au retour de la fiche d'un jeu : la recherche et la place dans la
+    /// liste survivent à l'aller-retour (design-system.md, « Champ de
+    /// recherche »).
+    fn enter(&self, screen: Screen, from: Screen, window: &mut Window, cx: &mut Context<Self>) {
         match screen {
             Screen::Tab(Tab::Home) => self.home.update(cx, |home, _| home.scroll_to_top()),
             Screen::Tab(Tab::History) => self.history.scroll_to_top(),
             Screen::Tab(Tab::Games) => {
-                self.games.update(cx, |games, cx| games.enter(window, cx));
+                if let Screen::Game(id) = from {
+                    self.games
+                        .update(cx, |games, cx| games.come_back(id, window, cx));
+                } else {
+                    self.games.update(cx, |games, cx| games.enter(window, cx));
+                }
+            }
+            Screen::Game(id) => {
+                self.game.update(cx, |game, cx| {
+                    game.show(id, cx);
+                    window.focus(game.back_focus(), cx);
+                });
             }
             Screen::Tab(Tab::Settings) => self.settings.scroll_to_top(),
             Screen::Unrecognized => self.unrecognized.scroll_to_top(),
@@ -173,7 +203,7 @@ impl Shell {
         colors: &Colors,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let on = self.screen == Screen::Tab(tab);
+        let on = self.screen.tab() == Some(tab);
         let group = SharedString::from(format!("tab-{}", tab.index()));
         let text = if on {
             colors.text_primary
@@ -354,6 +384,7 @@ impl Render for Shell {
             Screen::Tab(Tab::Games) => self.games.clone().into_any_element(),
             Screen::Tab(Tab::Settings) => self.settings.render(cx).into_any_element(),
             Screen::Unrecognized => self.unrecognized.render(cx).into_any_element(),
+            Screen::Game(_) => self.game.clone().into_any_element(),
         };
         div()
             .id("shell")

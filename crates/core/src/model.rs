@@ -64,6 +64,22 @@ impl Launcher {
     pub fn parse(s: &str) -> Option<Launcher> {
         Launcher::ALL.into_iter().find(|l| l.as_str() == s)
     }
+
+    /// Le nom affiché, tel que ses joueurs l'écrivent : un nom propre, le
+    /// même dans toutes les langues.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Launcher::Steam => "Steam",
+            Launcher::Epic => "Epic Games Store",
+            Launcher::Gog => "GOG",
+            Launcher::BattleNet => "Battle.net",
+            Launcher::Ea => "EA app",
+            Launcher::Ubisoft => "Ubisoft Connect",
+            Launcher::Lutris => "Lutris",
+            Launcher::Heroic => "Heroic",
+            Launcher::MacAppStore => "Mac App Store",
+        }
+    }
 }
 
 /// D'où vient le lien entre un jeu et un identifiant externe (`game_source`).

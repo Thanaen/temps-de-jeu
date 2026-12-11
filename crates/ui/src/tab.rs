@@ -1,5 +1,7 @@
 //! Les écrans de premier niveau.
 
+use tdj_core::model::GameId;
+
 use crate::i18n::Text;
 
 /// Trois onglets, plus les Réglages qui ont leur icône.
@@ -32,10 +34,23 @@ impl Tab {
     }
 }
 
-/// L'écran montré : un onglet, ou l'écran des programmes non reconnus, atteint
-/// par un lien et non par un onglet (aucun onglet n'est alors actif).
+/// L'écran montré : un onglet, l'écran des programmes non reconnus, atteint
+/// par un lien et non par un onglet (aucun onglet n'est alors actif), ou la
+/// fiche d'un jeu, sous l'onglet Jeux.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
     Tab(Tab),
     Unrecognized,
+    Game(GameId),
+}
+
+impl Screen {
+    /// L'onglet marqué actif dans la barre.
+    pub fn tab(self) -> Option<Tab> {
+        match self {
+            Screen::Tab(tab) => Some(tab),
+            Screen::Unrecognized => None,
+            Screen::Game(_) => Some(Tab::Games),
+        }
+    }
 }

@@ -3,7 +3,8 @@
 //! 32 px, l'unité passe à 42 % du corps, sans descendre sous 13 px. Une durée
 //! ne se coupe jamais, ne rétrécit jamais et ne s'arrondit pas (DESIGN.md,
 //! règle 12), sauf les heures arrondies d'un graphique de 100 h et plus
-//! ([`rounded_hours`]).
+//! ([`rounded_hours`]) et le temps compté par un launcher ([`approximate`]).
+//! Le nombre de sessions ([`numeral`]) emprunte les mêmes chiffres.
 
 use std::time::Duration;
 
@@ -13,7 +14,7 @@ use gpui::{
 };
 use tdj_core::format::{DurationParts, Lang, NBSP, number};
 
-use crate::i18n::{I18n, Text};
+use crate::i18n::{Counted, I18n, Text};
 use crate::theme::{Colors, font, type_size};
 
 /// Corps à partir duquel l'unité se réduit.
@@ -240,4 +241,52 @@ pub fn rounded_hours(
     row.id(id)
         .role(Role::Label)
         .aria_label(SharedString::from(i18n.duration_spoken(value)))
+}
+
+/// Ce qu'il faut ajouter sous une valeur de corps `small` pour que sa ligne
+/// de base rejoigne celle d'une valeur de corps `big`, toutes deux posées
+/// au bas d'une même boîte (fiche d'un jeu).
+pub fn baseline_offset(big: Pixels, small: Pixels) -> Pixels {
+    let gap: f32 = (big - small).into();
+    px((gap * baseline(font::NUMERIC_ASCENT, font::NUMERIC_DESCENT)).round())
+}
+
+/// Un nombre dans la fonte des chiffres, milliers séparés comme une durée :
+/// « 12 048 ».
+pub fn numeral(
+    id: impl Into<ElementId>,
+    value: u64,
+    style: &DurationStyle,
+    i18n: &I18n,
+) -> Stateful<Div> {
+    let pieces = Pieces::new(*style);
+    pieces
+        .row()
+        .child(pieces.hours(value, i18n.lang()))
+        .id(id)
+        .role(Role::Label)
+        .aria_label(SharedString::from(number(value, i18n.lang())))
+}
+
+/// Un temps compté par un autre que nous : la durée entière sous une heure
+/// (« 0 h » ne dirait rien), sinon l'heure arrondie, « 118 h ».
+pub fn approximate(
+    id: impl Into<ElementId>,
+    value: Duration,
+    style: &DurationStyle,
+    i18n: &I18n,
+) -> Stateful<Div> {
+    let minutes = value.as_secs() / 60;
+    if minutes < 60 {
+        return duration(id, value, style, i18n);
+    }
+    let hours = (minutes + 30) / 60;
+    let pieces = Pieces::new(*style);
+    pieces
+        .row()
+        .child(pieces.hours(hours, i18n.lang()))
+        .child(pieces.unit("h"))
+        .id(id)
+        .role(Role::Label)
+        .aria_label(SharedString::from(i18n.count(Counted::SpokenHours, hours)))
 }
