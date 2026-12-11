@@ -5,6 +5,10 @@
 //! jamais GPUI. Avec `--popover`, l'interface réduite au popover de la zone
 //! de notification, que l'agent lance au clic sur l'icône.
 
+// Sans console sous Windows, hors build de débogage : l'interface et l'agent
+// n'ont rien à y écrire.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use std::process::ExitCode;
 
 use tdj_platform::popover::PopoverArgs;

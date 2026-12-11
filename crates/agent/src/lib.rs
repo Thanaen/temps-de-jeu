@@ -24,6 +24,7 @@ mod commands;
 mod covers;
 mod inbox;
 mod ipc;
+mod perso;
 #[cfg(any(windows, target_os = "macos", test))]
 mod popover;
 mod recognize;
@@ -58,7 +59,7 @@ pub fn run(app_version: &'static str) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match Server::bind(&endpoint) {
+    match perso::bind(&endpoint) {
         Ok(server) => match track(Arc::new(server), app_version) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
@@ -113,6 +114,8 @@ struct Running {
     covers: Option<covers::Covers>,
     /// « Accès à Internet », relu à chaque sondage et à chaque réglage.
     online: bool,
+    /// `None` hors du build perso installé (docs/perso.md).
+    self_update: Option<perso::SelfUpdate>,
     due: Instant,
     stopped: bool,
 }
@@ -145,6 +148,7 @@ impl Running {
             updates,
             covers,
             online,
+            self_update: perso::SelfUpdate::load(),
             due: Instant::now(),
             stopped: false,
         }
@@ -174,6 +178,9 @@ impl Running {
         let now_ms = jiff::Timestamp::now().as_millisecond();
         self.online = internet_access(self.agent.store());
         self.updates.poll(self.agent.store(), now_ms);
+        if let Some(self_update) = &mut self.self_update {
+            self_update.poll(self.online, Instant::now());
+        }
         let online = self.online;
         let named = self
             .covers
@@ -210,6 +217,9 @@ impl Running {
         if let Some(covers) = &self.covers {
             covers.set_online(self.online);
         }
+        if let Some(self_update) = &self.self_update {
+            self_update.set_online(self.online);
+        }
         self.publish(true);
     }
 
@@ -227,6 +237,22 @@ impl Running {
             Input::Quit => true,
         };
         if quit {
+            self.stop();
+            Flow::Stop
+        } else {
+            Flow::Continue
+        }
+    }
+
+    /// Build perso : une nouvelle version attend et aucune session n'est
+    /// ouverte. Le nouvel agent est lancé, celui-ci s'arrête.
+    fn update_self(&mut self) -> Flow {
+        let agent = &self.agent;
+        let restarted = self
+            .self_update
+            .as_mut()
+            .is_some_and(|update| update.restart(|| agent.live().current.is_none()));
+        if restarted {
             self.stop();
             Flow::Stop
         } else {
@@ -264,6 +290,9 @@ fn follow(agent: SystemAgent, server: Arc<Server>, app_version: &'static str, te
             }
         }
         running.tick();
+        if running.update_self() == Flow::Stop {
+            return;
+        }
     }
 }
 
@@ -317,6 +346,10 @@ fn follow(agent: SystemAgent, server: Arc<Server>, app_version: &'static str, te
         Event::MainEventsCleared => {
             if Instant::now() >= running.due {
                 running.tick();
+                if running.update_self() == Flow::Stop {
+                    *control_flow = ControlFlow::Exit;
+                    return;
+                }
                 #[cfg(target_os = "macos")]
                 if let Some(tray) = &mut running.tray {
                     tray.follow_voice_over();

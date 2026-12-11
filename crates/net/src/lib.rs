@@ -10,6 +10,8 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 
 pub mod metadata;
+#[cfg(feature = "perso")]
+pub mod perso;
 pub mod update;
 
 #[cfg(test)]
@@ -149,6 +151,9 @@ pub enum Error {
     /// L'accès à Internet a été coupé entre deux requêtes (FR-036) : la
     /// suivante n'est pas partie.
     Cut,
+    /// Empreinte absente, illisible, ou différente de celle du fichier reçu
+    /// (build perso).
+    Digest,
 }
 
 impl fmt::Display for Error {
@@ -158,6 +163,7 @@ impl fmt::Display for Error {
             Error::Status(status) => write!(f, "réponse HTTP {status}"),
             Error::Body(e) => write!(f, "réponse illisible : {e}"),
             Error::Cut => f.write_str("accès à Internet coupé"),
+            Error::Digest => f.write_str("empreinte absente ou différente"),
         }
     }
 }
