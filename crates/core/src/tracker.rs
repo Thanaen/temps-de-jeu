@@ -45,7 +45,9 @@ pub const ACTION_JITTER: Duration = Duration::from_secs(1);
 /// Un sondage manqué de plus de trois intervalles signale une veille (R9).
 const SLEEP_FACTOR: u32 = 3;
 
-/// Clé d'un programme suivi : son identité en base (`program.identity`).
+/// Clé d'une session suivie : l'identité en base (`program.identity`) du
+/// programme qui la porte. Les programmes d'un même jeu partagent celle du
+/// premier vu, et leurs processus se suivent ensemble (FR-003).
 pub type ProgramKey = String;
 
 /// Ce qu'un sondage a vu.

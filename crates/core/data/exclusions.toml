@@ -85,6 +85,8 @@ other = [
   "vrserver.exe", "vrmonitor.exe", "vrcompositor.exe", "vrdashboard.exe", "vrstartup.exe",
   "vrserver", "vrmonitor", "vrcompositor",
   "CrashReportClient.exe", "UnrealCEFSubProcess.exe", "EasyAntiCheat.exe", "EasyAntiCheat_EOS.exe",
+  "CrashReportClient", "crashpad_handler.exe", "crashpad_handler", "UnityCrashHandler64.exe",
+  "UnityCrashHandler32.exe", "BsSndRpt.exe", "BsSndRpt64.exe",
   "Finder.app", "System Settings.app",
   "nautilus", "dolphin", "thunar",
   "Teams.exe", "ms-teams.exe", "Slack.exe", "slack", "Slack.app", "zoom.exe", "zoom", "zoom.us.app",

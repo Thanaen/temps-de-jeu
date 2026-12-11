@@ -458,3 +458,106 @@ fn a_promoted_program_shows_as_the_current_game() {
         .unwrap();
     assert!(origin.is_some());
 }
+
+/// Programmes écrits en base, par nom.
+fn program_names(agent: &TestAgent) -> Vec<String> {
+    agent
+        .store
+        .connection()
+        .prepare("SELECT display_name FROM program ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// Un jeu dont deux exécutables tournent ensemble n'a qu'une session, qui
+/// dure tant que l'un d'eux tourne (FR-003). Son gestionnaire de plantage
+/// n'est même pas un programme suivi.
+#[test]
+fn two_programs_of_one_game_share_one_session_and_its_crash_handler_is_ignored() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut world = World::new(START);
+    let steam = FakeSteam::default();
+    steam
+        .0
+        .lock()
+        .unwrap()
+        .push(tdj_core::launcher::InstalledGame {
+            launcher: tdj_core::model::Launcher::Steam,
+            external_id: "4000".into(),
+            name: "Prototype Lumen".into(),
+            install_dirs: vec!["C:/Steam/steamapps/common/Lumen".into()],
+            executables: Vec::new(),
+        });
+    let mut agent = agent_full(
+        &dir,
+        &world,
+        world.autostart(),
+        vec![Box::new(steam.clone())],
+    );
+    world
+        .at(
+            Duration::ZERO,
+            Event::Start(process(1, "C:/Steam/steamapps/common/Lumen/Lumen.exe")),
+        )
+        .at(
+            Duration::ZERO,
+            Event::Start(process(
+                2,
+                "C:/Steam/steamapps/common/Lumen/Engine/Binaries/Win64/LumenHelper.exe",
+            )),
+        )
+        .at(
+            Duration::ZERO,
+            Event::Start(process(
+                3,
+                "C:/Steam/steamapps/common/Lumen/Engine/Binaries/Win64/crashpad_handler.exe",
+            )),
+        )
+        .at(Duration::ZERO, Event::Foreground(Foreground::Process(1)));
+    world.advance(Duration::ZERO);
+    play(&mut agent, &mut world, 120, |_| {});
+    assert_eq!(program_names(&agent), ["Lumen", "LumenHelper"]);
+    assert_eq!(rows(&agent).len(), 1, "{:?}", rows(&agent));
+    let live = agent.live();
+    assert_eq!(name(&live), Some("Prototype Lumen"));
+    assert!(
+        (110_000..=125_000).contains(&live.today_active_ms),
+        "{live:?}"
+    );
+
+    // L'exécutable lancé en premier se ferme, l'autre tourne encore : la
+    // session continue.
+    world.apply(Event::Stop(1));
+    play(&mut agent, &mut world, 30, |_| {});
+    assert_eq!(rows(&agent).len(), 1, "{:?}", rows(&agent));
+    assert!(rows(&agent)[0].2);
+
+    world.apply(Event::Stop(2));
+    world.apply(Event::Stop(3));
+    play(&mut agent, &mut world, 10, |_| {});
+    let closed = rows(&agent);
+    assert_eq!(closed.len(), 1, "{closed:?}");
+    assert!(!closed[0].2);
+
+    // Relancé par l'autre exécutable seul : une nouvelle session.
+    world.apply(Event::Start(process(
+        4,
+        "C:/Steam/steamapps/common/Lumen/Engine/Binaries/Win64/LumenHelper.exe",
+    )));
+    play(&mut agent, &mut world, 10, |_| {});
+    assert_eq!(rows(&agent).len(), 2);
+    let carrier: String = agent
+        .store
+        .connection()
+        .query_row(
+            "SELECT p.display_name FROM session s JOIN program p ON p.id = s.program_id
+             ORDER BY s.id DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(carrier, "LumenHelper");
+}
