@@ -135,10 +135,12 @@ impl Store {
         }
         let mut conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
-        // FULL : chaque commit force le journal sur le disque, donc un point
-        // de contrôle ou une clôture survit à une coupure de courant
-        // (FR-007, #77). Environ un fsync par minute de jeu.
+        // FULL : `fsync` du journal à chaque commit, pour qu'une coupure de
+        // courant ne perde ni point de contrôle ni clôture (FR-007, #77).
+        // fullfsync : sous macOS, `fsync` ne vide pas le cache du disque,
+        // seul F_FULLFSYNC le fait ; sans effet ailleurs.
         conn.pragma_update(None, "synchronous", "FULL")?;
+        conn.pragma_update(None, "fullfsync", true)?;
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         MIGRATIONS.to_latest(&mut conn)?;
@@ -240,18 +242,21 @@ mod tests {
         MIGRATIONS.validate().unwrap();
     }
 
-    /// FR-007 : un arrêt de la machine ne perd pas plus d'une minute. En WAL,
-    /// seul FULL force chaque commit sur le disque (NORMAL attend le
-    /// recopiage du journal dans la base).
     #[test]
-    fn every_commit_reaches_the_disk() {
+    fn the_writer_connection_syncs_every_commit() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("t.db")).unwrap();
-        let synchronous: i64 = store
-            .connection()
-            .query_row("PRAGMA synchronous", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(synchronous, 2, "synchronous = FULL");
+        let pragma = |name: &str| -> i64 {
+            store
+                .connection()
+                .query_row(&format!("PRAGMA {name}"), [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(
+            (pragma("synchronous"), pragma("fullfsync")),
+            (2, 1),
+            "synchronous = FULL et fullfsync : FR-007 (#77)"
+        );
     }
 
     #[test]
