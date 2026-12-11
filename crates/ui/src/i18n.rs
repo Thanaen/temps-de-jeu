@@ -115,6 +115,9 @@ message_ids! {
         GameGroupDays => "game-group-days",
         GameGroupWeeks => "game-group-weeks",
         GameOngoing => "game-ongoing",
+        SettingsInternet => "settings-internet",
+        SettingsInternetUse => "settings-internet-use",
+        SettingsInternetPrivacy => "settings-internet-privacy",
     }
 }
 

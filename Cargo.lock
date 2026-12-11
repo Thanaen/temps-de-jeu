@@ -7578,6 +7578,7 @@ dependencies = [
  "tdj-core",
  "tdj-net",
  "tdj-platform",
+ "tdj-store",
  "tdj-ui",
  "tempfile",
 ]

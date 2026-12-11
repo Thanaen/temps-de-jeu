@@ -1,0 +1,2 @@
+fr: Un écran Réglages apparaît, avec la bascule « Accès à Internet » et ce que voient les services interrogés. Accès coupé, aucune requête ne part : ni jaquette, ni nom officiel, ni vérification de mise à jour, et aucune mise à jour n'est signalée.
+en: A Settings screen appears, with the "Internet access" switch and what the services queried see. With access off, no request is made: no cover, no official name, no update check, and no update is shown.

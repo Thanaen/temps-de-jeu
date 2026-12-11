@@ -142,6 +142,22 @@ fn nothing_leaves_when_internet_access_is_off() {
 }
 
 #[test]
+fn turning_internet_access_back_on_asks_at_the_next_poll() {
+    let mut setup = Setup::new();
+    setup.game("Hades", Launcher::Steam, "1145360");
+    setup.store.set_internet_access(false).unwrap();
+    let fake = fake(found("Hades", true));
+    let mut covers = setup.covers(&fake);
+    settle(&mut covers, &setup.store, 0);
+    setup.store.set_internet_access(true).unwrap();
+    settle(&mut covers, &setup.store, 60_000);
+    assert!(fake.asked.lock().unwrap().is_empty(), "encore en attente");
+    covers.wake();
+    settle(&mut covers, &setup.store, 60_000);
+    assert_eq!(fake.asked.lock().unwrap().len(), 1);
+}
+
+#[test]
 fn a_failure_is_retried_the_next_day_only() {
     let mut setup = Setup::new();
     let hades = setup.game("hades.exe", Launcher::Steam, "1145360");

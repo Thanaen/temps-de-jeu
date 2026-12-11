@@ -92,6 +92,11 @@ impl Covers {
         named
     }
 
+    /// Le prochain sondage demande le jeu suivant sans finir l'attente.
+    pub fn wake(&mut self) {
+        self.idle_until = i64::MIN;
+    }
+
     fn ask_next(&mut self, store: &Store, now_ms: i64) {
         let next = if internet_access(store) {
             store

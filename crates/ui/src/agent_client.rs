@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use async_channel::Sender;
-use tdj_core::protocol::{AgentMessage, Hello, PROTOCOL_VERSION, UiMessage};
+use tdj_core::protocol::{AgentMessage, Hello, Outcome, PROTOCOL_VERSION, UiMessage};
 use tdj_platform::ipc::{Connection, Endpoint};
 
 use crate::feed::{FeedEvent, Loss};
@@ -156,31 +156,64 @@ pub fn stop_agent(app_version: &str) -> Result<(), String> {
     quit(&endpoint, app_version, Duration::from_secs(1)).map_err(|e| e.to_string())
 }
 
-/// « Quitter et arrêter le suivi » : demande à l'agent de s'arrêter, sur une
-/// connexion à part, et attend sa réponse, le tout au plus `wait`. Partir
-/// sans réponse pourrait couper la commande en route (tubes nommés sous
-/// Windows). La version du protocole ne compte pas : un agent d'une autre
-/// version accepte encore `quit` (contracts/ipc.md).
+/// « Quitter et arrêter le suivi » : demande à l'agent de s'arrêter, et
+/// attend sa réponse au plus `wait`. Partir sans réponse pourrait couper la
+/// commande en route (tubes nommés sous Windows). La version du protocole ne
+/// compte pas : un agent d'une autre version accepte encore `quit`
+/// (contracts/ipc.md), et la fermeture du socket vaut réponse.
 pub fn quit(endpoint: &Endpoint, app_version: &str, wait: Duration) -> Result<(), LinkError> {
+    exchange(
+        endpoint,
+        app_version,
+        UiMessage::Quit { request_id: 1 },
+        wait,
+    )
+    .map(|_| ())
+}
+
+/// Une commande à l'agent, et sa réponse, le tout au plus `wait`. Un agent
+/// d'une autre version du protocole ne la comprendrait pas.
+pub fn ask(
+    endpoint: &Endpoint,
+    app_version: &str,
+    message: UiMessage,
+    wait: Duration,
+) -> Result<Outcome, LinkError> {
+    exchange(endpoint, app_version, message, wait)?.ok_or_else(|| {
+        let closed = io::Error::new(io::ErrorKind::UnexpectedEof, "l'agent n'a pas répondu");
+        LinkError::Unreachable(closed)
+    })
+}
+
+/// Envoie `message` sur une connexion à part, le fil de l'état en direct
+/// n'écrivant pas, et attend la réponse. `None` : le socket s'est fermé
+/// avant.
+fn exchange(
+    endpoint: &Endpoint,
+    app_version: &str,
+    message: UiMessage,
+    wait: Duration,
+) -> Result<Option<Outcome>, LinkError> {
     let (done, answered) = std::sync::mpsc::channel();
     let (endpoint, app_version) = (endpoint.clone(), app_version.to_owned());
     thread::spawn(move || {
         let asked = (|| {
             let mut connection = Connection::connect(&endpoint).map_err(LinkError::Unreachable)?;
-            connection
+            let agent = connection
                 .hello::<AgentMessage>(&Hello::current(&app_version))
                 .map_err(LinkError::Handshake)?;
-            connection
-                .send(&UiMessage::Quit { request_id: 1 })
-                .map_err(LinkError::Handshake)?;
-            // L'état en direct peut passer avant la réponse ; la fermeture
-            // du socket vaut réponse.
+            let quit = matches!(message, UiMessage::Quit { .. });
+            if !quit && agent.protocol != PROTOCOL_VERSION {
+                return Err(LinkError::ProtocolMismatch(agent));
+            }
+            connection.send(&message).map_err(LinkError::Handshake)?;
+            // L'état en direct peut passer avant la réponse.
             while let Ok(Some(message)) = connection.recv::<AgentMessage>() {
-                if matches!(message, AgentMessage::Result(_)) {
-                    break;
+                if let AgentMessage::Result(result) = message {
+                    return Ok(Some(result.outcome));
                 }
             }
-            Ok(())
+            Ok(None)
         })();
         let _ = done.send(asked);
     });
@@ -391,6 +424,61 @@ mod tests {
         let answered = asked.try_recv().expect("rendu avant la réponse");
         assert!(answered <= Instant::now());
         agent.join().unwrap();
+    }
+
+    #[test]
+    fn ask_returns_the_agent_outcome() {
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = endpoint(&dir, "ask");
+        let server = Server::bind(&endpoint).unwrap();
+        let agent = thread::spawn(move || {
+            let mut conn = server.accept().unwrap();
+            let hello = Hello {
+                protocol: PROTOCOL_VERSION,
+                app_version: "agent".into(),
+            };
+            conn.hello::<UiMessage>(&hello).unwrap();
+            conn.send(&AgentMessage::Live(live(0))).unwrap();
+            let command = conn.recv::<UiMessage>().unwrap().unwrap();
+            assert!(
+                matches!(command, UiMessage::SetSetting { .. }),
+                "{command:?}"
+            );
+            conn.send(&AgentMessage::Result(tdj_core::protocol::CommandResult {
+                request_id: 4,
+                outcome: Outcome::Failed(tdj_core::protocol::ErrorCode::Invalid),
+            }))
+            .unwrap();
+        });
+        let message = tdj_core::protocol::Setting::InternetAccess(false).message(4);
+        let outcome = ask(&endpoint, "ui", message, Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            outcome,
+            Outcome::Failed(tdj_core::protocol::ErrorCode::Invalid)
+        );
+        agent.join().unwrap();
+    }
+
+    #[test]
+    fn ask_sends_nothing_to_an_agent_of_another_protocol() {
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = endpoint(&dir, "askother");
+        let server = Server::bind(&endpoint).unwrap();
+        let agent = thread::spawn(move || {
+            let mut conn = server.accept().unwrap();
+            let hello = Hello {
+                protocol: PROTOCOL_VERSION + 1,
+                app_version: "agent".into(),
+            };
+            conn.hello::<UiMessage>(&hello).unwrap();
+            conn.recv::<UiMessage>().ok().flatten()
+        });
+        let message = tdj_core::protocol::Setting::InternetAccess(false).message(1);
+        assert!(matches!(
+            ask(&endpoint, "ui", message, Duration::from_secs(5)),
+            Err(LinkError::ProtocolMismatch(_))
+        ));
+        assert_eq!(agent.join().unwrap(), None);
     }
 
     #[test]

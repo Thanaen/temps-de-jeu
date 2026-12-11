@@ -162,15 +162,7 @@ impl Store {
     /// Réglage « Accès à Internet » (FR-036) : actif tant qu'il n'a pas été
     /// coupé.
     pub fn internet_access(&self) -> Result<bool> {
-        let value: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT value FROM setting WHERE key = ?1",
-                [INTERNET_ACCESS],
-                |row| row.get(0),
-            )
-            .optional()?;
-        Ok(value.as_deref() != Some("0"))
+        internet_access(&self.conn)
     }
 
     pub fn set_internet_access(&self, on: bool) -> Result<()> {
@@ -232,9 +224,25 @@ impl ReadStore {
         Ok(ReadStore { conn })
     }
 
+    /// Réglage « Accès à Internet » (FR-036), tel que l'agent l'a écrit.
+    pub fn internet_access(&self) -> Result<bool> {
+        internet_access(&self.conn)
+    }
+
     pub fn connection(&self) -> &Connection {
         &self.conn
     }
+}
+
+fn internet_access(conn: &Connection) -> Result<bool> {
+    let value: Option<String> = conn
+        .query_row(
+            "SELECT value FROM setting WHERE key = ?1",
+            [INTERNET_ACCESS],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(value.as_deref() != Some("0"))
 }
 
 #[cfg(test)]
@@ -272,6 +280,9 @@ mod tests {
         assert!(!store.internet_access().unwrap());
         store.set_internet_access(true).unwrap();
         assert!(store.internet_access().unwrap());
+        store.set_internet_access(false).unwrap();
+        let read = ReadStore::open(&dir.path().join("t.db")).unwrap();
+        assert!(!read.internet_access().unwrap());
     }
 
     #[test]

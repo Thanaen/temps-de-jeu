@@ -17,9 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use tdj_core::protocol::{
-    AgentMessage, CommandResult, ErrorCode, Hello, Live, Outcome, PROTOCOL_VERSION, UiMessage,
-};
+use tdj_core::protocol::{AgentMessage, Hello, Live, PROTOCOL_VERSION, UiMessage};
 use tdj_platform::ipc::{Connection, Server};
 
 use crate::inbox::{Doorbell, Input};
@@ -42,32 +40,6 @@ pub struct Command {
 impl Command {
     pub fn is_quit(&self) -> bool {
         matches!(self.message, UiMessage::Quit { .. })
-    }
-
-    /// Réponse à la commande. Seul `quit` est servi pour l'instant ; les
-    /// corrections arrivent avec les lots qui les écrivent en base.
-    pub fn answer(&self) -> Option<AgentMessage> {
-        let not_yet = Outcome::Failed(ErrorCode::Internal);
-        let (request_id, outcome) = match self.message {
-            UiMessage::Hello(_) => return None,
-            UiMessage::Quit { request_id } => (request_id, Outcome::Done { undo: None }),
-            UiMessage::MarkNotGame { request_id, .. }
-            | UiMessage::MarkGame { request_id, .. }
-            | UiMessage::RenameGame { request_id, .. }
-            | UiMessage::MergeGames { request_id, .. }
-            | UiMessage::SplitGame { request_id, .. }
-            | UiMessage::DeleteSession { request_id, .. }
-            | UiMessage::DeleteGame { request_id, .. }
-            | UiMessage::Undo { request_id, .. }
-            | UiMessage::RestoreDismissed { request_id, .. }
-            | UiMessage::WipeAll { request_id, .. }
-            | UiMessage::SetSetting { request_id, .. }
-            | UiMessage::RefreshMetadata { request_id, .. } => (request_id, not_yet),
-        };
-        Some(AgentMessage::Result(CommandResult {
-            request_id,
-            outcome,
-        }))
     }
 }
 

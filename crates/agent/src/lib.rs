@@ -12,6 +12,7 @@ use std::time::Instant;
 
 use jiff::tz::TimeZone;
 use tdj_core::format::Lang;
+use tdj_core::protocol::UiMessage;
 use tdj_platform::ipc::{BindError, Endpoint, Server};
 use tdj_store::Store;
 
@@ -19,6 +20,7 @@ use inbox::{Doorbell, Input};
 use system::SystemAgent;
 use tray::{Texts, Tray};
 
+mod commands;
 mod covers;
 mod inbox;
 mod ipc;
@@ -180,9 +182,12 @@ impl Running {
         self.due = now + tick.next;
     }
 
+    /// Accès coupé, aucune mise à jour n'est signalée, même trouvée avant
+    /// (FR-036).
     fn live(&self) -> tdj_core::protocol::Live {
+        let store = self.agent.store();
         tdj_core::protocol::Live {
-            update_available: self.updates.available(),
+            update_available: self.updates.available().filter(|_| internet_access(store)),
             ..self.agent.live()
         }
     }
@@ -190,8 +195,15 @@ impl Running {
     fn handle(&mut self, input: Input) -> Flow {
         let quit = match input {
             Input::Command(command) => {
-                if let Some(reply) = command.answer() {
+                if let Some(reply) = commands::answer(&command.message, self.agent.store()) {
                     self.service.reply(command.from, reply);
+                }
+                // L'accès rendu, les jaquettes en attente partent au sondage
+                // suivant plutôt qu'à la fin de l'attente.
+                if let (UiMessage::SetSetting { .. }, Some(covers)) =
+                    (&command.message, &mut self.covers)
+                {
+                    covers.wake();
                 }
                 command.is_quit()
             }

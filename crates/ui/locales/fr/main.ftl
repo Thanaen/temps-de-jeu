@@ -275,3 +275,9 @@ date-month =
     }
 day-today-phrase = aujourd’hui
 day-yesterday-phrase = hier
+
+# Réglages.
+settings-internet = Accès à Internet
+settings-internet-use = Sert à récupérer les jaquettes et les noms officiels, sans les redemander une fois reçus, et à vérifier s’il existe une mise à jour. Accès coupé, suivi et statistiques fonctionnent comme avant ; les jaquettes et noms déjà reçus restent, les nouveaux jeux n’en reçoivent pas et aucune mise à jour n’est signalée.
+# FR-034 : ce que voient les services interrogés.
+settings-internet-privacy = Aucune requête ne contient de temps de jeu ni d’identifiant personnel ; les demandes de jaquettes et de noms ne contiennent que de quoi identifier le jeu. Chaque service interrogé voit l’adresse IP de cet ordinateur et, pour une jaquette ou un nom, le jeu demandé.

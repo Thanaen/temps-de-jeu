@@ -226,6 +226,38 @@ pub enum UiMessage {
     },
 }
 
+/// Un réglage que `set_setting` sait écrire (contracts/ipc.md). Sur le fil,
+/// une clé et une valeur ; [`Setting::parse`] les lit, [`Setting::message`]
+/// les écrit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Setting {
+    /// « Accès à Internet » (FR-036) : `internet_access`, `1` ou `0`.
+    InternetAccess(bool),
+}
+
+const INTERNET_ACCESS: &str = "internet_access";
+
+impl Setting {
+    pub fn parse(key: &str, value: &str) -> Option<Setting> {
+        match (key, value) {
+            (INTERNET_ACCESS, "1") => Some(Setting::InternetAccess(true)),
+            (INTERNET_ACCESS, "0") => Some(Setting::InternetAccess(false)),
+            _ => None,
+        }
+    }
+
+    pub fn message(self, request_id: u64) -> UiMessage {
+        let (key, value) = match self {
+            Setting::InternetAccess(on) => (INTERNET_ACCESS, if on { "1" } else { "0" }),
+        };
+        UiMessage::SetSetting {
+            request_id,
+            key: key.to_owned(),
+            value: value.to_owned(),
+        }
+    }
+}
+
 /// Cible de « Ce n'est pas un jeu » : un jeu entier ou un programme, jamais
 /// les deux ni aucun.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -324,6 +356,25 @@ mod tests {
         assert_eq!(back, wire);
         assert_eq!(decode::<T>(&line).unwrap(), message);
         message
+    }
+
+    #[test]
+    fn a_setting_reads_back_from_its_message() {
+        for setting in [
+            Setting::InternetAccess(true),
+            Setting::InternetAccess(false),
+        ] {
+            let UiMessage::SetSetting { key, value, .. } = setting.message(7) else {
+                panic!("set_setting attendu");
+            };
+            assert_eq!(Setting::parse(&key, &value), Some(setting));
+        }
+        let wire = round_trip::<UiMessage>(json!({
+            "type": "set_setting", "request_id": 3, "key": "internet_access", "value": "0"
+        }));
+        assert_eq!(wire, Setting::InternetAccess(false).message(3));
+        assert_eq!(Setting::parse("internet_access", "oui"), None);
+        assert_eq!(Setting::parse("theme", "1"), None);
     }
 
     #[test]

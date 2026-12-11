@@ -19,6 +19,7 @@ tdj-ui.workspace = true
 [dev-dependencies]
 tdj-core.workspace = true
 tdj-net.workspace = true
+tdj-store.workspace = true
 tempfile.workspace = true
 
 [lints]
