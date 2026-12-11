@@ -61,10 +61,10 @@ jobs:
       # Build perso du mainteneur (docs/perso.md) : la fonction `perso`,
       # éteinte ci-dessus, compile et passe ses tests.
       - name: cargo clippy (build perso)
-        run: cargo clippy -p tdj-agent -p tdj-net --all-targets --locked --features tdj-agent/perso
+        run: cargo clippy -p tdj-agent -p tdj-net -p tdj-ui --all-targets --locked --features tdj-agent/perso,tdj-ui/perso
 
       - name: cargo test (build perso)
-        run: cargo test -p tdj-agent -p tdj-net --locked --features tdj-agent/perso perso
+        run: cargo test -p tdj-agent -p tdj-net -p tdj-store --locked --features tdj-agent/perso perso
 
   proxy:
     name: Relais (Go)

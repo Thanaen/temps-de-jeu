@@ -7462,6 +7462,7 @@ dependencies = [
  "jiff",
  "self-replace",
  "serde",
+ "serde_json",
  "sha2 0.10.9",
  "tao",
  "tdj-core",
@@ -7506,6 +7507,7 @@ dependencies = [
 name = "tdj-net"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "rustls",
  "rustls-native-certs",
  "serde",

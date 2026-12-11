@@ -16,6 +16,7 @@ tdj-store.workspace = true
 jiff.workspace = true
 tray-icon.workspace = true
 serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 toml = { workspace = true, optional = true }
 self-replace = { workspace = true, optional = true }
 
@@ -25,7 +26,14 @@ tao.workspace = true
 [features]
 # Build perso du mainteneur (docs/perso.md) : mise à jour depuis un dépôt
 # privé. Jamais dans un build public (FR-030).
-perso = ["tdj-net/perso", "dep:serde", "dep:toml", "dep:self-replace"]
+perso = [
+    "tdj-net/perso",
+    "tdj-store/perso",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:toml",
+    "dep:self-replace",
+]
 
 [dev-dependencies]
 tdj-core = { workspace = true, features = ["testing"] }
