@@ -22,6 +22,7 @@ use tray::{Texts, Tray};
 
 mod commands;
 mod covers;
+mod import;
 mod inbox;
 mod ipc;
 mod perso;

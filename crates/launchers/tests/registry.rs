@@ -145,7 +145,7 @@ fn a_launcher_without_games_is_not_installed() {
     use tdj_launchers::{CatalogError, LauncherCatalog};
     // Hors Windows, le registre de la machine est vide.
     if cfg!(not(windows)) {
-        let games = gog::CATALOG.installed_games();
+        let games = gog::Gog::system().installed_games();
         assert!(matches!(games, Err(CatalogError::NotInstalled)));
     }
 }

@@ -459,6 +459,22 @@ fn a_promoted_program_shows_as_the_current_game() {
     assert!(origin.is_some());
 }
 
+/// Le premier démarrage fait l'import du temps des launchers (FR-032), même
+/// quand aucun n'en connaît : il ne sera plus refait (le détail est testé
+/// dans `import`).
+#[test]
+fn the_first_start_marks_the_import_done() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = World::new(START);
+    let agent = agent_full(
+        &dir,
+        &world,
+        world.autostart(),
+        vec![Box::new(FakeSteam::default())],
+    );
+    assert!(agent.store.prior_time_imported().unwrap());
+}
+
 /// Programmes écrits en base, par nom.
 fn program_names(agent: &TestAgent) -> Vec<String> {
     agent
