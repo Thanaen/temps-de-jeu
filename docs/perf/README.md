@@ -9,3 +9,4 @@ Budget de référence : le suivi en arrière-plan, fenêtre fermée, consomme en
 | Secteur | Document | Résultat |
 | --- | --- | --- |
 | Boucle de suivi en arrière-plan (Linux) | [boucle-de-suivi.md](boucle-de-suivi.md) | CPU divisé par 6 (0,13 % → 0,021 % d'un cœur avec un jeu ouvert), lectures du système divisées par plus de 1 000 ; réveils ramenés de 132 à 12 par minute après une régression de `blocking` 1.7.0 (#54) |
+| Écritures disque du suivi pendant une partie | [ecritures-du-suivi.md](ecritures-du-suivi.md) | Une trame de journal par minute de jeu au lieu de deux : 1 200 Kio écrits par heure au lieu de 1 680, appels d'écriture divisés par 2 ; plancher fixé par FR-007 |

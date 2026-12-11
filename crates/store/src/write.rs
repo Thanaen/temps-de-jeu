@@ -189,33 +189,48 @@ impl Store {
 
     /// Point de contrôle d'une session ouverte (toutes les 60 s, R3) : un
     /// arrêt brutal ne perd que ce qui suit le dernier point.
+    ///
+    /// `is_open` reste hors du SET : SQLite réécrit l'index partiel
+    /// `session_open` dès que la colonne y figure, même à valeur égale, ce
+    /// qui doublait les pages écrites chaque minute (docs/perf/ecritures-du-suivi.md).
     pub fn checkpoint_session(&self, id: SessionId, progress: &SessionProgress) -> Result<()> {
-        self.update_open_session(id, progress, true)
+        self.update_open_session(
+            "UPDATE session SET ended_at = MAX(?2, started_at), active_ms = ?3, launched_ms = ?4,
+                                precision = ?5
+             WHERE id = ?1 AND is_open = 1",
+            id,
+            progress,
+        )
     }
 
     /// Clôt une session ouverte à la fermeture du programme.
     pub fn close_session(&self, id: SessionId, progress: &SessionProgress) -> Result<()> {
-        self.update_open_session(id, progress, false)
+        self.update_open_session(
+            "UPDATE session SET ended_at = MAX(?2, started_at), active_ms = ?3, launched_ms = ?4,
+                                precision = ?5, is_open = 0
+             WHERE id = ?1 AND is_open = 1",
+            id,
+            progress,
+        )
     }
 
+    /// `sql` prend l'identifiant en ?1, puis la fin, les deux durées et la
+    /// précision ; `MAX(?2, started_at)` garde la fin après le début quand
+    /// l'horloge murale recule.
     fn update_open_session(
         &self,
+        sql: &str,
         id: SessionId,
         progress: &SessionProgress,
-        still_open: bool,
     ) -> Result<()> {
         let updated = self.conn.execute(
-            // Une horloge murale qui recule ne place pas la fin avant le début.
-            "UPDATE session SET ended_at = MAX(?2, started_at), active_ms = ?3, launched_ms = ?4,
-                                precision = ?5, is_open = ?6
-             WHERE id = ?1 AND is_open = 1",
+            sql,
             params![
                 id.0,
                 progress.ended_at_ms,
                 progress.active_ms,
                 progress.launched_ms,
                 progress.precision.as_str(),
-                still_open,
             ],
         )?;
         if updated == 0 {
