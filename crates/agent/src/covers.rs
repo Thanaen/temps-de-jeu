@@ -24,8 +24,7 @@ pub const COVERS_DIR: &str = "covers";
 const IDLE_MS: i64 = 10 * 60 * 1000;
 
 /// Demande les métadonnées d'un jeu à sa boutique. Le second argument dit si
-/// l'accès à Internet est toujours ouvert : relu avant chaque requête qui
-/// suit la première.
+/// l'accès à Internet est toujours ouvert : relu avant chaque requête.
 pub type Fetch =
     Arc<dyn Fn(&MetadataRequest, &dyn Fn() -> bool) -> Result<Fetched, String> + Send + Sync>;
 

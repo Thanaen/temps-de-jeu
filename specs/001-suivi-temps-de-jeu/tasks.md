@@ -171,7 +171,8 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 - [ ] T055 [US3] Récupération dans `crates/net/src/metadata.rs` : CDN Steam, API produits GOG, caches locaux de Lutris et Heroic ; `game_metadata.status` et `game_metadata.last_attempt_at` (un échec retenté au plus une fois par jour) ; jamais redemandé une fois obtenu (FR-034, FR-035, SC-008)
 - [ ] T056 [US3] Visuel de remplacement et nom détecté hors ligne dans `crates/ui/src/components/cover.rs` (US 3, scénario 5)
-- [ ] T057 [US3] Écran Réglages dans `crates/ui/src/screens/settings.rs` avec l'interrupteur « Accès à Internet » et la phrase de FR-034 ; test qui coupe le réseau et vérifie qu'aucune requête ne part (FR-036)
+- [x] T057 [US3] Écran Réglages dans `crates/ui/src/screens/settings.rs` avec l'interrupteur « Accès à Internet » et la phrase de FR-034 ; test qui coupe le réseau et vérifie qu'aucune requête ne part (FR-036)
+- [ ] T057a [US3] Réglages : un changement que l'agent refuse ou laisse sans réponse est signalé par un message (avec le message d'annulation, T064) ; aujourd'hui la bascule revient sans un mot à ce que dit la base
 
 ---
 

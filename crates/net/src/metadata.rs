@@ -145,8 +145,7 @@ struct SteamAssets {
 }
 
 /// Le jeu Steam `appid`, sa jaquette de bibliothèque (300 × 450). `online`
-/// est relu avant de demander l'image : l'accès coupé entre-temps, elle ne
-/// part pas.
+/// est relu avant chaque requête : l'accès coupé entre-temps, rien ne part.
 pub fn steam(
     client: &Client,
     endpoints: &Endpoints,
@@ -156,6 +155,9 @@ pub fn steam(
     let Some(appid) = numeric(appid) else {
         return Ok(Fetched::Unknown);
     };
+    if !online() {
+        return Err(Error::Cut);
+    }
     let input = serde_json::json!({
         "ids": [{ "appid": appid }],
         "context": { "country_code": "US" },
@@ -241,6 +243,9 @@ pub fn gog(
     let Some(id) = numeric(id) else {
         return Ok(Fetched::Unknown);
     };
+    if !online() {
+        return Err(Error::Cut);
+    }
     let url = format!("{}{id}", endpoints.gog_games);
     let Some(body) = get_text(client, &url, &[])? else {
         return Ok(Fetched::Unknown);

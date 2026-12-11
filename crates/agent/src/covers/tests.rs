@@ -137,7 +137,7 @@ fn nothing_leaves_when_internet_access_is_off() {
         settle(&mut covers, &setup.store, minute * 60_000);
     }
     assert!(fake.asked.lock().unwrap().is_empty());
-    // Rallumé : au plus dix minutes plus tard.
+    // Rallumé : dès le sondage suivant.
     setup.store.set_internet_access(true).unwrap();
     settle(&mut covers, &setup.store, 40 * 60_000);
     assert_eq!(fake.asked.lock().unwrap().len(), 1);

@@ -327,9 +327,22 @@ fn no_cover_is_asked_once_internet_access_is_off() {
             ok("image/jpeg", JPEG),
         ),
     ]);
+    // Ouvert pour la fiche, coupé avant l'image.
+    let asked = std::cell::Cell::new(0);
+    let online = || {
+        asked.set(asked.get() + 1);
+        asked.get() == 1
+    };
     assert!(matches!(
-        steam(&client(), &server.endpoints(), "1145360", &|| false),
+        steam(&client(), &server.endpoints(), "1145360", &online),
         Err(Error::Cut)
     ));
     assert_eq!(server.request_lines().len(), 1, "seule la fiche du jeu");
+    // Coupé avant même la fiche : rien ne part.
+    let server = Server::start(vec![("/gog/games/42", json("{}"))]);
+    assert!(matches!(
+        gog(&client(), &server.endpoints(), "42", &|| false),
+        Err(Error::Cut)
+    ));
+    assert!(server.request_lines().is_empty());
 }
