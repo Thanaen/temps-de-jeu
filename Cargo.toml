@@ -65,6 +65,10 @@ tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
 tao = { version = "0.38", default-features = false }
 # Interface : textes et langue de l'OS (research.md R13).
 fluent-bundle = "0.16"
+# Build perso (fonction `perso`, docs/perso.md) : empreinte de l'exécutable
+# téléchargé, et remplacement de l'exécutable en marche.
+sha2 = "0.10"
+self-replace = "1.5"
 fluent-syntax = "0.12"
 unic-langid = "0.9"
 

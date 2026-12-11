@@ -1,0 +1,96 @@
+name: Build perso
+
+# Build Windows du mainteneur (docs/perso.md) : compilé avec la fonction
+# `perso` une fois la CI de main passée, puis publié dans un dépôt privé dont
+# l'app installée tire ses mises à jour. Le dépôt et son jeton sont des
+# secrets, lus par les deux seules étapes qui en ont besoin : ni la
+# compilation ni les actions tierces ne les voient. Le build ne contient
+# aucune donnée ; les données de l'app ne passent jamais par ce dépôt public.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+# Seul le dernier main compte : une nouvelle CI passée annule le build en cours.
+concurrency:
+  group: perso
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Build perso (Windows)
+    if: >-
+      (github.event_name == 'workflow_run'
+        && github.event.workflow_run.conclusion == 'success'
+        && github.event.workflow_run.event == 'push'
+        && github.event.workflow_run.head_repository.full_name == github.repository)
+      || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    runs-on: windows-latest
+    env:
+      # Lu à la compilation : l'app installée se compare aux versions publiées.
+      TDJ_PERSO_BUILD: ${{ github.run_number }}
+    steps:
+      - name: Secrets présents
+        id: on
+        shell: bash
+        env:
+          PERSO_REPO: ${{ secrets.PERSO_REPO }}
+          PERSO_TOKEN: ${{ secrets.PERSO_TOKEN }}
+        run: |
+          if [ -n "$PERSO_REPO" ] && [ -n "$PERSO_TOKEN" ]; then
+            echo "on=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Pas de secrets PERSO_REPO et PERSO_TOKEN : rien à publier."
+          fi
+
+      # Le commit que la CI a validé, pas le main du moment.
+      - uses: actions/checkout@v7
+        if: steps.on.outputs.on == 'true'
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.on.outputs.on == 'true'
+
+      - uses: Swatinem/rust-cache@v2
+        if: steps.on.outputs.on == 'true'
+        with:
+          shared-key: perso
+
+      - name: cargo build --release
+        if: steps.on.outputs.on == 'true'
+        run: cargo build --release --locked -p temps-de-jeu --features perso
+
+      # GitHub calcule l'empreinte SHA-256 de chaque fichier publié ; l'app
+      # refuse un exécutable qui ne la porte pas ou n'y correspond pas. On
+      # garde les cinq dernières versions. Les sorties de gh partent dans
+      # /dev/null : elles contiennent l'adresse du dépôt privé.
+      - name: Publication dans le dépôt privé
+        if: steps.on.outputs.on == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.PERSO_TOKEN }}
+          PERSO_REPO: ${{ secrets.PERSO_REPO }}
+          TAG: perso-${{ github.run_number }}
+          COMMIT: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          cp target/release/temps-de-jeu.exe temps-de-jeu.exe
+          gh release create "$TAG" temps-de-jeu.exe --repo "$PERSO_REPO" \
+            --title "$TAG" --notes "Commit $COMMIT" > /dev/null
+          gh release list --repo "$PERSO_REPO" --limit 100 --json tagName \
+            --jq '.[].tagName | select(startswith("perso-"))' \
+            | sort -t- -k2 -n -r | tail -n +6 \
+            | while read -r old; do
+                gh release delete "$old" --repo "$PERSO_REPO" --yes --cleanup-tag > /dev/null
+              done
+          echo "Publié : $TAG"
