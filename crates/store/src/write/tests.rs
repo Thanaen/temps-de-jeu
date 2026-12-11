@@ -349,3 +349,30 @@ fn open_sessions_are_closed_at_their_last_checkpoint() {
         .unwrap();
     assert_eq!((ended_at, is_open), (60_000, false));
 }
+
+/// Garde-fou des écritures du suivi (docs/perf/ecritures-du-suivi.md) : un
+/// point de contrôle, chaque minute de jeu, ajoute une seule trame au journal.
+#[test]
+fn a_checkpoint_adds_a_single_wal_frame() {
+    let (_dir, store) = store();
+    let program = store
+        .find_or_create_program("/opt/x/x.bin", "x.bin", None)
+        .unwrap();
+    let id = store.open_session(&new_session(program.id, 1_000)).unwrap();
+    // (bloqué, trames dans le journal, trames recopiées dans la base)
+    let wal_checkpoint = |mode: &str| -> (i64, i64, i64) {
+        store
+            .connection()
+            .query_row(&format!("PRAGMA wal_checkpoint({mode})"), [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap()
+    };
+    assert_eq!(wal_checkpoint("TRUNCATE"), (0, 0, 0));
+
+    store
+        .checkpoint_session(id, &progress(61_000, 50_000, 60_000))
+        .unwrap();
+
+    assert_eq!(wal_checkpoint("PASSIVE").1, 1, "une trame par point");
+}
