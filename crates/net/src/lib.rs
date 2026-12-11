@@ -1,7 +1,9 @@
 //! Accès réseau de Temps de Jeu (research.md R11) : un client HTTP, que seul
 //! l'agent appelle, et seulement si « Accès à Internet » est actif (FR-036).
 //! Toutes les requêtes vont au relais du projet (contracts/proxy.md) : Steam,
-//! GOG et GitHub ne voient jamais l'adresse IP de l'utilisateur.
+//! GOG et GitHub ne voient jamais l'adresse IP de l'utilisateur. Seul le
+//! build perso du mainteneur (fonction `perso`, éteinte par défaut) parle
+//! aussi à son dépôt privé.
 
 use std::fmt;
 use std::sync::{Arc, OnceLock};
@@ -99,7 +101,11 @@ impl Client {
     /// Passe par le proxy de `HTTPS_PROXY` (ou `ALL_PROXY`, `HTTP_PROXY`)
     /// s'il est défini, et suit les redirections.
     pub fn new() -> Client {
-        Client::build(ureq::Proxy::try_from_env(), true)
+        Client::with_proxy(ureq::Proxy::try_from_env())
+    }
+
+    fn with_proxy(proxy: Option<ureq::Proxy>) -> Client {
+        Client::build(proxy, true)
     }
 
     /// `follow_redirects` est faux pour le relais : une redirection vers
