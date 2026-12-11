@@ -47,8 +47,28 @@ Le volume écrit baisse de 29 %, les appels de moitié, sur chaque exécution. L
 
 1,2 Mo par heure de jeu reste négligeable pour un SSD.
 
-Relevé au passage, hors de ce secteur : avec `synchronous = NORMAL`, un point de contrôle n'est pas forcé sur le disque, et une coupure de courant peut perdre plus d'une minute (#77).
+Relevé au passage : avec `synchronous = NORMAL`, un point de contrôle n'était pas forcé sur le disque, et une coupure de courant pouvait perdre plus d'une minute (#77, voir plus bas).
 
 ## Garde-fou
 
 `a_checkpoint_adds_a_single_wal_frame` (tdj-store) : journal vidé, un point de contrôle y laisse exactement une trame (`PRAGMA wal_checkpoint` la compte). C'est un comptage, pas un chronomètre. Il échoue avec `is_open` remis dans le SET (deux trames). Il garde aussi contre un futur index sur une colonne écrite à chaque point.
+
+## Deuxième passage : durabilité (#77)
+
+FR-007 couvre aussi l'arrêt brutal de la machine. En WAL avec `synchronous = NORMAL`, un commit reste dans le cache du système : le journal n'est forcé sur le disque qu'à son recopiage dans la base, toutes les 1 000 trames, soit environ 16 h de jeu. Une coupure de courant pouvait donc perdre bien plus d'une minute, et même une session terminée de moins d'une minute.
+
+Changement : `synchronous = FULL` (`crates/store/src/lib.rs`). Chaque commit de l'agent fait un `fsync` du journal. Hors démarrage, l'agent ne fait qu'un commit par minute de jeu (le point de contrôle), plus un à l'ouverture et un à la clôture de chaque session.
+
+Coût, banc `jeu 5 240` sur main (ab937e1) puis sur la branche, médiane (min – max) :
+
+| Mesure | NORMAL | FULL |
+| --- | --- | --- |
+| écritures disque par heure | 1 200 Kio (1 200 – 1 200) | 1 680 Kio (1 440 – 1 680) |
+| appels d'écriture par heure | 120 | 120 |
+| `fsync` sur 255 s de jeu (`strace -f`) | 6, tous au démarrage | 17, dont 4 points de contrôle |
+| réveils par minute | 12 | 15 (15 – 17) |
+| CPU (% d'un cœur) | 0,023 (0,021 – 0,024) | 0,023 (0,023 – 0,024) |
+
+Le `fsync` écrit aussi le journal du système de fichiers (métadonnées du fichier journal) : 8 Kio de plus par minute. Les 3 réveils de plus par minute sont l'attente du `fsync` et son fil d'écriture. Le processeur ne bouge pas. On revient au volume d'avant #76, 1,7 Mo par heure de jeu, pour une garantie que la spec exige.
+
+Limite : un disque ou une machine virtuelle qui ment sur son cache d'écriture peut encore perdre des données (research.md R3).

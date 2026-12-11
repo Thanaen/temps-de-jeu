@@ -135,7 +135,10 @@ impl Store {
         }
         let mut conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        // FULL : chaque commit force le journal sur le disque, donc un point
+        // de contrôle ou une clôture survit à une coupure de courant
+        // (FR-007, #77). Environ un fsync par minute de jeu.
+        conn.pragma_update(None, "synchronous", "FULL")?;
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         MIGRATIONS.to_latest(&mut conn)?;
@@ -235,6 +238,20 @@ mod tests {
     #[test]
     fn migrations_are_valid() {
         MIGRATIONS.validate().unwrap();
+    }
+
+    /// FR-007 : un arrêt de la machine ne perd pas plus d'une minute. En WAL,
+    /// seul FULL force chaque commit sur le disque (NORMAL attend le
+    /// recopiage du journal dans la base).
+    #[test]
+    fn every_commit_reaches_the_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("t.db")).unwrap();
+        let synchronous: i64 = store
+            .connection()
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(synchronous, 2, "synchronous = FULL");
     }
 
     #[test]
