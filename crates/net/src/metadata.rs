@@ -4,7 +4,7 @@
 
 use serde::Deserialize;
 
-use crate::{Client, Error};
+use crate::{Error, Relay, read_json};
 
 /// Une boutique que le relais sait interroger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,17 +22,16 @@ impl Shop {
     }
 }
 
-/// Une réponse plus longue que ça n'est pas une fiche de jeu.
-const JSON_LIMIT: u64 = 64 * 1024;
 /// Une jaquette de 300 × 450 pèse quelques dizaines de Kio.
 const IMAGE_LIMIT: u64 = 8 * 1024 * 1024;
 
-/// Ce que la boutique dit du jeu.
+/// Ce que le relais dit du jeu.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fetched {
     /// Le jeu est connu ; il peut n'avoir ni nom ni jaquette.
     Found(Metadata),
-    /// La boutique ne connaît pas cet identifiant : inutile de redemander.
+    /// La boutique ne connaît pas cet identifiant (ou le relais ne
+    /// l'accepte pas) : inutile de redemander.
     Unknown,
 }
 
@@ -78,15 +77,19 @@ impl ImageFormat {
     }
 }
 
+/// Le plus grand identifiant que le relais accepte (contracts/proxy.md).
+const MAX_ID: u64 = (1 << 40) - 1;
+
 /// Un identifiant de boutique, qui n'est qu'une suite de chiffres pour Steam
 /// comme pour GOG, réécrit sans zéro en tête comme le relais l'attend ; tout
-/// autre texte n'entre pas dans une adresse.
+/// autre texte, et tout nombre que le relais refuse, n'entre pas dans une
+/// adresse.
 fn numeric(id: &str) -> Option<u64> {
     id.bytes()
         .all(|b| b.is_ascii_digit())
         .then(|| id.parse().ok())
         .flatten()
-        .filter(|&id| id > 0)
+        .filter(|id| (1..=MAX_ID).contains(id))
 }
 
 /// La fiche que rend le relais.
@@ -98,12 +101,11 @@ struct GameJson {
     cover: bool,
 }
 
-/// Le jeu `id` de `shop`, demandé au relais `relay` (qui finit par `/`) :
-/// sa fiche, puis sa jaquette s'il en a une. `online` est relu avant chaque
-/// requête : l'accès coupé entre-temps, rien ne part (FR-036).
+/// Le jeu `id` de `shop`, demandé au relais : sa fiche, puis sa jaquette
+/// s'il en a une. `online` est relu avant chaque requête : l'accès coupé
+/// entre-temps, rien ne part (FR-036).
 pub fn fetch(
-    client: &Client,
-    relay: &str,
+    relay: &Relay,
     shop: Shop,
     id: &str,
     online: &dyn Fn() -> bool,
@@ -114,10 +116,9 @@ pub fn fetch(
     if !online() {
         return Err(Error::Cut);
     }
-    let game_url = format!("{relay}v1/{}/{id}", shop.as_str());
-    let mut response = client
-        .agent
-        .get(&game_url)
+    let game_path = format!("v1/{}/{id}", shop.as_str());
+    let mut response = relay
+        .get(&game_path)
         .header("Accept", "application/json")
         .call()?;
     // Seul un 200 parle du jeu : un 404 dirait que le relais a bougé, et le
@@ -126,12 +127,7 @@ pub fn fetch(
     if status != 200 {
         return Err(Error::Status(status));
     }
-    let body = response
-        .body_mut()
-        .with_config()
-        .limit(JSON_LIMIT)
-        .read_to_string()?;
-    let game: GameJson = serde_json::from_str(&body).map_err(Error::Body)?;
+    let game: GameJson = read_json(&mut response)?;
     if !game.known {
         return Ok(Fetched::Unknown);
     }
@@ -139,7 +135,7 @@ pub fn fetch(
         if !online() {
             return Err(Error::Cut);
         }
-        get_cover(client, &format!("{game_url}/cover"))?
+        get_cover(relay, &format!("{game_path}/cover"))?
     } else {
         None
     };
@@ -151,8 +147,8 @@ pub fn fetch(
 
 /// La jaquette ; `None` sur 404 (le relais n'en a pas) ou si ce n'est pas
 /// une image.
-fn get_cover(client: &Client, url: &str) -> Result<Option<Cover>, Error> {
-    let mut response = client.agent.get(url).call()?;
+fn get_cover(relay: &Relay, path: &str) -> Result<Option<Cover>, Error> {
+    let mut response = relay.get(path).call()?;
     match response.status().as_u16() {
         200 => {}
         404 => return Ok(None),

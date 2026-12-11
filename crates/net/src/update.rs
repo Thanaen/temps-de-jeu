@@ -6,10 +6,7 @@
 
 use serde::Deserialize;
 
-use crate::{Client, Error};
-
-/// Une réponse plus longue que ça n'est pas une version publiée.
-const BODY_LIMIT: u64 = 64 * 1024;
+use crate::{Error, Relay, read_json};
 
 /// Ce que dit le relais de la dernière version.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,12 +24,10 @@ struct Release {
     tag: Option<String>,
 }
 
-/// Demande la dernière version publiée au relais `relay` (qui finit par
-/// `/`). Bloquant, au plus 30 s.
-pub fn latest_release(client: &Client, relay: &str, etag: Option<&str>) -> Result<Fetched, Error> {
-    let mut request = client
-        .agent
-        .get(format!("{relay}v1/release/latest"))
+/// Demande la dernière version publiée au relais. Bloquant, au plus 30 s.
+pub fn latest_release(relay: &Relay, etag: Option<&str>) -> Result<Fetched, Error> {
+    let mut request = relay
+        .get("v1/release/latest")
         .header("Accept", "application/json");
     if let Some(etag) = etag {
         request = request.header("If-None-Match", etag);
@@ -46,12 +41,7 @@ pub fn latest_release(client: &Client, relay: &str, etag: Option<&str>) -> Resul
                 .get("etag")
                 .and_then(|value| value.to_str().ok())
                 .map(str::to_owned);
-            let body = response
-                .body_mut()
-                .with_config()
-                .limit(BODY_LIMIT)
-                .read_to_string()?;
-            let release: Release = serde_json::from_str(&body).map_err(Error::Body)?;
+            let release: Release = read_json(&mut response)?;
             Ok(match release.tag {
                 Some(tag) => Fetched::Latest { tag, etag },
                 None => Fetched::NoRelease,

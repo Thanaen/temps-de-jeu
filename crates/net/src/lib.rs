@@ -4,13 +4,19 @@
 //! GOG et GitHub ne voient jamais l'adresse IP de l'utilisateur.
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
+
+use serde::de::DeserializeOwned;
 
 pub mod metadata;
 pub mod update;
 
-/// Le même pour toutes les installations, sans version.
+#[cfg(test)]
+mod fake_relay;
+
+/// Le même pour toutes les installations, sans version : rien dans la
+/// requête ne distingue une installation d'une autre.
 const USER_AGENT: &str = "temps-de-jeu";
 
 /// Le relais du projet, par lequel passent toutes les requêtes.
@@ -20,16 +26,63 @@ pub const RELAY: &str = "https://temps-de-jeu.thanaen.dev/";
 /// pointent ainsi l'agent vers une adresse locale.
 pub const RELAY_ENV: &str = "TDJ_RELAY_URL";
 
-/// L'adresse du relais, qui finit par `/` : [`RELAY`], ou celle de
-/// [`RELAY_ENV`] dans un build de débogage.
-pub fn relay() -> String {
-    std::env::var(RELAY_ENV)
-        .ok()
-        .filter(|_| cfg!(debug_assertions))
-        .unwrap_or_else(|| RELAY.to_owned())
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Une réponse JSON du relais plus longue que ça n'est pas la bonne.
+const JSON_LIMIT: u64 = 64 * 1024;
+
+/// Le relais du projet (contracts/proxy.md) et le client qui lui parle,
+/// créé à la première requête : coupé, l'accès à Internet ne lit pas même
+/// les certificats du système.
+pub struct Relay {
+    /// Finit toujours par `/`.
+    base: String,
+    client: OnceLock<Client>,
 }
 
-const TIMEOUT: Duration = Duration::from_secs(30);
+impl Relay {
+    /// [`RELAY`], ou l'adresse de [`RELAY_ENV`] dans un build de débogage.
+    pub fn new() -> Relay {
+        let base = std::env::var(RELAY_ENV)
+            .ok()
+            .filter(|_| cfg!(debug_assertions))
+            .unwrap_or_else(|| RELAY.to_owned());
+        Relay::at(base, OnceLock::new())
+    }
+
+    fn at(mut base: String, client: OnceLock<Client>) -> Relay {
+        if !base.ends_with('/') {
+            base.push('/');
+        }
+        Relay { base, client }
+    }
+
+    /// Une requête GET au chemin `path` du relais (sans `/` en tête).
+    fn get(&self, path: &str) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
+        let client = self
+            .client
+            .get_or_init(|| Client::build(ureq::Proxy::try_from_env(), false));
+        client.agent.get(format!("{}{path}", self.base))
+    }
+}
+
+impl Default for Relay {
+    fn default() -> Relay {
+        Relay::new()
+    }
+}
+
+/// Le corps JSON d'une réponse du relais.
+fn read_json<T: DeserializeOwned>(
+    response: &mut ureq::http::Response<ureq::Body>,
+) -> Result<T, Error> {
+    let body = response
+        .body_mut()
+        .with_config()
+        .limit(JSON_LIMIT)
+        .read_to_string()?;
+    serde_json::from_str(&body).map_err(Error::Body)
+}
 
 /// Client HTTP bloquant. TLS par `rustls` avec `ring`, déjà compilé pour
 /// GPUI (`aws-lc-rs` demanderait CMake), et les certificats racines du
@@ -42,12 +95,14 @@ pub struct Client {
 
 impl Client {
     /// Passe par le proxy de `HTTPS_PROXY` (ou `ALL_PROXY`, `HTTP_PROXY`)
-    /// s'il est défini.
+    /// s'il est défini, et suit les redirections.
     pub fn new() -> Client {
-        Client::with_proxy(ureq::Proxy::try_from_env())
+        Client::build(ureq::Proxy::try_from_env(), true)
     }
 
-    fn with_proxy(proxy: Option<ureq::Proxy>) -> Client {
+    /// `follow_redirects` est faux pour le relais : une redirection vers
+    /// Steam, GOG ou GitHub leur montrerait l'adresse IP (FR-034).
+    fn build(proxy: Option<ureq::Proxy>, follow_redirects: bool) -> Client {
         // `ring` n'a pas l'échange de clés post-quantique : sans enjeu pour
         // ce que l'app demande, des données publiques.
         #[expect(deprecated, reason = "ring, déjà compilé pour GPUI")]
@@ -62,15 +117,18 @@ impl Client {
             .unversioned_rustls_crypto_provider(Arc::new(provider))
             .root_certs(ureq::tls::RootCerts::new_with_certs(&roots))
             .build();
-        let agent = ureq::Agent::config_builder()
+        let mut config = ureq::Agent::config_builder()
             .tls_config(tls)
             .proxy(proxy)
             .timeout_global(Some(TIMEOUT))
             .http_status_as_error(false)
-            .user_agent(USER_AGENT)
-            .build()
-            .into();
-        Client { agent }
+            .user_agent(USER_AGENT);
+        if !follow_redirects {
+            config = config.max_redirects(0);
+        }
+        Client {
+            agent: config.build().into(),
+        }
     }
 }
 

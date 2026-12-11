@@ -133,7 +133,7 @@ impl Running {
                 covers::Covers::new(
                     agent.store(),
                     dir.join(covers::COVERS_DIR),
-                    covers::Covers::shops(),
+                    covers::Covers::relay(),
                 )
             });
         let online = internet_access(agent.store());

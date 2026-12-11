@@ -1,92 +1,14 @@
-use std::io::{BufRead as _, BufReader, Write as _};
-use std::net::TcpListener;
-use std::sync::mpsc;
-use std::thread;
-
 use super::*;
+use crate::fake_relay::{Server, bare, json, nobody_listening, ok};
 
 const JPEG: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0, 0, 16, b'J', b'F', b'I', b'F'];
 
-fn client() -> Client {
-    Client::with_proxy(None)
-}
-
-/// Un faux relais local : chaque requête reçoit la réponse de la route de
-/// même chemin, sinon 404. Rend l'adresse et les lignes de requête reçues.
-struct Server {
-    base: String,
-    requests: mpsc::Receiver<Vec<String>>,
-}
-
-impl Server {
-    fn start(routes: Vec<(&'static str, Vec<u8>)>) -> Server {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://{}/", listener.local_addr().unwrap());
-        let (sent, requests) = mpsc::channel();
-        thread::spawn(move || {
-            for stream in listener.incoming() {
-                let stream = stream.unwrap();
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut request = Vec::new();
-                loop {
-                    let mut line = String::new();
-                    if reader.read_line(&mut line).unwrap() == 0 {
-                        break;
-                    }
-                    let line = line.trim_end().to_owned();
-                    if line.is_empty() {
-                        break;
-                    }
-                    request.push(line);
-                }
-                let path = request[0].split(' ').nth(1).unwrap_or("").to_owned();
-                let response = routes
-                    .iter()
-                    .find(|(route, _)| path == *route)
-                    .map(|(_, response)| response.clone())
-                    .unwrap_or_else(|| bare("404 Not Found"));
-                // Noté avant de répondre : le client n'a sa réponse qu'une
-                // fois la requête rangée.
-                if sent.send(request).is_err() {
-                    break;
-                }
-                let mut stream = stream;
-                stream.write_all(&response).unwrap();
-            }
-        });
-        Server { base, requests }
-    }
-
-    /// Les lignes de requête reçues jusqu'ici, dans l'ordre.
-    fn request_lines(&self) -> Vec<String> {
-        self.requests.try_iter().map(|r| r[0].clone()).collect()
-    }
-}
-
-fn ok(content_type: &str, body: &[u8]) -> Vec<u8> {
-    let mut response = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    )
-    .into_bytes();
-    response.extend_from_slice(body);
-    response
-}
-
-fn json(body: &str) -> Vec<u8> {
-    ok("application/json", body.as_bytes())
-}
-
-fn bare(status: &str) -> Vec<u8> {
-    format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes()
-}
-
 fn steam(server: &Server, id: &str) -> Result<Fetched, Error> {
-    fetch(&client(), &server.base, Shop::Steam, id, &|| true)
+    fetch(&server.relay(), Shop::Steam, id, &|| true)
 }
 
 fn gog(server: &Server, id: &str) -> Result<Fetched, Error> {
-    fetch(&client(), &server.base, Shop::Gog, id, &|| true)
+    fetch(&server.relay(), Shop::Gog, id, &|| true)
 }
 
 fn hades() -> Server {
@@ -113,13 +35,23 @@ fn a_game_brings_its_name_and_its_cover() {
         })
     );
     // FR-034 : la boutique et l'identifiant du jeu, rien d'autre.
+    let requests = server.requests();
     assert_eq!(
-        server.request_lines(),
+        requests.iter().map(|r| r[0].as_str()).collect::<Vec<_>>(),
         [
             "GET /v1/steam/1145360 HTTP/1.1",
             "GET /v1/steam/1145360/cover HTTP/1.1"
         ]
     );
+    for request in &requests {
+        let mut names: Vec<String> = request[1..]
+            .iter()
+            .map(|line| line.split(':').next().unwrap().to_ascii_lowercase())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["accept", "accept-encoding", "host", "user-agent"]);
+        assert!(request.contains(&"user-agent: temps-de-jeu".to_owned()));
+    }
 }
 
 #[test]
@@ -136,6 +68,34 @@ fn a_gog_game_is_asked_under_gog() {
         })
     );
     assert_eq!(server.request_lines(), ["GET /v1/gog/1207658924 HTTP/1.1"]);
+}
+
+#[test]
+fn a_game_sheet_without_cover_field_has_no_cover() {
+    let server = Server::start(vec![(
+        "/v1/steam/7",
+        json(r#"{"known":true,"name":"Portal"}"#),
+    )]);
+    assert_eq!(
+        steam(&server, "7").unwrap(),
+        Fetched::Found(Metadata {
+            official_name: Some("Portal".into()),
+            cover: None,
+        })
+    );
+    assert_eq!(server.request_lines().len(), 1);
+}
+
+/// FR-034 : une redirection du relais n'est jamais suivie, elle mènerait
+/// peut-être chez une boutique avec l'adresse IP de l'ordinateur.
+#[test]
+fn a_redirect_is_never_followed() {
+    let server = Server::start(vec![(
+        "/v1/steam/7",
+        crate::fake_relay::response("302 Found", &[("Location", "/v1/steam/8")], b""),
+    )]);
+    assert!(matches!(steam(&server, "7"), Err(Error::Status(302))));
+    assert_eq!(server.request_lines(), ["GET /v1/steam/7 HTTP/1.1"]);
 }
 
 #[test]
@@ -179,11 +139,8 @@ fn a_relay_that_does_not_answer_well_is_an_error_to_retry() {
 
 #[test]
 fn nobody_listening_is_an_error_to_retry() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://{}/", listener.local_addr().unwrap());
-    drop(listener);
     assert!(matches!(
-        fetch(&client(), &base, Shop::Steam, "7", &|| true),
+        fetch(&nobody_listening(), Shop::Steam, "7", &|| true),
         Err(Error::Http(_))
     ));
 }
@@ -228,6 +185,7 @@ fn an_id_that_is_not_a_number_never_reaches_the_network() {
         "12a",
         "1/../2",
         "-3",
+        "1099511627776",
         "99999999999999999999999",
     ] {
         assert_eq!(steam(&server, id).unwrap(), Fetched::Unknown);
@@ -271,14 +229,14 @@ fn no_cover_is_asked_once_internet_access_is_off() {
         asked.get() == 1
     };
     assert!(matches!(
-        fetch(&client(), &server.base, Shop::Steam, "1145360", &online),
+        fetch(&server.relay(), Shop::Steam, "1145360", &online),
         Err(Error::Cut)
     ));
     assert_eq!(server.request_lines().len(), 1, "seule la fiche du jeu");
     // Coupé avant même la fiche : rien ne part.
-    let server = hades();
+    let server = Server::start(vec![]);
     assert!(matches!(
-        fetch(&client(), &server.base, Shop::Gog, "42", &|| false),
+        fetch(&server.relay(), Shop::Gog, "42", &|| false),
         Err(Error::Cut)
     ));
     assert!(server.request_lines().is_empty());

@@ -7,9 +7,9 @@
 //! l'identifiant du jeu ; la base n'en garde que le nom de fichier.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::sync::{Arc, OnceLock};
 
 use tdj_core::model::{GameId, Launcher};
 use tdj_net::metadata::{Cover, Fetched, Shop};
@@ -23,7 +23,7 @@ pub const COVERS_DIR: &str = "covers";
 /// Tout est à jour : la base n'est relue qu'au bout de ce délai.
 const IDLE_MS: i64 = 10 * 60 * 1000;
 
-/// Demande les métadonnées d'un jeu à sa boutique. Le second argument dit si
+/// Demande les métadonnées d'un jeu au relais. Le second argument dit si
 /// l'accès à Internet est toujours ouvert : relu avant chaque requête.
 pub type Fetch =
     Arc<dyn Fn(&MetadataRequest, &dyn Fn() -> bool) -> Result<Fetched, String> + Send + Sync>;
@@ -53,12 +53,9 @@ impl Covers {
         covers
     }
 
-    /// Les boutiques, par le relais de `tdj_net`. Le client n'est créé qu'à
-    /// la première requête : coupé, l'accès à Internet ne lit pas même les
-    /// certificats du système.
-    pub fn shops() -> Fetch {
-        let relay = tdj_net::relay();
-        let client = OnceLock::new();
+    /// Steam et GOG, par le relais de `tdj_net`.
+    pub fn relay() -> Fetch {
+        let relay = tdj_net::Relay::new();
         Arc::new(move |request, online| {
             let shop = match request.launcher {
                 Launcher::Steam => Shop::Steam,
@@ -67,8 +64,7 @@ impl Covers {
                 // retentée demain plutôt que classée pour de bon.
                 other => return Err(format!("{} : boutique non interrogée", other.as_str())),
             };
-            let client = client.get_or_init(tdj_net::Client::new);
-            tdj_net::metadata::fetch(client, &relay, shop, &request.external_id, online)
+            tdj_net::metadata::fetch(&relay, shop, &request.external_id, online)
                 .map_err(|e| e.to_string())
         })
     }
