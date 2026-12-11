@@ -47,7 +47,7 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 ### L02 · Stockage SQLite et migrations (issue #12)
 
-- [x] T007 Créer `crates/store` : ouverture de la base dans le dossier de données (`dirs`, variable `TDJ_DATA_DIR`), WAL, `synchronous=NORMAL`, connexion en lecture seule pour l'interface (research.md R3)
+- [x] T007 Créer `crates/store` : ouverture de la base dans le dossier de données (`dirs`, variable `TDJ_DATA_DIR`), WAL, `synchronous=FULL` (#77), connexion en lecture seule pour l'interface (research.md R3)
 - [x] T008 Écrire la migration initiale dans `crates/store/src/migrations/0001_initial.sql` : tables `game`, `game_source`, `program`, `session`, `prior_time`, `game_metadata`, `setting`, `app_state` avec les colonnes et contraintes de data-model.md (`program.state`, `program.game_id`, `session.active_ms`, `session.launched_ms`, `session.local_date`, `session.purge_after`, `game.merged_into`, unicité `game_source(launcher, external_id)`, `program.identity`)
 - [x] T009 [P] Test : base créée de zéro, puis rouverte sans perte ; contraintes de data-model.md refusées en base (`program.game_id` obligatoire si `program.state = game`, `session.active_ms <= session.launched_ms`) dans `crates/store/tests/schema.rs`
 - [x] T010 Requêtes d'écriture de l'agent dans `crates/store/src/write.rs` : créer ou retrouver un programme par `program.identity`, ouvrir une session, point de contrôle, clore, clore au démarrage les sessions `session.is_open = 1` (FR-007)
