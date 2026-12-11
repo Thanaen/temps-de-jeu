@@ -24,7 +24,7 @@ func main() {
 	}
 	server := &http.Server{
 		Addr:              ":" + port,
-		Handler:           newProxy(publicUpstreams()).routes(),
+		Handler:           newProxy(directTransport(), slotWait).routes(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ErrorLog:          log.New(io.Discard, "", 0),
 	}

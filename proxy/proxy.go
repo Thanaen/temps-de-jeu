@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -17,34 +18,19 @@ import (
 	"time"
 )
 
-// Les adresses des services interrogés ; les tests les remplacent par un
-// serveur local.
-type upstreams struct {
-	// GetItems de l'API de la boutique Steam.
-	steamItems string
-	// Préfixe des images de la boutique Steam.
-	steamAssets string
-	// Fiche d'un jeu dans l'API GOG, sans l'identifiant.
-	gogGames string
-	// Lien « dernière version » de GitHub, qui redirige vers son étiquette.
-	latestRelease string
-	// Les seuls hôtes d'où une jaquette peut venir. Un nom qui commence par
-	// un point vaut pour ses sous-domaines.
-	imageHosts []string
-	// Faux pour les tests seulement : un serveur local parle HTTP.
-	httpsOnly bool
-}
+// Les services interrogés. Le relais ne joint rien d'autre : ces adresses,
+// complétées d'un identifiant numérique, et les images des hôtes permis.
+const (
+	steamItems    = "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/"
+	steamAssets   = "https://shared.steamstatic.com/store_item_assets/"
+	gogGames      = "https://api.gog.com/v2/games/"
+	latestRelease = "https://github.com/Thanaen/temps-de-jeu/releases/latest"
+	releasesPath  = "/Thanaen/temps-de-jeu/releases"
+)
 
-func publicUpstreams() upstreams {
-	return upstreams{
-		steamItems:    "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/",
-		steamAssets:   "https://shared.steamstatic.com/store_item_assets/",
-		gogGames:      "https://api.gog.com/v2/games/",
-		latestRelease: "https://github.com/Thanaen/temps-de-jeu/releases/latest",
-		imageHosts:    []string{"shared.steamstatic.com", ".gog-statics.com"},
-		httpsOnly:     true,
-	}
-}
+// Les seuls hôtes d'où une jaquette peut venir. Un nom qui commence par un
+// point vaut pour ses sous-domaines.
+var imageHosts = []string{"shared.steamstatic.com", ".gog-statics.com"}
 
 const (
 	// Une réponse plus longue que ça n'est pas une fiche de jeu.
@@ -57,8 +43,8 @@ const (
 
 	// Requêtes en cours vers l'amont, par instance : au-delà, la requête
 	// attend une place, puis reçoit 503.
-	slots    = 16
-	slotWait = 5 * time.Second
+	upstreamSlots = 16
+	slotWait      = 5 * time.Second
 
 	// Ce qu'une instance garde des fiches, pour qu'une jaquette demandée
 	// juste après sa fiche ne redemande pas la fiche.
@@ -66,6 +52,7 @@ const (
 	memoSize = 4096
 
 	upstreamTimeout = 10 * time.Second
+	maxRedirects    = 3
 	userAgent       = "temps-de-jeu-proxy (+https://github.com/Thanaen/temps-de-jeu)"
 )
 
@@ -78,59 +65,77 @@ const (
 	noStore      = "no-store"
 )
 
-var errUpstream = errors.New("réponse inattendue du service interrogé")
+var (
+	errUpstream = errors.New("réponse inattendue du service interrogé")
+	errBusy     = errors.New("trop de requêtes en cours")
+	errTooLarge = errors.New("réponse trop longue")
+)
 
 type proxy struct {
-	up    upstreams
-	http  *http.Client
-	slots chan struct{}
-	wait  time.Duration
-	memo  *memo
+	client *http.Client
+	slots  chan struct{}
+	wait   time.Duration
+	shops  map[string]func(context.Context, uint64) (game, error)
+	memo   *memo
 }
 
-func newProxy(up upstreams) *proxy {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	// L'amont est joint directement, jamais par un proxy de l'environnement.
-	transport.Proxy = nil
-	return &proxy{
-		up: up,
-		http: &http.Client{
+// Le relais, qui joint l'amont par `transport` et attend une place au plus
+// `wait`.
+func newProxy(transport http.RoundTripper, wait time.Duration) *proxy {
+	p := &proxy{
+		client: &http.Client{
 			Transport: transport,
 			Timeout:   upstreamTimeout,
-			// Aucune redirection n'est suivie : une image ne peut pas
-			// sortir des hôtes permis, et le lien de GitHub se lit dans sa
-			// redirection même.
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
+			// Seule une image suit une redirection, et seulement vers un
+			// hôte permis ; le lien de GitHub se lit dans sa redirection.
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) > maxRedirects || !allowedImage(req.URL) {
+					return http.ErrUseLastResponse
+				}
+				return nil
 			},
 		},
-		slots: make(chan struct{}, slots),
-		wait:  slotWait,
-		memo:  &memo{entries: map[string]memoEntry{}},
+		slots: make(chan struct{}, upstreamSlots),
+		wait:  wait,
+		memo:  &memo{entries: map[gameKey]memoEntry{}},
 	}
+	p.shops = map[string]func(context.Context, uint64) (game, error){
+		"steam": p.fetchSteam,
+		"gog":   p.fetchGog,
+	}
+	return p
+}
+
+// Le transport de production : l'amont est joint directement, jamais par
+// un proxy de l'environnement.
+func directTransport() http.RoundTripper {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	return transport
 }
 
 func (p *proxy) routes() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /{$}", home)
-	mux.HandleFunc("GET /v1/release/latest", p.release)
-	mux.HandleFunc("GET /v1/{shop}/{id}", p.game)
-	mux.HandleFunc("GET /v1/{shop}/{id}/cover", p.cover)
+	mux.HandleFunc("GET /{$}", serveHome)
+	mux.HandleFunc("GET /v1/release/latest", p.serveRelease)
+	mux.HandleFunc("GET /v1/{shop}/{id}", p.serveGame)
+	mux.HandleFunc("GET /v1/{shop}/{id}/cover", p.serveCover)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Cache-Control", noStore)
 		h.Set("X-Content-Type-Options", "nosniff")
-		// Un paramètre ferait une entrée de cache de plus, et une requête
-		// de plus vers l'amont : aucun n'est permis.
-		if r.URL.RawQuery != "" || r.URL.ForceQuery {
-			http.Error(w, "aucun paramètre n'est accepté", http.StatusBadRequest)
+		// Un paramètre ou un caractère encodé (`st%65am`) ferait une entrée
+		// de cache de plus, et une requête de plus vers l'amont : une seule
+		// écriture par adresse.
+		if r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.RawPath != "" {
+			http.Error(w, "adresse hors contrat", http.StatusBadRequest)
 			return
 		}
 		mux.ServeHTTP(w, r)
 	})
 }
 
-func home(w http.ResponseWriter, _ *http.Request) {
+func serveHome(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	io.WriteString(w, "Relais de Temps de Jeu, sans journal : https://github.com/Thanaen/temps-de-jeu\n")
 }
@@ -141,16 +146,12 @@ type gameKey struct {
 	id   uint64
 }
 
-func (k gameKey) String() string {
-	return k.shop + "/" + strconv.FormatUint(k.id, 10)
-}
-
 // La boutique et l'identifiant de l'adresse. L'identifiant doit être écrit
 // en chiffres, sans zéro en tête : une seule adresse par jeu, donc une seule
 // entrée de cache.
-func parseKey(r *http.Request) (gameKey, bool) {
+func (p *proxy) parseKey(r *http.Request) (gameKey, bool) {
 	shop, raw := r.PathValue("shop"), r.PathValue("id")
-	if shop != "steam" && shop != "gog" {
+	if _, ok := p.shops[shop]; !ok {
 		return gameKey{}, false
 	}
 	id, err := strconv.ParseUint(raw, 10, 64)
@@ -165,17 +166,18 @@ type game struct {
 	known bool
 	name  string
 	// Adresse de la jaquette chez la boutique ; jamais montrée à l'app.
-	coverURL string
+	coverURL *url.URL
 }
 
 type gameJSON struct {
-	Known bool    `json:"known"`
-	Name  *string `json:"name,omitempty"`
-	Cover *bool   `json:"cover,omitempty"`
+	Known bool   `json:"known"`
+	Name  string `json:"name,omitempty"`
+	// Absent pour un jeu inconnu, d'où le pointeur : `false` doit paraître.
+	Cover *bool `json:"cover,omitempty"`
 }
 
-func (p *proxy) game(w http.ResponseWriter, r *http.Request) {
-	key, ok := parseKey(r)
+func (p *proxy) serveGame(w http.ResponseWriter, r *http.Request) {
+	key, ok := p.parseKey(r)
 	if !ok {
 		http.NotFound(w, r)
 		return
@@ -189,11 +191,8 @@ func (p *proxy) game(w http.ResponseWriter, r *http.Request) {
 	cache := cacheUnknown
 	if g.known {
 		cache = cacheGame
-		cover := g.coverURL != ""
-		out.Cover = &cover
-		if g.name != "" {
-			out.Name = &g.name
-		}
+		cover := g.coverURL != nil
+		out.Name, out.Cover = g.name, &cover
 	}
 	body, _ := json.Marshal(out)
 	h := w.Header()
@@ -202,8 +201,8 @@ func (p *proxy) game(w http.ResponseWriter, r *http.Request) {
 	w.Write(body)
 }
 
-func (p *proxy) cover(w http.ResponseWriter, r *http.Request) {
-	key, ok := parseKey(r)
+func (p *proxy) serveCover(w http.ResponseWriter, r *http.Request) {
+	key, ok := p.parseKey(r)
 	if !ok {
 		http.NotFound(w, r)
 		return
@@ -213,40 +212,36 @@ func (p *proxy) cover(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	if g.coverURL == "" {
+	if g.coverURL == nil {
 		noCover(w)
 		return
 	}
-	resp, err := p.fetch(r.Context(), g.coverURL, "image/*")
-	if err != nil {
+	reply, err := p.fetch(r.Context(), g.coverURL.String(), "image/*", imageLimit)
+	switch {
+	case errors.Is(err, errTooLarge):
+		noCover(w)
+		return
+	case err != nil:
 		fail(w, err)
 		return
-	}
-	defer resp.Body.Close()
-	switch resp.StatusCode {
-	case http.StatusOK:
-	case http.StatusNotFound:
+	case reply.status == http.StatusNotFound,
+		reply.status >= 300 && reply.status < 400:
 		noCover(w)
 		return
-	default:
+	case reply.status != http.StatusOK:
 		fail(w, errUpstream)
 		return
 	}
-	bytes, err := readLimited(resp.Body, imageLimit)
-	if err != nil {
-		fail(w, err)
-		return
-	}
-	kind := imageType(bytes)
+	kind := imageType(reply.body)
 	if kind == "" {
 		noCover(w)
 		return
 	}
 	h := w.Header()
 	h.Set("Content-Type", kind)
-	h.Set("Content-Length", strconv.Itoa(len(bytes)))
+	h.Set("Content-Length", strconv.Itoa(len(reply.body)))
 	h.Set("Cache-Control", cacheGame)
-	w.Write(bytes)
+	w.Write(reply.body)
 }
 
 // Le jeu n'a pas de jaquette : 404, gardé un jour par le CDN.
@@ -261,73 +256,49 @@ type releaseJSON struct {
 
 // La dernière version publiée, lue dans la redirection du lien « latest » de
 // GitHub : `/releases/tag/<étiquette>`, ou `/releases` s'il n'y en a aucune.
-func (p *proxy) release(w http.ResponseWriter, r *http.Request) {
-	resp, err := p.fetch(r.Context(), p.up.latestRelease, "text/html")
+func (p *proxy) serveRelease(w http.ResponseWriter, r *http.Request) {
+	reply, err := p.fetch(r.Context(), latestRelease, "text/html", 0)
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	resp.Body.Close()
 	var out releaseJSON
-	switch resp.StatusCode {
-	case http.StatusFound, http.StatusMovedPermanently, http.StatusSeeOther, http.StatusTemporaryRedirect:
-		location, err := resp.Location()
-		if err != nil {
-			fail(w, errUpstream)
-			return
-		}
-		path := location.Path
-		if i := strings.LastIndex(path, "/releases/tag/"); i >= 0 {
-			tag := path[i+len("/releases/tag/"):]
-			if tag == "" || strings.Contains(tag, "/") {
-				fail(w, errUpstream)
-				return
-			}
-			out.Tag = &tag
-		} else if !strings.HasSuffix(path, "/releases") {
-			fail(w, errUpstream)
-			return
-		}
-	default:
+	switch {
+	case reply.location == nil:
 		fail(w, errUpstream)
 		return
+	case reply.location.Path == releasesPath:
+	default:
+		tag, ok := strings.CutPrefix(reply.location.Path, releasesPath+"/tag/")
+		if !ok || tag == "" || strings.Contains(tag, "/") {
+			fail(w, errUpstream)
+			return
+		}
+		out.Tag = &tag
 	}
 	body, _ := json.Marshal(out)
 	sum := sha256.Sum256(body)
-	etag := `"` + hex.EncodeToString(sum[:8]) + `"`
 	h := w.Header()
 	h.Set("Cache-Control", cacheRelease)
-	h.Set("ETag", etag)
-	if r.Header.Get("If-None-Match") == etag {
-		w.WriteHeader(http.StatusNotModified)
-		return
-	}
 	h.Set("Content-Type", "application/json")
-	w.Write(body)
+	h.Set("ETag", `"`+hex.EncodeToString(sum[:8])+`"`)
+	// Répond 304 à un `If-None-Match` qui correspond.
+	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(body))
 }
 
 // Le jeu, gardé quelques minutes par l'instance.
 func (p *proxy) lookup(ctx context.Context, key gameKey) (game, error) {
-	if g, ok := p.memo.get(key.String()); ok {
+	if g, ok := p.memo.get(key); ok {
 		return g, nil
 	}
-	var (
-		g   game
-		err error
-	)
-	switch key.shop {
-	case "steam":
-		g, err = p.steam(ctx, key.id)
-	default:
-		g, err = p.gog(ctx, key.id)
-	}
+	g, err := p.shops[key.shop](ctx, key.id)
 	if err == nil {
-		p.memo.put(key.String(), g)
+		p.memo.put(key, g)
 	}
 	return g, err
 }
 
-type steamItems struct {
+type steamItemsJSON struct {
 	Response struct {
 		StoreItems []struct {
 			Success int    `json:"success"`
@@ -344,22 +315,22 @@ type steamItems struct {
 
 // Le jeu Steam `appid`, par l'API de la boutique : l'identifiant et un pays
 // fixe, « US », sans quoi elle ne rend rien.
-func (p *proxy) steam(ctx context.Context, appid uint64) (game, error) {
+func (p *proxy) fetchSteam(ctx context.Context, appid uint64) (game, error) {
 	input := fmt.Sprintf(
 		`{"ids":[{"appid":%d}],"context":{"country_code":"US"},"data_request":{"include_assets":true}}`,
 		appid,
 	)
-	body, status, err := p.getJSON(ctx, p.up.steamItems+"?"+url.Values{"input_json": {input}}.Encode())
+	reply, err := p.fetch(ctx, steamItems+"?"+url.Values{"input_json": {input}}.Encode(), "application/json", jsonLimit)
 	if err != nil {
 		return game{}, err
 	}
 	// L'identifiant est dans la demande, pas dans l'adresse : un 404 dit
 	// que l'API a bougé, pas que le jeu est inconnu.
-	if status != http.StatusOK {
+	if reply.status != http.StatusOK {
 		return game{}, errUpstream
 	}
-	var items steamItems
-	if err := json.Unmarshal(body, &items); err != nil {
+	var items steamItemsJSON
+	if err := json.Unmarshal(reply.body, &items); err != nil {
 		return game{}, errUpstream
 	}
 	// Une liste vide dit que la demande n'a pas été comprise : une erreur,
@@ -373,12 +344,12 @@ func (p *proxy) steam(ctx context.Context, appid uint64) (game, error) {
 	}
 	g := game{known: true, name: strings.TrimSpace(item.Name)}
 	if a := item.Assets; a != nil && a.LibraryCapsule != "" && strings.Contains(a.AssetURLFormat, "${FILENAME}") {
-		g.coverURL = p.allowedImage(p.up.steamAssets + strings.ReplaceAll(a.AssetURLFormat, "${FILENAME}", a.LibraryCapsule))
+		g.coverURL = parseImage(steamAssets + strings.ReplaceAll(a.AssetURLFormat, "${FILENAME}", a.LibraryCapsule))
 	}
 	return g, nil
 }
 
-type gogGame struct {
+type gogGameJSON struct {
 	Links *struct {
 		BoxArt *struct {
 			Href string `json:"href"`
@@ -393,20 +364,20 @@ type gogGame struct {
 
 // Le jeu GOG `id`, par l'API des produits : son titre et sa jaquette
 // verticale (celle de GOG Galaxy).
-func (p *proxy) gog(ctx context.Context, id uint64) (game, error) {
-	body, status, err := p.getJSON(ctx, p.up.gogGames+strconv.FormatUint(id, 10))
+func (p *proxy) fetchGog(ctx context.Context, id uint64) (game, error) {
+	reply, err := p.fetch(ctx, gogGames+strconv.FormatUint(id, 10), "application/json", jsonLimit)
 	if err != nil {
 		return game{}, err
 	}
-	switch status {
+	switch reply.status {
 	case http.StatusOK:
 	case http.StatusNotFound:
 		return game{}, nil
 	default:
 		return game{}, errUpstream
 	}
-	var g gogGame
-	if err := json.Unmarshal(body, &g); err != nil {
+	var g gogGameJSON
+	if err := json.Unmarshal(reply.body, &g); err != nil {
 		return game{}, errUpstream
 	}
 	out := game{known: true}
@@ -414,95 +385,86 @@ func (p *proxy) gog(ctx context.Context, id uint64) (game, error) {
 		out.name = strings.TrimSpace(e.Product.Title)
 	}
 	if l := g.Links; l != nil && l.BoxArt != nil {
-		out.coverURL = p.allowedImage(l.BoxArt.Href)
+		out.coverURL = parseImage(l.BoxArt.Href)
 	}
 	return out, nil
 }
 
-// `raw` s'il désigne une image chez un hôte permis, en HTTPS ; sinon vide :
-// le relais ne va chercher d'image nulle part ailleurs.
-func (p *proxy) allowedImage(raw string) string {
+// `raw`, s'il désigne une image chez un hôte permis ; sinon nil : le relais
+// ne va chercher d'image nulle part ailleurs.
+func parseImage(raw string) *url.URL {
 	u, err := url.Parse(raw)
-	if err != nil || u.User != nil || u.Port() != "" && p.up.httpsOnly {
-		return ""
+	if err != nil || !allowedImage(u) {
+		return nil
 	}
-	if u.Scheme != "https" && (p.up.httpsOnly || u.Scheme != "http") {
-		return ""
-	}
-	host := u.Hostname()
-	for _, allowed := range p.up.imageHosts {
-		if host == allowed || strings.HasPrefix(allowed, ".") && strings.HasSuffix(host, allowed) {
-			return u.String()
-		}
-	}
-	return ""
+	return u
 }
 
-func (p *proxy) getJSON(ctx context.Context, target string) ([]byte, int, error) {
-	resp, err := p.fetch(ctx, target, "application/json")
-	if err != nil {
-		return nil, 0, err
+// En HTTPS, sans port ni identifiants, chez un hôte permis.
+func allowedImage(u *url.URL) bool {
+	if u.Scheme != "https" || u.User != nil || u.Port() != "" {
+		return false
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, resp.StatusCode, nil
+	host := u.Hostname()
+	for _, allowed := range imageHosts {
+		if host == allowed || strings.HasPrefix(allowed, ".") && strings.HasSuffix(host, allowed) {
+			return true
+		}
 	}
-	body, err := readLimited(resp.Body, jsonLimit)
-	return body, resp.StatusCode, err
+	return false
+}
+
+// Ce que l'amont a répondu.
+type reply struct {
+	status int
+	// La redirection, s'il en demande une qui n'a pas été suivie.
+	location *url.URL
+	// Le corps d'une réponse 200, lu jusqu'à la limite.
+	body []byte
 }
 
 // Une requête vers l'amont, construite de zéro : rien de la requête de
-// l'app (adresse, en-têtes) n'y passe. Elle attend d'abord une place.
-func (p *proxy) fetch(ctx context.Context, target, accept string) (*http.Response, error) {
+// l'app (adresse, en-têtes) n'y passe. Elle attend d'abord une place, rendue
+// dès la réponse lue. Le corps d'une réponse 200 est lu jusqu'à `limit`
+// octets ; au-delà, `errTooLarge`.
+func (p *proxy) fetch(ctx context.Context, target, accept string, limit int64) (reply, error) {
 	timer := time.NewTimer(p.wait)
 	defer timer.Stop()
 	select {
 	case p.slots <- struct{}{}:
 	case <-timer.C:
-		return nil, errBusy
+		return reply{}, errBusy
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return reply{}, ctx.Err()
 	}
+	defer func() { <-p.slots }()
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		<-p.slots
-		return nil, err
+		return reply{}, err
 	}
 	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Accept", accept)
-	resp, err := p.http.Do(req)
+	resp, err := p.client.Do(req)
 	if err != nil {
-		<-p.slots
-		return nil, err
+		return reply{}, err
 	}
-	resp.Body = &releasing{ReadCloser: resp.Body, slots: p.slots}
-	return resp, nil
-}
-
-var errBusy = errors.New("trop de requêtes en cours")
-
-// Rend la place quand le corps de la réponse est fermé.
-type releasing struct {
-	io.ReadCloser
-	slots chan struct{}
-	once  sync.Once
-}
-
-func (r *releasing) Close() error {
-	err := r.ReadCloser.Close()
-	r.once.Do(func() { <-r.slots })
-	return err
-}
-
-func readLimited(body io.Reader, limit int64) ([]byte, error) {
-	bytes, err := io.ReadAll(io.LimitReader(body, limit+1))
-	if err != nil {
-		return nil, err
+	defer resp.Body.Close()
+	out := reply{status: resp.StatusCode}
+	if location, err := resp.Location(); err == nil {
+		out.location = location
 	}
-	if int64(len(bytes)) > limit {
-		return nil, errUpstream
+	if resp.StatusCode == http.StatusOK && limit > 0 {
+		body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+		if err != nil {
+			return reply{}, err
+		}
+		if int64(len(body)) > limit {
+			return reply{}, errTooLarge
+		}
+		out.body = body
 	}
-	return bytes, nil
+	return out, nil
 }
 
 // Le type d'une image JPEG, PNG ou WebP, reconnue à ses premiers octets ;
@@ -522,12 +484,12 @@ func imageType(b []byte) string {
 // 503 quand le relais est plein, 504 quand l'amont tarde, 502 sinon ;
 // jamais gardé en cache.
 func fail(w http.ResponseWriter, err error) {
-	var timeout net.Error
+	var netErr net.Error
 	switch {
 	case errors.Is(err, errBusy):
 		w.Header().Set("Retry-After", "60")
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
-	case errors.As(err, &timeout) && timeout.Timeout(), errors.Is(err, context.DeadlineExceeded):
+	case errors.As(err, &netErr) && netErr.Timeout():
 		http.Error(w, "le service interrogé ne répond pas", http.StatusGatewayTimeout)
 	default:
 		http.Error(w, errUpstream.Error(), http.StatusBadGateway)
@@ -543,10 +505,10 @@ type memoEntry struct {
 // trop nombreuses.
 type memo struct {
 	mu      sync.Mutex
-	entries map[string]memoEntry
+	entries map[gameKey]memoEntry
 }
 
-func (m *memo) get(key string) (game, bool) {
+func (m *memo) get(key gameKey) (game, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	e, ok := m.entries[key]
@@ -556,7 +518,7 @@ func (m *memo) get(key string) (game, bool) {
 	return e.game, true
 }
 
-func (m *memo) put(key string, g game) {
+func (m *memo) put(key gameKey, g game) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if len(m.entries) >= memoSize {
