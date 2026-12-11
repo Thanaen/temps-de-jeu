@@ -16,6 +16,10 @@ tdj-agent.workspace = true
 tdj-platform.workspace = true
 tdj-ui.workspace = true
 
+[features]
+# Build perso du mainteneur (docs/perso.md). Jamais dans un build public.
+perso = ["tdj-agent/perso"]
+
 [dev-dependencies]
 tdj-core.workspace = true
 tdj-net.workspace = true
