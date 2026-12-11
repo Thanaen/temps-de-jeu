@@ -65,3 +65,26 @@ jobs:
 
       - name: cargo test (build perso)
         run: cargo test -p tdj-agent -p tdj-net --locked --features tdj-agent/perso perso
+
+  proxy:
+    name: Relais (Go)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: proxy
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: proxy/go.mod
+          cache: false
+
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test
+        run: go test -race ./...
