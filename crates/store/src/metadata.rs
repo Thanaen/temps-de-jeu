@@ -38,7 +38,8 @@ pub enum MetadataOutcome {
 impl Store {
     /// Le prochain jeu à demander : un jeu de Steam ou de GOG, ni fusionné ni
     /// en attente de suppression, jamais demandé, ou dont la dernière
-    /// tentative a échoué il y a plus d'un jour. Le plus ancien d'abord.
+    /// tentative a échoué il y a plus d'un jour (ou plus tard que
+    /// maintenant, si l'horloge a reculé). Le plus ancien d'abord.
     pub fn next_metadata_request(&self, now_ms: i64) -> Result<Option<MetadataRequest>> {
         let row = self
             .conn
@@ -50,13 +51,17 @@ impl Store {
                  WHERE g.merged_into IS NULL AND g.purge_after IS NULL
                    AND s.launcher IN (?1, ?2)
                    AND (md.game_id IS NULL
-                        OR (md.status = 'failed' AND md.last_attempt_at <= ?3))
+                        OR (md.status = 'failed'
+                            -- Une tentative datée du futur : l'horloge a
+                            -- reculé depuis, on ne l'attend pas.
+                            AND (md.last_attempt_at <= ?3 OR md.last_attempt_at > ?4)))
                  ORDER BY g.id, CASE s.launcher WHEN ?1 THEN 0 ELSE 1 END
                  LIMIT 1",
                 params![
                     FIRST_SHOP.as_str(),
                     SECOND_SHOP.as_str(),
-                    now_ms - RETRY_AFTER_MS
+                    now_ms - RETRY_AFTER_MS,
+                    now_ms
                 ],
                 |row| {
                     Ok((

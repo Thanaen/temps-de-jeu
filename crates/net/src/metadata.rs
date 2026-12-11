@@ -154,13 +154,15 @@ pub fn steam(client: &Client, endpoints: &Endpoints, appid: &str) -> Result<Fetc
         "context": { "country_code": "US" },
         "data_request": { "include_assets": true },
     });
+    // L'identifiant est dans la demande, pas dans l'adresse : un 404 dit
+    // que l'API a bougé, pas que le jeu est inconnu.
     let Some(body) = get_text(
         client,
         &endpoints.steam_items,
         &[("input_json", &input.to_string())],
     )?
     else {
-        return Ok(Fetched::Unknown);
+        return Err(Error::Status(404));
     };
     let items: SteamItems = serde_json::from_str(&body).map_err(Error::Body)?;
     // Un jeu inconnu revient avec `success` différent de 1 ; une liste

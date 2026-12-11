@@ -159,3 +159,11 @@ fn the_official_name_is_shown_and_covers_are_listed() {
     assert_eq!(store.game_name(hades).unwrap().unwrap().name, "Hades");
     assert_eq!(store.cover_files().unwrap(), ["1.jpg"]);
 }
+
+#[test]
+fn a_failure_dated_in_the_future_is_retried_after_the_clock_went_back() {
+    let (_dir, mut store) = store();
+    let hades = game(&mut store, "Hades", steam(), "1");
+    store.note_metadata_attempt(hades, 400 * DAY).unwrap();
+    assert_eq!(next(&store, 10 * DAY).map(|n| n.0), Some(hades));
+}
