@@ -52,7 +52,7 @@ impl Setup {
     }
 
     fn covers_dir(&self) -> PathBuf {
-        self.dir.path().join(COVERS_DIR)
+        self.dir.path().join("covers")
     }
 
     fn covers(&self, fake: &Fake) -> Covers {
@@ -112,7 +112,7 @@ fn a_steam_game_gets_its_name_and_cover_once() {
     let mut covers = setup.covers(&fake);
     assert!(settle(&mut covers, &setup.store, 1_000));
     assert_eq!(setup.name(hades), "Hades");
-    let file = format!("{}.jpg", hades.0);
+    let file = format!("{}-1000.jpg", hades.0);
     assert_eq!(setup.files(), std::slice::from_ref(&file));
     assert_eq!(std::fs::read(setup.covers_dir().join(&file)).unwrap(), JPEG);
     // SC-008 : jamais redemandé, même après un redémarrage, des jours plus
@@ -251,7 +251,7 @@ fn covers_of_deleted_games_are_removed() {
     settle(&mut covers, &setup.store, 0);
     assert_eq!(
         setup.files(),
-        [format!("{}.jpg", hades.0), format!("{}.jpg", celeste.0)]
+        [format!("{}-0.jpg", hades.0), format!("{}-0.jpg", celeste.0)]
     );
     std::fs::write(setup.covers_dir().join("9.jpg.part"), b"coupe").unwrap();
     setup
@@ -260,7 +260,7 @@ fn covers_of_deleted_games_are_removed() {
         .execute("DELETE FROM game WHERE id = ?1", [hades.0])
         .unwrap();
     setup.covers(&fake);
-    assert_eq!(setup.files(), [format!("{}.jpg", celeste.0)]);
+    assert_eq!(setup.files(), [format!("{}-0.jpg", celeste.0)]);
 }
 
 #[test]

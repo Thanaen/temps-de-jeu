@@ -9,11 +9,11 @@ use gpui::{
 };
 use tdj_store::GameTotal;
 
+use crate::cover::Covers;
 use crate::duration::{DurationStyle, duration};
 use crate::i18n::{Counted, I18n, Template, Text};
 use crate::icon::Icon;
 use crate::link::link;
-use crate::monogram::monogram;
 use crate::name::{NameStyle, name_label};
 use crate::text::{exposed, small};
 use crate::theme::{Colors, radius, space, type_size};
@@ -87,6 +87,7 @@ fn rank_row(
     top: std::time::Duration,
     i18n: &I18n,
     colors: &Colors,
+    covers: &Covers,
 ) -> Stateful<Div> {
     let share = (game.active.as_secs_f64() / top.as_secs_f64().max(1.)) as f32;
     let name = NameStyle {
@@ -106,7 +107,7 @@ fn rank_row(
         .when(index > 0, |row| {
             row.border_t_1().border_color(colors.border_subtle)
         })
-        .child(monogram(&game.name, 40., colors))
+        .child(covers.visual(game.id, &game.name, 40., colors))
         .child(
             div()
                 .flex_1()
@@ -149,7 +150,12 @@ fn rank_row(
 }
 
 /// La liste des jeux les plus joués, du plus joué au moins joué.
-pub fn rank_list(games: &[GameTotal], i18n: &I18n, colors: &Colors) -> Stateful<Div> {
+pub fn rank_list(
+    games: &[GameTotal],
+    i18n: &I18n,
+    colors: &Colors,
+    covers: &Covers,
+) -> Stateful<Div> {
     let top = games
         .first()
         .map_or(std::time::Duration::ZERO, |g| g.active);
@@ -163,7 +169,7 @@ pub fn rank_list(games: &[GameTotal], i18n: &I18n, colors: &Colors) -> Stateful<
             games
                 .iter()
                 .enumerate()
-                .map(|(i, game)| rank_row(i, game, top, i18n, colors)),
+                .map(|(i, game)| rank_row(i, game, top, i18n, colors, covers)),
         )
 }
 

@@ -23,13 +23,13 @@ use tdj_core::protocol::CurrentSession;
 
 use crate::appearance::Appearance;
 use crate::clock::Clock;
+use crate::cover::Covers;
 use crate::data::Database;
 use crate::duration::{DurationStyle, duration};
 use crate::env::Env;
 use crate::feed::{Feed, FeedHandle, FeedNow, Loss};
 use crate::focus::focus_ring;
 use crate::i18n::{I18n, Text};
-use crate::monogram::monogram;
 use crate::name::{NameStyle, name_label};
 use crate::strip::{SessionText, idle_dot, line, live_dot, lost_dot};
 use crate::text::small;
@@ -157,7 +157,14 @@ impl Render for Popover {
             .bg(colors.bg_raised)
             .border_1()
             .border_color(colors.border_strong)
-            .child(state(&now, clock, &env, i18n, &colors))
+            .child(state(
+                &now,
+                clock,
+                &env,
+                i18n,
+                &colors,
+                cx.global::<Covers>(),
+            ))
             .child(
                 div()
                     .flex()
@@ -250,7 +257,14 @@ fn live_today(now: &FeedNow, clock: &Clock) -> Option<Duration> {
 
 /// Le bloc du haut : la session en cours, sinon l'état du suivi, avec ce
 /// qu'en lit un lecteur d'écran.
-fn state(now: &FeedNow, clock: &Clock, env: &Env, i18n: &I18n, colors: &Colors) -> Stateful<Div> {
+fn state(
+    now: &FeedNow,
+    clock: &Clock,
+    env: &Env,
+    i18n: &I18n,
+    colors: &Colors,
+    covers: &Covers,
+) -> Stateful<Div> {
     let block = || div().flex().flex_col().p(space::S4).gap(space::S3);
     let resting = |dot: Div, title: Text, detail: Text, aria: Text| {
         let row = div()
@@ -272,7 +286,7 @@ fn state(now: &FeedNow, clock: &Clock, env: &Env, i18n: &I18n, colors: &Colors) 
     };
     let (block, aria) = match now {
         FeedNow::Live(live) => match &live.current {
-            Some(current) => playing(block(), current, clock, env, i18n, colors),
+            Some(current) => playing(block(), current, clock, env, i18n, colors, covers),
             None => resting(
                 idle_dot(colors),
                 Text::LiveIdleTitle,
@@ -321,6 +335,7 @@ fn playing(
     env: &Env,
     i18n: &I18n,
     colors: &Colors,
+    covers: &Covers,
 ) -> (Div, Option<String>) {
     let SessionText {
         active,
@@ -355,7 +370,7 @@ fn playing(
                 .flex()
                 .items_start()
                 .gap(space::S3)
-                .child(monogram(&current.name, 32., colors))
+                .child(covers.visual(current.game_id, &current.name, 32., colors))
                 .child(
                     div()
                         .flex()

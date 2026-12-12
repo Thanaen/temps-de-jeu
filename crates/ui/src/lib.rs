@@ -21,6 +21,7 @@ mod button;
 mod chart;
 mod clock;
 mod commands;
+mod cover;
 mod data;
 mod duration;
 pub mod env;
@@ -30,7 +31,6 @@ mod fonts;
 pub mod i18n;
 mod icon;
 mod link;
-mod monogram;
 mod name;
 mod placeholder;
 mod placement;
@@ -83,9 +83,11 @@ fn install(
     cx.set_global(i18n::I18n::new(env.lang).with_hour_cycle(env.hour_cycle));
     cx.set_global(appearance::Appearance::dark());
     cx.set_global(clock::Clock::system());
+    let covers = database.clone();
     cx.set_global(data::Database::new(database));
     cx.set_global(commands);
     let feed = Feed::start(events, cx);
+    cover::Covers::install(covers.as_deref(), &feed, cx);
     cx.set_global(FeedHandle(feed));
     Shell::bind_keys(cx);
 }

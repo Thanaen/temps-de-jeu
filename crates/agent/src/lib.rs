@@ -131,13 +131,13 @@ impl Running {
     ) -> Running {
         let service = ipc::Service::start(Arc::clone(&server), app_version, doorbell.clone());
         let updates = update::Updates::new(agent.store(), app_version, update::Updates::relay());
-        let covers = tdj_store::data_dir()
+        let covers = tdj_store::database_path()
             .inspect_err(|e| report(format!("jaquettes : {e}")))
             .ok()
-            .map(|dir| {
+            .map(|database| {
                 covers::Covers::new(
                     agent.store(),
-                    dir.join(covers::COVERS_DIR),
+                    tdj_store::covers_dir(&database),
                     covers::Covers::relay(),
                 )
             });

@@ -31,6 +31,7 @@ use tdj_store::WeekStats;
 use crate::appearance::Appearance;
 use crate::chart::week_chart;
 use crate::clock::{Clock, until_next_minute};
+use crate::cover::Covers;
 use crate::data::Database;
 use crate::duration::{DurationStyle, duration};
 use crate::env::Env;
@@ -267,7 +268,12 @@ impl Home {
                 .pt(space::S2),
             );
         }
-        let block = block.child(rank_list(&games[..shown], i18n, colors));
+        let block = block.child(rank_list(
+            &games[..shown],
+            i18n,
+            colors,
+            cx.global::<Covers>(),
+        ));
         if !collapsible {
             return block;
         }

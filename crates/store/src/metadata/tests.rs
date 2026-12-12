@@ -167,3 +167,34 @@ fn a_failure_dated_in_the_future_is_retried_after_the_clock_went_back() {
     store.note_metadata_attempt(hades, 400 * DAY).unwrap();
     assert_eq!(next(&store, 10 * DAY).map(|n| n.0), Some(hades));
 }
+
+#[test]
+fn a_merged_game_shows_the_cover_of_the_game_that_absorbed_it() {
+    let (dir, mut store) = store();
+    let hades = game(&mut store, "Hades", steam(), "1145360");
+    let copy = game(&mut store, "hades.exe", SourceKind::Catalog, "hades");
+    let celeste = game(&mut store, "Celeste", steam(), "504230");
+    store
+        .set_metadata(hades, &fetched("Hades", Some("1-1000.jpg")), 1_000)
+        .unwrap();
+    store
+        .set_metadata(celeste, &fetched("Celeste", None), 1_000)
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE game SET merged_into = ?2 WHERE id = ?1",
+            [copy.0, hades.0],
+        )
+        .unwrap();
+    let read = ReadStore::open(&dir.path().join("t.db")).unwrap();
+    let mut covers = read.covers().unwrap();
+    covers.sort();
+    assert_eq!(
+        covers,
+        [
+            (hades, "1-1000.jpg".to_owned()),
+            (copy, "1-1000.jpg".to_owned())
+        ]
+    );
+}

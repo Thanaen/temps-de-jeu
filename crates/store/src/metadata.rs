@@ -4,7 +4,7 @@
 use rusqlite::{OptionalExtension as _, params};
 use tdj_core::model::Launcher;
 
-use crate::{GameId, Result, Store};
+use crate::{GameId, ReadStore, Result, Store};
 
 /// Un échec est retenté au plus une fois par jour (FR-035).
 pub const RETRY_AFTER_MS: i64 = 24 * 60 * 60 * 1000;
@@ -128,6 +128,24 @@ impl Store {
             .conn
             .prepare("SELECT cover_file FROM game_metadata WHERE cover_file IS NOT NULL")?
             .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+impl ReadStore {
+    /// Le fichier de jaquette de chaque jeu qui en a une, sous son
+    /// identifiant et sous celui de chaque jeu fusionné dans le sien : un
+    /// jeu fusionné montre la jaquette du jeu qui l'a absorbé.
+    pub fn covers(&self) -> Result<Vec<(GameId, String)>> {
+        Ok(self
+            .conn
+            .prepare(
+                "SELECT g.id, md.cover_file
+                 FROM game g
+                 JOIN game_metadata md ON md.game_id = COALESCE(g.merged_into, g.id)
+                 WHERE md.cover_file IS NOT NULL",
+            )?
+            .query_map([], |row| Ok((GameId(row.get(0)?), row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?)
     }
 }

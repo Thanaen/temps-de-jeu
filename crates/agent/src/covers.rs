@@ -4,7 +4,10 @@
 //! jamais redemandé (SC-008) ; un échec l'est au plus une fois par jour.
 //!
 //! Les jaquettes vont dans le dossier `covers` des données, nommées par
-//! l'identifiant du jeu ; la base n'en garde que le nom de fichier.
+//! l'identifiant du jeu et l'heure de leur arrivée ; la base n'en garde que
+//! le nom de fichier. L'heure rend chaque nom unique : un identifiant repris
+//! par un autre jeu (après « Tout effacer ») ne fait pas montrer à
+//! l'interface l'image restée dans son cache sous l'ancien nom.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,9 +19,6 @@ use tdj_net::metadata::{Cover, Fetched, Shop};
 use tdj_store::{MetadataOutcome, MetadataRequest, Store};
 
 use crate::report;
-
-/// Le dossier des jaquettes, dans le dossier de données.
-pub const COVERS_DIR: &str = "covers";
 
 /// Tout est à jour : la base n'est relue qu'au bout de ce délai.
 const IDLE_MS: i64 = 10 * 60 * 1000;
@@ -139,7 +139,7 @@ impl Covers {
     ) -> bool {
         let outcome = match answer {
             Ok(Fetched::Unknown) => MetadataOutcome::Unavailable,
-            Ok(Fetched::Found(found)) => match self.save_cover(request.game, found.cover) {
+            Ok(Fetched::Found(found)) => match self.save_cover(request.game, found.cover, now_ms) {
                 Ok(cover_file) => MetadataOutcome::Fetched {
                     official_name: found.official_name,
                     cover_file,
@@ -170,11 +170,16 @@ impl Covers {
     }
 
     /// Écrit la jaquette du jeu et rend son nom de fichier.
-    fn save_cover(&self, game: GameId, cover: Option<Cover>) -> std::io::Result<Option<String>> {
+    fn save_cover(
+        &self,
+        game: GameId,
+        cover: Option<Cover>,
+        now_ms: i64,
+    ) -> std::io::Result<Option<String>> {
         let Some(cover) = cover else {
             return Ok(None);
         };
-        let name = format!("{}.{}", game.0, cover.format.extension());
+        let name = format!("{}-{now_ms}.{}", game.0, cover.format.extension());
         write_atomically(&self.dir, &name, &cover.bytes)?;
         Ok(Some(name))
     }

@@ -29,13 +29,13 @@ use tdj_store::{GameDetail, GameSession};
 use crate::appearance::Appearance;
 use crate::chart::{Chart, Period, bar_chart};
 use crate::clock::{Clock, until_next_minute};
+use crate::cover::Covers;
 use crate::data::Database;
 use crate::duration::{DurationStyle, approximate, baseline_offset, duration, numeral};
 use crate::env::Env;
 use crate::feed::Feed;
 use crate::i18n::{Counted, I18n, Template, Text};
 use crate::link::{back_link, expander};
-use crate::monogram::monogram;
 use crate::scroll::ScrollArea;
 use crate::segmented::{Segment, segmented};
 use crate::tab::{Screen, Tab};
@@ -179,7 +179,14 @@ impl GameSheet {
         }
     }
 
-    fn header(&self, view: &SheetView<'_>, i18n: &I18n, colors: &Colors, degraded: bool) -> Div {
+    fn header(
+        &self,
+        view: &SheetView<'_>,
+        i18n: &I18n,
+        colors: &Colors,
+        covers: &Covers,
+        degraded: bool,
+    ) -> Div {
         let detail = view.detail;
         let name = exposed("game-name", detail.name.clone())
             .role(Role::Heading)
@@ -211,7 +218,7 @@ impl GameSheet {
             .flex_wrap()
             .items_start()
             .gap(space::S6)
-            .child(monogram(&detail.name, COVER, colors))
+            .child(covers.visual(detail.id, &detail.name, COVER, colors))
             .child(column)
     }
 
@@ -639,7 +646,8 @@ impl Render for GameSheet {
             let live = now.live();
             let view = SheetView::new(&loaded.detail, live);
             let degraded = live.is_some_and(|live| live.degraded);
-            content = content.child(self.header(&view, i18n, &colors, degraded));
+            content =
+                content.child(self.header(&view, i18n, &colors, cx.global::<Covers>(), degraded));
             content = if view.detail.sessions.is_empty() {
                 content.child(notice(
                     "game-no-session",

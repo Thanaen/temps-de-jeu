@@ -17,6 +17,7 @@ use gpui::{
 use crate::appearance::Appearance;
 use crate::banners;
 use crate::clock::Clock;
+use crate::cover::Covers;
 use crate::env::Env;
 use crate::feed::{Feed, FeedHandle, FeedNow};
 use crate::focus::focus_ring;
@@ -379,6 +380,7 @@ impl Render for Shell {
             &env,
             cx.global::<I18n>(),
             &colors,
+            cx.global::<Covers>(),
         );
         let screen = match self.screen {
             Screen::Tab(Tab::Home) => self.home.clone().into_any_element(),
