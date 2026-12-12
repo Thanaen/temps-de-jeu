@@ -137,7 +137,7 @@ impl Running {
             .map(|dir| {
                 covers::Covers::new(
                     agent.store(),
-                    dir.join(covers::COVERS_DIR),
+                    dir.join(tdj_store::COVERS_DIR),
                     covers::Covers::relay(),
                 )
             });

@@ -16,11 +16,11 @@ use std::time::Duration;
 use tdj_core::protocol::CurrentSession;
 
 use crate::clock::Clock;
+use crate::cover::Covers;
 use crate::duration::{DurationStyle, duration};
 use crate::env::Env;
 use crate::feed::{FeedNow, Loss};
 use crate::i18n::{I18n, Template, Text};
-use crate::monogram::monogram;
 use crate::name::{NameStyle, name_label};
 use crate::text::small;
 use crate::theme::{Colors, motion, size, space, type_size};
@@ -138,6 +138,7 @@ pub fn live_strip(
     env: &Env,
     i18n: &I18n,
     colors: &Colors,
+    covers: &Covers,
 ) -> Stateful<Div> {
     let below = BoundsCell::default();
     let row = div()
@@ -190,7 +191,7 @@ pub fn live_strip(
                 signals,
                 (i18n, colors),
             ),
-            Some(current) => playing(row, current, clock, env, i18n, colors, &below),
+            Some(current) => playing(row, current, clock, env, (i18n, colors, covers), &below),
         },
     };
     let strip = div()
@@ -238,8 +239,7 @@ fn playing(
     current: &CurrentSession,
     clock: &Clock,
     env: &Env,
-    i18n: &I18n,
-    colors: &Colors,
+    (i18n, colors, covers): (&I18n, &Colors, &Covers),
     below: &BoundsCell,
 ) -> (Div, Option<String>) {
     let SessionText {
@@ -264,7 +264,7 @@ fn playing(
             FontWeight::SEMIBOLD,
             colors.accent_text,
         ))
-        .child(monogram(&current.name, 28., colors))
+        .child(covers.visual(current.game_id, &current.name, 28., colors))
         .child(name_label("live-game", &current.name, name, Some(below.clone())).flex_initial())
         .child(duration(
             "live-duration",

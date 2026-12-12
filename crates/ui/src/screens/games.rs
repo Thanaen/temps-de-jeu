@@ -35,12 +35,12 @@ use tdj_store::{GameId, LibraryGame, LibraryOrder};
 use crate::appearance::Appearance;
 use crate::button::secondary_button;
 use crate::clock::{Clock, until_next_minute};
+use crate::cover::Covers;
 use crate::data::Database;
 use crate::duration::{DurationStyle, duration};
 use crate::feed::Feed;
 use crate::focus::inset_focus_ring;
 use crate::i18n::{Counted, I18n, Template, Text};
-use crate::monogram::monogram;
 use crate::name::{NameStyle, name_label};
 use crate::scroll::ListArea;
 use crate::search::{Enter, Escape, MoveDown, SearchField};
@@ -650,7 +650,12 @@ fn game_row(index: usize, game: &LibraryGame, nav: RowNav, today: Date, cx: &App
                                     .flex()
                                     .items_center()
                                     .gap(space::S4)
-                                    .child(monogram(&game.name, COVER_WIDTH, &colors))
+                                    .child(cx.global::<Covers>().visual(
+                                        game.id,
+                                        &game.name,
+                                        COVER_WIDTH,
+                                        &colors,
+                                    ))
                                     .child(label),
                                 div()
                                     .whitespace_nowrap()

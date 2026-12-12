@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,7 +14,7 @@ use tdj_core::identity::Title;
 use tdj_core::model::{Detection, GameId, Launcher, Precision, SourceKind};
 use tdj_core::platform::{AutostartState, HourCycle, Weekday};
 use tdj_core::protocol::{CurrentSession, ErrorCode, Live, Outcome, Setting, UiMessage};
-use tdj_store::{NewSession, Store};
+use tdj_store::{MetadataOutcome, NewSession, Store};
 
 use super::*;
 use crate::Env;
@@ -32,7 +32,7 @@ const ENV: Env = Env {
 struct Fixture {
     shell: gpui::Entity<Shell>,
     events: Sender<FeedEvent>,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     store: Store,
     /// Les commandes envoyées à l'agent, qui n'est pas là.
     asked: Arc<Mutex<Vec<UiMessage>>>,
@@ -78,7 +78,7 @@ fn open<'a>(cx: &'a mut TestAppContext, at: &str) -> (Fixture, &'a mut VisualTes
     let fixture = Fixture {
         shell,
         events,
-        _dir: dir,
+        dir,
         store,
         asked,
         answer,
@@ -886,4 +886,40 @@ fn a_late_write_by_the_agent_reaches_the_toggle(cx: &mut TestAppContext) {
     fixture.store.set_internet_access(false).unwrap();
     fixture.send(cx, FeedEvent::DataChanged);
     assert!(!internet_shown(&fixture, cx));
+}
+
+#[gpui::test]
+fn a_cover_shows_as_soon_as_the_agent_says_it_arrived(cx: &mut TestAppContext) {
+    let (mut fixture, cx) = open(cx, SATURDAY_EVENING);
+    fixture.play("Astérie", "2026-12-12", 60_000);
+    let game = fixture
+        .store
+        .game_for_title(
+            &Title {
+                name: "Astérie".into(),
+                source: SourceKind::Launcher(Launcher::Steam),
+                external_id: "Astérie".into(),
+            },
+            0,
+        )
+        .unwrap();
+    let file = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| cx.global::<Covers>().file(game).map(Path::to_owned))
+    };
+    fixture.send(cx, FeedEvent::DataChanged);
+    assert_eq!(file(cx), None, "pas encore de jaquette : les initiales");
+    fixture
+        .store
+        .set_metadata(
+            game,
+            &MetadataOutcome::Fetched {
+                official_name: None,
+                cover_file: Some("1-1000.jpg".into()),
+            },
+            1_000,
+        )
+        .unwrap();
+    fixture.send(cx, FeedEvent::DataChanged);
+    let covers = fixture.dir.path().join(tdj_store::COVERS_DIR);
+    assert_eq!(file(cx), Some(covers.join("1-1000.jpg")));
 }
