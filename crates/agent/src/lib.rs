@@ -138,7 +138,7 @@ impl Running {
                 covers::Covers::new(
                     agent.store(),
                     tdj_store::covers_dir(&database),
-                    covers::Covers::relay(),
+                    covers::Covers::sources(),
                 )
             });
         let online = internet_access(agent.store());

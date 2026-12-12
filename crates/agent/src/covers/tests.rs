@@ -285,3 +285,23 @@ fn a_game_deleted_during_the_request_leaves_no_file() {
     assert!(!settle(&mut covers, &setup.store, 0));
     assert!(setup.files().is_empty());
 }
+
+/// Lutris et Heroic : la jaquette vient de leur cache sur la machine, après
+/// les jeux des boutiques ; accès coupé, comme pour elles, rien n'est pris.
+#[test]
+fn lutris_and_heroic_games_are_asked_too_but_not_with_access_off() {
+    let mut setup = Setup::new();
+    let brume = setup.game("Brume", Launcher::Heroic, "Brume");
+    setup.store.set_internet_access(false).unwrap();
+    let fake = fake(found("Brume", true));
+    let mut covers = setup.covers(&fake);
+    settle(&mut covers, &setup.store, 0);
+    assert!(fake.asked.lock().unwrap().is_empty());
+    setup.store.set_internet_access(true).unwrap();
+    assert!(settle(&mut covers, &setup.store, 1_000));
+    assert_eq!(
+        *fake.asked.lock().unwrap(),
+        [(Launcher::Heroic, "Brume".to_owned())]
+    );
+    assert_eq!(setup.files(), [format!("{}-1000.jpg", brume.0)]);
+}

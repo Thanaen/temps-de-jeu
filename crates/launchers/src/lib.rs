@@ -97,6 +97,19 @@ pub fn system_catalogs() -> Vec<Box<dyn LauncherCatalog>> {
     catalogs
 }
 
+/// La jaquette qu'un launcher a déjà téléchargée sur cette machine pour son
+/// jeu `external_id` : Lutris et Heroic en gardent une, sans qu'il faille la
+/// demander à Internet (research.md R11). Rien pour les autres launchers.
+pub fn local_cover(launcher: Launcher, external_id: &str) -> Option<PathBuf> {
+    match launcher {
+        Launcher::Lutris if cfg!(all(unix, not(target_os = "macos"))) => {
+            lutris::Lutris::system().cover(external_id)
+        }
+        Launcher::Heroic => heroic::Heroic::system().cover(external_id),
+        _ => None,
+    }
+}
+
 /// Un chemin tel que l'écrivent les installeurs : entre guillemets ou non,
 /// avec ou sans séparateur final. Vide, il n'en est pas un.
 fn installer_path(text: &str) -> Option<PathBuf> {

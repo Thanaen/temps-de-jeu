@@ -1,7 +1,10 @@
 //! Jaquettes et noms officiels (FR-034, FR-035, research.md R11) : un jeu
-//! à la fois, demandé au relais du projet sur un fil à part, et seulement si
-//! « Accès à Internet » est actif (FR-036). Ce qui a été obtenu n'est
-//! jamais redemandé (SC-008) ; un échec l'est au plus une fois par jour.
+//! à la fois, sur un fil à part, et seulement si « Accès à Internet » est
+//! actif (FR-036), comme le dit l'écran Réglages. Un jeu Steam ou GOG est
+//! demandé au relais du projet ; un jeu Lutris ou Heroic prend la jaquette
+//! que son launcher a déjà en cache sur la machine. Ce qui a été obtenu
+//! n'est jamais redemandé (SC-008) ; un échec l'est au plus une fois par
+//! jour.
 //!
 //! Les jaquettes vont dans le dossier `covers` des données, nommées par
 //! l'identifiant du jeu et l'heure de leur arrivée ; la base n'en garde que
@@ -15,13 +18,22 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use tdj_core::model::{GameId, Launcher};
-use tdj_net::metadata::{Cover, Fetched, Shop};
+use tdj_net::metadata::{Cover, Fetched, Metadata, Shop};
 use tdj_store::{MetadataOutcome, MetadataRequest, Store};
 
 use crate::report;
 
 /// Tout est à jour : la base n'est relue qu'au bout de ce délai.
 const IDLE_MS: i64 = 10 * 60 * 1000;
+
+/// À qui demander, dans l'ordre : les boutiques passent par le relais,
+/// Lutris et Heroic par les fichiers de la machine.
+const SOURCES: [Launcher; 4] = [
+    Launcher::Steam,
+    Launcher::Gog,
+    Launcher::Lutris,
+    Launcher::Heroic,
+];
 
 /// Demande les métadonnées d'un jeu au relais. Le second argument dit si
 /// l'accès à Internet est toujours ouvert : relu avant chaque requête.
@@ -53,16 +65,18 @@ impl Covers {
         covers
     }
 
-    /// Steam et GOG, par le relais de `tdj_net`.
-    pub fn relay() -> Fetch {
+    /// Steam et GOG par le relais de `tdj_net`, Lutris et Heroic par leur
+    /// cache d'images.
+    pub fn sources() -> Fetch {
         let relay = tdj_net::Relay::new();
         Arc::new(move |request, online| {
             let shop = match request.launcher {
                 Launcher::Steam => Shop::Steam,
                 Launcher::Gog => Shop::Gog,
-                // La base ne demande que ces deux boutiques ; une autre serait
-                // retentée demain plutôt que classée pour de bon.
-                other => return Err(format!("{} : boutique non interrogée", other.as_str())),
+                Launcher::Lutris | Launcher::Heroic => return local_cover(request),
+                // Seuls ces launchers sont demandés ; un autre serait
+                // retenté demain plutôt que classé pour de bon.
+                other => return Err(format!("{} : launcher non interrogé", other.as_str())),
             };
             tdj_net::metadata::fetch(&relay, shop, &request.external_id, online)
                 .map_err(|e| e.to_string())
@@ -105,7 +119,7 @@ impl Covers {
 
     fn ask_next(&mut self, store: &Store, now_ms: i64) {
         let next = store
-            .next_metadata_request(now_ms)
+            .next_metadata_request(now_ms, &SOURCES)
             .inspect_err(|e| report(format!("jaquette : {e}")))
             .ok()
             .flatten();
@@ -202,6 +216,22 @@ impl Covers {
             }
         }
     }
+}
+
+/// La jaquette que Lutris ou Heroic a déjà en cache pour ce jeu. Absente
+/// (pas encore téléchargée par le launcher) ou illisible : un échec, retenté
+/// le lendemain.
+fn local_cover(request: &MetadataRequest) -> Result<Fetched, String> {
+    let launcher = request.launcher.as_str();
+    let path = tdj_launchers::local_cover(request.launcher, &request.external_id)
+        .ok_or_else(|| format!("{launcher} : pas de jaquette en cache"))?;
+    let bytes = std::fs::read(&path).map_err(|e| format!("{launcher} : {e}"))?;
+    let cover = Cover::from_bytes(bytes)
+        .ok_or_else(|| format!("{launcher} : jaquette dans un format inconnu"))?;
+    Ok(Fetched::Found(Metadata {
+        official_name: None,
+        cover: Some(cover),
+    }))
 }
 
 /// Écrit `name` dans `dir` d'un coup : un agent arrêté en route laisse au

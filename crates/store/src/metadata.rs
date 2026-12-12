@@ -9,11 +9,6 @@ use crate::{GameId, ReadStore, Result, Store};
 /// Un échec est retenté au plus une fois par jour (FR-035).
 pub const RETRY_AFTER_MS: i64 = 24 * 60 * 60 * 1000;
 
-/// Les boutiques qu'on sait interroger ; Steam d'abord quand un jeu a les
-/// deux.
-const FIRST_SHOP: Launcher = Launcher::Steam;
-const SECOND_SHOP: Launcher = Launcher::Gog;
-
 /// Ce qu'il faut demander pour un jeu.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MetadataRequest {
@@ -36,33 +31,50 @@ pub enum MetadataOutcome {
 }
 
 impl Store {
-    /// Le prochain jeu à demander : un jeu de Steam ou de GOG, ni fusionné ni
+    /// Le prochain jeu à demander à l'un des `launchers` : ni fusionné ni
     /// en attente de suppression, jamais demandé, ou dont la dernière
     /// tentative a échoué il y a plus d'un jour (ou plus tard que
-    /// maintenant, si l'horloge a reculé). Le plus ancien d'abord.
-    pub fn next_metadata_request(&self, now_ms: i64) -> Result<Option<MetadataRequest>> {
+    /// maintenant, si l'horloge a reculé). Le plus ancien d'abord ; pour un
+    /// jeu connu de plusieurs, le premier de `launchers`.
+    pub fn next_metadata_request(
+        &self,
+        now_ms: i64,
+        launchers: &[Launcher],
+    ) -> Result<Option<MetadataRequest>> {
+        if launchers.is_empty() {
+            return Ok(None);
+        }
+        // Des noms de launcher, constants : rien de l'extérieur dans la requête.
+        let names = launchers
+            .iter()
+            .map(|l| format!("'{}'", l.as_str()))
+            .collect::<Vec<_>>();
+        let rank = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| format!("WHEN {name} THEN {i}"))
+            .collect::<Vec<_>>()
+            .join(" ");
         let row = self
             .conn
             .query_row(
-                "SELECT g.id, s.launcher, s.external_id
-                 FROM game g
-                 JOIN game_source s ON s.game_id = g.id
-                 LEFT JOIN game_metadata md ON md.game_id = g.id
-                 WHERE g.merged_into IS NULL AND g.purge_after IS NULL
-                   AND s.launcher IN (?1, ?2)
-                   AND (md.game_id IS NULL
-                        OR (md.status = 'failed'
-                            -- Une tentative datée du futur : l'horloge a
-                            -- reculé depuis, on ne l'attend pas.
-                            AND (md.last_attempt_at <= ?3 OR md.last_attempt_at > ?4)))
-                 ORDER BY g.id, CASE s.launcher WHEN ?1 THEN 0 ELSE 1 END
-                 LIMIT 1",
-                params![
-                    FIRST_SHOP.as_str(),
-                    SECOND_SHOP.as_str(),
-                    now_ms - RETRY_AFTER_MS,
-                    now_ms
-                ],
+                &format!(
+                    "SELECT g.id, s.launcher, s.external_id
+                     FROM game g
+                     JOIN game_source s ON s.game_id = g.id
+                     LEFT JOIN game_metadata md ON md.game_id = g.id
+                     WHERE g.merged_into IS NULL AND g.purge_after IS NULL
+                       AND s.launcher IN ({})
+                       AND (md.game_id IS NULL
+                            OR (md.status = 'failed'
+                                -- Une tentative datée du futur : l'horloge a
+                                -- reculé depuis, on ne l'attend pas.
+                                AND (md.last_attempt_at <= ?1 OR md.last_attempt_at > ?2)))
+                     ORDER BY g.id, CASE s.launcher {rank} END
+                     LIMIT 1",
+                    names.join(", ")
+                ),
+                params![now_ms - RETRY_AFTER_MS, now_ms],
                 |row| {
                     Ok((
                         row.get::<_, i64>(0)?,

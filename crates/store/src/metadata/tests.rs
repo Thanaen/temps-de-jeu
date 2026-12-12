@@ -33,8 +33,12 @@ fn gog() -> SourceKind {
 }
 
 fn next(store: &Store, now_ms: i64) -> Option<(GameId, Launcher, String)> {
+    asked(store, now_ms, &[Launcher::Steam, Launcher::Gog])
+}
+
+fn asked(store: &Store, now_ms: i64, launchers: &[Launcher]) -> Option<(GameId, Launcher, String)> {
     store
-        .next_metadata_request(now_ms)
+        .next_metadata_request(now_ms, launchers)
         .unwrap()
         .map(|r| (r.game, r.launcher, r.external_id))
 }
@@ -197,4 +201,30 @@ fn a_merged_game_shows_the_cover_of_the_game_that_absorbed_it() {
             (copy, "1-1000.jpg".to_owned())
         ]
     );
+}
+
+#[test]
+fn only_the_given_launchers_are_asked_in_their_order() {
+    let (_dir, mut store) = store();
+    let _hades = game(&mut store, "Hades", steam(), "1145360");
+    let heroic = SourceKind::Launcher(Launcher::Heroic);
+    let brume = game(&mut store, "Brume", heroic, "Brume");
+    let local = [Launcher::Lutris, Launcher::Heroic];
+    assert_eq!(
+        asked(&store, 0, &local),
+        Some((brume, Launcher::Heroic, "Brume".to_owned()))
+    );
+    // Le même jeu connu de Lutris : Lutris, premier de la liste.
+    store
+        .connection()
+        .execute(
+            "INSERT INTO game_source (game_id, launcher, external_id) VALUES (?1, 'lutris', 'brume')",
+            [brume.0],
+        )
+        .unwrap();
+    assert_eq!(
+        asked(&store, 0, &local),
+        Some((brume, Launcher::Lutris, "brume".to_owned()))
+    );
+    assert_eq!(asked(&store, 0, &[]), None);
 }

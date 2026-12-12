@@ -18,6 +18,13 @@
 //! Le temps déjà joué est dans `store/timestamp.json`, en minutes
 //! (`totalPlayed`) par `app_name`, pour tous les jeux que Heroic a lancés :
 //! seul celui des jeux rendus ici est importé.
+//!
+//! Jaquettes : la grille de Heroic montre l'image `art_square` de ses
+//! bibliothèques (`store_cache/legendary_library.json`, clé `library` ;
+//! `store_cache/gog_library.json` et `sideload_apps/library.json`, clé
+//! `games`), suivie de `?h=400&resize=1&w=300` pour un jeu Epic. Il la garde
+//! dans `images-cache`, sous l'empreinte SHA-256 de cette adresse, en
+//! hexadécimal et sans extension.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -26,6 +33,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use sha2::{Digest as _, Sha256};
 use tdj_core::launcher::{InstalledGame, PriorPlaytime};
 use tdj_core::model::Launcher;
 
@@ -58,6 +66,12 @@ impl Heroic {
             roots.push(home.join(".var/app/com.heroicgameslauncher.hgl/config/heroic"));
         }
         Heroic { roots }
+    }
+
+    /// La jaquette que Heroic a déjà en cache pour le jeu `app_name`, dans le
+    /// premier dossier qui en a une.
+    pub fn cover(&self, app_name: &str) -> Option<PathBuf> {
+        self.roots.iter().find_map(|root| cover(root, app_name))
     }
 
     /// Les jeux de chaque dossier qui existe, avec ce dossier ; un jeu déjà
@@ -112,6 +126,44 @@ impl LauncherCatalog for Heroic {
             })
             .collect())
     }
+}
+
+/// Les bibliothèques de Heroic, la clé de leur liste de jeux, et ce que sa
+/// grille ajoute à l'adresse d'une jaquette.
+const LIBRARIES: [(&str, &str, &str); 3] = [
+    (
+        "store_cache/legendary_library.json",
+        "library",
+        "?h=400&resize=1&w=300",
+    ),
+    ("store_cache/gog_library.json", "games", ""),
+    ("sideload_apps/library.json", "games", ""),
+];
+
+#[derive(Deserialize)]
+struct Art {
+    app_name: String,
+    #[serde(default)]
+    art_square: Option<String>,
+}
+
+fn cover(root: &Path, app_name: &str) -> Option<PathBuf> {
+    LIBRARIES.into_iter().find_map(|(file, key, grid)| {
+        let art = entries::<Art>(field(root, file, key))
+            .into_iter()
+            .find(|art| art.app_name == app_name)?
+            .art_square
+            .filter(|url| url.starts_with("http"))?;
+        let path = root
+            .join("images-cache")
+            .join(format!("{:x}", Sha256::digest(format!("{art}{grid}"))));
+        path.is_file().then_some(path)
+    })
+}
+
+/// La valeur `key` du fichier JSON `file` de Heroic.
+fn field(root: &Path, file: &str, key: &str) -> Option<Value> {
+    read::<Value>(&root.join(file)).and_then(|mut v| v.get_mut(key).map(Value::take))
 }
 
 /// Un fichier JSON de Heroic ; absent, vide (`null`) ou abîmé, il ne dit
@@ -193,15 +245,12 @@ struct Titled {
 }
 
 fn gog(root: &Path) -> Vec<InstalledGame> {
-    let field = |file: &str, key: &str| {
-        read::<Value>(&root.join(file)).and_then(|mut v| v.get_mut(key).map(Value::take))
-    };
     let titles: BTreeMap<String, String> =
-        entries::<Titled>(field("store_cache/gog_library.json", "games"))
+        entries::<Titled>(field(root, "store_cache/gog_library.json", "games"))
             .into_iter()
             .map(|t| (t.app_name, t.title))
             .collect();
-    entries::<Installed>(field("gog_store/installed.json", "installed"))
+    entries::<Installed>(field(root, "gog_store/installed.json", "installed"))
         .into_iter()
         .filter_map(|game| game.game(&titles))
         .collect()
@@ -229,9 +278,7 @@ struct SideloadedInstall {
 }
 
 fn sideloaded(root: &Path) -> Vec<InstalledGame> {
-    let library = read::<Value>(&root.join("sideload_apps/library.json"))
-        .and_then(|mut v| v.get_mut("games").map(Value::take));
-    entries::<Sideloaded>(library)
+    entries::<Sideloaded>(field(root, "sideload_apps/library.json", "games"))
         .into_iter()
         .filter(|game| game.is_installed && !game.title.trim().is_empty())
         .filter_map(|game| {
