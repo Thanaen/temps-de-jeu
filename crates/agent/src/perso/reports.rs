@@ -15,6 +15,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use tdj_net::perso::{File, Repo};
 use tdj_store::Store;
+use tdj_store::perso::Waiting;
 
 use super::log;
 use crate::report;
@@ -34,7 +35,7 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// Ce qu'un envoi doit faire.
 #[derive(Debug)]
 pub(super) struct Job {
-    pub feedback: Vec<PathBuf>,
+    pub feedback: Vec<Waiting>,
     /// La copie de la base, si les données du jour sont dues.
     pub snapshot: Option<PathBuf>,
     /// Date locale, pour le message du commit.
@@ -45,7 +46,7 @@ pub(super) struct Job {
 #[derive(Debug, Default)]
 pub(super) struct Sent {
     /// Les retours devenus des issues.
-    pub feedback: Vec<PathBuf>,
+    pub feedback: Vec<Waiting>,
     pub daily: bool,
     pub errors: Vec<String>,
 }
@@ -139,14 +140,8 @@ impl Reports {
     }
 
     fn keep(&mut self, sent: Sent, now: Instant, wall: Timestamp) {
-        for path in &sent.feedback {
-            // Le texte d'abord : un arrêt entre les deux laisse des images
-            // seules, que rien ne renvoie, plutôt qu'une issue en double.
-            let images = tdj_store::perso::attachments(path);
-            let _ = std::fs::remove_file(path);
-            for image in images {
-                let _ = std::fs::remove_file(image);
-            }
+        for feedback in &sent.feedback {
+            let _ = feedback.remove();
         }
         if !sent.feedback.is_empty() {
             log(&format_args!("{} retour(s) envoyé(s)", sent.feedback.len()));
@@ -202,18 +197,19 @@ pub(super) fn github(repo: Repo, build: u64, dir: PathBuf, online: Arc<AtomicBoo
     Arc::new(move |job| {
         let mut sent = Sent::default();
         let cut = || !online.load(Ordering::Relaxed);
-        for path in job.feedback {
+        for feedback in job.feedback {
             if cut() {
                 break;
             }
-            let text = match std::fs::read_to_string(&path) {
+            let text = match feedback.text() {
                 Ok(text) => text,
                 Err(e) => {
-                    sent.errors.push(format!("retour {} : {e}", path.display()));
+                    sent.errors
+                        .push(format!("retour {} : {e}", feedback.name()));
                     continue;
                 }
             };
-            let images = match send_images(&client, &repo, &path) {
+            let images = match send_images(&client, &repo, &feedback) {
                 Ok(images) => images,
                 Err(e) => {
                     sent.errors.push(format!("captures d'un retour : {e}"));
@@ -222,7 +218,7 @@ pub(super) fn github(repo: Repo, build: u64, dir: PathBuf, online: Arc<AtomicBoo
             };
             let body = format!("{text}{images}\n\n---\nBuild perso {build}");
             match tdj_net::perso::open_issue(&client, &repo, &title(&text), &body) {
-                Ok(()) => sent.feedback.push(path),
+                Ok(()) => sent.feedback.push(feedback),
                 Err(e) => sent.errors.push(format!("envoi d'un retour : {e}")),
             }
         }
@@ -244,44 +240,51 @@ pub(super) fn github(repo: Repo, build: u64, dir: PathBuf, online: Arc<AtomicBoo
     })
 }
 
-/// Écrit les images jointes au retour `feedback` dans le dépôt, en un
-/// commit, sous `retours/<heure du retour>/`, et rend le Markdown qui les
-/// affiche dans l'issue (vide sans image).
-fn send_images(client: &tdj_net::Client, repo: &Repo, feedback: &Path) -> Result<String, String> {
-    let images = tdj_store::perso::attachments(feedback);
+/// Écrit les images du retour dans le dépôt, en un commit, sous
+/// `retours/<heure du retour>/`, sauf si un essai précédent l'a déjà fait,
+/// et rend le Markdown qui les affiche dans l'issue (vide sans image).
+fn send_images(
+    client: &tdj_net::Client,
+    repo: &Repo,
+    feedback: &Waiting,
+) -> Result<String, String> {
+    let images = feedback.images();
     if images.is_empty() {
         return Ok(String::new());
     }
-    let stem = feedback
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let mut files = Vec::with_capacity(images.len());
-    for image in &images {
-        let name = image
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let name = name.strip_prefix(&format!("{stem}-")).unwrap_or(&name);
-        files.push(File {
-            path: format!("retours/{stem}/{name}"),
-            bytes: std::fs::read(image).map_err(|e| format!("{}: {e}", image.display()))?,
-        });
+    let paths: Vec<String> = images
+        .iter()
+        .map(|image| {
+            let name = image.file_name().unwrap_or_default().to_string_lossy();
+            format!("retours/{}/{name}", feedback.name())
+        })
+        .collect();
+    if !feedback.images_sent() {
+        let mut files = Vec::with_capacity(images.len());
+        for (image, path) in images.iter().zip(&paths) {
+            files.push(File {
+                path: path.clone(),
+                bytes: std::fs::read(image).map_err(|e| format!("{}: {e}", image.display()))?,
+            });
+        }
+        let message = format!("Captures du retour {}", feedback.name());
+        tdj_net::perso::commit_files(client, repo, BRANCH, &message, &files)
+            .map_err(|e| e.to_string())?;
+        // Sans la marque, un nouvel essai renverrait les mêmes images : rien
+        // de faux, seulement un commit de plus.
+        let _ = feedback.mark_images_sent();
     }
-    let message = format!("Captures du retour {stem}");
-    tdj_net::perso::commit_files(client, repo, BRANCH, &message, &files)
-        .map_err(|e| e.to_string())?;
-    Ok(images_markdown(repo, &files))
+    Ok(images_markdown(repo, &paths))
 }
 
 /// Une image par ligne, sous le texte du retour.
-fn images_markdown(repo: &Repo, files: &[File]) -> String {
+fn images_markdown(repo: &Repo, paths: &[String]) -> String {
     let mut markdown = String::from("\n");
-    for (n, file) in files.iter().enumerate() {
+    for (n, path) in paths.iter().enumerate() {
         let n = n + 1;
-        match repo.raw_link(BRANCH, &file.path) {
+        match repo.raw_link(BRANCH, path) {
             Some(link) => markdown.push_str(&format!("\n![Capture {n}]({link})")),
-            None => markdown.push_str(&format!("\nCapture {n} : `{}`", file.path)),
+            None => markdown.push_str(&format!("\nCapture {n} : `{path}`")),
         }
     }
     markdown

@@ -25,8 +25,7 @@ fluent-bundle.workspace = true
 unic-langid.workspace = true
 jiff.workspace = true
 async-channel.workspace = true
-# Build perso : les captures d'écran du presse-papiers (BMP) jointes en PNG.
-image = { version = "0.25", default-features = false, features = ["png", "bmp"], optional = true }
+image = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"

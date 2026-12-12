@@ -64,7 +64,9 @@ jobs:
         run: cargo clippy -p tdj-agent -p tdj-net -p tdj-ui --all-targets --locked --features tdj-agent/perso,tdj-ui/perso
 
       - name: cargo test (build perso)
-        run: cargo test -p tdj-agent -p tdj-net -p tdj-store --locked --features tdj-agent/perso perso
+        run: |
+          cargo test -p tdj-agent -p tdj-net -p tdj-store --locked --features tdj-agent/perso perso
+          cargo test -p tdj-ui --locked --features tdj-ui/perso settings::feedback
 
   proxy:
     name: Relais (Go)

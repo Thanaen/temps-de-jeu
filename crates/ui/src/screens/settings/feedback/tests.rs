@@ -1,14 +1,15 @@
 use gpui::ImageFormat;
+use tdj_store::perso::ImageKind;
 
 use super::on::{attachment, weight};
 
 #[test]
 fn a_png_or_a_jpeg_is_kept_as_is() {
     let png = attachment(ImageFormat::Png, vec![1, 2, 3]).unwrap();
-    assert_eq!((png.extension, png.bytes), ("png", vec![1, 2, 3]));
+    assert_eq!((png.kind, png.bytes), (ImageKind::Png, vec![1, 2, 3]));
     assert_eq!(
-        attachment(ImageFormat::Jpeg, vec![4]).unwrap().extension,
-        "jpg"
+        attachment(ImageFormat::Jpeg, vec![4]).unwrap().kind,
+        ImageKind::Jpeg
     );
 }
 
@@ -28,7 +29,7 @@ fn a_bitmap_from_the_clipboard_becomes_a_png() {
     bmp.extend_from_slice(&[0; 24]);
     bmp.extend_from_slice(&[0x10, 0x20, 0x30, 0]);
     let image = attachment(ImageFormat::Bmp, bmp).unwrap();
-    assert_eq!(image.extension, "png");
+    assert_eq!(image.kind, ImageKind::Png);
     assert!(image.bytes.starts_with(b"\x89PNG"));
 }
 

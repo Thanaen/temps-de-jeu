@@ -3,9 +3,8 @@
 //! captures d'écran (collées depuis le presse-papiers ou choisies sur le
 //! disque) sont déposés dans la boîte des retours (`tdj_store::perso`) ;
 //! l'agent en fait une issue du dépôt privé dès que l'accès à Internet le
-//! permet. Textes en français
-//! seulement : ce build n'a qu'un lecteur. Sans la fonction `perso`,
-//! [`Feedback`] ne dessine rien.
+//! permet. Textes en français seulement : ce build n'a qu'un lecteur. Sans
+//! la fonction `perso`, [`Feedback`] ne dessine rien.
 
 #[cfg(feature = "perso")]
 pub use on::Feedback;
@@ -48,15 +47,15 @@ mod on {
         StatefulInteractiveElement as _, Styled as _, Window, div, relative,
     };
     use gpui_base::input::{InputEditorStyle, Textarea, TextareaState};
-    use tdj_store::perso::{FEEDBACK_MAX_IMAGES, Image};
+    use tdj_store::perso::{FEEDBACK_MAX_IMAGES, IMAGE_MAX_BYTES, Image, ImageKind};
 
     use super::super::Settings;
     use crate::button::secondary_button;
     use crate::theme::{Colors, radius, space, type_size};
 
-    /// La plus grosse image gardée : une capture d'un écran 4K en PNG pèse
-    /// rarement plus de 10 Mo.
-    const IMAGE_MAX_BYTES: usize = 20 * 1024 * 1024;
+    /// Le plus gros fichier lu sur le disque : un BMP non compressé, plus
+    /// lourd que le PNG qu'il devient, peut dépasser [`IMAGE_MAX_BYTES`].
+    const FILE_MAX_BYTES: u64 = 4 * IMAGE_MAX_BYTES as u64;
 
     pub struct Feedback {
         /// Le dossier du build perso ; `None` s'il n'est pas installé.
@@ -115,33 +114,75 @@ mod on {
                 })
             });
             self.status = Some(match image {
-                Some((format, bytes)) => self.attach(attachment(format, bytes)),
+                Some((format, bytes)) => match self.attach(attachment(format, bytes)) {
+                    Ok(()) => format!("Capture {} jointe.", self.images.len()),
+                    Err(e) => format!("Image pas jointe : {e}"),
+                },
                 None => "Pas d'image dans le presse-papiers : fais une capture (Win+Maj+S), \
                          puis recommence."
                     .to_owned(),
             });
         }
 
-        /// Joint les images choisies sur le disque.
-        fn add_files(&mut self, paths: &[PathBuf]) {
-            let mut status = String::new();
-            for path in paths {
-                status = self.attach(read_file(path));
-            }
-            self.status = Some(status);
+        /// Ouvre le sélecteur de fichiers, puis joint les images choisies.
+        fn pick(cx: &mut Context<Settings>) {
+            let chosen = cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: true,
+                prompt: Some("Joindre".into()),
+            });
+            cx.spawn(async move |settings, cx| {
+                let paths = match chosen.await {
+                    Ok(Ok(Some(paths))) => paths,
+                    Ok(Ok(None)) | Err(_) => return,
+                    Ok(Err(e)) => {
+                        let _ = settings.update(cx, |settings, cx| {
+                            settings.feedback.status =
+                                Some(format!("Sélecteur de fichiers indisponible : {e}"));
+                            cx.notify();
+                        });
+                        return;
+                    }
+                };
+                let _ = settings.update(cx, |settings, cx| {
+                    settings.feedback.add_files(&paths);
+                    cx.notify();
+                });
+            })
+            .detach();
         }
 
-        fn attach(&mut self, image: Result<Image, String>) -> String {
-            if self.images.len() >= FEEDBACK_MAX_IMAGES {
-                return format!("{FEEDBACK_MAX_IMAGES} images au plus par retour.");
-            }
-            match image {
-                Ok(image) => {
-                    self.images.push(image);
-                    format!("Capture {} jointe.", self.images.len())
+        /// Joint les images choisies sur le disque, et dit celles refusées.
+        fn add_files(&mut self, paths: &[PathBuf]) {
+            let mut joined = 0;
+            let mut refused = Vec::new();
+            for path in paths {
+                match self.attach(read_file(path)) {
+                    Ok(()) => joined += 1,
+                    Err(e) => refused.push(e),
                 }
-                Err(e) => format!("Image pas jointe : {e}"),
             }
+            let mut status = match joined {
+                0 => String::new(),
+                1 => "1 image jointe.".to_owned(),
+                n => format!("{n} images jointes."),
+            };
+            if !refused.is_empty() {
+                if !status.is_empty() {
+                    status.push(' ');
+                }
+                status.push_str(&format!("Pas jointe : {}.", refused.join(" ; ")));
+            }
+            self.status = (!status.is_empty()).then_some(status);
+        }
+
+        fn attach(&mut self, image: Result<Image, String>) -> Result<(), String> {
+            if self.images.len() >= FEEDBACK_MAX_IMAGES {
+                return Err(format!("{FEEDBACK_MAX_IMAGES} images au plus par retour"));
+            }
+            self.images.push(image?);
+            Ok(())
         }
 
         /// Le titre, le champ, les images jointes, les boutons et ce qu'est
@@ -187,24 +228,7 @@ mod on {
                 settings.feedback.paste(cx);
                 cx.notify();
             });
-            let pick = cx.listener(|_: &mut Settings, _, _, cx| {
-                let chosen = cx.prompt_for_paths(PathPromptOptions {
-                    files: true,
-                    directories: false,
-                    multiple: true,
-                    prompt: Some("Joindre".into()),
-                });
-                cx.spawn(async move |settings, cx| {
-                    let Ok(Ok(Some(paths))) = chosen.await else {
-                        return;
-                    };
-                    let _ = settings.update(cx, |settings, cx| {
-                        settings.feedback.add_files(&paths);
-                        cx.notify();
-                    });
-                })
-                .detach();
-            });
+            let pick = cx.listener(|_: &mut Settings, _, _, cx| Feedback::pick(cx));
             let images = self.images.iter().enumerate().map(|(n, image)| {
                 let remove = cx.listener(move |settings: &mut Settings, _, _, cx| {
                     if n < settings.feedback.images.len() {
@@ -305,28 +329,28 @@ mod on {
     /// issue les affiche), les autres formats (le BMP du presse-papiers de
     /// Windows) convertis en PNG.
     pub(super) fn attachment(format: ImageFormat, bytes: Vec<u8>) -> Result<Image, String> {
-        let extension = match format {
-            ImageFormat::Png => "png",
-            ImageFormat::Jpeg => "jpg",
-            ImageFormat::Gif => "gif",
-            ImageFormat::Webp => "webp",
+        let kind = match format {
+            ImageFormat::Png => ImageKind::Png,
+            ImageFormat::Jpeg => ImageKind::Jpeg,
+            ImageFormat::Gif => ImageKind::Gif,
+            ImageFormat::Webp => ImageKind::Webp,
             _ => {
                 let decoded = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
                 let mut png = Vec::new();
                 decoded
                     .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
                     .map_err(|e| e.to_string())?;
-                return checked("png", png);
+                return checked(ImageKind::Png, png);
             }
         };
-        checked(extension, bytes)
+        checked(kind, bytes)
     }
 
-    fn checked(extension: &'static str, bytes: Vec<u8>) -> Result<Image, String> {
+    fn checked(kind: ImageKind, bytes: Vec<u8>) -> Result<Image, String> {
         if bytes.len() > IMAGE_MAX_BYTES {
             return Err(format!("plus de {}", weight(IMAGE_MAX_BYTES)));
         }
-        Ok(Image { extension, bytes })
+        Ok(Image { kind, bytes })
     }
 
     /// Une image du disque, reconnue à son extension.
@@ -355,8 +379,11 @@ mod on {
         let size = std::fs::metadata(path)
             .map_err(|e| format!("{name} : {e}"))?
             .len();
-        if size > IMAGE_MAX_BYTES as u64 * 4 {
-            return Err(format!("{name} pèse plus de {}", weight(IMAGE_MAX_BYTES)));
+        if size > FILE_MAX_BYTES {
+            return Err(format!(
+                "{name} pèse plus de {}",
+                weight(FILE_MAX_BYTES as usize)
+            ));
         }
         let bytes = std::fs::read(path).map_err(|e| format!("{name} : {e}"))?;
         attachment(format, bytes).map_err(|e| format!("{name} : {e}"))
