@@ -18,6 +18,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use tdj_core::model::{GameId, Launcher};
+use tdj_launchers::heroic::Heroic;
+use tdj_launchers::lutris::Lutris;
 use tdj_net::metadata::{Cover, Fetched, Metadata, Shop};
 use tdj_store::{MetadataOutcome, MetadataRequest, Store};
 
@@ -35,8 +37,9 @@ const SOURCES: [Launcher; 4] = [
     Launcher::Heroic,
 ];
 
-/// Demande les métadonnées d'un jeu au relais. Le second argument dit si
-/// l'accès à Internet est toujours ouvert : relu avant chaque requête.
+/// Demande les métadonnées d'un jeu à sa source : le relais, ou le cache
+/// d'images de son launcher. Le second argument dit si l'accès à Internet
+/// est toujours ouvert : le relais le relit avant chaque requête.
 pub type Fetch =
     Arc<dyn Fn(&MetadataRequest, &dyn Fn() -> bool) -> Result<Fetched, String> + Send + Sync>;
 
@@ -69,11 +72,15 @@ impl Covers {
     /// cache d'images.
     pub fn sources() -> Fetch {
         let relay = tdj_net::Relay::new();
+        let local = Local {
+            lutris: Lutris::system(),
+            heroic: Heroic::system(),
+        };
         Arc::new(move |request, online| {
             let shop = match request.launcher {
                 Launcher::Steam => Shop::Steam,
                 Launcher::Gog => Shop::Gog,
-                Launcher::Lutris | Launcher::Heroic => return local_cover(request),
+                Launcher::Lutris | Launcher::Heroic => return local.cover(request),
                 // Seuls ces launchers sont demandés ; un autre serait
                 // retenté demain plutôt que classé pour de bon.
                 other => return Err(format!("{} : launcher non interrogé", other.as_str())),
@@ -218,20 +225,41 @@ impl Covers {
     }
 }
 
-/// La jaquette que Lutris ou Heroic a déjà en cache pour ce jeu. Absente
-/// (pas encore téléchargée par le launcher) ou illisible : un échec, retenté
-/// le lendemain.
-fn local_cover(request: &MetadataRequest) -> Result<Fetched, String> {
-    let launcher = request.launcher.as_str();
-    let path = tdj_launchers::local_cover(request.launcher, &request.external_id)
-        .ok_or_else(|| format!("{launcher} : pas de jaquette en cache"))?;
-    let bytes = std::fs::read(&path).map_err(|e| format!("{launcher} : {e}"))?;
-    let cover = Cover::from_bytes(bytes)
-        .ok_or_else(|| format!("{launcher} : jaquette dans un format inconnu"))?;
-    Ok(Fetched::Found(Metadata {
-        official_name: None,
-        cover: Some(cover),
-    }))
+/// Au-delà, ce n'est pas une jaquette : la même limite que pour le relais.
+const LOCAL_LIMIT: u64 = 8 * 1024 * 1024;
+
+/// Les launchers qui gardent leurs jaquettes sur la machine.
+struct Local {
+    lutris: Lutris,
+    heroic: Heroic,
+}
+
+impl Local {
+    /// La jaquette que Lutris ou Heroic a déjà en cache pour ce jeu, sans
+    /// nom officiel : le nom reste celui du launcher. Absente (pas encore
+    /// téléchargée par le launcher), trop lourde ou illisible : un échec,
+    /// retenté le lendemain.
+    fn cover(&self, request: &MetadataRequest) -> Result<Fetched, String> {
+        let id = &request.external_id;
+        let failed =
+            |why: &dyn std::fmt::Display| format!("{} « {id} » : {why}", request.launcher.as_str());
+        let path = match request.launcher {
+            Launcher::Lutris => self.lutris.cover(id),
+            Launcher::Heroic => self.heroic.cover(id),
+            _ => None,
+        }
+        .ok_or_else(|| failed(&"pas de jaquette en cache"))?;
+        let size = std::fs::metadata(&path).map_err(|e| failed(&e))?.len();
+        if size > LOCAL_LIMIT {
+            return Err(failed(&"jaquette trop lourde"));
+        }
+        let bytes = std::fs::read(&path).map_err(|e| failed(&e))?;
+        let cover = Cover::from_bytes(bytes).ok_or_else(|| failed(&"format inconnu"))?;
+        Ok(Fetched::Found(Metadata {
+            official_name: None,
+            cover: Some(cover),
+        }))
+    }
 }
 
 /// Écrit `name` dans `dir` d'un coup : un agent arrêté en route laisse au

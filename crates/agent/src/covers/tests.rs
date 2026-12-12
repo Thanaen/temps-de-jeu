@@ -305,3 +305,42 @@ fn lutris_and_heroic_games_are_asked_too_but_not_with_access_off() {
     );
     assert_eq!(setup.files(), [format!("{}-1000.jpg", brume.0)]);
 }
+
+/// La vraie lecture des caches : la jaquette de Lutris est prise telle
+/// quelle, sans nom officiel ; une absente ou trop lourde est un échec.
+#[test]
+fn the_local_cover_is_read_from_the_launcher_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let coverart = dir.path().join("coverart");
+    std::fs::create_dir_all(&coverart).unwrap();
+    std::fs::write(coverart.join("brume.jpg"), JPEG).unwrap();
+    let heavy = vec![0xFF; LOCAL_LIMIT as usize + 1];
+    std::fs::write(coverart.join("lourd.jpg"), heavy).unwrap();
+    let local = Local {
+        lutris: Lutris::new(vec![tdj_launchers::lutris::Install {
+            database: dir.path().join("pga.db"),
+            game_configs: Vec::new(),
+        }]),
+        heroic: Heroic::new(Vec::new()),
+    };
+    let ask = |launcher, id: &str| {
+        local.cover(&MetadataRequest {
+            game: GameId(1),
+            launcher,
+            external_id: id.into(),
+        })
+    };
+    assert_eq!(
+        ask(Launcher::Lutris, "brume"),
+        Ok(Fetched::Found(Metadata {
+            official_name: None,
+            cover: Some(Cover {
+                bytes: JPEG.to_vec(),
+                format: ImageFormat::Jpeg,
+            }),
+        }))
+    );
+    assert!(ask(Launcher::Lutris, "lourd").is_err());
+    assert!(ask(Launcher::Lutris, "absent").is_err());
+    assert!(ask(Launcher::Heroic, "Brume").is_err());
+}
