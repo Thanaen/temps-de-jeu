@@ -889,7 +889,7 @@ fn a_late_write_by_the_agent_reaches_the_toggle(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_cover_shows_as_soon_as_the_agent_says_it_arrived(cx: &mut TestAppContext) {
+fn the_cover_file_follows_the_data(cx: &mut TestAppContext) {
     let (mut fixture, cx) = open(cx, SATURDAY_EVENING);
     fixture.play("Astérie", "2026-12-12", 60_000);
     let game = fixture
@@ -920,6 +920,6 @@ fn a_cover_shows_as_soon_as_the_agent_says_it_arrived(cx: &mut TestAppContext) {
         )
         .unwrap();
     fixture.send(cx, FeedEvent::DataChanged);
-    let covers = fixture.dir.path().join(tdj_store::COVERS_DIR);
+    let covers = tdj_store::covers_dir(&fixture.dir.path().join("t.db"));
     assert_eq!(file(cx), Some(covers.join("1-1000.jpg")));
 }

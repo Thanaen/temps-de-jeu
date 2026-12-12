@@ -6,18 +6,21 @@
 //! compris (design-system.md, section 5).
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use gpui::{
-    Animation, AnimationExt as _, Div, ElementId, FontWeight, Global, IntoElement as _, ObjectFit,
-    ParentElement as _, SharedString, Styled as _, StyledImage as _, div, img, px,
+    App, BorrowAppContext as _, Div, Entity, FontWeight, Global, ImgResourceLoader, IntoElement,
+    ObjectFit, ParentElement as _, RenderOnce, Resource, SharedString, Styled as _,
+    StyledImage as _, Window, div, img, px,
 };
 use tdj_store::GameId;
 
 use crate::data::Database;
+use crate::feed::Feed;
 use crate::icon::Icon;
 use crate::theme::{Colors, font, motion, radius};
 
@@ -29,27 +32,34 @@ pub struct Covers {
     /// La version des données lue en dernier ; `None` tant que la base n'a
     /// pas pu être lue.
     version: Option<u64>,
-    /// Les jaquettes dont le fondu est fini : elles s'affichent d'un coup.
-    faded: Rc<RefCell<HashSet<Arc<Path>>>>,
+    fades: Fades,
 }
 
 impl Global for Covers {}
 
 impl Covers {
-    pub fn new(database: Option<&Path>) -> Covers {
-        Covers {
-            dir: database
-                .and_then(Path::parent)
-                .map(|dir| dir.join(tdj_store::COVERS_DIR)),
+    /// Pose le global et le fait suivre les données : relu à chaque
+    /// changement du flux, avant que les écrans ne se redessinent.
+    pub fn install(database: Option<&Path>, feed: &Entity<Feed>, cx: &mut App) {
+        cx.set_global(Covers {
+            dir: database.map(tdj_store::covers_dir),
             files: HashMap::new(),
             version: None,
-            faded: Rc::default(),
-        }
+            fades: Fades::default(),
+        });
+        let refresh = |feed: Entity<Feed>, cx: &mut App| {
+            let version = feed.read(cx).data_version();
+            cx.update_global::<Covers, _>(|covers, cx| {
+                covers.refresh(version, cx.global::<Database>());
+            });
+        };
+        refresh(feed.clone(), cx);
+        cx.observe(feed, refresh).detach();
     }
 
     /// Relit les jaquettes si les données ont changé depuis la dernière
-    /// lecture (`version` : [`crate::feed::Feed::data_version`]).
-    pub fn refresh(&mut self, version: u64, database: &Database) {
+    /// lecture (`version` : [`Feed::data_version`]).
+    fn refresh(&mut self, version: u64, database: &Database) {
         if self.version == Some(version) {
             return;
         }
@@ -75,35 +85,65 @@ impl Covers {
     /// initiales : le nom du jeu à côté suffit à un lecteur d'écran.
     pub fn visual(&self, game: GameId, name: &str, width: f32, colors: &Colors) -> Div {
         let tile = monogram(name, width, colors);
-        let Some(path) = self.files.get(&game) else {
-            return tile;
-        };
-        // Dans le contour du pavé, qui reste autour de l'image comme dans
-        // la maquette. Un fichier illisible ne dessine rien : les initiales
-        // restent visibles dessous.
-        let image = img(Arc::clone(path))
+        match self.files.get(&game) {
+            Some(path) => tile.relative().child(CoverImage {
+                path: Arc::clone(path),
+                fades: self.fades.clone(),
+            }),
+            None => tile,
+        }
+    }
+}
+
+/// Quand chaque jaquette a été dessinée pour la première fois, image
+/// décodée : son fondu part de là. Partagé par tous les visuels, que les
+/// écrans recréent à chaque rendu.
+#[derive(Clone, Default)]
+struct Fades(Rc<RefCell<HashMap<Arc<Path>, Instant>>>);
+
+/// La jaquette, dans le contour du pavé, qui reste autour de l'image comme
+/// dans la maquette.
+#[derive(IntoElement)]
+struct CoverImage {
+    path: Arc<Path>,
+    fades: Fades,
+}
+
+impl RenderOnce for CoverImage {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Le même chargement que celui de l'image, partagé par le cache de
+        // GPUI : tant qu'il n'a pas fini, rien n'est dessiné et le fondu
+        // n'a pas commencé. Un fichier illisible ne dessine jamais rien :
+        // les initiales restent visibles dessous.
+        let resource = Resource::from(Arc::clone(&self.path));
+        let loaded = matches!(
+            window.use_asset::<ImgResourceLoader>(&resource, cx),
+            Some(Ok(_))
+        );
+        // Calculé ici plutôt que confié à `with_animation`, que GPUI saute en
+        // mouvement réduit : ce fondu-là reste.
+        let opacity = loaded.then(|| {
+            let now = Instant::now();
+            let since = *self
+                .fades
+                .0
+                .borrow_mut()
+                .entry(self.path.clone())
+                .or_insert(now);
+            let t = (now.duration_since(since).as_secs_f32() / motion::BASE.as_secs_f32()).min(1.);
+            if t < 1. {
+                window.request_animation_frame();
+            }
+            motion::ease_out(t)
+        });
+        img(self.path)
             .absolute()
             .inset_0()
             .size_full()
             .rounded(radius::COVER - px(1.))
             .object_fit(ObjectFit::Cover)
-            .with_fallback(|| div().into_any_element());
-        let tile = tile.relative();
-        if self.faded.borrow().contains(path) {
-            return tile.child(image);
-        }
-        let faded = Rc::clone(&self.faded);
-        let done = Arc::clone(path);
-        tile.child(image.with_animation(
-            ElementId::Name(path.to_string_lossy().into_owned().into()),
-            Animation::new(motion::BASE).with_easing(motion::ease_out),
-            move |image, t| {
-                if t >= 1. {
-                    faded.borrow_mut().insert(Arc::clone(&done));
-                }
-                image.opacity(t)
-            },
-        ))
+            .opacity(opacity.unwrap_or(0.))
+            .with_fallback(|| div().into_any_element())
     }
 }
 

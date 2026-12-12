@@ -52,7 +52,7 @@ impl Setup {
     }
 
     fn covers_dir(&self) -> PathBuf {
-        self.dir.path().join(tdj_store::COVERS_DIR)
+        self.dir.path().join("covers")
     }
 
     fn covers(&self, fake: &Fake) -> Covers {

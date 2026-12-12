@@ -127,9 +127,11 @@ pub fn database_path() -> Result<PathBuf> {
     Ok(data_dir()?.join(DATABASE_FILE))
 }
 
-/// Dossier des jaquettes, à côté de la base : l'agent y écrit, l'interface y
-/// lit les fichiers que cite `game_metadata.cover_file`.
-pub const COVERS_DIR: &str = "covers";
+/// Dossier des jaquettes, à côté de la base `database` : l'agent y écrit,
+/// l'interface y lit les fichiers que cite `game_metadata.cover_file`.
+pub fn covers_dir(database: &Path) -> PathBuf {
+    database.with_file_name("covers")
+}
 
 /// Accès en écriture, réservé à l'agent.
 pub struct Store {

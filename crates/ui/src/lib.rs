@@ -49,8 +49,8 @@ use std::path::PathBuf;
 
 use async_channel::Receiver;
 use gpui::{
-    App, AppContext as _, BorrowAppContext as _, Bounds, Entity, Size, TitlebarOptions,
-    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, px, size,
+    App, AppContext as _, Bounds, Size, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
+    WindowKind, WindowOptions, px, size,
 };
 
 use commands::Commands;
@@ -83,20 +83,11 @@ fn install(
     cx.set_global(i18n::I18n::new(env.lang).with_hour_cycle(env.hour_cycle));
     cx.set_global(appearance::Appearance::dark());
     cx.set_global(clock::Clock::system());
-    cx.set_global(cover::Covers::new(database.as_deref()));
+    let covers = database.clone();
     cx.set_global(data::Database::new(database));
     cx.set_global(commands);
     let feed = Feed::start(events, cx);
-    // Les jaquettes suivent les données : relues avant que les écrans ne se
-    // redessinent.
-    let refresh_covers = |feed: Entity<Feed>, cx: &mut App| {
-        let version = feed.read(cx).data_version();
-        cx.update_global::<cover::Covers, _>(|covers, cx| {
-            covers.refresh(version, cx.global::<data::Database>());
-        });
-    };
-    refresh_covers(feed.clone(), cx);
-    cx.observe(&feed, refresh_covers).detach();
+    cover::Covers::install(covers.as_deref(), &feed, cx);
     cx.set_global(FeedHandle(feed));
     Shell::bind_keys(cx);
 }
