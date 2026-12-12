@@ -5,11 +5,14 @@
 //! La bascule change d'état au clic et l'agent écrit le réglage. Une fois
 //! toutes les réponses arrivées, ou quand l'agent dit avoir écrit, elle
 //! reprend ce que dit la base : refusée, perdue ou arrivée tard, une
-//! demande ne la laisse pas mentir.
+//! demande ne la laisse pas mentir. Si elle revient ainsi en arrière, un
+//! message le dit (T057a) ; il se retire si l'agent écrit finalement le
+//! réglage demandé.
 
 use gpui::{
-    Context, Div, Entity, FocusHandle, FontWeight, IntoElement, ParentElement as _, Render, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px, relative,
+    Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, IntoElement, ParentElement as _,
+    Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    relative,
 };
 use tdj_core::protocol::{Outcome, Setting};
 
@@ -19,6 +22,7 @@ use crate::data::Database;
 use crate::env::Env;
 use crate::feed::Feed;
 use crate::i18n::{I18n, Text};
+use crate::message::{Notice, Subject};
 use crate::scroll::ScrollArea;
 use crate::text::exposed;
 use crate::theme::{Colors, size, space, type_size};
@@ -38,6 +42,8 @@ pub struct Settings {
     internet: ToggleState,
     /// Demandes envoyées à l'agent, sans réponse encore.
     pending: usize,
+    /// La dernière valeur demandée.
+    wanted: bool,
     data_version: u64,
     internet_focus: FocusHandle,
     /// Build perso : « Envoyer un retour ».
@@ -52,15 +58,21 @@ impl Settings {
             let version = feed.read(cx).data_version();
             if version != settings.data_version {
                 settings.data_version = version;
-                settings.sync(cx);
+                if let Some(stored) = settings.sync(cx)
+                    && stored == settings.wanted
+                {
+                    cx.emit(Notice::Withdraw(Subject::InternetAccess));
+                }
             }
         })
         .detach();
         let data_version = feed.read(cx).data_version();
+        let stored = stored_internet_access(cx);
         Settings {
             scroll: ScrollArea::new("screen-settings"),
-            internet: ToggleState::new(stored_internet_access(cx)),
+            internet: ToggleState::new(stored),
             pending: 0,
+            wanted: stored,
             data_version,
             internet_focus: cx.focus_handle().tab_stop(true),
             feedback: feedback::Feedback::new(cx),
@@ -88,6 +100,8 @@ impl Settings {
             return;
         }
         self.pending += 1;
+        self.wanted = on;
+        cx.emit(Notice::Withdraw(Subject::InternetAccess));
         cx.notify();
         let sent = cx
             .global::<Commands>()
@@ -108,16 +122,35 @@ impl Settings {
             }
             Err(e) => eprintln!("temps-de-jeu : accès à Internet : {e}"),
         }
-        self.sync(cx);
-    }
-
-    /// Reprend ce que dit la base, une fois aucune demande en route.
-    fn sync(&mut self, cx: &mut Context<Settings>) {
-        if self.pending == 0 && self.internet.set(stored_internet_access(cx)) {
-            cx.notify();
+        // Toutes les réponses arrivées, la base ne dit pas ce qui a été
+        // demandé en dernier : la demande n'a pas été écrite.
+        if let Some(stored) = self.sync(cx)
+            && stored != self.wanted
+        {
+            let text = cx.global::<I18n>().text(if stored {
+                Text::SettingsInternetStillOn
+            } else {
+                Text::SettingsInternetStillOff
+            });
+            cx.emit(Notice::Show(Subject::InternetAccess, text.into()));
         }
     }
+
+    /// Reprend ce que dit la base, une fois aucune demande en route, et le
+    /// rend.
+    fn sync(&mut self, cx: &mut Context<Settings>) -> Option<bool> {
+        if self.pending > 0 {
+            return None;
+        }
+        let stored = stored_internet_access(cx);
+        if self.internet.set(stored) {
+            cx.notify();
+        }
+        Some(stored)
+    }
 }
+
+impl EventEmitter<Notice> for Settings {}
 
 /// Sans base encore, le réglage vaut sa valeur par défaut : actif. Une base
 /// illisible le dit aussi, quand l'agent, lui, le tient pour coupé : rien ne

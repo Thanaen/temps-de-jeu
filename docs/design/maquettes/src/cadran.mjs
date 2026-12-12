@@ -509,7 +509,7 @@ export function dismissedScreen(T) {
 
 // ── Réglages ──────────────────────────────────────────────────────────────
 // autostartOff : le démarrage automatique a été coupé depuis les réglages du système (FR-016). erased : l'écran juste après « Tout effacer ».
-export function settings(T, { autostartOff = false, erased = false, idle = false } = {}) {
+export function settings(T, { autostartOff = false, erased = false, idle = false, message = null } = {}) {
   const C = T.color;
   const nothingToErase = erased || (library.length === 0 && unknown.length === 0 && !settingsData.dismissedCount);
   const noSession = erased || library.length === 0;
@@ -534,7 +534,9 @@ export function settings(T, { autostartOff = false, erased = false, idle = false
         item('Programmes écartés', 'Les programmes marqués « Ce n’est pas un jeu ».', dismissedCount ? h('span', { display: 'flex' }, link(T, F.dismissed, plural(dismissedCount, 'programme', 'programmes'))) : h('span', text(T, 'small', { color: C.textSecondary }), t('Aucun'))),
         item('Effacer toutes les données', nothingToErase ? 'Rien à effacer pour l’instant.' : ['Jeux et historique, temps d’avant le suivi, corrections, programmes non reconnus et écartés.', 'Les réglages sont conservés.'], button(T, 'danger', 'Tout effacer…', { state: nothingToErase ? 'disabled' : undefined, describedBy: id('effacer') }), 'effacer')),
       dots(T, ['Temps de Jeu 0.1.0', 'Les temps de jeu restent sur cet ordinateur.'], { fontSize: T.type.caption, color: C.textTertiary, fontVariantNumeric: 'tabular-nums' }))),
-      erased && toast(T, 'Toutes les données ont été effacées.', { action: null }));
+      erased && toast(T, 'Toutes les données ont été effacées.', { action: null }),
+      // T057a : un changement de réglage que l’agent refuse ou laisse sans réponse ; la bascule est revenue à ce que dit la base.
+      message && toast(T, message, { action: null }));
 }
 
 // ── Fenêtre de confirmation (FR-026) ──────────────────────────────────────
