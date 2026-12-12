@@ -703,6 +703,40 @@ fn a_sheet_opened_from_history_returns_to_history(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn leaving_a_history_sheet_by_another_tab_enters_that_tab(cx: &mut TestAppContext) {
+    let (fixture, cx) = three_games(cx);
+    cx.simulate_keystrokes(SEARCH_KEY);
+    cx.simulate_input("orb");
+    fixture.shell.update_in(cx, |shell, window, cx| {
+        shell.select(Tab::History, window, cx)
+    });
+    cx.run_until_parked();
+    let bounds = cx
+        .debug_bounds("history-session-0")
+        .expect("session du jour");
+    cx.simulate_click(bounds.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(matches!(
+        screen(&fixture, cx),
+        Screen::Game(_, Tab::History)
+    ));
+    // L'onglet Jeux s'ouvre comme un onglet : sans l'ancienne recherche.
+    fixture
+        .shell
+        .update_in(cx, |shell, window, cx| shell.select(Tab::Games, window, cx));
+    assert_eq!(search_value(&fixture, cx), "");
+    // Puis l'Historique, depuis la barre : aucune session ne prend le focus.
+    fixture.shell.update_in(cx, |shell, window, cx| {
+        shell.select(Tab::History, window, cx)
+    });
+    cx.run_until_parked();
+    let row = fixture.shell.read_with(cx, |shell, cx| {
+        shell.history.read(cx).row_focus_for_test(0).expect("ligne")
+    });
+    assert!(!cx.update(|window, _| row.is_focused(window)));
+}
+
+#[gpui::test]
 fn the_games_search_survives_a_round_trip_to_a_sheet(cx: &mut TestAppContext) {
     let (fixture, cx) = three_games(cx);
     cx.simulate_keystrokes(SEARCH_KEY);

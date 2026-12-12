@@ -175,15 +175,15 @@ impl Shell {
             Screen::Tab(Tab::Home) => self.home.update(cx, |home, _| home.scroll_to_top()),
             Screen::Tab(Tab::History) => {
                 self.history.update(cx, |history, cx| {
-                    if matches!(from, Screen::Game(..)) {
+                    if matches!(from, Screen::Game(_, Tab::History)) {
                         history.come_back(window, cx);
                     } else {
-                        history.scroll_to_top();
+                        history.enter();
                     }
                 });
             }
             Screen::Tab(Tab::Games) => {
-                if let Screen::Game(id, _) = from {
+                if let Screen::Game(id, Tab::Games) = from {
                     self.games
                         .update(cx, |games, cx| games.come_back(id, window, cx));
                 } else {

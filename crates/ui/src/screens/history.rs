@@ -151,6 +151,12 @@ impl History {
         self.scroll.scroll_to_top();
     }
 
+    /// L'onglet choisi dans la barre, et non le retour d'une fiche.
+    pub fn enter(&mut self) {
+        self.opened = None;
+        self.scroll_to_top();
+    }
+
     /// Au retour de la fiche d'un jeu, la page reste où elle était et le
     /// focus revient sur la session qui l'a ouverte (design-system.md,
     /// « Ligne de jeu »).
@@ -200,6 +206,7 @@ impl History {
         if today != self.today {
             if self.selected == self.today {
                 self.selected = today;
+                self.expanded = false;
             }
             self.today = today;
         }
