@@ -12,6 +12,7 @@ use rusqlite_migration::{M, Migrations};
 
 mod counted;
 mod game_detail;
+mod history;
 mod library;
 mod live;
 mod metadata;
@@ -24,6 +25,7 @@ mod test_history;
 mod write;
 
 pub use game_detail::{GameDetail, GameSession, PriorTime};
+pub use history::{DaySession, HistoryPeriod};
 pub use library::{LastSession, LibraryGame, LibraryOrder};
 pub use live::GameName;
 pub use metadata::{MetadataOutcome, MetadataRequest, RETRY_AFTER_MS};
