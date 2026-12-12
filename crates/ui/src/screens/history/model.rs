@@ -1,0 +1,286 @@
+//! Ce que l'Historique affiche, calculé avant le dessin.
+//!
+//! L'état de l'écran tient en deux valeurs : la vue (Semaine, Mois, Année) et
+//! le jour choisi. La période montrée est celle de la vue qui contient ce
+//! jour ; changer de vue garde le jour, et les flèches le déplacent d'une
+//! période, ramené entre le début du suivi et aujourd'hui.
+//!
+//! Deux sources, comme l'accueil : la période et les sessions du jour lues
+//! dans la base, relues à `data_changed`, et l'état en direct de l'agent.
+//! Entre deux écritures de l'agent, la base retarde sur la session en cours :
+//! [`HistoryView`] ajoute l'avance du direct à aujourd'hui, au total de la
+//! période, au jeu en cours et à la session en cours, pour que les totaux se
+//! recoupent (DESIGN.md, règle 16). Une session compte pour le jour où elle a
+//! commencé (FR-054) : celle d'hier soir n'avance pas aujourd'hui.
+
+use std::time::Duration;
+
+use jiff::ToSpan;
+use jiff::civil::{Date, DateTime, date};
+use tdj_core::platform::Weekday;
+use tdj_core::week::Week;
+use tdj_store::{DaySession, GameTotal, HistoryPeriod};
+
+use crate::feed::LiveNow;
+
+/// Ce que montre l'écran : le segmenté, dans son ordre.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum View {
+    Week,
+    Month,
+    Year,
+}
+
+impl View {
+    pub const ALL: [View; 3] = [View::Week, View::Month, View::Year];
+
+    /// Le premier et le dernier jour de la période de la vue qui contient
+    /// `day`.
+    pub fn period(self, day: Date, first_weekday: Weekday) -> (Date, Date) {
+        match self {
+            View::Week => {
+                let week = Week::containing(day, first_weekday);
+                (week.first(), week.last())
+            }
+            View::Month => (day.first_of_month(), day.last_of_month()),
+            View::Year => (day.first_of_year(), day.last_of_year()),
+        }
+    }
+
+    /// Le même jour, `by` périodes plus tôt ou plus tard ; le 31 devient le
+    /// dernier jour d'un mois plus court.
+    fn shift(self, day: Date, by: i64) -> Date {
+        let span = match self {
+            View::Week => (7 * by).days(),
+            View::Month => by.months(),
+            View::Year => by.years(),
+        };
+        day.saturating_add(span)
+    }
+}
+
+/// Les jours qu'on peut choisir : du début du suivi à aujourd'hui.
+/// Aujourd'hui se choisit toujours, même avant la première session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Range {
+    pub first: Date,
+    pub today: Date,
+}
+
+impl Range {
+    pub fn new(tracking_start: Option<DateTime>, today: Date) -> Range {
+        let first = tracking_start.map_or(today, |start| start.date().min(today));
+        Range { first, today }
+    }
+
+    pub fn contains(self, day: Date) -> bool {
+        self.first <= day && day <= self.today
+    }
+
+    fn clamp(self, day: Date) -> Date {
+        day.clamp(self.first, self.today)
+    }
+}
+
+/// Le jour choisi dans la période voisine (`by` vaut -1 ou 1), ou `None`
+/// quand la flèche est désactivée : rien avant le début du suivi, rien après
+/// la période en cours.
+pub fn neighbor(
+    view: View,
+    day: Date,
+    by: i64,
+    range: Range,
+    first_weekday: Weekday,
+) -> Option<Date> {
+    let (first, last) = view.period(day, first_weekday);
+    let open = if by < 0 {
+        range.first < first
+    } else {
+        range.today > last
+    };
+    open.then(|| range.clamp(view.shift(day, by)))
+}
+
+/// Un jour de la semaine ou du mois, ou un mois de l'année.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Slot {
+    /// Le jour, ou le premier jour du mois.
+    pub date: Date,
+    /// `None` : à venir, ou d'avant le début du suivi (DESIGN.md, règle 14).
+    pub active: Option<Duration>,
+    /// Aujourd'hui, ou le mois en cours.
+    pub current: bool,
+    pub selected: bool,
+}
+
+/// Une session du jour choisi, avec l'avance du direct si c'est celle que
+/// l'agent mesure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Row<'a> {
+    pub session: &'a DaySession,
+    pub active: Duration,
+    /// « – en cours » : seulement la session que l'agent mesure, pas une
+    /// session restée ouverte quand l'agent ne répond plus.
+    pub ongoing: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryView<'a> {
+    pub total: Duration,
+    /// Les jours de la semaine ou du mois, les douze mois de l'année.
+    pub slots: Vec<Slot>,
+    pub selected_total: Duration,
+    pub rows: Vec<Row<'a>>,
+    /// Les jeux de la période, du plus joué au moins joué.
+    pub games: Vec<GameTotal>,
+}
+
+/// Ce que la session en cours ajoute à aujourd'hui.
+struct Ahead<'a> {
+    live: &'a LiveNow,
+    by: Duration,
+}
+
+fn day_total(period: &HistoryPeriod, date: Date) -> Duration {
+    period
+        .days
+        .iter()
+        .find(|d| d.date == date)
+        .map_or(Duration::ZERO, |d| d.active)
+}
+
+impl<'a> HistoryView<'a> {
+    /// `period` est la période de `view` qui contient `selected`, avec les
+    /// sessions de ce jour.
+    pub fn compose(
+        period: &'a HistoryPeriod,
+        live: Option<&'a LiveNow>,
+        view: View,
+        selected: Date,
+        today: Date,
+    ) -> HistoryView<'a> {
+        let range = Range::new(period.tracking_start, today);
+        let in_period = period.first <= today && today <= period.last;
+        let store_today = day_total(period, today);
+        // Le direct n'ajoute rien hors d'une session, ni d'un message d'un
+        // autre jour, ni d'une session commencée un autre jour.
+        let ahead = live.filter(|_| in_period).and_then(|live| {
+            live.current.as_ref()?;
+            let counted = live.on == Some(today) && live.session_started_on == Some(today);
+            counted.then(|| Ahead {
+                live,
+                by: Duration::from_millis(live.today_active_ms.max(0) as u64)
+                    .saturating_sub(store_today),
+            })
+        });
+        let by = ahead.as_ref().map_or(Duration::ZERO, |a| a.by);
+        let played = |date: Date| {
+            let stored = day_total(period, date);
+            if date == today { stored + by } else { stored }
+        };
+        let slots = match view {
+            View::Week | View::Month => days(period.first, period.last)
+                .map(|date| Slot {
+                    date,
+                    active: range.contains(date).then(|| played(date)),
+                    current: date == today,
+                    selected: date == selected,
+                })
+                .collect(),
+            View::Year => (1..=12)
+                .map(|month| {
+                    let first = date(period.first.year(), month, 1);
+                    let last = first.last_of_month();
+                    let measured = first <= range.today && range.first <= last;
+                    let stored: Duration = period
+                        .days
+                        .iter()
+                        .filter(|d| d.date >= first && d.date <= last)
+                        .map(|d| d.active)
+                        .sum();
+                    let current = first <= today && today <= last;
+                    Slot {
+                        date: first,
+                        active: measured.then(|| if current { stored + by } else { stored }),
+                        current,
+                        selected: false,
+                    }
+                })
+                .collect(),
+        };
+        let measuring = live.and_then(|live| live.current.as_ref());
+        let rows: Vec<Row<'a>> = period
+            .sessions
+            .iter()
+            .map(|session| {
+                let ongoing = session.is_open
+                    && measuring.is_some_and(|c| {
+                        session.started_at.as_millisecond() == c.session_started_at
+                    });
+                // L'avance n'existe que pour une session commencée
+                // aujourd'hui : c'est alors celle-ci.
+                let extra = if ongoing { by } else { Duration::ZERO };
+                Row {
+                    session,
+                    active: session.active + extra,
+                    ongoing,
+                }
+            })
+            .collect();
+        HistoryView {
+            total: period.total() + by,
+            selected_total: if (period.first..=period.last).contains(&selected) {
+                played(selected)
+            } else {
+                Duration::ZERO
+            },
+            slots,
+            rows,
+            games: credit(ahead.as_ref(), &period.games),
+        }
+    }
+
+    /// La plus grosse journée mesurée, pour les teintes du calendrier.
+    pub fn peak(&self) -> Duration {
+        self.slots
+            .iter()
+            .filter_map(|s| s.active)
+            .max()
+            .unwrap_or(Duration::ZERO)
+    }
+}
+
+/// Les jeux avec le temps de la session en cours en plus, reclassés.
+fn credit(ahead: Option<&Ahead<'_>>, games: &[GameTotal]) -> Vec<GameTotal> {
+    let mut games = games.to_vec();
+    let Some((current, by)) = ahead
+        .filter(|a| !a.by.is_zero())
+        .and_then(|a| Some((a.live.current.as_ref()?, a.by)))
+    else {
+        return games;
+    };
+    match games.iter_mut().find(|g| g.id == current.game_id) {
+        Some(game) => game.active += by,
+        None => games.push(GameTotal {
+            id: current.game_id,
+            name: current.name.clone(),
+            active: by,
+        }),
+    }
+    GameTotal::rank(&mut games);
+    games
+}
+
+/// Les jours de `first` à `last` compris.
+fn days(first: Date, last: Date) -> impl Iterator<Item = Date> {
+    std::iter::successors(Some(first), move |day| {
+        day.tomorrow().ok().filter(|next| *next <= last)
+    })
+}
+
+/// La teinte d'un jour du calendrier, de 0 (case creuse) à 4 : quatre
+/// paliers égaux jusqu'à la plus grosse journée du mois, avec une échelle
+/// d'au moins 2 h (design-system.md, « Calendrier »).
+pub fn heat(active: Duration, peak: Duration) -> usize {
+    crate::theme::heat_level(active.as_secs_f32() / 60., peak.as_secs_f32() / 60.)
+}

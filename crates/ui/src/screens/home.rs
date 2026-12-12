@@ -38,6 +38,7 @@ use crate::env::Env;
 use crate::feed::Feed;
 use crate::i18n::{Counted, I18n, Template, Text};
 use crate::link::expander;
+use crate::rank::rank_list;
 use crate::scroll::ScrollArea;
 use crate::tab::Screen;
 use crate::text::{exposed, label, notice};
@@ -45,7 +46,7 @@ use crate::theme::{Colors, size, space, type_size};
 use crate::tooltip::{BoundsCell, measure};
 
 use model::{Compare, HomeView};
-use parts::{rank_list, ready_card, today_lines};
+use parts::{ready_card, today_lines};
 
 /// Ce que la base a donné, et quand.
 struct Loaded {

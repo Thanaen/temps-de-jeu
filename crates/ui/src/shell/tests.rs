@@ -261,14 +261,12 @@ fn enter_and_space_open_the_focused_tab(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_new_tab_opens_scrolled_to_the_top(cx: &mut TestAppContext) {
     let (fixture, cx) = open(cx, SATURDAY_EVENING);
-    let offset = |cx: &mut VisualTestContext| {
-        fixture
-            .shell
-            .read_with(cx, |shell, _| shell.history.scroll_y())
-    };
-    fixture.shell.update(cx, |shell, _| {
-        shell.history.scroll_to(px(-120.));
-    });
+    let history = fixture
+        .shell
+        .read_with(cx, |shell, _| shell.history.clone());
+    let offset =
+        |cx: &mut VisualTestContext| history.read_with(cx, |history, _| history.scroll_y());
+    history.read_with(cx, |history, _| history.scroll_to(px(-120.)));
     assert_eq!(offset(cx), px(-120.));
     fixture.shell.update_in(cx, |shell, window, cx| {
         shell.select(Tab::History, window, cx)
@@ -661,7 +659,7 @@ fn enter_on_a_game_opens_its_sheet_under_the_games_tab(cx: &mut TestAppContext) 
     let coeur = row_focus(&fixture, cx, "Cœur de pierre");
     assert!(tab_to(&fixture, cx, 12, |_| coeur.clone()));
     press(cx, "enter");
-    assert!(matches!(screen(&fixture, cx), Screen::Game(_)));
+    assert!(matches!(screen(&fixture, cx), Screen::Game(..)));
     assert_eq!(screen(&fixture, cx).tab(), Some(Tab::Games));
     assert_eq!(sheet_name(&fixture, cx).as_deref(), Some("Cœur de pierre"));
     // Le focus passe au lien « Jeux », qui ramène à la liste et à la ligne.
@@ -673,6 +671,69 @@ fn enter_on_a_game_opens_its_sheet_under_the_games_tab(cx: &mut TestAppContext) 
     assert_eq!(screen(&fixture, cx), Screen::Tab(Tab::Games));
     cx.run_until_parked();
     assert!(cx.update(|window, _| coeur.is_focused(window)));
+}
+
+#[gpui::test]
+fn a_sheet_opened_from_history_returns_to_history(cx: &mut TestAppContext) {
+    let (fixture, cx) = three_games(cx);
+    fixture.shell.update_in(cx, |shell, window, cx| {
+        shell.select(Tab::History, window, cx)
+    });
+    cx.run_until_parked();
+    // Samedi : la session d'Orbite basse est la seule du jour choisi.
+    let bounds = cx
+        .debug_bounds("history-session-0")
+        .expect("session du jour");
+    cx.simulate_click(bounds.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(matches!(
+        screen(&fixture, cx),
+        Screen::Game(_, Tab::History)
+    ));
+    // L'onglet Historique reste actif, et le lien de retour y ramène.
+    assert_eq!(screen(&fixture, cx).tab(), Some(Tab::History));
+    assert_eq!(sheet_name(&fixture, cx).as_deref(), Some("Orbite basse"));
+    press(cx, "enter");
+    assert_eq!(screen(&fixture, cx), Screen::Tab(Tab::History));
+    cx.run_until_parked();
+    let row = fixture.shell.read_with(cx, |shell, cx| {
+        shell.history.read(cx).row_focus_for_test(0).expect("ligne")
+    });
+    assert!(cx.update(|window, _| row.is_focused(window)));
+}
+
+#[gpui::test]
+fn leaving_a_history_sheet_by_another_tab_enters_that_tab(cx: &mut TestAppContext) {
+    let (fixture, cx) = three_games(cx);
+    cx.simulate_keystrokes(SEARCH_KEY);
+    cx.simulate_input("orb");
+    fixture.shell.update_in(cx, |shell, window, cx| {
+        shell.select(Tab::History, window, cx)
+    });
+    cx.run_until_parked();
+    let bounds = cx
+        .debug_bounds("history-session-0")
+        .expect("session du jour");
+    cx.simulate_click(bounds.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(matches!(
+        screen(&fixture, cx),
+        Screen::Game(_, Tab::History)
+    ));
+    // L'onglet Jeux s'ouvre comme un onglet : sans l'ancienne recherche.
+    fixture
+        .shell
+        .update_in(cx, |shell, window, cx| shell.select(Tab::Games, window, cx));
+    assert_eq!(search_value(&fixture, cx), "");
+    // Puis l'Historique, depuis la barre : aucune session ne prend le focus.
+    fixture.shell.update_in(cx, |shell, window, cx| {
+        shell.select(Tab::History, window, cx)
+    });
+    cx.run_until_parked();
+    let row = fixture.shell.read_with(cx, |shell, cx| {
+        shell.history.read(cx).row_focus_for_test(0).expect("ligne")
+    });
+    assert!(!cx.update(|window, _| row.is_focused(window)));
 }
 
 #[gpui::test]
@@ -707,7 +768,7 @@ fn a_game_deleted_while_its_sheet_is_shown_returns_to_the_games_tab(cx: &mut Tes
     let orbite = row_focus(&fixture, cx, "Orbite basse");
     assert!(tab_to(&fixture, cx, 12, |_| orbite.clone()));
     press(cx, "enter");
-    assert!(matches!(screen(&fixture, cx), Screen::Game(_)));
+    assert!(matches!(screen(&fixture, cx), Screen::Game(..)));
     fixture
         .store
         .connection()

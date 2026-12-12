@@ -24,10 +24,12 @@ fn declared_ids() -> BTreeSet<String> {
     let texts = Text::ALL.iter().map(|m| m.id());
     let counted = Counted::ALL.iter().map(|m| m.id());
     let calendar = Calendar::ALL.iter().map(|m| m.id());
+    let counted_year = CountedYear::ALL.iter().map(|m| m.id());
     let templates = Template::IDS.iter().copied();
     texts
         .chain(counted)
         .chain(calendar)
+        .chain(counted_year)
         .chain(templates)
         .map(str::to_owned)
         .collect()
@@ -120,6 +122,35 @@ fn templates() -> Vec<Template<'static>> {
             from: "20:12",
             duration: "41\u{a0}minutes",
         },
+        Template::ChartMonthCurrent {
+            date: "novembre",
+            duration: "48 h 37",
+        },
+        Template::HistoryCalendar {
+            month: "novembre 2026",
+        },
+        Template::HistoryDayFuture {
+            date: "lundi 30 novembre",
+        },
+        Template::HistoryDayUntracked {
+            date: "lundi 30 novembre",
+        },
+        Template::HistorySessionAria {
+            name: "Astérie",
+            from: "21:30",
+            to: "23:02",
+            duration: "1 heure 32 minutes",
+        },
+        Template::HistorySessionAriaOngoing {
+            name: "Astérie",
+            from: "21:30",
+            duration: "41\u{a0}minutes",
+        },
+        Template::HistoryNoGamesYear { year: "2025" },
+        Template::HistoryNoGamesYearCurrent { year: "2026" },
+        Template::HistoryTrackingSince {
+            date: "12 octobre 2026",
+        },
     ]
 }
 
@@ -157,6 +188,7 @@ fn every_message_formats_without_error_in_both_languages() {
             let text = i18n.count(*message, 2);
             assert!(!text.is_empty(), "{message:?} en {lang:?}");
         }
+        assert!(!i18n.count_in_year(2, 2026).is_empty());
     }
 }
 
@@ -308,4 +340,29 @@ fn spoken_durations_agree_in_number_in_english() {
 fn tabs_are_named_in_the_language_of_the_app() {
     assert_eq!(I18n::new(Lang::Fr).text(Text::TabHistory), "Historique");
     assert_eq!(I18n::new(Lang::En).text(Text::TabHistory), "History");
+}
+
+#[test]
+fn months_and_week_days_are_written_for_the_history() {
+    let fr = I18n::new(Lang::Fr);
+    let en = I18n::new(Lang::En);
+    let first = jiff::civil::date(2026, 12, 1);
+    assert_eq!(fr.month_year(first), "décembre 2026");
+    assert_eq!(en.month_year(first), "December 2026");
+    assert_eq!(
+        (fr.month_name(first), fr.month_initial(first)),
+        ("décembre".into(), "D".into())
+    );
+    assert_eq!(fr.weekday_day(first), "mar. 1er");
+    assert_eq!(fr.weekday_day(jiff::civil::date(2026, 11, 30)), "lun. 30");
+    assert_eq!(en.weekday_day(first), "Tue 1");
+}
+
+#[test]
+fn the_games_beyond_the_top_of_a_year_are_counted_with_the_year() {
+    let fr = I18n::new(Lang::Fr);
+    assert_eq!(fr.count_in_year(1, 2026), "et 1 autre jeu en 2026");
+    assert_eq!(fr.count_in_year(12, 2025), "et 12 autres jeux en 2025");
+    let en = I18n::new(Lang::En);
+    assert_eq!(en.count_in_year(3, 2026), "and 3 other games in 2026");
 }

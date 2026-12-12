@@ -120,6 +120,25 @@ message_ids! {
         SettingsInternetPrivacy => "settings-internet-privacy",
         SettingsInternetStillOn => "settings-internet-still-on",
         SettingsInternetStillOff => "settings-internet-still-off",
+        HistoryPeriodLabel => "history-period-label",
+        HistoryWeek => "history-week",
+        HistoryMonth => "history-month",
+        HistoryYear => "history-year",
+        HistoryPrevWeek => "history-prev-week",
+        HistoryNextWeek => "history-next-week",
+        HistoryPrevMonth => "history-prev-month",
+        HistoryNextMonth => "history-next-month",
+        HistoryPrevYear => "history-prev-year",
+        HistoryNextYear => "history-next-year",
+        HistoryTotal => "history-total",
+        HistoryChartDays => "history-chart-days",
+        HistoryChartMonths => "history-chart-months",
+        HistoryMonthsCaption => "history-months-caption",
+        HistoryScale => "history-scale",
+        HistoryLess => "history-less",
+        HistoryMore => "history-more",
+        HistoryNoSessionToday => "history-no-session-today",
+        HistoryNoSessionDay => "history-no-session-day",
     }
 }
 
@@ -140,15 +159,26 @@ message_ids! {
 }
 
 message_ids! {
+    /// Un texte accordé avec un nombre et qui nomme une année : seule
+    /// [`I18n::count_in_year`] les appelle.
+    CountedYear {
+        OthersYear => "others-year",
+    }
+}
+
+message_ids! {
     /// Les jours du calendrier : numéros en paramètres, mots dans le
-    /// catalogue. Seules [`I18n::date_long`], [`I18n::date_short`] et
-    /// [`I18n::weekday_short`] les appellent.
+    /// catalogue. Seules les méthodes de dates de [`I18n`] les appellent.
     Calendar {
         DateLong => "date-long",
         DateShort => "date-short",
         WeekdayShort => "weekday-short",
         WeekdayLong => "weekday-long",
         DateMonth => "date-month",
+        MonthName => "month-name",
+        MonthYear => "month-year",
+        MonthInitial => "month-initial",
+        WeekdayDay => "weekday-day",
     }
 }
 
@@ -295,6 +325,42 @@ pub enum Template<'a> {
         from: &'a str,
         duration: &'a str,
     },
+    ChartMonthCurrent {
+        date: &'a str,
+        duration: &'a str,
+    },
+    /// « Calendrier, novembre 2026 » : `month` vient de
+    /// [`I18n::month_year`].
+    HistoryCalendar {
+        month: &'a str,
+    },
+    HistoryDayFuture {
+        date: &'a str,
+    },
+    HistoryDayUntracked {
+        date: &'a str,
+    },
+    HistorySessionAria {
+        name: &'a str,
+        from: &'a str,
+        to: &'a str,
+        duration: &'a str,
+    },
+    HistorySessionAriaOngoing {
+        name: &'a str,
+        from: &'a str,
+        duration: &'a str,
+    },
+    HistoryNoGamesYear {
+        year: &'a str,
+    },
+    HistoryNoGamesYearCurrent {
+        year: &'a str,
+    },
+    /// `date` : « 12 octobre 2026 ».
+    HistoryTrackingSince {
+        date: &'a str,
+    },
 }
 
 impl<'a> Template<'a> {
@@ -329,6 +395,15 @@ impl<'a> Template<'a> {
         "session-day",
         "session-aria",
         "session-aria-ongoing",
+        "chart-month-current",
+        "history-calendar",
+        "history-day-future",
+        "history-day-untracked",
+        "history-session-aria",
+        "history-session-aria-ongoing",
+        "history-no-games-year",
+        "history-no-games-year-current",
+        "history-tracking-since",
     ];
 
     const fn id(self) -> &'static str {
@@ -360,6 +435,15 @@ impl<'a> Template<'a> {
             Template::SessionDay { .. } => "session-day",
             Template::SessionAria { .. } => "session-aria",
             Template::SessionAriaOngoing { .. } => "session-aria-ongoing",
+            Template::ChartMonthCurrent { .. } => "chart-month-current",
+            Template::HistoryCalendar { .. } => "history-calendar",
+            Template::HistoryDayFuture { .. } => "history-day-future",
+            Template::HistoryDayUntracked { .. } => "history-day-untracked",
+            Template::HistorySessionAria { .. } => "history-session-aria",
+            Template::HistorySessionAriaOngoing { .. } => "history-session-aria-ongoing",
+            Template::HistoryNoGamesYear { .. } => "history-no-games-year",
+            Template::HistoryNoGamesYearCurrent { .. } => "history-no-games-year-current",
+            Template::HistoryTrackingSince { .. } => "history-tracking-since",
         }
     }
 
@@ -387,7 +471,8 @@ impl<'a> Template<'a> {
             Template::UpdateAvailable { version } => set("version", version),
             Template::ChartDay { date, duration }
             | Template::ChartDayToday { date, duration }
-            | Template::ChartWeekCurrent { date, duration } => {
+            | Template::ChartWeekCurrent { date, duration }
+            | Template::ChartMonthCurrent { date, duration } => {
                 set("date", date);
                 set("duration", duration);
             }
@@ -426,8 +511,38 @@ impl<'a> Template<'a> {
                 set("date", date);
                 set("year", year);
             }
-            Template::WeekOf { date } | Template::DayOn { date } | Template::GameSince { date } => {
+            Template::WeekOf { date }
+            | Template::DayOn { date }
+            | Template::GameSince { date }
+            | Template::HistoryDayFuture { date }
+            | Template::HistoryDayUntracked { date }
+            | Template::HistoryTrackingSince { date } => {
                 set("date", date);
+            }
+            Template::HistoryCalendar { month } => set("month", month),
+            Template::HistoryNoGamesYear { year }
+            | Template::HistoryNoGamesYearCurrent { year } => {
+                set("year", year);
+            }
+            Template::HistorySessionAria {
+                name,
+                from,
+                to,
+                duration,
+            } => {
+                set("name", name);
+                set("from", from);
+                set("to", to);
+                set("duration", duration);
+            }
+            Template::HistorySessionAriaOngoing {
+                name,
+                from,
+                duration,
+            } => {
+                set("name", name);
+                set("from", from);
+                set("duration", duration);
             }
             Template::GameLast { when } | Template::GameOneSession { when } => set("when", when),
             Template::GameBefore { launcher } | Template::GameBeforeTip { launcher } => {
@@ -581,6 +696,29 @@ impl I18n {
         self.format(Calendar::WeekdayShort.id(), Some(&args))
     }
 
+    /// Le mois et l'année : « novembre 2026 », « November 2026 ».
+    pub fn month_year(&self, day: Date) -> String {
+        let mut args = FluentArgs::new();
+        args.set("month", i64::from(day.month()));
+        args.set("year", day.year().to_string());
+        self.format(Calendar::MonthYear.id(), Some(&args))
+    }
+
+    /// Le nom du mois : « novembre », « November ».
+    pub fn month_name(&self, day: Date) -> String {
+        self.calendar(Calendar::MonthName, day, false)
+    }
+
+    /// L'initiale du mois, sous sa barre : « N ».
+    pub fn month_initial(&self, day: Date) -> String {
+        self.calendar(Calendar::MonthInitial, day, false)
+    }
+
+    /// Le jour de la semaine abrégé et son numéro : « lun. 30 », « Mon 30 ».
+    pub fn weekday_day(&self, day: Date) -> String {
+        self.calendar(Calendar::WeekdayDay, day, true)
+    }
+
     fn calendar(&self, message: Calendar, day: Date, with_weekday: bool) -> String {
         let mut args = FluentArgs::new();
         if with_weekday {
@@ -597,6 +735,16 @@ impl I18n {
         args.set(message.variable(), n);
         args.set("number", number(n, self.lang));
         self.format(message.id(), Some(&args))
+    }
+
+    /// « et 3 autres jeux en 2026 » : les jeux de l'année sous les cinq
+    /// premiers.
+    pub fn count_in_year(&self, n: u64, year: i16) -> String {
+        let mut args = FluentArgs::new();
+        args.set("count", n);
+        args.set("number", number(n, self.lang));
+        args.set("year", year.to_string());
+        self.format(CountedYear::OthersYear.id(), Some(&args))
     }
 
     /// Durée écrite, comme l'écran l'affiche : « 2 h 05 », « 41 min », « moins

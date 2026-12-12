@@ -11,7 +11,7 @@ use crate::test_history::*;
 impl History {
     fn days(&self, week: Week) -> Vec<(String, u64)> {
         self.read
-            .daily_totals(week)
+            .daily_totals(week.first(), week.last())
             .unwrap()
             .into_iter()
             .map(|d| (d.date.to_string(), half_hours(d.active)))
@@ -25,7 +25,7 @@ impl History {
 
     fn day_total(&self, day: Date) -> Option<Duration> {
         let week = Week::containing(day, Weekday::Monday);
-        let days = self.read.daily_totals(week).unwrap();
+        let days = self.read.daily_totals(week.first(), week.last()).unwrap();
         days.into_iter().find(|d| d.date == day).map(|d| d.active)
     }
 }
@@ -63,7 +63,7 @@ fn games_are_ranked_by_time_then_name() {
     let by_game: Duration = week.iter().map(|g| g.active).sum();
     let by_day: Duration = history
         .read
-        .daily_totals(this_week())
+        .daily_totals(this_week().first(), this_week().last())
         .unwrap()
         .iter()
         .map(|d| d.active)

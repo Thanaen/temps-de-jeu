@@ -29,16 +29,6 @@ impl Placeholder {
         self.scroll.scroll_to_top();
     }
 
-    #[cfg(test)]
-    pub fn scroll_to(&self, y: gpui::Pixels) {
-        self.scroll.scroll_to(y);
-    }
-
-    #[cfg(test)]
-    pub fn scroll_y(&self) -> gpui::Pixels {
-        self.scroll.offset_y()
-    }
-
     pub fn render(&self, cx: &App) -> Div {
         let colors = Appearance::colors(cx);
         let title = SharedString::from(cx.global::<I18n>().text(self.title));

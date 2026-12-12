@@ -43,4 +43,5 @@ L'accueil est 26 fois plus rapide sur 5 ans et 70 fois sur 10 ans : son coût ne
 ## Ce qui reste
 
 - **Liste Jeux** : 7 ms sur 5 ans, 27 ms sur 10 ans. Un essai a d'abord additionné les sessions par jeu d'origine, sans jointure, puis rattaché ces quelques lignes aux jeux pour les stats. Il gagnait 18 % sur 5 ans mais perdait 19 % sur 10 ans : les lectures par l'index du jeu d'origine coûtent plus que les jointures évitées. Il n'est pas gardé. Pour aller plus loin, il faudrait un index couvrant ou des totaux tenus à jour par l'agent. Chacun ajoute des écritures à chaque point de contrôle (voir [ecritures-du-suivi.md](ecritures-du-suivi.md)), pour une liste qui reste loin des 3 s de SC-005.
-- **Calendrier et comparaison de périodes** (L20, L21) : à mesurer avec ce banc quand ils existeront.
+- **Historique** (L20, mesuré le 12 décembre 2026 avec ce banc, 31 exécutions, sur la machine de développement) : `history_period` lit un mois et les sessions d'un jour en 75 µs sur 5 ans et 80 µs sur 10 ans ; une année et ses jeux en 1,9 ms dans les deux cas. Le coût suit la période lue, pas la longueur de l'historique, et le test `a_month_or_a_year_does_not_read_the_whole_history` le garde. Les plans de requête passent tous par l'index `session_local_date`.
+- **Comparaison de périodes** (L21) : à mesurer avec ce banc quand elle existera.

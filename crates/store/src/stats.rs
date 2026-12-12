@@ -107,7 +107,7 @@ impl ReadStore {
             today,
             week,
             tracking_start,
-            days: self.daily_totals(week)?,
+            days: self.daily_totals(week.first(), week.last())?,
             today_games: self.game_totals(today, today)?,
             week_games: self.game_totals(week.first(), week.last())?,
             previous_stage,
@@ -116,29 +116,26 @@ impl ReadStore {
         Ok(stats)
     }
 
-    /// Temps actif de chaque jour de la semaine où il y en a eu, du plus
-    /// ancien au plus récent.
-    fn daily_totals(&self, week: Week) -> Result<Vec<DayTotal>> {
+    /// Temps actif de chaque jour de `first` à `last` inclus où il y en a
+    /// eu, du plus ancien au plus récent.
+    pub(crate) fn daily_totals(&self, first: Date, last: Date) -> Result<Vec<DayTotal>> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT s.local_date, SUM(s.active_ms) {COUNTED_FROM}
                AND s.local_date BETWEEN ?1 AND ?2
              GROUP BY s.local_date ORDER BY s.local_date"
         ))?;
-        let rows = statement.query_map(
-            params![week.first().to_string(), week.last().to_string()],
-            |row| {
-                Ok(DayTotal {
-                    date: date_column(row, 0)?,
-                    active: millis(row.get(1)?),
-                })
-            },
-        )?;
+        let rows = statement.query_map(params![first.to_string(), last.to_string()], |row| {
+            Ok(DayTotal {
+                date: date_column(row, 0)?,
+                active: millis(row.get(1)?),
+            })
+        })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
     /// Temps actif de chaque jeu joué de `first` à `last` inclus, du plus
     /// joué au moins joué. Un jeu sans temps actif n'y est pas.
-    fn game_totals(&self, first: Date, last: Date) -> Result<Vec<GameTotal>> {
+    pub(crate) fn game_totals(&self, first: Date, last: Date) -> Result<Vec<GameTotal>> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT t.id, {GAME_NAME}, SUM(s.active_ms) {COUNTED_FROM}
                AND s.local_date BETWEEN ?1 AND ?2
@@ -187,7 +184,7 @@ impl ReadStore {
     /// par l'index des dates (la sous-requête reprend les mêmes alias), et le
     /// minimum ne lit que ses sessions, au lieu de tout l'historique à chaque
     /// ouverture de l'accueil (docs/perf/agregats.md).
-    fn tracking_start(&self) -> Result<Option<DateTime>> {
+    pub(crate) fn tracking_start(&self) -> Result<Option<DateTime>> {
         let first: Option<i64> = self.conn.query_row(
             &format!(
                 "SELECT MIN(s.started_at + s.utc_offset_min * 60000) {COUNTED_FROM}
