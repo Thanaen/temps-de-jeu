@@ -7567,6 +7567,7 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-platform",
  "jiff",
+ "raw-window-handle",
  "rusqlite",
  "tdj-core",
  "tdj-platform",

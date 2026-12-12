@@ -7,10 +7,11 @@
 //! l'agent qui l'a lancé ferme son entrée standard (second clic sur l'icône,
 //! agent arrêté).
 //!
-//! La fenêtre a la hauteur du popover en jeu, et le panneau s'y colle du côté
-//! de l'icône sur un fond transparent : une session qui commence ou finit
-//! popover ouvert change le panneau, jamais la fenêtre, que GPUI ne sait
-//! agrandir que depuis un coin.
+//! La fenêtre a la hauteur du panneau dans l'état que l'agent voit au clic
+//! (en jeu ou non), et le panneau la remplit : sous Windows, un fond
+//! « transparent » reste teinté, et une marge vide se voyait. Une session qui
+//! commence popover ouvert agrandit la fenêtre, côté opposé à l'icône ; une
+//! qui finit laisse le panneau plus haut que son contenu.
 
 use std::time::{Duration, Instant};
 
@@ -42,10 +43,12 @@ actions!(popover, [Dismiss]);
 const NAME_LINE_HEIGHT: f32 = 1.25;
 
 /// Taille de la fenêtre : la largeur de la planche, et la hauteur du panneau
-/// en jeu, le plus haut, mesurée sur le rendu (la planche fait 227 px à
-/// l'arrondi des interlignes près).
+/// mesurée sur le rendu, en jeu (la planche fait 227 px à l'arrondi des
+/// interlignes près) et au repos (aucun jeu, agent injoignable ou d'une autre
+/// version : une ligne).
 pub const WIDTH: Pixels = px(312.);
-pub const HEIGHT: Pixels = px(228.);
+pub const HEIGHT_PLAYING: Pixels = px(228.);
+pub const HEIGHT_RESTING: Pixels = px(168.);
 
 /// Ce que font les deux lignes du bas. Sortis de l'écran : l'ouverture lance
 /// un processus, l'arrêt parle à l'agent.
@@ -63,8 +66,10 @@ pub struct Popover {
     /// La fenêtre a eu le focus une fois : avant, perdre le focus ne veut
     /// rien dire (elle s'ouvre).
     was_active: bool,
-    /// Le popover est au-dessus de l'icône : le panneau se colle en bas de
-    /// la fenêtre.
+    /// Hauteur de la fenêtre.
+    height: Pixels,
+    /// Le popover est au-dessus de l'icône : la fenêtre grandit vers le
+    /// haut.
     above: bool,
     /// Le temps du jour écrit en base, lu quand l'état en direct ne le donne
     /// pas : agent injoignable, ou dernier état d'un autre jour.
@@ -74,13 +79,15 @@ pub struct Popover {
 impl Popover {
     pub fn new(
         actions: Actions,
+        height: Pixels,
         above: bool,
         window: &mut Window,
         cx: &mut Context<Popover>,
     ) -> Popover {
         let feed = cx.global::<FeedHandle>().0.clone();
-        cx.observe(&feed, |popover: &mut Popover, _, cx| {
+        cx.observe_in(&feed, window, |popover: &mut Popover, _, window, cx| {
             popover.read_stored(cx);
+            popover.fit(window, cx);
             cx.notify();
         })
         .detach();
@@ -101,6 +108,7 @@ impl Popover {
             quit_focus: cx.focus_handle().tab_stop(true),
             actions,
             was_active: false,
+            height,
             above,
             stored: None,
         }
@@ -130,6 +138,19 @@ impl Popover {
             });
     }
 
+    /// Une session a commencé alors que la fenêtre a la hauteur du repos :
+    /// elle prend celle du panneau en jeu, qui sinon couperait les actions.
+    fn fit(&mut self, window: &mut Window, cx: &mut Context<Popover>) {
+        let now = self.feed.read(cx).now(Instant::now(), cx.global::<Clock>());
+        let playing = matches!(&now, FeedNow::Live(live) if live.current.is_some());
+        if !playing || self.height >= HEIGHT_PLAYING {
+            return;
+        }
+        let extra = HEIGHT_PLAYING - self.height;
+        self.height = HEIGHT_PLAYING;
+        grow(window, extra, self.above);
+    }
+
     fn open(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Popover>) {
         (self.actions.open_app)();
         cx.quit();
@@ -150,6 +171,7 @@ impl Render for Popover {
         let now = self.feed.read(cx).now(Instant::now(), clock);
         let today = today(&now, self.stored, clock, i18n, &colors);
         let panel = div()
+            .flex_1()
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -219,11 +241,7 @@ impl Render for Popover {
             .text_size(type_size::BODY)
             .line_height(relative(type_size::LINE_HEIGHT_TEXT))
             .text_color(colors.text_primary);
-        if self.above {
-            root.justify_end().child(panel)
-        } else {
-            root.child(panel)
-        }
+        root.child(panel)
     }
 }
 
@@ -319,7 +337,7 @@ fn state(
             None,
         ),
     };
-    let block = block.id("popover-state");
+    let block = block.flex_1().id("popover-state");
     match aria {
         Some(aria) => block
             .role(Role::Status)
@@ -392,6 +410,32 @@ fn playing(
                 ))),
         );
     (block, Some(aria))
+}
+
+/// Agrandit la fenêtre de `extra`. GPUI ne l'agrandit que vers le bas, depuis
+/// son coin haut gauche : au-dessus de l'icône, sous Windows, elle grandit
+/// vers le haut pour rester collée à la barre des tâches.
+fn grow(window: &mut Window, extra: Pixels, above: bool) {
+    #[cfg(windows)]
+    if above && let Some(hwnd) = hwnd(window) {
+        let physical = (extra / px(1.) * window.scale_factor()).round() as i32;
+        match tdj_platform::windows::grow_upward(hwnd, physical) {
+            Ok(()) => return,
+            Err(e) => eprintln!("temps-de-jeu : agrandissement du popover : {e}"),
+        }
+    }
+    let _ = above;
+    let bounds = window.bounds();
+    window.resize(gpui::size(bounds.size.width, bounds.size.height + extra));
+}
+
+#[cfg(windows)]
+fn hwnd(window: &Window) -> Option<isize> {
+    use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
+    match window.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+        _ => None,
+    }
 }
 
 /// Une ligne d'action, comme une entrée de menu : 32 px de haut, fond au

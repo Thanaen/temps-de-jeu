@@ -12,7 +12,8 @@ const GAP: Pixels = px(8.);
 pub struct Placement {
     /// Coin haut gauche de la fenêtre.
     pub origin: Point<Pixels>,
-    /// Au-dessus de l'icône : le panneau se colle au bas de la fenêtre.
+    /// Au-dessus de l'icône (barre des tâches en bas) : le popover grandit
+    /// vers le haut.
     pub above: bool,
 }
 

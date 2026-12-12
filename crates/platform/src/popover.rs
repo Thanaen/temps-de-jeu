@@ -6,6 +6,7 @@
 pub const POPOVER_ARG: &str = "--popover";
 const ANCHOR_ARG: &str = "--anchor";
 const DISPLAY_ARG: &str = "--display";
+const PLAYING_ARG: &str = "--playing";
 
 /// Ce que le popover écrit, seul sur sa ligne, à sa première image : l'agent
 /// mesure ainsi son délai d'apparition.
@@ -36,6 +37,9 @@ pub struct PopoverArgs {
     /// Sans ancre, le popover s'ouvre dans le coin de la zone de
     /// notification.
     pub anchor: Option<Anchor>,
+    /// Une session de jeu est ouverte : le popover prend la hauteur du
+    /// panneau en jeu.
+    pub playing: bool,
 }
 
 impl PopoverArgs {
@@ -51,6 +55,9 @@ impl PopoverArgs {
                 DISPLAY_ARG.to_owned(),
                 display.to_string(),
             ]),
+        }
+        if self.playing {
+            args.push(PLAYING_ARG.to_owned());
         }
         args
     }
@@ -76,7 +83,8 @@ impl PopoverArgs {
                     .map(|(icon, display)| Anchor::OnDisplay { display, icon })
             }
         };
-        Some(PopoverArgs { anchor })
+        let playing = args.iter().any(|arg| arg == PLAYING_ARG);
+        Some(PopoverArgs { anchor, playing })
     }
 }
 
