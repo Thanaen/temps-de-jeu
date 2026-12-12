@@ -7567,6 +7567,7 @@ dependencies = [
  "gpui-component",
  "gpui-pre",
  "gpui-pre-platform",
+ "image",
  "jiff",
  "raw-window-handle",
  "rusqlite",

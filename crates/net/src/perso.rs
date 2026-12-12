@@ -40,6 +40,16 @@ enum Method {
 }
 
 impl Repo {
+    /// Adresse web d'un fichier de la branche `branch`, que GitHub affiche
+    /// comme image dans une issue du même dépôt, même privé, pour qui peut
+    /// le lire. `None` hors de GitHub (une API de test).
+    pub fn raw_link(&self, branch: &str, path: &str) -> Option<String> {
+        let name = self.api.strip_prefix(GITHUB_API_REPOS)?;
+        Some(format!(
+            "https://github.com/{name}/blob/{branch}/{path}?raw=true"
+        ))
+    }
+
     /// Jeton, version de l'API, et délais d'un transfert long.
     fn authorize<B>(&self, request: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
         request
@@ -190,9 +200,11 @@ pub fn commit_files(
     .map(drop)
 }
 
+const GITHUB_API_REPOS: &str = "https://api.github.com/repos/";
+
 /// Adresse d'un dépôt GitHub dans l'API ; `name` : `propriétaire/nom`.
 pub fn github_api(name: &str) -> String {
-    format!("https://api.github.com/repos/{name}")
+    format!("{GITHUB_API_REPOS}{name}")
 }
 
 /// Une version publiée du build perso.

@@ -7,7 +7,7 @@ fn store(dir: &Path) -> Store {
 }
 
 /// Les retours et la copie de la base de chaque envoi reçu.
-type Jobs = Arc<Mutex<Vec<(Vec<PathBuf>, Option<Vec<u8>>)>>>;
+type Jobs = Arc<Mutex<Vec<(Vec<String>, Option<Vec<u8>>)>>>;
 
 /// Un envoi factice : garde les envois reçus, réussit ou échoue selon `ok`.
 fn sender(ok: bool) -> (SendFn, Jobs) {
@@ -15,7 +15,8 @@ fn sender(ok: bool) -> (SendFn, Jobs) {
     let seen = Arc::clone(&jobs);
     let send: SendFn = Arc::new(move |job: Job| {
         let snapshot = job.snapshot.as_ref().map(|p| std::fs::read(p).unwrap());
-        seen.lock().unwrap().push((job.feedback.clone(), snapshot));
+        let names = job.feedback.iter().map(Waiting::name).collect();
+        seen.lock().unwrap().push((names, snapshot));
         if ok {
             Sent {
                 feedback: job.feedback,
@@ -84,15 +85,45 @@ fn feedback_leaves_and_is_removed_once_sent() {
     let dir = tempfile::tempdir().unwrap();
     let store = store(dir.path());
     let perso = dir.path().join("perso");
-    tdj_store::perso::deposit_feedback(&perso, "deuxième", 2).unwrap();
-    tdj_store::perso::deposit_feedback(&perso, "premier", 1).unwrap();
-    let inbox = perso.join("retours");
+    tdj_store::perso::deposit_feedback(&perso, "deuxième", &[], 2).unwrap();
+    tdj_store::perso::deposit_feedback(&perso, "premier", &[], 1).unwrap();
     let (send, jobs) = sender(true);
     let mut reports = Reports::new(perso.clone(), send);
     settle(&mut reports, &store, Instant::now(), wall(T0));
     let sent = jobs.lock().unwrap()[0].0.clone();
-    assert_eq!(sent, [inbox.join("1.txt"), inbox.join("2.txt")]);
+    assert_eq!(sent, ["1", "2"]);
     assert!(tdj_store::perso::waiting_feedback(&perso).is_empty());
+}
+
+#[test]
+fn the_images_of_a_sent_feedback_are_removed_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(dir.path());
+    let perso = dir.path().join("perso");
+    let image = tdj_store::perso::Image {
+        kind: tdj_store::perso::ImageKind::Png,
+        bytes: vec![1, 2, 3],
+    };
+    tdj_store::perso::deposit_feedback(&perso, "capture", &[image], 1).unwrap();
+    let (send, _jobs) = sender(true);
+    let mut reports = Reports::new(perso.clone(), send);
+    settle(&mut reports, &store, Instant::now(), wall(T0));
+    let left: Vec<_> = std::fs::read_dir(perso.join("retours")).unwrap().collect();
+    assert!(left.is_empty());
+}
+
+#[test]
+fn images_are_shown_one_per_line_under_the_text() {
+    let paths = ["retours/7/01.png".to_owned(), "retours/7/02.jpg".to_owned()];
+    let github = Repo {
+        api: tdj_net::perso::github_api("moi/prive"),
+        token: String::new(),
+    };
+    let markdown = images_markdown(&github, &paths);
+    let lines: Vec<&str> = markdown.lines().collect();
+    assert_eq!(lines[..2], ["", ""]);
+    assert!(lines[2].starts_with("![Capture 1](") && lines[2].contains("retours/7/01.png"));
+    assert!(lines[3].starts_with("![Capture 2](") && lines[3].contains("retours/7/02.jpg"));
 }
 
 #[test]
@@ -100,7 +131,7 @@ fn a_failure_keeps_the_feedback_and_waits_before_retrying() {
     let dir = tempfile::tempdir().unwrap();
     let store = store(dir.path());
     let perso = dir.path().join("perso");
-    tdj_store::perso::deposit_feedback(&perso, "premier", 1).unwrap();
+    tdj_store::perso::deposit_feedback(&perso, "premier", &[], 1).unwrap();
     let (send, jobs) = sender(false);
     let mut reports = Reports::new(perso.clone(), send);
     let start = Instant::now();
