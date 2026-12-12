@@ -12,7 +12,7 @@ use tdj_core::identity::Title;
 use tdj_core::model::{Detection, GameId, Launcher, Precision, SessionId, SourceKind};
 use tdj_core::platform::{HourCycle, Weekday};
 use tdj_core::protocol::{CurrentSession, Outcome};
-use tdj_store::{DayTotal, GameTotal, NewSession, Store};
+use tdj_store::{DaySession, DayTotal, GameTotal, NewSession, Store};
 
 use super::model::{HistoryView, Range, View, heat, neighbor};
 use super::*;
@@ -46,6 +46,7 @@ fn period(first: Date, last: Date, days: &[(Date, u64)]) -> HistoryPeriod {
             name: "Astérie".into(),
             active: minutes(days.iter().map(|(_, m)| m).sum()),
         }],
+        sessions: Vec::new(),
     }
 }
 
@@ -103,7 +104,7 @@ fn shown(view: &HistoryView<'_>) -> Vec<Option<u64>> {
 #[test]
 fn a_month_has_a_value_from_the_tracking_start_to_today_only() {
     let period = december();
-    let view = HistoryView::compose(&period, &[], None, View::Month, SATURDAY, SATURDAY);
+    let view = HistoryView::compose(&period, None, View::Month, SATURDAY, SATURDAY);
     assert_eq!(view.total, minutes(535));
     let values = shown(&view);
     assert_eq!(values.len(), 31);
@@ -117,7 +118,7 @@ fn a_month_has_a_value_from_the_tracking_start_to_today_only() {
     // Les jours d'avant le début du suivi n'ont pas de valeur non plus.
     let mut late = december();
     late.tracking_start = Some(date(2026, 12, 4).at(18, 0, 0, 0));
-    let view = HistoryView::compose(&late, &[], None, View::Month, SATURDAY, SATURDAY);
+    let view = HistoryView::compose(&late, None, View::Month, SATURDAY, SATURDAY);
     assert_eq!(shown(&view)[..5], [None, None, None, Some(280), Some(125)]);
 }
 
@@ -165,22 +166,17 @@ fn the_period_arrows_stop_at_the_tracking_start_and_at_the_current_period() {
 
 #[test]
 fn the_session_in_progress_moves_today_its_row_and_its_game() {
-    let period = december();
     let start: Timestamp = "2026-12-05T20:00:00Z".parse().unwrap();
-    let sessions = [
-        day_session(1, "2026-12-05T14:00:00", 65, false),
-        day_session(2, "2026-12-05T20:00:00", 60, true),
-    ];
+    let period = HistoryPeriod {
+        sessions: vec![
+            day_session(1, "2026-12-05T14:00:00", 65, false),
+            day_session(2, "2026-12-05T20:00:00", 60, true),
+        ],
+        ..december()
+    };
     // La base a 125 min aujourd'hui, l'agent en annonce 131.
     let live = playing(start, SATURDAY, SATURDAY, 131);
-    let view = HistoryView::compose(
-        &period,
-        &sessions,
-        Some(&live),
-        View::Month,
-        SATURDAY,
-        SATURDAY,
-    );
+    let view = HistoryView::compose(&period, Some(&live), View::Month, SATURDAY, SATURDAY);
     assert_eq!(view.total, minutes(541));
     assert_eq!(view.slots[4].active, Some(minutes(131)));
     assert_eq!(view.selected_total, minutes(131));
@@ -192,7 +188,7 @@ fn the_session_in_progress_moves_today_its_row_and_its_game() {
     assert_eq!(view.games[0].active, minutes(541));
     // Une session restée ouverte quand l'agent ne la mesure plus n'est pas
     // « en cours ».
-    let view = HistoryView::compose(&period, &sessions, None, View::Month, SATURDAY, SATURDAY);
+    let view = HistoryView::compose(&period, None, View::Month, SATURDAY, SATURDAY);
     assert!(!view.rows[1].ongoing);
     assert_eq!(view.selected_total, minutes(125));
 }
@@ -202,7 +198,7 @@ fn a_session_started_yesterday_moves_nothing_today() {
     let period = december();
     let start: Timestamp = "2026-12-04T23:00:00Z".parse().unwrap();
     let live = playing(start, SATURDAY, date(2026, 12, 4), 0);
-    let view = HistoryView::compose(&period, &[], Some(&live), View::Month, SATURDAY, SATURDAY);
+    let view = HistoryView::compose(&period, Some(&live), View::Month, SATURDAY, SATURDAY);
     assert_eq!(view.total, minutes(535));
     assert_eq!(view.slots[4].active, Some(minutes(125)));
 }
@@ -218,7 +214,7 @@ fn a_year_has_twelve_months_measured_from_the_tracking_start() {
             (SATURDAY, 30),
         ],
     );
-    let view = HistoryView::compose(&year, &[], None, View::Year, SATURDAY, SATURDAY);
+    let view = HistoryView::compose(&year, None, View::Year, SATURDAY, SATURDAY);
     assert_eq!(
         shown(&view),
         [
@@ -361,7 +357,6 @@ fn shown_screen(fixture: &Fixture, cx: &mut VisualTestContext) -> Shown {
         let loaded = history.loaded.as_ref().expect("lu");
         let view = HistoryView::compose(
             &loaded.period,
-            &loaded.sessions,
             None,
             history.view,
             history.selected,
@@ -473,7 +468,10 @@ fn clicking_a_day_lists_its_sessions_in_the_order_they_started(cx: &mut TestAppC
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(*fixture.opened.borrow(), [Screen::Game(GameId(orbite))]);
+    assert_eq!(
+        *fixture.opened.borrow(),
+        [Screen::Game(GameId(orbite), Tab::History)]
+    );
 }
 
 #[gpui::test]
@@ -608,6 +606,42 @@ fn an_empty_base_shows_the_same_screen_at_zero(cx: &mut TestAppContext) {
         .history
         .update(cx, |history, cx| history.show(View::Year, cx));
     assert!(shown_screen(&fixture, cx).games.is_empty());
+}
+
+#[gpui::test]
+fn a_year_shows_five_games_then_unfolds_the_others(cx: &mut TestAppContext) {
+    let names = ["A", "B", "C", "D", "E", "F", "G"];
+    let sessions: Vec<_> = names
+        .iter()
+        .enumerate()
+        .map(|(n, name)| (*name, "2026-11-20T18:00:00", 70 - n as i64))
+        .collect();
+    let (fixture, cx) = open(cx, SATURDAY_EVENING, &sessions);
+    fixture
+        .history
+        .update(cx, |history, cx| history.show(View::Year, cx));
+    cx.run_until_parked();
+    assert_eq!(shown_screen(&fixture, cx).games.len(), 7);
+    assert!(cx.debug_bounds("rank-4").is_some());
+    assert!(cx.debug_bounds("rank-5").is_none());
+    let expander = |fixture: &Fixture, cx: &mut VisualTestContext| {
+        fixture.history.read_with(cx, |history, cx| {
+            let i18n = cx.global::<I18n>();
+            (history.expanded, i18n.count_in_year(2, 2026))
+        })
+    };
+    assert_eq!(
+        expander(&fixture, cx),
+        (false, "et 2 autres jeux en 2026".into())
+    );
+    click(cx, "history-expander");
+    assert!(expander(&fixture, cx).0);
+    assert!(cx.debug_bounds("rank-6").is_some());
+    // Une autre période replie la liste.
+    fixture
+        .history
+        .update(cx, |history, cx| history.show(View::Month, cx));
+    assert!(!expander(&fixture, cx).0);
 }
 
 #[gpui::test]

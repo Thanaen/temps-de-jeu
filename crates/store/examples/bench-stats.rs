@@ -1,5 +1,6 @@
 //! Banc des agrégats lus par l'interface et l'agent (docs/perf/agregats.md) :
-//! accueil (`week_stats`), liste Jeux (`library`), fiche (`game_detail`) et
+//! accueil (`week_stats`), liste Jeux (`library`), fiche (`game_detail`),
+//! Historique (`history_period`, un mois et une année) et
 //! total du jour de l'agent (`today_active_ms`), sur un historique
 //! synthétique et reproductible.
 //!
@@ -12,7 +13,7 @@ use std::time::{Duration, Instant};
 use jiff::civil::Date;
 use rusqlite::params;
 use tdj_core::platform::Weekday;
-use tdj_store::{GameId, ReadStore, Store};
+use tdj_store::{GameId, HistoryDetail, ReadStore, Store};
 
 /// Générateur congruentiel : le même historique à chaque exécution.
 struct Lcg(u64);
@@ -60,6 +61,16 @@ fn main() {
     });
     measure("game_detail", runs, || {
         read.game_detail(GameId(1)).unwrap();
+    });
+    measure("history (mois)", runs, || {
+        let first = today.first_of_month();
+        read.history_period(first, first.last_of_month(), HistoryDetail::Day(today))
+            .unwrap();
+    });
+    measure("history (année)", runs, || {
+        let first = today.first_of_year();
+        read.history_period(first, today.last_of_year(), HistoryDetail::Games)
+            .unwrap();
     });
     let writer = Store::open(&path).unwrap();
     measure("today_active_ms", runs, || {

@@ -71,6 +71,8 @@ pub struct GameSheet {
     /// Le jeu montré ; `None` quand la fiche est fermée : elle ne relit
     /// plus rien.
     game: Option<GameId>,
+    /// L'onglet d'où la fiche a été ouverte : le lien de retour y ramène.
+    back: Tab,
     loaded: Option<Loaded>,
     /// Par semaine d'abord : c'est l'évolution dans le temps que la fiche
     /// raconte (FR-011).
@@ -101,6 +103,7 @@ impl GameSheet {
         GameSheet {
             feed,
             game: None,
+            back: Tab::Games,
             loaded: None,
             period: Grouping::Weeks,
             shown: SHOWN_SESSIONS,
@@ -131,8 +134,9 @@ impl GameSheet {
     }
 
     /// Ouvre la fiche de `game`, en haut, par semaine, la liste repliée.
-    pub fn show(&mut self, game: GameId, cx: &mut Context<GameSheet>) {
+    pub fn show(&mut self, game: GameId, back: Tab, cx: &mut Context<GameSheet>) {
         self.loaded = None;
+        self.back = back;
         self.period = Grouping::Weeks;
         self.shown = SHOWN_SESSIONS;
         self.game = Some(game);
@@ -145,7 +149,7 @@ impl GameSheet {
         self.game = None;
     }
 
-    /// Le lien « Jeux » : le premier arrêt de tabulation de la fiche.
+    /// Le lien de retour : le premier arrêt de tabulation de la fiche.
     pub fn back_focus(&self) -> &FocusHandle {
         &self.back_focus
     }
@@ -180,7 +184,7 @@ impl GameSheet {
             }
             Some(None) => {
                 self.loaded = None;
-                cx.emit(Screen::Tab(Tab::Games));
+                cx.emit(Screen::Tab(self.back));
             }
             None => {}
         }
@@ -637,10 +641,10 @@ impl Render for GameSheet {
         let i18n = cx.global::<I18n>();
         let back = back_link(
             "game-back",
-            i18n.text(Text::TabGames),
+            i18n.text(self.back.msg()),
             &self.back_focus,
             &colors,
-            cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(Screen::Tab(Tab::Games))),
+            cx.listener(|sheet, _: &ClickEvent, _, cx| cx.emit(Screen::Tab(sheet.back))),
         );
         let mut content = div()
             .w_full()

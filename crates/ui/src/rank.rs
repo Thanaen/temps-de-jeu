@@ -41,6 +41,7 @@ fn rank_row(
     };
     div()
         .id(("rank", index))
+        .debug_selector(move || format!("rank-{index}"))
         .role(Role::ListItem)
         .aria_label(spoken(game, i18n))
         .flex()

@@ -55,6 +55,12 @@ others-week =
        *[other] et { $number } autres jeux cette semaine
     }
 
+others-year =
+    { $count ->
+        [one] et { $number } autre jeu en { $year }
+       *[other] et { $number } autres jeux en { $year }
+    }
+
 # Écart avec la semaine d'avant, arrêtée au même jour et à la même heure.
 compare-same = Autant que la semaine dernière à ce stade
 compare-more = { $duration } de plus que la semaine dernière à ce stade
@@ -299,7 +305,7 @@ history-total = Temps de jeu
 history-chart-days = Temps de jeu par jour
 history-chart-months = Temps de jeu par mois
 history-months-caption = Par mois, en heures
-# La légende des teintes du calendrier, lue d'un bloc.
+# La légende des teintes du calendrier, lue d’un bloc.
 history-scale = Échelle : de moins à plus de temps de jeu
 history-less = Moins
 history-more = Plus
@@ -334,7 +340,7 @@ month-name =
        *[12] décembre
     }
 month-year = { month-name } { $year }
-# Sous la barre d'un mois, dans les douze barres de l’année.
+# Sous la barre d’un mois, dans les douze barres de l’année.
 month-initial =
     { $month ->
         [1] J

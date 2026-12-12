@@ -55,6 +55,12 @@ others-week =
        *[other] and { $number } other games this week
     }
 
+others-year =
+    { $count ->
+        [one] and { $number } other game in { $year }
+       *[other] and { $number } other games in { $year }
+    }
+
 # Gap with last week, stopped at the same day and hour.
 compare-same = Same as last week at this point
 compare-more = { $duration } more than last week at this point

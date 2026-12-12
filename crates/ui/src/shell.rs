@@ -158,7 +158,7 @@ impl Shell {
         }
         if screen != self.screen {
             let from = std::mem::replace(&mut self.screen, screen);
-            if matches!(from, Screen::Game(_)) {
+            if matches!(from, Screen::Game(..)) {
                 self.game.update(cx, |game, _| game.close());
             }
             self.enter(screen, from, window, cx);
@@ -174,20 +174,25 @@ impl Shell {
         match screen {
             Screen::Tab(Tab::Home) => self.home.update(cx, |home, _| home.scroll_to_top()),
             Screen::Tab(Tab::History) => {
-                self.history
-                    .update(cx, |history, _| history.scroll_to_top());
+                self.history.update(cx, |history, cx| {
+                    if matches!(from, Screen::Game(..)) {
+                        history.come_back(window, cx);
+                    } else {
+                        history.scroll_to_top();
+                    }
+                });
             }
             Screen::Tab(Tab::Games) => {
-                if let Screen::Game(id) = from {
+                if let Screen::Game(id, _) = from {
                     self.games
                         .update(cx, |games, cx| games.come_back(id, window, cx));
                 } else {
                     self.games.update(cx, |games, cx| games.enter(window, cx));
                 }
             }
-            Screen::Game(id) => {
+            Screen::Game(id, back) => {
                 self.game.update(cx, |game, cx| {
-                    game.show(id, cx);
+                    game.show(id, back, cx);
                     window.focus(game.back_focus(), cx);
                 });
             }
@@ -413,7 +418,7 @@ impl Render for Shell {
             Screen::Tab(Tab::Games) => self.games.clone().into_any_element(),
             Screen::Tab(Tab::Settings) => self.settings.clone().into_any_element(),
             Screen::Unrecognized => self.unrecognized.render(cx).into_any_element(),
-            Screen::Game(_) => self.game.clone().into_any_element(),
+            Screen::Game(..) => self.game.clone().into_any_element(),
         };
         div()
             .id("shell")

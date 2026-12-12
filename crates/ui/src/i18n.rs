@@ -159,6 +159,14 @@ message_ids! {
 }
 
 message_ids! {
+    /// Un texte accordé avec un nombre et qui nomme une année : seule
+    /// [`I18n::count_in_year`] les appelle.
+    CountedYear {
+        OthersYear => "others-year",
+    }
+}
+
+message_ids! {
     /// Les jours du calendrier : numéros en paramètres, mots dans le
     /// catalogue. Seules les méthodes de dates de [`I18n`] les appellent.
     Calendar {
@@ -727,6 +735,16 @@ impl I18n {
         args.set(message.variable(), n);
         args.set("number", number(n, self.lang));
         self.format(message.id(), Some(&args))
+    }
+
+    /// « et 3 autres jeux en 2026 » : les jeux de l'année sous les cinq
+    /// premiers.
+    pub fn count_in_year(&self, n: u64, year: i16) -> String {
+        let mut args = FluentArgs::new();
+        args.set("count", n);
+        args.set("number", number(n, self.lang));
+        args.set("year", year.to_string());
+        self.format(CountedYear::OthersYear.id(), Some(&args))
     }
 
     /// Durée écrite, comme l'écran l'affiche : « 2 h 05 », « 41 min », « moins

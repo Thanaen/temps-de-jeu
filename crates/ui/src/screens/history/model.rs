@@ -150,11 +150,10 @@ fn day_total(period: &HistoryPeriod, date: Date) -> Duration {
 }
 
 impl<'a> HistoryView<'a> {
-    /// `sessions` sont celles du jour `selected` ; `period` est la période
-    /// de `view` qui le contient.
+    /// `period` est la période de `view` qui contient `selected`, avec les
+    /// sessions de ce jour.
     pub fn compose(
-        period: &HistoryPeriod,
-        sessions: &'a [DaySession],
+        period: &'a HistoryPeriod,
         live: Option<&'a LiveNow>,
         view: View,
         selected: Date,
@@ -210,7 +209,8 @@ impl<'a> HistoryView<'a> {
                 .collect(),
         };
         let measuring = live.and_then(|live| live.current.as_ref());
-        let rows: Vec<Row<'a>> = sessions
+        let rows: Vec<Row<'a>> = period
+            .sessions
             .iter()
             .map(|session| {
                 let ongoing = session.is_open

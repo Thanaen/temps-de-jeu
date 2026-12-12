@@ -29,8 +29,9 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Task, Window, div, px, relative,
 };
 use jiff::civil::Date;
+use tdj_core::model::SessionId;
 use tdj_core::platform::Weekday;
-use tdj_store::{DaySession, HistoryPeriod};
+use tdj_store::{GameTotal, HistoryDetail, HistoryPeriod};
 
 use crate::appearance::Appearance;
 use crate::button::icon_button;
@@ -43,10 +44,11 @@ use crate::env::Env;
 use crate::feed::Feed;
 use crate::i18n::{I18n, Template, Text};
 use crate::icon::Icon;
+use crate::link::expander;
 use crate::rank::rank_list;
 use crate::scroll::ScrollArea;
 use crate::segmented::{Segment, segmented};
-use crate::tab::Screen;
+use crate::tab::{Screen, Tab};
 use crate::text::{capitalized, label, notice, small};
 use crate::theme::{Colors, size, space, type_size};
 
@@ -62,9 +64,8 @@ struct Loaded {
     version: u64,
     view: View,
     selected: Date,
+    /// Avec les sessions du jour choisi, ou les jeux pour une année.
     period: HistoryPeriod,
-    /// Les sessions du jour choisi ; aucune pour une année.
-    sessions: Vec<DaySession>,
 }
 
 pub struct History {
@@ -83,6 +84,12 @@ pub struct History {
     day_focus: Vec<FocusHandle>,
     /// Un focus par session du jour choisi, ajoutés au besoin.
     row_focus: Vec<FocusHandle>,
+    /// La session dont la fiche du jeu a été ouverte : son focus revient au
+    /// retour.
+    opened: Option<SessionId>,
+    /// Les jeux de l'année au-delà des cinq premiers sont montrés.
+    expanded: bool,
+    expander_focus: FocusHandle,
     _minute: Task<()>,
 }
 
@@ -116,6 +123,9 @@ impl History {
             view_focus: View::ALL.map(|_| cx.focus_handle().tab_stop(true)),
             day_focus: (0..31).map(|_| cx.focus_handle()).collect(),
             row_focus: Vec::new(),
+            opened: None,
+            expanded: false,
+            expander_focus: cx.focus_handle().tab_stop(true),
             _minute: cx.spawn(async move |history, cx| {
                 loop {
                     let wait = cx.update(|cx| until_next_minute(cx.global::<Clock>().now()));
@@ -141,9 +151,31 @@ impl History {
         self.scroll.scroll_to_top();
     }
 
+    /// Au retour de la fiche d'un jeu, la page reste où elle était et le
+    /// focus revient sur la session qui l'a ouverte (design-system.md,
+    /// « Ligne de jeu »).
+    pub fn come_back(&mut self, window: &mut Window, cx: &mut Context<History>) {
+        let Some(opened) = self.opened.take() else {
+            return;
+        };
+        let row = self
+            .loaded
+            .as_ref()
+            .filter(|l| l.view == self.view && l.selected == self.selected)
+            .and_then(|l| l.period.sessions.iter().position(|s| s.id == opened));
+        if let Some(focus) = row.and_then(|row| self.row_focus.get(row)) {
+            window.focus(focus, cx);
+        }
+    }
+
     #[cfg(test)]
     pub fn scroll_to(&self, y: gpui::Pixels) {
         self.scroll.scroll_to(y);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn row_focus_for_test(&self, row: usize) -> Option<FocusHandle> {
+        self.row_focus.get(row).cloned()
     }
 
     #[cfg(test)]
@@ -181,21 +213,19 @@ impl History {
             return;
         }
         let (first, last) = view.period(selected, Self::first_weekday(cx));
-        let read = cx.global::<Database>().read(|store| {
-            let period = store.history_period(first, last)?;
-            let sessions = match view {
-                View::Year => Vec::new(),
-                View::Week | View::Month => store.day_sessions(selected)?,
-            };
-            Ok((period, sessions))
-        });
-        if let Some((period, sessions)) = read {
+        let detail = match view {
+            View::Year => HistoryDetail::Games,
+            View::Week | View::Month => HistoryDetail::Day(selected),
+        };
+        if let Some(period) = cx
+            .global::<Database>()
+            .read(|store| store.history_period(first, last, detail))
+        {
             self.loaded = Some(Loaded {
                 version,
                 view,
                 selected,
                 period,
-                sessions,
             });
         }
     }
@@ -203,6 +233,7 @@ impl History {
     fn select(&mut self, day: Date, cx: &mut Context<History>) {
         if self.selected != day {
             self.selected = day;
+            self.expanded = false;
             self.refresh(cx);
             cx.notify();
         }
@@ -211,6 +242,7 @@ impl History {
     fn show(&mut self, view: View, cx: &mut Context<History>) {
         if self.view != view {
             self.view = view;
+            self.expanded = false;
             self.refresh(cx);
             cx.notify();
         }
@@ -478,13 +510,7 @@ impl History {
                         colors.text_secondary,
                     ))
                 } else {
-                    let shown = view.games.len().min(TOP_GAMES);
-                    column.child(rank_list(
-                        &view.games[..shown],
-                        i18n,
-                        colors,
-                        cx.global::<Covers>(),
-                    ))
+                    self.top_games(&view.games, period.first, i18n, colors, cx)
                 }
             }
             View::Week | View::Month => {
@@ -512,7 +538,11 @@ impl History {
                         colors.text_secondary,
                     ))
                 } else {
-                    let games: Vec<_> = view.rows.iter().map(|row| row.session.game).collect();
+                    let opened: Vec<_> = view
+                        .rows
+                        .iter()
+                        .map(|row| (row.session.id, row.session.game))
+                        .collect();
                     let entity = cx.entity().downgrade();
                     column.child(session_list(
                         &view.rows,
@@ -521,8 +551,13 @@ impl History {
                         colors,
                         cx.global::<Covers>(),
                         move |index, _, cx| {
-                            let game = games[index];
-                            entity.update(cx, |_, cx| cx.emit(Screen::Game(game))).ok();
+                            let (session, game) = opened[index];
+                            entity
+                                .update(cx, |history, cx| {
+                                    history.opened = Some(session);
+                                    cx.emit(Screen::Game(game, Tab::History));
+                                })
+                                .ok();
                         },
                     ))
                 }
@@ -536,34 +571,78 @@ impl History {
     }
 }
 
+impl History {
+    /// Les cinq jeux les plus joués de l'année, puis un bouton qui déplie
+    /// les autres, comme sur l'accueil.
+    fn top_games(
+        &self,
+        games: &[GameTotal],
+        first: Date,
+        i18n: &I18n,
+        colors: &Colors,
+        cx: &Context<History>,
+    ) -> Div {
+        let collapsible = games.len() > TOP_GAMES;
+        let shown = if self.expanded || !collapsible {
+            games.len()
+        } else {
+            TOP_GAMES
+        };
+        let list = div().flex().flex_col().child(rank_list(
+            &games[..shown],
+            i18n,
+            colors,
+            cx.global::<Covers>(),
+        ));
+        if !collapsible {
+            return list;
+        }
+        let text = if self.expanded {
+            i18n.text(Text::HomeCollapse)
+        } else {
+            i18n.count_in_year((games.len() - shown) as u64, first.year())
+        };
+        list.child(
+            div().mt(space::S1).flex().child(
+                expander(
+                    "history-expander",
+                    text,
+                    self.expanded,
+                    &self.expander_focus,
+                    colors,
+                    cx.listener(|history, _: &ClickEvent, _, cx| {
+                        history.expanded = !history.expanded;
+                        if !history.expanded {
+                            // La liste se replie : la page revient pour que le bouton reste visible.
+                            history.scroll.scroll_to_top();
+                        }
+                        cx.notify();
+                    }),
+                )
+                .debug_selector(|| "history-expander".into()),
+            ),
+        )
+    }
+}
+
 impl Render for History {
     fn render(&mut self, _: &mut Window, cx: &mut Context<History>) -> impl IntoElement {
-        let rows = self.loaded.as_ref().map_or(0, |l| l.sessions.len());
-        while self.row_focus.len() < rows {
-            self.row_focus.push(cx.focus_handle().tab_stop(true));
-        }
         let colors = Appearance::colors(cx);
         let now = self.feed.read(cx).now(Instant::now(), cx.global::<Clock>());
         let (first, last) = self.view.period(self.selected, Self::first_weekday(cx));
-        let empty = HistoryPeriod {
-            first,
-            last,
-            tracking_start: None,
-            days: Vec::new(),
-            games: Vec::new(),
+        // Une lecture ratée laisse l'ancienne période : elle n'est pas
+        // dessinée sous un autre choix.
+        let empty = HistoryPeriod::empty(first, last);
+        let period = match &self.loaded {
+            Some(loaded) if loaded.view == self.view && loaded.selected == self.selected => {
+                &loaded.period
+            }
+            _ => &empty,
         };
-        let (period, sessions) = match &self.loaded {
-            Some(loaded) => (&loaded.period, loaded.sessions.as_slice()),
-            None => (&empty, [].as_slice()),
-        };
-        let view = HistoryView::compose(
-            period,
-            sessions,
-            now.live(),
-            self.view,
-            self.selected,
-            self.today,
-        );
+        while self.row_focus.len() < period.sessions.len() {
+            self.row_focus.push(cx.focus_handle().tab_stop(true));
+        }
+        let view = HistoryView::compose(period, now.live(), self.view, self.selected, self.today);
         let i18n = cx.global::<I18n>();
         let content = div()
             .w_full()

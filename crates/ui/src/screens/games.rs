@@ -45,7 +45,7 @@ use crate::name::{NameStyle, name_label};
 use crate::scroll::ListArea;
 use crate::search::{Enter, Escape, MoveDown, SearchField};
 use crate::segmented::{Segment, segmented};
-use crate::tab::Screen;
+use crate::tab::{Screen, Tab};
 use crate::text::{exposed, notice};
 use crate::theme::{Colors, radius, size, space, type_size};
 
@@ -328,7 +328,7 @@ impl Games {
                         return;
                     }
                     if let Some(first) = games.shown_games().next().map(|game| game.id) {
-                        cx.emit(Screen::Game(first));
+                        cx.emit(Screen::Game(first, Tab::Games));
                         cx.stop_propagation();
                     }
                 }))
@@ -642,7 +642,9 @@ fn game_row(index: usize, game: &LibraryGame, nav: RowNav, today: Date, cx: &App
                         .hover(|style| style.bg(colors.bg_hover))
                         .focus_visible(move |style| style.shadow(ring.clone()))
                         .on_click(move |_: &ClickEvent, _, cx| {
-                            screen.update(cx, |_, cx| cx.emit(Screen::Game(id))).ok();
+                            screen
+                                .update(cx, |_, cx| cx.emit(Screen::Game(id, Tab::Games)))
+                                .ok();
                         })
                         .child(
                             columns(

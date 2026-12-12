@@ -9,16 +9,26 @@
 
 use std::time::Duration;
 
+use jiff::Timestamp;
 use jiff::civil::{Date, DateTime};
-use jiff::{Timestamp, ToSpan};
 use tdj_core::model::{GameId, SessionId};
 
 use crate::counted::{COUNTED_FROM, GAME_NAME};
 use crate::stats::{DayTotal, GameTotal, millis, timestamp, wall_time};
 use crate::{ReadStore, Result};
 
+/// Ce que la colonne de droite montre à côté de la période.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryDetail {
+    /// Les sessions de ce jour : vues Semaine et Mois.
+    Day(Date),
+    /// Les jeux les plus joués de la période : vue Année.
+    Games,
+}
+
 /// Une période de l'Historique, d'un seul instantané de la base : le total,
-/// les jours et la liste des jeux se recoupent (DESIGN.md, règle 16).
+/// les jours, la liste des jeux et les sessions du jour se recoupent
+/// (DESIGN.md, règle 16).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryPeriod {
     pub first: Date,
@@ -29,31 +39,28 @@ pub struct HistoryPeriod {
     /// Les jours avec du temps de jeu, du plus ancien au plus récent ; un
     /// jour sans session n'a pas de ligne.
     pub days: Vec<DayTotal>,
-    /// Les jeux joués sur la période, du plus joué au moins joué.
+    /// Avec [`HistoryDetail::Games`] : les jeux joués sur la période, du
+    /// plus joué au moins joué. Vide sinon.
     pub games: Vec<GameTotal>,
+    /// Avec [`HistoryDetail::Day`] : les sessions de ce jour. Vide sinon.
+    pub sessions: Vec<DaySession>,
 }
 
 impl HistoryPeriod {
-    pub fn total(&self) -> Duration {
-        self.days.iter().map(|d| d.active).sum()
+    /// Rien de lu : la base est absente ou illisible.
+    pub fn empty(first: Date, last: Date) -> HistoryPeriod {
+        HistoryPeriod {
+            first,
+            last,
+            tracking_start: None,
+            days: Vec::new(),
+            games: Vec::new(),
+            sessions: Vec::new(),
+        }
     }
 
-    /// Le temps de chaque mois de la période où il y en a eu, du plus
-    /// ancien au plus récent, sous le premier jour du mois : les douze
-    /// barres de la vue Année.
-    pub fn months(&self) -> Vec<DayTotal> {
-        let mut months: Vec<DayTotal> = Vec::new();
-        for day in &self.days {
-            let month = day.date.first_of_month();
-            match months.last_mut() {
-                Some(last) if last.date == month => last.active += day.active,
-                _ => months.push(DayTotal {
-                    date: month,
-                    active: day.active,
-                }),
-            }
-        }
-        months
+    pub fn total(&self) -> Duration {
+        self.days.iter().map(|d| d.active).sum()
     }
 }
 
@@ -78,34 +85,33 @@ pub struct DaySession {
 
 impl ReadStore {
     /// La période de `first` à `last` inclus (dates locales) : une semaine,
-    /// un mois ou une année.
-    pub fn history_period(&self, first: Date, last: Date) -> Result<HistoryPeriod> {
+    /// un mois ou une année, avec ce que `detail` demande.
+    pub fn history_period(
+        &self,
+        first: Date,
+        last: Date,
+        detail: HistoryDetail,
+    ) -> Result<HistoryPeriod> {
         let snapshot = self.conn.unchecked_transaction()?;
+        let (games, sessions) = match detail {
+            HistoryDetail::Games => (self.game_totals(first, last)?, Vec::new()),
+            HistoryDetail::Day(day) => (Vec::new(), self.day_sessions(day)?),
+        };
         let period = HistoryPeriod {
             first,
             last,
             tracking_start: self.tracking_start()?,
             days: self.daily_totals(first, last)?,
-            games: self.game_totals(first, last)?,
+            games,
+            sessions,
         };
         snapshot.commit()?;
         Ok(period)
     }
 
-    /// L'année civile de `day`, du 1er janvier au 31 décembre.
-    pub fn history_year(&self, day: Date) -> Result<HistoryPeriod> {
-        let first = day.first_of_year();
-        self.history_period(first, first + 1.year() - 1.day())
-    }
-
-    /// Le mois de `day`, du 1er au dernier jour.
-    pub fn history_month(&self, day: Date) -> Result<HistoryPeriod> {
-        self.history_period(day.first_of_month(), day.last_of_month())
-    }
-
     /// Les sessions du jour `date` (la date locale où elles ont commencé),
     /// dans l'ordre où elles ont commencé.
-    pub fn day_sessions(&self, date: Date) -> Result<Vec<DaySession>> {
+    fn day_sessions(&self, date: Date) -> Result<Vec<DaySession>> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT s.id, t.id, {GAME_NAME}, s.started_at, s.ended_at, s.utc_offset_min,
                     s.active_ms, s.is_open

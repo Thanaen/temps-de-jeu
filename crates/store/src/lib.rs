@@ -25,7 +25,7 @@ mod test_history;
 mod write;
 
 pub use game_detail::{GameDetail, GameSession, PriorTime};
-pub use history::{DaySession, HistoryPeriod};
+pub use history::{DaySession, HistoryDetail, HistoryPeriod};
 pub use library::{LastSession, LibraryGame, LibraryOrder};
 pub use live::GameName;
 pub use metadata::{MetadataOutcome, MetadataRequest, RETRY_AFTER_MS};
