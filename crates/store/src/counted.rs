@@ -22,44 +22,10 @@ pub(crate) const GAME_NAME: &str =
     "COALESCE(NULLIF(t.custom_name, ''), NULLIF(md.official_name, ''), t.detected_name)";
 
 /// Condition à ajouter à [`COUNTED_FROM`] pour les sessions comptées du jeu
-/// `?1` (le sien et ceux fusionnés dans le sien). La seconde moitié ne change
-/// pas le résultat : elle fait passer SQLite par l'index du jeu d'origine
-/// plutôt que de lire toutes les sessions (docs/perf/agregats.md).
+/// `?1`. `t.id = ?1` les définit : le jeu pour les stats est `?1`. La
+/// condition sur `s.origin_game_id` (le jeu ou un jeu fusionné dans le sien)
+/// en découle et ne retire aucune ligne ; elle fait passer SQLite par l'index
+/// du jeu d'origine, que `t.id` seul ne permet pas, au lieu de lire toutes les
+/// sessions (docs/perf/agregats.md).
 pub(crate) const OF_GAME: &str = "AND t.id = ?1
      AND s.origin_game_id IN (SELECT id FROM game WHERE id = ?1 OR merged_into = ?1)";
-
-#[cfg(test)]
-mod tests {
-    use crate::game_detail::{DETAIL_DAYS, DETAIL_SESSIONS};
-    use crate::stats::TRACKING_START;
-
-    /// Plan de `sql` : une ligne par étape.
-    fn plan(sql: &str) -> Vec<String> {
-        let dir = tempfile::tempdir().unwrap();
-        let store = crate::Store::open(&dir.path().join("t.db")).unwrap();
-        let conn = store.connection();
-        let mut statement = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
-        let ones = vec![1; statement.parameter_count()];
-        let rows = statement
-            .query_map(rusqlite::params_from_iter(ones), |row| {
-                row.get::<_, String>(3)
-            })
-            .unwrap();
-        rows.collect::<Result<_, _>>().unwrap()
-    }
-
-    /// Garde-fou des agrégats : ni l'accueil ni la fiche d'un jeu ne lisent
-    /// toutes les sessions de l'historique.
-    #[test]
-    fn home_and_game_queries_do_not_read_the_whole_history() {
-        for sql in [&*DETAIL_SESSIONS, &*DETAIL_DAYS, &*TRACKING_START] {
-            let plan = plan(sql);
-            assert!(
-                !plan
-                    .iter()
-                    .any(|step| step == "SCAN s" || step == "SEARCH s"),
-                "{sql}\n{plan:#?}"
-            );
-        }
-    }
-}

@@ -176,3 +176,21 @@ fn an_open_session_is_marked_with_its_last_checkpoint() {
     let open: Vec<bool> = asterie.sessions.iter().map(|s| s.is_open).collect();
     assert_eq!(open, [true, false, false, false]);
 }
+
+/// Garde-fou des agrégats (docs/perf/agregats.md) : la fiche d'un jeu ne lit
+/// que ses sessions, pas celles des autres jeux de l'historique.
+#[test]
+fn a_game_page_reads_only_its_own_sessions() {
+    let steps = |days| {
+        let (_dir, mut read) = long_history(days);
+        vm_steps(&mut read, |read| {
+            let detail = read.game_detail(GameId(1)).unwrap().unwrap();
+            assert_eq!(detail.sessions.len(), 10);
+        })
+    };
+    let (short, long) = (steps(200), steps(2000));
+    assert!(
+        long < short * 2,
+        "{short} pas sur 200 jours, {long} sur 2 000"
+    );
+}

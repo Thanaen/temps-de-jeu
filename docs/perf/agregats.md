@@ -16,16 +16,16 @@ Conditions de la mesure : conteneur Linux, 4 cœurs Xeon à 2,1 GHz, release de 
 
 `EXPLAIN QUERY PLAN` sur la base du banc :
 
-- **Accueil.** Ses requêtes de la semaine passent par l'index `session_local_date` (moins de 0,1 ms). Mais le début du suivi, `MIN(started_at + décalage)` sur toutes les sessions comptées, lit tout l'historique (`SCAN s`). C'est 4,4 des 4,4 ms, et le coût grandit avec chaque jour joué.
-- **Fiche d'un jeu.** Le filtre `t.id = ?1` porte sur le jeu pour les stats, `COALESCE(g.merged_into, g.id)`, qu'aucun index ne connaît. Avec l'ordre des sessions (`ORDER BY started_at`) ou le regroupement par jour, SQLite lit alors toutes les sessions pour garder celles du jeu.
+- **Accueil.** Ses requêtes de la semaine passent par l'index `session_local_date` (moins de 0,1 ms). Mais le début du suivi, `MIN(started_at + décalage)` sur toutes les sessions comptées, lit toute la table (étape `SEARCH s` sans index). C'est la quasi-totalité des 4,4 ms, et le coût grandit avec chaque jour joué.
+- **Fiche d'un jeu.** Le filtre `t.id = ?1` porte sur le jeu pour les stats, `COALESCE(g.merged_into, g.id)`, qu'aucun index ne connaît. SQLite lit alors toutes les sessions pour garder celles du jeu : `SCAN s` pour la liste des sessions, `SCAN s USING INDEX session_local_date` (tout l'index, dans l'ordre des jours) pour le temps par jour.
 - **Liste Jeux.** Elle additionne toutes les sessions de tous les jeux : le travail grandit forcément avec l'historique.
 - **Total du jour.** Il passe par l'index des dates : 14 µs, rien à gagner.
 
 ## Changement
 
-- **Début du suivi** (`stats.rs`, `TRACKING_START`). `local_date` est la date murale du début d'une session (FR-054), donc la première session comptée tombe le jour local le plus ancien. La requête trouve ce jour par l'index des dates, en s'arrêtant à la première session comptée, puis prend le minimum de ce seul jour. Le résultat est le même.
+- **Début du suivi** (`stats.rs`, `tracking_start`). `local_date` est la date murale du début d'une session (FR-054), donc la première session comptée tombe le jour local le plus ancien. La requête trouve ce jour par l'index des dates, en s'arrêtant à la première session comptée, puis prend le minimum de ce seul jour. Le résultat est le même.
 - **Fiche** (`counted.rs`, `OF_GAME`). La condition `t.id = ?1` est complétée par `s.origin_game_id IN (le jeu et ceux fusionnés dans le sien)`. Le résultat ne change pas, et SQLite passe par l'index `session_origin_game`.
-- **Garde-fou** : `counted::tests::home_and_game_queries_do_not_read_the_whole_history` lit le plan des trois requêtes concernées (sessions et jours de la fiche, début du suivi) et refuse toute lecture complète de la table `session`. Le test échoue avec l'une ou l'autre des anciennes requêtes. Les tests de `stats`, `game_detail` et `library` vérifient que les sorties n'ont pas changé, fusions et effacements compris.
+- **Garde-fous** : `stats::tests::the_home_screen_does_not_read_the_whole_history` et `game_detail::tests::a_game_page_reads_only_its_own_sessions` comptent les pas de la machine virtuelle de SQLite (`progress_handler`, fonction `hooks` de rusqlite pour les tests seulement). Ils les comptent sur un historique de 200 jours puis de 2 000 jours d'un autre jeu, l'accueil et la fiche du jeu 1 ayant la même chose à montrer. Le travail ne doit pas doubler : il est identique aujourd'hui (2 323 pas pour l'accueil, 1 208 pour la fiche, aux deux longueurs). L'ancien début du suivi passe de 9 586 à 72 586 pas, l'ancien temps par jour de la fiche, seul, de 3 982 à 29 182 : chaque test échoue. Un comptage ne dépend ni de la machine, ni du libellé des plans de SQLite. Les tests de `stats`, `game_detail` et `library` vérifient que les sorties n'ont pas changé, fusions et effacements compris.
 
 ## Résultats
 

@@ -38,7 +38,7 @@ fn main() {
     let years = arg(1, 5);
     let games = arg(2, 300);
     let per_day = arg(3, 6);
-    let runs = arg(4, 31) as usize;
+    let runs = arg(4, 31).max(1) as usize;
     let dir = std::env::temp_dir().join(format!("tdj-bench-stats-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("bench.db");
@@ -77,6 +77,9 @@ fn main() {
 /// Un historique de `years` ans finissant à `today` : `per_day` sessions par
 /// jour en moyenne, réparties sur `games` jeux (quelques-uns très joués).
 fn fill(path: &std::path::Path, years: u64, games: u64, per_day: u64, today: Date) -> u64 {
+    // Crée le schéma, puis remplit sans passer par le Store : il fait un
+    // `fsync` par commit, bien trop lent pour des dizaines de milliers de
+    // sessions.
     drop(Store::open(path).unwrap());
     let mut conn = rusqlite::Connection::open(path).unwrap();
     let tx = conn.transaction().unwrap();
@@ -93,7 +96,7 @@ fn fill(path: &std::path::Path, years: u64, games: u64, per_day: u64, today: Dat
         )
         .unwrap();
         tx.execute(
-            "INSERT INTO game_source VALUES (?1, 'steam', ?2)",
+            "INSERT INTO game_source (game_id, launcher, external_id) VALUES (?1, 'steam', ?2)",
             params![g, (1000 + g).to_string()],
         )
         .unwrap();

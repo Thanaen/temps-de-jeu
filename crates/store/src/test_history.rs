@@ -161,3 +161,69 @@ impl History {
         self.store.connection().execute(sql, args).unwrap();
     }
 }
+
+/// Un historique de `days` jours d'un autre jeu (une session par jour),
+/// et la dernière semaine du jeu 1 (dix sessions) : l'accueil et la fiche du
+/// jeu 1 ont la même chose à montrer quelle que soit la longueur de
+/// l'historique.
+pub(crate) fn long_history(days: i64) -> (tempfile::TempDir, ReadStore) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.db");
+    drop(Store::open(&path).unwrap());
+    let mut conn = rusqlite::Connection::open(&path).unwrap();
+    let tx = conn.transaction().unwrap();
+    for game in [1, 2] {
+        tx.execute(
+            "INSERT INTO game (id, detected_name, created_at) VALUES (?1, ?2, 0)",
+            params![game, format!("Jeu {game}")],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO program (id, identity, display_name, state, game_id)
+             VALUES (?1, ?2, ?2, 'game', ?1)",
+            params![game, format!("jeu{game}")],
+        )
+        .unwrap();
+    }
+    let session = |game: i64, start: i64| {
+        let day = jiff::tz::TimeZone::UTC
+            .to_datetime(jiff::Timestamp::from_millisecond(start).unwrap())
+            .date();
+        tx.execute(
+            "INSERT INTO session (program_id, origin_game_id, started_at, ended_at, local_date,
+                 utc_offset_min, active_ms, launched_ms, detection, precision, is_open)
+             VALUES (?1, ?1, ?2, ?3, ?4, 0, ?5, ?5, 'launcher:steam', 'full', 0)",
+            params![game, start, start + HOUR, day.to_string(), HOUR],
+        )
+        .unwrap();
+    };
+    for day in (1..=days).rev() {
+        session(2, SATURDAY - day * 24 * HOUR);
+    }
+    for n in 0..10 {
+        session(1, SATURDAY - n * 12 * HOUR + 18 * HOUR);
+    }
+    tx.commit().unwrap();
+    (dir, ReadStore::open(&path).unwrap())
+}
+
+/// Pas de la machine virtuelle de SQLite pendant `query` : le travail fait,
+/// indépendant de la vitesse de la machine.
+pub(crate) fn vm_steps(read: &mut ReadStore, query: impl FnOnce(&ReadStore)) -> u64 {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let steps = Arc::new(AtomicU64::new(0));
+    let counter = Arc::clone(&steps);
+    read.conn
+        .progress_handler(
+            1,
+            Some(move || {
+                counter.fetch_add(1, Ordering::Relaxed);
+                false
+            }),
+        )
+        .unwrap();
+    query(read);
+    read.conn.progress_handler(0, None::<fn() -> bool>).unwrap();
+    steps.load(Ordering::Relaxed)
+}

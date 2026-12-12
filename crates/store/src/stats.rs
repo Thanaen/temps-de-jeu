@@ -9,7 +9,6 @@
 //! des dates, des heures murales et des durées.
 
 use std::cmp::Reverse;
-use std::sync::LazyLock;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -183,23 +182,24 @@ impl ReadStore {
     }
 
     /// Le début du suivi : l'heure murale du début de la première session
-    /// comptée.
+    /// comptée. Elle tombe le jour local le plus ancien, puisque `local_date`
+    /// est la date murale du début d'une session (FR-054) : ce jour se trouve
+    /// par l'index des dates (la sous-requête reprend les mêmes alias), et le
+    /// minimum ne lit que ses sessions, au lieu de tout l'historique à chaque
+    /// ouverture de l'accueil (docs/perf/agregats.md).
     fn tracking_start(&self) -> Result<Option<DateTime>> {
-        let first: Option<i64> = self.conn.query_row(&TRACKING_START, [], |row| row.get(0))?;
+        let first: Option<i64> = self.conn.query_row(
+            &format!(
+                "SELECT MIN(s.started_at + s.utc_offset_min * 60000) {COUNTED_FROM}
+                   AND s.local_date = (SELECT s.local_date {COUNTED_FROM}
+                                       ORDER BY s.local_date LIMIT 1)"
+            ),
+            [],
+            |row| row.get(0),
+        )?;
         Ok(first.map(|ms| wall_time(ms, 0)).transpose()?)
     }
 }
-
-/// Début du suivi : la première session comptée est le jour local le plus
-/// ancien, puisque `local_date` est la date murale de son début (FR-054).
-/// Chercher ce jour par l'index des dates évite de lire tout l'historique à
-/// chaque ouverture de l'accueil (docs/perf/agregats.md).
-pub(crate) static TRACKING_START: LazyLock<String> = LazyLock::new(|| {
-    format!(
-        "SELECT MIN(s.started_at + s.utc_offset_min * 60000) {COUNTED_FROM}
-           AND s.local_date = (SELECT s.local_date {COUNTED_FROM} ORDER BY s.local_date LIMIT 1)"
-    )
-});
 
 /// Un instant écrit en millisecondes dans la colonne `column`.
 pub(crate) fn timestamp(ms: i64, column: usize) -> rusqlite::Result<Timestamp> {

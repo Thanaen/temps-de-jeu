@@ -7,7 +7,6 @@
 //! compté. Le temps importé des launchers reste à part : il n'entre ni dans
 //! le temps de jeu, ni dans la moyenne, ni dans la série (FR-011, FR-032).
 
-use std::sync::LazyLock;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -117,7 +116,12 @@ impl ReadStore {
     }
 
     fn detail_sessions(&self, id: GameId) -> Result<Vec<GameSession>> {
-        let mut statement = self.conn.prepare(&DETAIL_SESSIONS)?;
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT s.id, s.started_at, s.ended_at, s.utc_offset_min, s.active_ms,
+                    s.launched_ms, s.is_open
+             {COUNTED_FROM} {OF_GAME}
+             ORDER BY s.started_at DESC, s.id DESC"
+        ))?;
         let rows = statement.query_map([id.0], |row| {
             let started_at: i64 = row.get(1)?;
             let ended_at: i64 = row.get(2)?;
@@ -136,7 +140,10 @@ impl ReadStore {
     }
 
     fn detail_days(&self, id: GameId) -> Result<Vec<DayTotal>> {
-        let mut statement = self.conn.prepare(&DETAIL_DAYS)?;
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT s.local_date, SUM(s.active_ms) {COUNTED_FROM} {OF_GAME}
+             GROUP BY s.local_date ORDER BY s.local_date"
+        ))?;
         let rows = statement.query_map([id.0], |row| {
             Ok(DayTotal {
                 date: date_column(row, 0)?,
@@ -187,24 +194,6 @@ impl ReadStore {
         Ok(prior)
     }
 }
-
-/// Sessions comptées du jeu `?1`, de la plus récente à la plus ancienne.
-pub(crate) static DETAIL_SESSIONS: LazyLock<String> = LazyLock::new(|| {
-    format!(
-        "SELECT s.id, s.started_at, s.ended_at, s.utc_offset_min, s.active_ms,
-                s.launched_ms, s.is_open
-         {COUNTED_FROM} {OF_GAME}
-         ORDER BY s.started_at DESC, s.id DESC"
-    )
-});
-
-/// Temps actif du jeu `?1` par jour local.
-pub(crate) static DETAIL_DAYS: LazyLock<String> = LazyLock::new(|| {
-    format!(
-        "SELECT s.local_date, SUM(s.active_ms) {COUNTED_FROM} {OF_GAME}
-         GROUP BY s.local_date ORDER BY s.local_date"
-    )
-});
 
 fn launcher_rank(launcher: Launcher) -> Option<usize> {
     Launcher::ALL.iter().position(|l| *l == launcher)
