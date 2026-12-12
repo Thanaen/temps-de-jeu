@@ -20,6 +20,8 @@ jiff.workspace = true
 perso = []
 
 [dev-dependencies]
+# `hooks` : compter le travail de SQLite dans les garde-fous des agrégats.
+rusqlite = { workspace = true, features = ["hooks"] }
 tempfile.workspace = true
 
 [lints]

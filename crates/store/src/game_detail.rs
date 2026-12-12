@@ -14,7 +14,7 @@ use jiff::civil::DateTime;
 use rusqlite::OptionalExtension;
 use tdj_core::model::{GameId, Launcher, SessionId};
 
-use crate::counted::{COUNTED_FROM, GAME_NAME};
+use crate::counted::{COUNTED_FROM, GAME_NAME, OF_GAME};
 use crate::stats::{DayTotal, date_column, millis, timestamp, wall_time};
 use crate::{ReadStore, Result};
 
@@ -119,7 +119,7 @@ impl ReadStore {
         let mut statement = self.conn.prepare(&format!(
             "SELECT s.id, s.started_at, s.ended_at, s.utc_offset_min, s.active_ms,
                     s.launched_ms, s.is_open
-             {COUNTED_FROM} AND t.id = ?1
+             {COUNTED_FROM} {OF_GAME}
              ORDER BY s.started_at DESC, s.id DESC"
         ))?;
         let rows = statement.query_map([id.0], |row| {
@@ -141,7 +141,7 @@ impl ReadStore {
 
     fn detail_days(&self, id: GameId) -> Result<Vec<DayTotal>> {
         let mut statement = self.conn.prepare(&format!(
-            "SELECT s.local_date, SUM(s.active_ms) {COUNTED_FROM} AND t.id = ?1
+            "SELECT s.local_date, SUM(s.active_ms) {COUNTED_FROM} {OF_GAME}
              GROUP BY s.local_date ORDER BY s.local_date"
         ))?;
         let rows = statement.query_map([id.0], |row| {

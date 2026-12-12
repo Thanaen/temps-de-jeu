@@ -309,3 +309,21 @@ fn the_week_is_read_whole_and_adds_up() {
     assert_eq!((empty.today, empty.week), (stats.today, stats.week));
     assert!(empty.days.is_empty() && empty.previous_stage.is_none());
 }
+
+/// Garde-fou des agrégats (docs/perf/agregats.md) : le travail de l'accueil
+/// ne grandit pas avec la longueur de l'historique.
+#[test]
+fn the_home_screen_does_not_read_the_whole_history() {
+    let steps = |days| {
+        let (_dir, mut read) = long_history(days);
+        vm_steps(&mut read, |read| {
+            let stats = read.week_stats(friday_evening(), Weekday::Monday).unwrap();
+            assert!(stats.tracking_start.is_some());
+        })
+    };
+    let (short, long) = (steps(200), steps(2000));
+    assert!(
+        long < short * 2,
+        "{short} pas sur 200 jours, {long} sur 2 000"
+    );
+}

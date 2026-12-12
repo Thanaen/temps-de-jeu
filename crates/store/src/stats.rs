@@ -182,10 +182,18 @@ impl ReadStore {
     }
 
     /// Le début du suivi : l'heure murale du début de la première session
-    /// comptée.
+    /// comptée. Elle tombe le jour local le plus ancien, puisque `local_date`
+    /// est la date murale du début d'une session (FR-054) : ce jour se trouve
+    /// par l'index des dates (la sous-requête reprend les mêmes alias), et le
+    /// minimum ne lit que ses sessions, au lieu de tout l'historique à chaque
+    /// ouverture de l'accueil (docs/perf/agregats.md).
     fn tracking_start(&self) -> Result<Option<DateTime>> {
         let first: Option<i64> = self.conn.query_row(
-            &format!("SELECT MIN(s.started_at + s.utc_offset_min * 60000) {COUNTED_FROM}"),
+            &format!(
+                "SELECT MIN(s.started_at + s.utc_offset_min * 60000) {COUNTED_FROM}
+                   AND s.local_date = (SELECT s.local_date {COUNTED_FROM}
+                                       ORDER BY s.local_date LIMIT 1)"
+            ),
             [],
             |row| row.get(0),
         )?;
