@@ -431,8 +431,10 @@ fn grow(window: &mut Window, extra: Pixels, above: bool) {
 
 #[cfg(windows)]
 fn hwnd(window: &Window) -> Option<isize> {
-    use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
-    match window.window_handle().ok()?.as_raw() {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    // `Window` a aussi une méthode `window_handle` à lui, qui passerait
+    // devant celle du trait.
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
         RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
         _ => None,
     }
