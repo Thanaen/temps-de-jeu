@@ -4,7 +4,6 @@ use std::time::{Duration, Instant};
 
 use tdj_core::identity::Title;
 use tdj_core::model::SourceKind;
-use tdj_net::metadata::{ImageFormat, Metadata};
 
 use super::*;
 
@@ -313,9 +312,18 @@ fn the_local_cover_is_read_from_the_launcher_cache() {
     let dir = tempfile::tempdir().unwrap();
     let coverart = dir.path().join("coverart");
     std::fs::create_dir_all(&coverart).unwrap();
-    std::fs::write(coverart.join("brume.jpg"), JPEG).unwrap();
-    let heavy = vec![0xFF; LOCAL_LIMIT as usize + 1];
-    std::fs::write(coverart.join("lourd.jpg"), heavy).unwrap();
+    let whole_jpeg = [JPEG, &[0xFF, 0xD9]].concat();
+    let settled = |name: &str, bytes: &[u8]| {
+        let path = coverart.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(std::time::SystemTime::now() - 2 * SETTLING)
+            .unwrap();
+    };
+    settled("brume.jpg", &whole_jpeg);
+    settled("lourd.jpg", &vec![0xFF; LOCAL_LIMIT as usize + 1]);
+    settled("coupe.jpg", JPEG);
+    std::fs::write(coverart.join("frais.jpg"), &whole_jpeg).unwrap();
     let local = Local {
         lutris: Lutris::new(vec![tdj_launchers::lutris::Install {
             database: dir.path().join("pga.db"),
@@ -335,12 +343,20 @@ fn the_local_cover_is_read_from_the_launcher_cache() {
         Ok(Fetched::Found(Metadata {
             official_name: None,
             cover: Some(Cover {
-                bytes: JPEG.to_vec(),
+                bytes: whole_jpeg.clone(),
                 format: ImageFormat::Jpeg,
             }),
         }))
     );
     assert!(ask(Launcher::Lutris, "lourd").is_err());
+    assert!(
+        ask(Launcher::Lutris, "coupe").is_err(),
+        "téléchargement coupé"
+    );
+    assert!(
+        ask(Launcher::Lutris, "frais").is_err(),
+        "encore en écriture"
+    );
     assert!(ask(Launcher::Lutris, "absent").is_err());
     assert!(ask(Launcher::Heroic, "Brume").is_err());
 }

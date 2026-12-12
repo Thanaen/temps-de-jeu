@@ -16,11 +16,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::Duration;
 
 use tdj_core::model::{GameId, Launcher};
 use tdj_launchers::heroic::Heroic;
 use tdj_launchers::lutris::Lutris;
-use tdj_net::metadata::{Cover, Fetched, Metadata, Shop};
+use tdj_net::metadata::{Cover, Fetched, ImageFormat, Metadata, Shop};
 use tdj_store::{MetadataOutcome, MetadataRequest, Store};
 
 use crate::report;
@@ -228,6 +229,27 @@ impl Covers {
 /// Au-delà, ce n'est pas une jaquette : la même limite que pour le relais.
 const LOCAL_LIMIT: u64 = 8 * 1024 * 1024;
 
+/// Heroic écrit ses images directement à leur place, sans fichier
+/// temporaire : un fichier modifié il y a moins longtemps est peut-être
+/// encore en cours d'écriture.
+const SETTLING: Duration = Duration::from_secs(10);
+
+/// L'image va jusqu'à son marqueur de fin : un téléchargement coupé garde
+/// des premiers octets valides mais perd la fin.
+fn whole(cover: &Cover) -> bool {
+    let bytes = &cover.bytes;
+    match cover.format {
+        ImageFormat::Jpeg => bytes.ends_with(&[0xFF, 0xD9]),
+        ImageFormat::Png => bytes.len() >= 8 && &bytes[bytes.len() - 8..bytes.len() - 4] == b"IEND",
+        ImageFormat::WebP => {
+            bytes.len() >= 8 && {
+                let riff = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+                bytes.len() as u64 >= u64::from(riff) + 8
+            }
+        }
+    }
+}
+
 /// Les launchers qui gardent leurs jaquettes sur la machine.
 struct Local {
     lutris: Lutris,
@@ -249,12 +271,21 @@ impl Local {
             _ => None,
         }
         .ok_or_else(|| failed(&"pas de jaquette en cache"))?;
-        let size = std::fs::metadata(&path).map_err(|e| failed(&e))?.len();
-        if size > LOCAL_LIMIT {
+        let file = std::fs::metadata(&path).map_err(|e| failed(&e))?;
+        if file.len() > LOCAL_LIMIT {
             return Err(failed(&"jaquette trop lourde"));
+        }
+        if file
+            .modified()
+            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < SETTLING))
+        {
+            return Err(failed(&"jaquette en cours de téléchargement"));
         }
         let bytes = std::fs::read(&path).map_err(|e| failed(&e))?;
         let cover = Cover::from_bytes(bytes).ok_or_else(|| failed(&"format inconnu"))?;
+        if !whole(&cover) {
+            return Err(failed(&"jaquette incomplète"));
+        }
         Ok(Fetched::Found(Metadata {
             official_name: None,
             cover: Some(cover),
