@@ -4,7 +4,6 @@ use std::time::{Duration, Instant};
 
 use tdj_core::identity::Title;
 use tdj_core::model::SourceKind;
-use tdj_net::metadata::{ImageFormat, Metadata};
 
 use super::*;
 
@@ -284,4 +283,80 @@ fn a_game_deleted_during_the_request_leaves_no_file() {
     drop(held);
     assert!(!settle(&mut covers, &setup.store, 0));
     assert!(setup.files().is_empty());
+}
+
+/// Lutris et Heroic : la jaquette vient de leur cache sur la machine, après
+/// les jeux des boutiques ; accès coupé, comme pour elles, rien n'est pris.
+#[test]
+fn lutris_and_heroic_games_are_asked_too_but_not_with_access_off() {
+    let mut setup = Setup::new();
+    let brume = setup.game("Brume", Launcher::Heroic, "Brume");
+    setup.store.set_internet_access(false).unwrap();
+    let fake = fake(found("Brume", true));
+    let mut covers = setup.covers(&fake);
+    settle(&mut covers, &setup.store, 0);
+    assert!(fake.asked.lock().unwrap().is_empty());
+    setup.store.set_internet_access(true).unwrap();
+    assert!(settle(&mut covers, &setup.store, 1_000));
+    assert_eq!(
+        *fake.asked.lock().unwrap(),
+        [(Launcher::Heroic, "Brume".to_owned())]
+    );
+    assert_eq!(setup.files(), [format!("{}-1000.jpg", brume.0)]);
+}
+
+/// La vraie lecture des caches : la jaquette de Lutris est prise telle
+/// quelle, sans nom officiel ; une absente ou trop lourde est un échec.
+#[test]
+fn the_local_cover_is_read_from_the_launcher_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let coverart = dir.path().join("coverart");
+    std::fs::create_dir_all(&coverart).unwrap();
+    let whole_jpeg = [JPEG, &[0xFF, 0xD9]].concat();
+    let settled = |name: &str, bytes: &[u8]| {
+        let path = coverart.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(std::time::SystemTime::now() - 2 * SETTLING)
+            .unwrap();
+    };
+    settled("brume.jpg", &whole_jpeg);
+    settled("lourd.jpg", &vec![0xFF; LOCAL_LIMIT as usize + 1]);
+    settled("coupe.jpg", JPEG);
+    std::fs::write(coverart.join("frais.jpg"), &whole_jpeg).unwrap();
+    let local = Local {
+        lutris: Lutris::new(vec![tdj_launchers::lutris::Install {
+            database: dir.path().join("pga.db"),
+            game_configs: Vec::new(),
+        }]),
+        heroic: Heroic::new(Vec::new()),
+    };
+    let ask = |launcher, id: &str| {
+        local.cover(&MetadataRequest {
+            game: GameId(1),
+            launcher,
+            external_id: id.into(),
+        })
+    };
+    assert_eq!(
+        ask(Launcher::Lutris, "brume"),
+        Ok(Fetched::Found(Metadata {
+            official_name: None,
+            cover: Some(Cover {
+                bytes: whole_jpeg.clone(),
+                format: ImageFormat::Jpeg,
+            }),
+        }))
+    );
+    assert!(ask(Launcher::Lutris, "lourd").is_err());
+    assert!(
+        ask(Launcher::Lutris, "coupe").is_err(),
+        "téléchargement coupé"
+    );
+    assert!(
+        ask(Launcher::Lutris, "frais").is_err(),
+        "encore en écriture"
+    );
+    assert!(ask(Launcher::Lutris, "absent").is_err());
+    assert!(ask(Launcher::Heroic, "Brume").is_err());
 }

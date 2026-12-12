@@ -66,9 +66,10 @@ tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
 tao = { version = "0.38", default-features = false }
 # Interface : textes et langue de l'OS (research.md R13).
 fluent-bundle = "0.16"
-# Build perso (fonction `perso`, docs/perso.md) : empreinte de l'exécutable
-# téléchargé, et remplacement de l'exécutable en marche.
+# Empreintes : jaquettes du cache d'images de Heroic (research.md R11) ;
+# build perso (fonction `perso`, docs/perso.md), exécutable téléchargé.
 sha2 = "0.10"
+# Build perso : remplacement de l'exécutable en marche.
 self-replace = "1.5"
 # Build perso : contenu des fichiers envoyés au dépôt privé.
 base64 = "0.22"

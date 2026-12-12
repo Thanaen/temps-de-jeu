@@ -48,6 +48,13 @@ pub struct Cover {
     pub format: ImageFormat,
 }
 
+impl Cover {
+    /// `None` si ce n'est ni du JPEG, ni du PNG, ni du WebP.
+    pub fn from_bytes(bytes: Vec<u8>) -> Option<Cover> {
+        ImageFormat::sniff(&bytes).map(|format| Cover { bytes, format })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageFormat {
     Jpeg,
@@ -159,7 +166,7 @@ fn get_cover(relay: &Relay, path: &str) -> Result<Option<Cover>, Error> {
         .with_config()
         .limit(IMAGE_LIMIT)
         .read_to_vec()?;
-    Ok(ImageFormat::sniff(&bytes).map(|format| Cover { bytes, format }))
+    Ok(Cover::from_bytes(bytes))
 }
 
 #[cfg(test)]

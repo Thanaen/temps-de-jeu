@@ -194,3 +194,31 @@ fn a_damaged_database_is_a_format_error() {
         Err(CatalogError::Format { .. })
     ));
 }
+
+#[test]
+fn the_cover_is_the_one_lutris_downloaded_beside_its_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let coverart = dir.path().join("coverart");
+    std::fs::create_dir_all(&coverart).unwrap();
+    std::fs::write(coverart.join("astrolabe.jpg"), b"image").unwrap();
+    std::fs::write(coverart.join("brume.png"), b"image").unwrap();
+    let lutris = Lutris::new(vec![
+        Install {
+            database: dir.path().join("absent/pga.db"),
+            game_configs: Vec::new(),
+        },
+        Install {
+            database: dir.path().join("pga.db"),
+            game_configs: Vec::new(),
+        },
+    ]);
+    assert_eq!(
+        lutris.cover("astrolabe"),
+        Some(coverart.join("astrolabe.jpg"))
+    );
+    assert_eq!(lutris.cover("brume"), Some(coverart.join("brume.png")));
+    assert_eq!(lutris.cover("sans-jaquette"), None);
+    // Un identifiant qui sortirait du dossier n'est pas suivi.
+    std::fs::write(dir.path().join("pga.jpg"), b"image").unwrap();
+    assert_eq!(lutris.cover("../pga"), None);
+}

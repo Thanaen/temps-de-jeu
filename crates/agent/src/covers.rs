@@ -1,7 +1,10 @@
 //! Jaquettes et noms officiels (FR-034, FR-035, research.md R11) : un jeu
-//! à la fois, demandé au relais du projet sur un fil à part, et seulement si
-//! « Accès à Internet » est actif (FR-036). Ce qui a été obtenu n'est
-//! jamais redemandé (SC-008) ; un échec l'est au plus une fois par jour.
+//! à la fois, sur un fil à part, et seulement si « Accès à Internet » est
+//! actif (FR-036), comme le dit l'écran Réglages. Un jeu Steam ou GOG est
+//! demandé au relais du projet ; un jeu Lutris ou Heroic prend la jaquette
+//! que son launcher a déjà en cache sur la machine. Ce qui a été obtenu
+//! n'est jamais redemandé (SC-008) ; un échec l'est au plus une fois par
+//! jour.
 //!
 //! Les jaquettes vont dans le dossier `covers` des données, nommées par
 //! l'identifiant du jeu et l'heure de leur arrivée ; la base n'en garde que
@@ -13,9 +16,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::Duration;
 
 use tdj_core::model::{GameId, Launcher};
-use tdj_net::metadata::{Cover, Fetched, Shop};
+use tdj_launchers::heroic::Heroic;
+use tdj_launchers::lutris::Lutris;
+use tdj_net::metadata::{Cover, Fetched, ImageFormat, Metadata, Shop};
 use tdj_store::{MetadataOutcome, MetadataRequest, Store};
 
 use crate::report;
@@ -23,8 +29,18 @@ use crate::report;
 /// Tout est à jour : la base n'est relue qu'au bout de ce délai.
 const IDLE_MS: i64 = 10 * 60 * 1000;
 
-/// Demande les métadonnées d'un jeu au relais. Le second argument dit si
-/// l'accès à Internet est toujours ouvert : relu avant chaque requête.
+/// À qui demander, dans l'ordre : les boutiques passent par le relais,
+/// Lutris et Heroic par les fichiers de la machine.
+const SOURCES: [Launcher; 4] = [
+    Launcher::Steam,
+    Launcher::Gog,
+    Launcher::Lutris,
+    Launcher::Heroic,
+];
+
+/// Demande les métadonnées d'un jeu à sa source : le relais, ou le cache
+/// d'images de son launcher. Le second argument dit si l'accès à Internet
+/// est toujours ouvert : le relais le relit avant chaque requête.
 pub type Fetch =
     Arc<dyn Fn(&MetadataRequest, &dyn Fn() -> bool) -> Result<Fetched, String> + Send + Sync>;
 
@@ -53,16 +69,22 @@ impl Covers {
         covers
     }
 
-    /// Steam et GOG, par le relais de `tdj_net`.
-    pub fn relay() -> Fetch {
+    /// Steam et GOG par le relais de `tdj_net`, Lutris et Heroic par leur
+    /// cache d'images.
+    pub fn sources() -> Fetch {
         let relay = tdj_net::Relay::new();
+        let local = Local {
+            lutris: Lutris::system(),
+            heroic: Heroic::system(),
+        };
         Arc::new(move |request, online| {
             let shop = match request.launcher {
                 Launcher::Steam => Shop::Steam,
                 Launcher::Gog => Shop::Gog,
-                // La base ne demande que ces deux boutiques ; une autre serait
-                // retentée demain plutôt que classée pour de bon.
-                other => return Err(format!("{} : boutique non interrogée", other.as_str())),
+                Launcher::Lutris | Launcher::Heroic => return local.cover(request),
+                // Seuls ces launchers sont demandés ; un autre serait
+                // retenté demain plutôt que classé pour de bon.
+                other => return Err(format!("{} : launcher non interrogé", other.as_str())),
             };
             tdj_net::metadata::fetch(&relay, shop, &request.external_id, online)
                 .map_err(|e| e.to_string())
@@ -105,7 +127,7 @@ impl Covers {
 
     fn ask_next(&mut self, store: &Store, now_ms: i64) {
         let next = store
-            .next_metadata_request(now_ms)
+            .next_metadata_request(now_ms, &SOURCES)
             .inspect_err(|e| report(format!("jaquette : {e}")))
             .ok()
             .flatten();
@@ -201,6 +223,73 @@ impl Covers {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
+    }
+}
+
+/// Au-delà, ce n'est pas une jaquette : la même limite que pour le relais.
+const LOCAL_LIMIT: u64 = 8 * 1024 * 1024;
+
+/// Heroic écrit ses images directement à leur place, sans fichier
+/// temporaire : un fichier modifié il y a moins longtemps est peut-être
+/// encore en cours d'écriture.
+const SETTLING: Duration = Duration::from_secs(10);
+
+/// L'image va jusqu'à son marqueur de fin : un téléchargement coupé garde
+/// des premiers octets valides mais perd la fin.
+fn whole(cover: &Cover) -> bool {
+    let bytes = &cover.bytes;
+    match cover.format {
+        ImageFormat::Jpeg => bytes.ends_with(&[0xFF, 0xD9]),
+        ImageFormat::Png => bytes.len() >= 8 && &bytes[bytes.len() - 8..bytes.len() - 4] == b"IEND",
+        ImageFormat::WebP => {
+            bytes.len() >= 8 && {
+                let riff = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+                bytes.len() as u64 >= u64::from(riff) + 8
+            }
+        }
+    }
+}
+
+/// Les launchers qui gardent leurs jaquettes sur la machine.
+struct Local {
+    lutris: Lutris,
+    heroic: Heroic,
+}
+
+impl Local {
+    /// La jaquette que Lutris ou Heroic a déjà en cache pour ce jeu, sans
+    /// nom officiel : le nom reste celui du launcher. Absente (pas encore
+    /// téléchargée par le launcher), trop lourde ou illisible : un échec,
+    /// retenté le lendemain.
+    fn cover(&self, request: &MetadataRequest) -> Result<Fetched, String> {
+        let id = &request.external_id;
+        let failed =
+            |why: &dyn std::fmt::Display| format!("{} « {id} » : {why}", request.launcher.as_str());
+        let path = match request.launcher {
+            Launcher::Lutris => self.lutris.cover(id),
+            Launcher::Heroic => self.heroic.cover(id),
+            _ => None,
+        }
+        .ok_or_else(|| failed(&"pas de jaquette en cache"))?;
+        let file = std::fs::metadata(&path).map_err(|e| failed(&e))?;
+        if file.len() > LOCAL_LIMIT {
+            return Err(failed(&"jaquette trop lourde"));
+        }
+        if file
+            .modified()
+            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < SETTLING))
+        {
+            return Err(failed(&"jaquette en cours de téléchargement"));
+        }
+        let bytes = std::fs::read(&path).map_err(|e| failed(&e))?;
+        let cover = Cover::from_bytes(bytes).ok_or_else(|| failed(&"format inconnu"))?;
+        if !whole(&cover) {
+            return Err(failed(&"jaquette incomplète"));
+        }
+        Ok(Fetched::Found(Metadata {
+            official_name: None,
+            cover: Some(cover),
+        }))
     }
 }
 

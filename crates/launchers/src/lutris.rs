@@ -75,6 +75,22 @@ impl Lutris {
         }
     }
 
+    /// La jaquette que Lutris a déjà téléchargée pour le jeu `slug` : son
+    /// dossier `coverart`, à côté de la base, la nomme `<slug>.jpg` (ou
+    /// `.png`). Rien pour un identifiant qui sortirait de ce dossier.
+    pub fn cover(&self, slug: &str) -> Option<PathBuf> {
+        if slug.is_empty() || slug.starts_with('.') || slug.contains(['/', '\\']) {
+            return None;
+        }
+        self.installs.iter().find_map(|install| {
+            let dir = install.database.with_file_name("coverart");
+            ["jpg", "png"]
+                .into_iter()
+                .map(|ext| dir.join(format!("{slug}.{ext}")))
+                .find(|path| path.is_file())
+        })
+    }
+
     /// Les jeux de chaque installation qui existe, la première d'abord ; un
     /// jeu (`slug`) déjà vu dans une installation précédente est sauté.
     fn rows(&self) -> Result<Vec<(Row, &Install)>, CatalogError> {

@@ -111,3 +111,52 @@ fn without_its_folder_heroic_is_not_installed() {
         Err(CatalogError::NotInstalled)
     ));
 }
+
+/// Un dossier de Heroic avec des bibliothèques et un cache d'images.
+fn with_images(libraries: &[(&str, &str)], cached: &[&str]) -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    for (file, json) in libraries {
+        let path = root.path().join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, json).unwrap();
+    }
+    let cache = root.path().join("images-cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    for digest in cached {
+        std::fs::write(cache.join(digest), b"image").unwrap();
+    }
+    root
+}
+
+#[test]
+fn the_cover_is_the_grid_image_heroic_already_cached() {
+    // Empreintes SHA-256 des adresses que demande la grille de Heroic :
+    // celle d'un jeu Epic porte les paramètres de redimensionnement.
+    let marelle = "3ff6364e8ac2ac44d927ea4e0fe9da028eb097f02b054ea99841f6e2a82daf68";
+    let archipel = "e151aedd9ebe71408cdc853bd67859409278f0b9bd5320f605fc6a829525de74";
+    let root = with_images(
+        &[
+            (
+                "store_cache/legendary_library.json",
+                r#"{"library": [{"app_name": "Marelle",
+                    "art_square": "https://cdn1.epicgames.com/marelle-tall.jpg"}]}"#,
+            ),
+            (
+                "store_cache/gog_library.json",
+                r#"{"games": [
+                    {"app_name": "1207666000",
+                     "art_square": "https://images.gog-statics.com/archipel.jpg"},
+                    {"app_name": "1453375253",
+                     "art_square": "https://images.gog-statics.com/lanterne.jpg"}]}"#,
+            ),
+        ],
+        &[marelle, archipel],
+    );
+    let heroic = Heroic::new(vec![root.path().join("absent"), root.path().to_owned()]);
+    let cache = root.path().join("images-cache");
+    assert_eq!(heroic.cover("Marelle"), Some(cache.join(marelle)));
+    assert_eq!(heroic.cover("1207666000"), Some(cache.join(archipel)));
+    // Pas encore téléchargée par Heroic, ou jeu inconnu : rien.
+    assert_eq!(heroic.cover("1453375253"), None);
+    assert_eq!(heroic.cover("Inconnu"), None);
+}
