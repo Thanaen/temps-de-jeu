@@ -84,18 +84,11 @@ impl Shell {
         let games = cx.new(|cx| Games::new(feed.clone(), window, cx));
         let game = cx.new(|cx| GameSheet::new(feed.clone(), cx));
         let settings = cx.new(|cx| Settings::new(feed.clone(), cx));
-        let message = cx.new(|_| MessageArea::new(window.is_window_active()));
+        let message = cx.new(|cx| MessageArea::new(window, cx));
         cx.subscribe(&settings, |shell, _, notice: &Notice, cx| {
             shell
                 .message
                 .update(cx, |message, cx| message.notice(notice, cx));
-        })
-        .detach();
-        cx.observe_window_activation(window, |shell, window, cx| {
-            let active = window.is_window_active();
-            shell
-                .message
-                .update(cx, |message, cx| message.set_window_active(active, cx));
         })
         .detach();
         cx.subscribe_in(&home, window, |shell, _, to: &Screen, window, cx| {

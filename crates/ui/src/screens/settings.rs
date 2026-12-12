@@ -22,7 +22,7 @@ use crate::data::Database;
 use crate::env::Env;
 use crate::feed::Feed;
 use crate::i18n::{I18n, Text};
-use crate::message::Notice;
+use crate::message::{Notice, Subject};
 use crate::scroll::ScrollArea;
 use crate::text::exposed;
 use crate::theme::{Colors, size, space, type_size};
@@ -44,10 +44,6 @@ pub struct Settings {
     pending: usize,
     /// La dernière valeur demandée.
     wanted: bool,
-    /// Une demande a échoué depuis que toutes les réponses sont arrivées.
-    failed: bool,
-    /// Le message affiché, et la valeur qu'il dit non enregistrée.
-    reported: Option<(SharedString, bool)>,
     data_version: u64,
     internet_focus: FocusHandle,
     /// Build perso : « Envoyer un retour ».
@@ -62,18 +58,21 @@ impl Settings {
             let version = feed.read(cx).data_version();
             if version != settings.data_version {
                 settings.data_version = version;
-                settings.sync(cx);
+                if let Some(stored) = settings.sync(cx)
+                    && stored == settings.wanted
+                {
+                    cx.emit(Notice::Withdraw(Subject::InternetAccess));
+                }
             }
         })
         .detach();
         let data_version = feed.read(cx).data_version();
+        let stored = stored_internet_access(cx);
         Settings {
             scroll: ScrollArea::new("screen-settings"),
-            internet: ToggleState::new(stored_internet_access(cx)),
+            internet: ToggleState::new(stored),
             pending: 0,
-            wanted: false,
-            failed: false,
-            reported: None,
+            wanted: stored,
             data_version,
             internet_focus: cx.focus_handle().tab_stop(true),
             feedback: feedback::Feedback::new(cx),
@@ -102,6 +101,7 @@ impl Settings {
         }
         self.pending += 1;
         self.wanted = on;
+        cx.emit(Notice::Withdraw(Subject::InternetAccess));
         cx.notify();
         let sent = cx
             .global::<Commands>()
@@ -119,38 +119,34 @@ impl Settings {
             Ok(Outcome::Done { .. }) => {}
             Ok(Outcome::Failed(code)) => {
                 eprintln!("temps-de-jeu : accès à Internet refusé par l'agent : {code:?}");
-                self.failed = true;
             }
-            Err(e) => {
-                eprintln!("temps-de-jeu : accès à Internet : {e}");
-                self.failed = true;
-            }
+            Err(e) => eprintln!("temps-de-jeu : accès à Internet : {e}"),
         }
-        self.sync(cx);
+        // Toutes les réponses arrivées, la base ne dit pas ce qui a été
+        // demandé en dernier : la demande n'a pas été écrite.
+        if let Some(stored) = self.sync(cx)
+            && stored != self.wanted
+        {
+            let text = cx.global::<I18n>().text(if stored {
+                Text::SettingsInternetStillOn
+            } else {
+                Text::SettingsInternetStillOff
+            });
+            cx.emit(Notice::Show(Subject::InternetAccess, text.into()));
+        }
     }
 
-    /// Reprend ce que dit la base, une fois aucune demande en route, et dit
-    /// si une demande ratée n'a pas été écrite.
-    fn sync(&mut self, cx: &mut Context<Settings>) {
+    /// Reprend ce que dit la base, une fois aucune demande en route, et le
+    /// rend.
+    fn sync(&mut self, cx: &mut Context<Settings>) -> Option<bool> {
         if self.pending > 0 {
-            return;
+            return None;
         }
         let stored = stored_internet_access(cx);
         if self.internet.set(stored) {
             cx.notify();
         }
-        if let Some((text, _)) = self.reported.take_if(|(_, wanted)| *wanted == stored) {
-            cx.emit(Notice::Withdraw(text));
-        }
-        if std::mem::take(&mut self.failed) && stored != self.wanted {
-            let text = SharedString::from(cx.global::<I18n>().text(if stored {
-                Text::SettingsInternetStillOn
-            } else {
-                Text::SettingsInternetStillOff
-            }));
-            self.reported = Some((text.clone(), self.wanted));
-            cx.emit(Notice::Show(text));
-        }
+        Some(stored)
     }
 }
 

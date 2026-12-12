@@ -835,30 +835,65 @@ fn the_internet_toggle_asks_the_agent_from_the_keyboard(cx: &mut TestAppContext)
     assert_eq!(fixture.asked.lock().unwrap().len(), 2);
 }
 
-#[gpui::test]
-fn a_refused_toggle_comes_back_to_the_stored_value(cx: &mut TestAppContext) {
+/// Refusée ou sans réponse, la demande laisse la bascule à ce que dit la
+/// base, et un message le dit.
+fn refused_toggle(answer: Result<Outcome, String>, cx: &mut TestAppContext) {
     let (fixture, cx) = open(cx, SATURDAY_EVENING);
     internet_toggle(&fixture, cx);
-    for answer in [
-        Err("agent injoignable".to_owned()),
-        Ok(Outcome::Failed(ErrorCode::Internal)),
-    ] {
-        *fixture.answer.lock().unwrap() = answer;
-        press(cx, "space");
-        cx.run_until_parked();
-        assert!(internet_shown(&fixture, cx), "la base dit actif");
-        assert_eq!(
-            message(&fixture, cx).as_deref(),
-            Some(
-                "L’accès à Internet est resté actif\u{a0}: le changement n’a pas pu être enregistré."
-            )
-        );
-    }
-    assert_eq!(fixture.asked.lock().unwrap().len(), 2);
+    *fixture.answer.lock().unwrap() = answer;
+    press(cx, "space");
+    cx.run_until_parked();
+    assert!(internet_shown(&fixture, cx), "la base dit actif");
+    assert_eq!(
+        message(&fixture, cx).as_deref(),
+        Some("L’accès à Internet est resté actif\u{a0}: le changement n’a pas pu être enregistré.")
+    );
+    assert_eq!(fixture.asked.lock().unwrap().len(), 1);
+}
+
+#[gpui::test]
+fn a_toggle_without_answer_comes_back_to_the_stored_value(cx: &mut TestAppContext) {
+    refused_toggle(Err("agent injoignable".to_owned()), cx);
+}
+
+#[gpui::test]
+fn a_refused_toggle_comes_back_to_the_stored_value(cx: &mut TestAppContext) {
+    refused_toggle(Ok(Outcome::Failed(ErrorCode::Internal)), cx);
 }
 
 fn message(fixture: &Fixture, cx: &mut VisualTestContext) -> Option<String> {
     fixture.shell.read_with(cx, |shell, cx| shell.message(cx))
+}
+
+#[gpui::test]
+fn a_refused_toggle_says_internet_access_is_still_off(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx, SATURDAY_EVENING);
+    fixture.store.set_internet_access(false).unwrap();
+    internet_toggle(&fixture, cx);
+    *fixture.answer.lock().unwrap() = Ok(Outcome::Failed(ErrorCode::Internal));
+    press(cx, "space");
+    cx.run_until_parked();
+    assert!(!internet_shown(&fixture, cx));
+    assert_eq!(
+        message(&fixture, cx).as_deref(),
+        Some("L’accès à Internet est resté coupé\u{a0}: le changement n’a pas pu être enregistré.")
+    );
+}
+
+/// Fenêtre active, le message part au bout de 8 secondes.
+#[gpui::test]
+fn the_settings_message_leaves_on_its_own(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx, SATURDAY_EVENING);
+    cx.update(|window, _| window.activate_window());
+    internet_toggle(&fixture, cx);
+    *fixture.answer.lock().unwrap() = Err("agent injoignable".to_owned());
+    press(cx, "space");
+    cx.run_until_parked();
+    assert!(message(&fixture, cx).is_some());
+    cx.executor()
+        .advance_clock(crate::theme::motion::UNDO_DELAY);
+    cx.run_until_parked();
+    assert_eq!(message(&fixture, cx), None);
 }
 
 #[gpui::test]
