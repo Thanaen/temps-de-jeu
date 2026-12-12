@@ -19,10 +19,13 @@ fn the_agent_arguments_read_back() {
             icon,
         },
     ] {
-        let sent = PopoverArgs {
-            anchor: Some(anchor),
-        };
-        assert_eq!(PopoverArgs::parse(&sent.to_args()), Some(sent));
+        for playing in [false, true] {
+            let sent = PopoverArgs {
+                anchor: Some(anchor),
+                playing,
+            };
+            assert_eq!(PopoverArgs::parse(&sent.to_args()), Some(sent));
+        }
     }
     let bare = PopoverArgs::default();
     assert_eq!(bare.to_args(), [POPOVER_ARG]);

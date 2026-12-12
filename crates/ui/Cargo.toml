@@ -26,6 +26,9 @@ unic-langid.workspace = true
 jiff.workspace = true
 async-channel.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 fluent-syntax.workspace = true

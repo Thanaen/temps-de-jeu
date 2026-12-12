@@ -369,7 +369,10 @@ fn follow(agent: SystemAgent, server: Arc<Server>, app_version: &'static str, te
                             let _ = (icon, target);
                             running.tray.as_ref().and_then(Tray::anchor)
                         };
-                        let args = tdj_platform::popover::PopoverArgs { anchor };
+                        let args = tdj_platform::popover::PopoverArgs {
+                            anchor,
+                            playing: running.live().current.is_some(),
+                        };
                         launcher.click(args, Instant::now());
                     }
                     popover::Event::Report(done) => launcher.report(done),

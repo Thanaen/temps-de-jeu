@@ -170,7 +170,12 @@ pub fn run_popover(args: PopoverArgs) {
             cx.update(|cx| cx.quit());
         })
         .detach();
-        let area = size(screens::popover::WIDTH, screens::popover::HEIGHT);
+        let height = if args.playing {
+            screens::popover::HEIGHT_PLAYING
+        } else {
+            screens::popover::HEIGHT_RESTING
+        };
+        let area = size(screens::popover::WIDTH, height);
         let displays = cx.displays();
         let (display, anchor) = match args.anchor {
             // Windows : l'écran qui contient l'icône, dans le repère du bureau.
@@ -228,7 +233,9 @@ pub fn run_popover(args: PopoverArgs) {
                     let mut out = std::io::stdout();
                     let _ = writeln!(out, "{SHOWN}").and_then(|()| out.flush());
                 });
-                cx.new(|cx| screens::popover::Popover::new(actions, placement.above, window, cx))
+                cx.new(|cx| {
+                    screens::popover::Popover::new(actions, height, placement.above, window, cx)
+                })
             },
         )
         .expect("ouverture du popover");

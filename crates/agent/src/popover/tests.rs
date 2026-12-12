@@ -194,6 +194,7 @@ mod launched {
         let mut launcher = Launcher::new(Some(exe), doorbell);
         let args = PopoverArgs {
             anchor: Some(Anchor::Desktop(icon(1500., 1044., 24.))),
+            playing: false,
         };
         let t = Instant::now();
         launcher.click(args, t);
