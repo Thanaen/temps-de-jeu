@@ -182,8 +182,8 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 ### L20 · Calendrier et journée (issue #61)
 
-- [ ] T058 [P] [US4] Requêtes du calendrier par `session.local_date` dans `crates/store/src/history.rs`, session à cheval sur minuit comptée le jour où elle commence (FR-054), avec tests
-- [ ] T059 [US4] Onglet Historique dans `crates/ui/src/screens/history.rs` : calendrier d'intensité, jeux et sessions du jour sélectionné
+- [x] T058 [P] [US4] Requêtes du calendrier par `session.local_date` dans `crates/store/src/history.rs`, session à cheval sur minuit comptée le jour où elle commence (FR-054), avec tests
+- [x] T059 [US4] Onglet Historique dans `crates/ui/src/screens/history.rs` : calendrier d'intensité, jeux et sessions du jour sélectionné
 
 ### L21 · Comparaison de périodes (issue #62)
 

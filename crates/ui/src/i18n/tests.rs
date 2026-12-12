@@ -120,6 +120,35 @@ fn templates() -> Vec<Template<'static>> {
             from: "20:12",
             duration: "41\u{a0}minutes",
         },
+        Template::ChartMonthCurrent {
+            date: "novembre",
+            duration: "48 h 37",
+        },
+        Template::HistoryCalendar {
+            month: "novembre 2026",
+        },
+        Template::HistoryDayFuture {
+            date: "lundi 30 novembre",
+        },
+        Template::HistoryDayUntracked {
+            date: "lundi 30 novembre",
+        },
+        Template::HistorySessionAria {
+            name: "Astérie",
+            from: "21:30",
+            to: "23:02",
+            duration: "1 heure 32 minutes",
+        },
+        Template::HistorySessionAriaOngoing {
+            name: "Astérie",
+            from: "21:30",
+            duration: "41\u{a0}minutes",
+        },
+        Template::HistoryNoGamesYear { year: "2025" },
+        Template::HistoryNoGamesYearCurrent { year: "2026" },
+        Template::HistoryTrackingSince {
+            date: "12 octobre 2026",
+        },
     ]
 }
 
@@ -308,4 +337,20 @@ fn spoken_durations_agree_in_number_in_english() {
 fn tabs_are_named_in_the_language_of_the_app() {
     assert_eq!(I18n::new(Lang::Fr).text(Text::TabHistory), "Historique");
     assert_eq!(I18n::new(Lang::En).text(Text::TabHistory), "History");
+}
+
+#[test]
+fn months_and_week_days_are_written_for_the_history() {
+    let fr = I18n::new(Lang::Fr);
+    let en = I18n::new(Lang::En);
+    let first = jiff::civil::date(2026, 12, 1);
+    assert_eq!(fr.month_year(first), "décembre 2026");
+    assert_eq!(en.month_year(first), "December 2026");
+    assert_eq!(
+        (fr.month_name(first), fr.month_initial(first)),
+        ("décembre".into(), "D".into())
+    );
+    assert_eq!(fr.weekday_day(first), "mar. 1er");
+    assert_eq!(fr.weekday_day(jiff::civil::date(2026, 11, 30)), "lun. 30");
+    assert_eq!(en.weekday_day(first), "Tue 1");
 }

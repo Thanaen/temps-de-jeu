@@ -17,6 +17,7 @@ use tdj_store::GameDetail;
 use crate::chart::ChartColumn;
 use crate::feed::LiveNow;
 use crate::i18n::{I18n, Template};
+use crate::text::capitalized;
 
 /// Le graphique de la fiche montre les huit dernières semaines.
 pub const WEEK_SLOTS: usize = 8;
@@ -206,6 +207,7 @@ pub fn week_columns(
                     name: String::new(),
                     active: None,
                     current: false,
+                    selected: false,
                 };
             }
             let label = if previous_month == Some(first.month()) {
@@ -221,6 +223,7 @@ pub fn week_columns(
                 }),
                 active: Some(view.played(first, week.last())),
                 current: back == 0,
+                selected: false,
             }
         })
         .collect()
@@ -284,13 +287,5 @@ pub fn session_day_spoken(day: Date, today: Date, i18n: &I18n) -> String {
             date: &i18n.date_long(day),
             year: &day.year().to_string(),
         }),
-    }
-}
-
-fn capitalized(text: &str) -> String {
-    let mut chars = text.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
     }
 }

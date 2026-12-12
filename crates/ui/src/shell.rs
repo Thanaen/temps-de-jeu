@@ -26,6 +26,7 @@ use crate::message::{MessageArea, Notice};
 use crate::placeholder::Placeholder;
 use crate::screens::game::GameSheet;
 use crate::screens::games::Games;
+use crate::screens::history::History;
 use crate::screens::home::Home;
 use crate::screens::settings::Settings;
 use crate::strip::live_strip;
@@ -56,14 +57,14 @@ pub struct Shell {
     autostart_focus: FocusHandle,
     feed: Entity<Feed>,
     home: Entity<Home>,
+    history: Entity<History>,
     games: Entity<Games>,
     game: Entity<GameSheet>,
     settings: Entity<Settings>,
     /// Le message en bas à gauche du contenu, que les écrans demandent.
     message: Entity<MessageArea>,
-    /// Les écrans des lots suivants : chacun remplacera son écran provisoire
-    /// par une entité, comme l'accueil.
-    history: Placeholder,
+    /// L'écran d'un lot suivant : il remplacera son écran provisoire par une
+    /// entité, comme l'accueil.
     unrecognized: Placeholder,
 }
 
@@ -81,6 +82,7 @@ impl Shell {
         // Le bandeau avance à la seconde : l'entité se notifie, la coquille se redessine.
         cx.observe(&feed, |_, _, cx| cx.notify()).detach();
         let home = cx.new(|cx| Home::new(feed.clone(), cx));
+        let history = cx.new(|cx| History::new(feed.clone(), cx));
         let games = cx.new(|cx| Games::new(feed.clone(), window, cx));
         let game = cx.new(|cx| GameSheet::new(feed.clone(), cx));
         let settings = cx.new(|cx| Settings::new(feed.clone(), cx));
@@ -92,6 +94,10 @@ impl Shell {
         })
         .detach();
         cx.subscribe_in(&home, window, |shell, _, to: &Screen, window, cx| {
+            shell.open(*to, window, cx);
+        })
+        .detach();
+        cx.subscribe_in(&history, window, |shell, _, to: &Screen, window, cx| {
             shell.open(*to, window, cx);
         })
         .detach();
@@ -113,11 +119,11 @@ impl Shell {
             autostart_focus: cx.focus_handle().tab_stop(true),
             feed,
             home,
+            history,
             games,
             game,
             settings,
             message,
-            history: Placeholder::new("screen-history", Text::TabHistory),
             unrecognized: Placeholder::new("screen-unrecognized", Text::UnrecognizedTitle),
         }
     }
@@ -167,7 +173,10 @@ impl Shell {
     fn enter(&self, screen: Screen, from: Screen, window: &mut Window, cx: &mut Context<Self>) {
         match screen {
             Screen::Tab(Tab::Home) => self.home.update(cx, |home, _| home.scroll_to_top()),
-            Screen::Tab(Tab::History) => self.history.scroll_to_top(),
+            Screen::Tab(Tab::History) => {
+                self.history
+                    .update(cx, |history, _| history.scroll_to_top());
+            }
             Screen::Tab(Tab::Games) => {
                 if let Screen::Game(id) = from {
                     self.games
@@ -400,7 +409,7 @@ impl Render for Shell {
         );
         let screen = match self.screen {
             Screen::Tab(Tab::Home) => self.home.clone().into_any_element(),
-            Screen::Tab(Tab::History) => self.history.render(cx).into_any_element(),
+            Screen::Tab(Tab::History) => self.history.clone().into_any_element(),
             Screen::Tab(Tab::Games) => self.games.clone().into_any_element(),
             Screen::Tab(Tab::Settings) => self.settings.clone().into_any_element(),
             Screen::Unrecognized => self.unrecognized.render(cx).into_any_element(),

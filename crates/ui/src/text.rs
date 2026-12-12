@@ -54,3 +54,12 @@ pub fn label(id: impl Into<ElementId>, text: String, colors: &Colors) -> Statefu
         .text_color(colors.text_secondary)
         .child(text)
 }
+
+/// Le texte avec une majuscule initiale : « Samedi 28 novembre ».
+pub fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}

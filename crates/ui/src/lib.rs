@@ -35,6 +35,7 @@ mod message;
 mod name;
 mod placeholder;
 mod placement;
+mod rank;
 pub mod screens;
 pub mod scroll;
 mod search;

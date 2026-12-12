@@ -283,3 +283,76 @@ settings-internet-use = Sert à récupérer les jaquettes et les noms officiels,
 settings-internet-privacy = Aucune requête ne contient de temps de jeu ni d’identifiant personnel ; les demandes de jaquettes et de noms ne contiennent que de quoi identifier le jeu. Toutes passent par le relais de Temps de Jeu : Steam, GOG et GitHub ne voient pas l’adresse IP de cet ordinateur. Le relais voit cette adresse et le jeu demandé, sans rien en garder ; son hébergeur garde les deux au plus un jour dans ses journaux techniques.
 settings-internet-still-on = L’accès à Internet est resté actif : le changement n’a pas pu être enregistré.
 settings-internet-still-off = L’accès à Internet est resté coupé : le changement n’a pas pu être enregistré.
+
+# Historique (FR-012).
+history-period-label = Période
+history-week = Semaine
+history-month = Mois
+history-year = Année
+history-prev-week = Semaine précédente
+history-next-week = Semaine suivante
+history-prev-month = Mois précédent
+history-next-month = Mois suivant
+history-prev-year = Année précédente
+history-next-year = Année suivante
+history-total = Temps de jeu
+history-chart-days = Temps de jeu par jour
+history-chart-months = Temps de jeu par mois
+history-months-caption = Par mois, en heures
+# La légende des teintes du calendrier, lue d'un bloc.
+history-scale = Échelle : de moins à plus de temps de jeu
+history-less = Moins
+history-more = Plus
+history-no-session-today = Aucune session aujourd’hui pour l’instant.
+history-no-session-day = Aucune session ce jour-là.
+# $month : « novembre 2026 ».
+history-calendar = Calendrier, { $month }
+# Un jour du calendrier sans valeur.
+history-day-future = { $date }, à venir
+history-day-untracked = { $date }, avant le début du suivi
+chart-month-current = { $date } : { $duration } (ce mois-ci)
+# Une session du jour choisi, pour un lecteur d’écran.
+history-session-aria = { $name }, de { $from } à { $to } : { $duration }
+history-session-aria-ongoing = { $name }, depuis { $from }, en cours : { $duration }
+history-no-games-year = Aucun jeu lancé en { $year }.
+history-no-games-year-current = Aucun jeu lancé en { $year } pour l’instant.
+# $date : « 12 octobre 2026 ».
+history-tracking-since = Le suivi a commencé le { $date }.
+month-name =
+    { $month ->
+        [1] janvier
+        [2] février
+        [3] mars
+        [4] avril
+        [5] mai
+        [6] juin
+        [7] juillet
+        [8] août
+        [9] septembre
+        [10] octobre
+        [11] novembre
+       *[12] décembre
+    }
+month-year = { month-name } { $year }
+# Sous la barre d'un mois, dans les douze barres de l’année.
+month-initial =
+    { $month ->
+        [1] J
+        [2] F
+        [3] M
+        [4] A
+        [5] M
+        [6] J
+        [7] J
+        [8] A
+        [9] S
+        [10] O
+        [11] N
+       *[12] D
+    }
+# Sous la barre d’un jour de la semaine : « lun. 30 », « mar. 1er ».
+weekday-day =
+    { weekday-short } { $day ->
+        [1] 1er
+       *[other] { $day }
+    }

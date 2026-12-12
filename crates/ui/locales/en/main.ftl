@@ -274,3 +274,72 @@ settings-internet-use = Used to fetch covers and official names, without asking 
 settings-internet-privacy = No request contains play time or any personal identifier; requests for covers and names contain only what identifies the game. All requests go through the Temps de Jeu relay, so Steam, GOG and GitHub never see this computer’s IP address. The relay sees that address and the requested game but keeps nothing; its host keeps both in its technical logs for at most a day.
 settings-internet-still-on = Internet access is still on: the change couldn’t be saved.
 settings-internet-still-off = Internet access is still off: the change couldn’t be saved.
+
+# History (FR-012).
+history-period-label = Period
+history-week = Week
+history-month = Month
+history-year = Year
+history-prev-week = Previous week
+history-next-week = Next week
+history-prev-month = Previous month
+history-next-month = Next month
+history-prev-year = Previous year
+history-next-year = Next year
+history-total = Play time
+history-chart-days = Play time per day
+history-chart-months = Play time per month
+history-months-caption = Per month, in hours
+# The legend of the calendar shades, read as one.
+history-scale = Scale: from less to more play time
+history-less = Less
+history-more = More
+history-no-session-today = No sessions today yet.
+history-no-session-day = No sessions that day.
+# $month: "November 2026".
+history-calendar = Calendar, { $month }
+# A calendar day without a value.
+history-day-future = { $date }, upcoming
+history-day-untracked = { $date }, before tracking started
+chart-month-current = { $date }: { $duration } (this month)
+# A session of the chosen day, for a screen reader.
+history-session-aria = { $name }, { $from } to { $to }: { $duration }
+history-session-aria-ongoing = { $name }, since { $from }, ongoing: { $duration }
+history-no-games-year = No games played in { $year }.
+history-no-games-year-current = No games played in { $year } yet.
+# $date: "October 12, 2026".
+history-tracking-since = Tracking started on { $date }.
+month-name =
+    { $month ->
+        [1] January
+        [2] February
+        [3] March
+        [4] April
+        [5] May
+        [6] June
+        [7] July
+        [8] August
+        [9] September
+        [10] October
+        [11] November
+       *[12] December
+    }
+month-year = { month-name } { $year }
+# Under the bar of a month, in the twelve bars of the year.
+month-initial =
+    { $month ->
+        [1] J
+        [2] F
+        [3] M
+        [4] A
+        [5] M
+        [6] J
+        [7] J
+        [8] A
+        [9] S
+        [10] O
+        [11] N
+       *[12] D
+    }
+# Under the bar of a weekday: "Mon 30".
+weekday-day = { weekday-short } { $day }

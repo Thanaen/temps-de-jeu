@@ -1,6 +1,6 @@
 //! Graphique en barres (design-system.md, section 4, « Barres ») : les jours
-//! de la semaine sur l'accueil, les jours ou les semaines sur la fiche d'un
-//! jeu.
+//! de la semaine sur l'accueil et dans l'Historique, les jours ou les
+//! semaines sur la fiche d'un jeu, les mois de l'année dans l'Historique.
 //!
 //! Hauteur fixe de 140 px et emplacements fixes, remplis ou non : rien ne bouge
 //! quand la première minute arrive (DESIGN.md, règles 1 et 2). La durée est
@@ -8,17 +8,25 @@
 //! barre, avec un plancher d'une heure. Une période d'avant le suivi ou à
 //! venir n'a ni barre ni valeur (règle 14) ; une période à 0 min a un simple
 //! trait.
+//!
+//! Dans l'Historique, une barre se choisit : le jour affiché est cerclé comme
+//! dans le calendrier (règle 9), et au clavier la sélection suit le focus
+//! (règle 10) : un seul arrêt de tabulation, sur la barre choisie, et les
+//! flèches gauche et droite passent à la voisine.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Div, FontWeight, InteractiveElement as _, ParentElement as _, Pixels, Role, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, div, px, relative,
+    App, Div, FocusHandle, FontWeight, InteractiveElement as _, KeyDownEvent, ParentElement as _,
+    Pixels, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Toggled,
+    Window, div, px, relative,
 };
 use jiff::civil::Date;
 
 use crate::duration::{DurationStyle, duration, rounded_hours};
+use crate::focus::focus_ring;
 use crate::i18n::{I18n, Template, Text};
 use crate::text::small;
 use crate::theme::{Colors, radius, size, space, type_size};
@@ -38,6 +46,8 @@ pub struct ChartDay {
 pub enum Period {
     Day,
     Week,
+    /// Les douze mois d'une année : colonnes serrées, heures arrondies.
+    Month,
 }
 
 /// Une colonne du graphique.
@@ -50,8 +60,10 @@ pub struct ChartColumn {
     pub name: String,
     /// `None` : à venir, ou d'avant le début du suivi.
     pub active: Option<Duration>,
-    /// Aujourd'hui, ou la semaine en cours : en accent.
+    /// Aujourd'hui, la semaine ou le mois en cours : en accent.
     pub current: bool,
+    /// Le jour affiché, cerclé.
+    pub selected: bool,
 }
 
 impl ChartColumn {
@@ -63,8 +75,19 @@ impl ChartColumn {
             name: i18n.date_long(date),
             active,
             current: today,
+            selected: false,
         }
     }
+}
+
+/// Ce que fait le choix de la colonne de rang donné.
+pub type OnColumn = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+/// Des barres qui se choisissent : un focus par colonne, et ce que fait le
+/// choix d'une colonne.
+pub struct Select<'a> {
+    pub focus: &'a [FocusHandle],
+    pub on_select: OnColumn,
 }
 
 /// Un graphique : ses colonnes et ce qui le décrit.
@@ -75,6 +98,8 @@ pub struct Chart<'a> {
     pub period: Period,
     pub columns: &'a [ChartColumn],
     pub bar_max_width: Pixels,
+    /// `None` : un graphique qui se lit seulement.
+    pub select: Option<Select<'a>>,
 }
 
 /// Espace sous la barre la plus haute pour la valeur écrite au-dessus.
@@ -108,12 +133,14 @@ fn scale(columns: &[ChartColumn]) -> Duration {
         .fold(floor, Duration::max)
 }
 
-/// Une colonne atteint 100 h : les valeurs sont des heures arrondies.
-fn is_rounded(columns: &[ChartColumn]) -> bool {
-    columns
-        .iter()
-        .filter_map(|d| d.active)
-        .any(|d| d >= ROUNDED_FROM)
+/// Une colonne atteint 100 h, ou ce sont les douze mois : les valeurs sont
+/// des heures arrondies.
+fn is_rounded(period: Period, columns: &[ChartColumn]) -> bool {
+    period == Period::Month
+        || columns
+            .iter()
+            .filter_map(|d| d.active)
+            .any(|d| d >= ROUNDED_FROM)
 }
 
 /// La valeur écrite au-dessus d'une barre. Sous une minute, « < 1 min » : la
@@ -127,7 +154,7 @@ fn value(
     colors: &Colors,
     index: usize,
 ) -> Div {
-    let hot = column.current;
+    let hot = column.current || column.selected;
     let weight = if hot {
         FontWeight::SEMIBOLD
     } else {
@@ -172,10 +199,57 @@ fn column_text(
         (false, _) => Template::ChartDay { date, duration },
         (true, Period::Day) => Template::ChartDayToday { date, duration },
         (true, Period::Week) => Template::ChartWeekCurrent { date, duration },
+        (true, Period::Month) => Template::ChartMonthCurrent { date, duration },
     })
 }
 
+/// La barre d'une valeur mesurée : un trait pour zéro, sinon sa hauteur ; le
+/// jour affiché a 2 px de `text_primary` puis 1 px de fond autour d'elle,
+/// comme une case du calendrier.
+fn bar(slot: &ChartColumn, active: Duration, height: f32, colors: &Colors) -> Div {
+    let fill = if slot.current {
+        colors.accent
+    } else if active.is_zero() {
+        colors.data_bar_muted
+    } else {
+        colors.data_bar
+    };
+    if !slot.selected {
+        return if active.is_zero() {
+            // Zéro veut dire « mesuré, et rien joué » : un trait, pas une barre.
+            div().h(px(2.)).bg(fill)
+        } else {
+            div()
+                .h(px(height))
+                .rounded_tl(radius::SM)
+                .rounded_tr(radius::SM)
+                .bg(fill)
+        };
+    }
+    let inner = if active.is_zero() { 2. } else { height };
+    div()
+        .h(px(inner + 3.))
+        .flex()
+        .pt(px(1.))
+        .px(px(1.))
+        .border_t_2()
+        .border_l_2()
+        .border_r_2()
+        .border_color(colors.text_primary)
+        .rounded_tl(radius::SM + px(3.))
+        .rounded_tr(radius::SM + px(3.))
+        .child(
+            div()
+                .flex_1()
+                .rounded_tl(radius::SM)
+                .rounded_tr(radius::SM)
+                .bg(fill),
+        )
+}
+
 /// Une colonne : sa barre et son nom, et l'infobulle de l'un et de l'autre.
+/// Une colonne qui se choisit porte le clic ; son nom porte le focus et son
+/// anneau.
 fn column(
     index: usize,
     slot: &ChartColumn,
@@ -185,11 +259,13 @@ fn column(
     i18n: &I18n,
     colors: &Colors,
 ) -> Stateful<Div> {
-    let strong = slot.current;
+    let strong = slot.current || slot.selected;
     let height: f32 = size::CHART_HEIGHT.into();
-    let label = div()
+    let mut label = div()
+        .id(("chart-label", index))
         .px(px(4.))
         .py(px(2.))
+        .rounded(radius::SM)
         .whitespace_nowrap()
         .text_size(type_size::CAPTION)
         .line_height(relative(1.35))
@@ -216,6 +292,10 @@ fn column(
         .gap(space::S1);
     let mut column = div()
         .id(("chart-day", index))
+        .debug_selector({
+            let id = chart.id;
+            move || format!("{id}-{index}")
+        })
         .flex_1()
         .min_w_0()
         .flex()
@@ -223,29 +303,46 @@ fn column(
         .items_center()
         .gap(space::S1);
     if let Some(active) = slot.active {
-        let bar = if active.is_zero() {
-            // Zéro veut dire « mesuré, et rien joué » : un trait, pas une barre.
-            div().h(px(2.)).bg(if slot.current {
-                colors.accent
-            } else {
-                colors.data_bar_muted
-            })
-        } else {
-            div()
-                .h(px(bar_height(active, scale, height)))
-                .rounded_tl(radius::SM)
-                .rounded_tr(radius::SM)
-                .bg(if slot.current {
-                    colors.accent
-                } else {
-                    colors.data_bar
-                })
-        };
         plot = plot
             .child(value(slot, active, rounded, i18n, colors, index))
-            .child(bar.w_full().max_w(chart.bar_max_width));
+            .child(
+                bar(slot, active, bar_height(active, scale, height), colors)
+                    .w_full()
+                    .max_w(chart.bar_max_width),
+            );
         let tip = SharedString::from(column_text(slot, chart.period, active, i18n, false));
         column = with_tooltip(column, Anchor::start(), move |_, _| Some(tip.clone()));
+        if let Some(select) = &chart.select {
+            let focus = select.focus[index].clone().tab_stop(slot.selected);
+            let ring = focus_ring(colors, colors.bg_app);
+            let hover = colors.bg_hover;
+            label = label
+                .track_focus(&focus)
+                .role(Role::Button)
+                .aria_label(SharedString::from(column_text(
+                    slot,
+                    chart.period,
+                    active,
+                    i18n,
+                    true,
+                )))
+                .aria_toggled(if slot.selected {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                })
+                .focus_visible(move |style| style.shadow(ring));
+            let on_select = Rc::clone(&select.on_select);
+            column = column
+                .cursor_pointer()
+                .rounded_tl(radius::SM)
+                .rounded_tr(radius::SM)
+                .hover(move |style| style.bg(hover))
+                .on_click(move |_, window, cx| {
+                    window.focus(&focus, cx);
+                    on_select(index, window, cx);
+                });
+        }
     }
     column.child(plot).child(label)
 }
@@ -263,6 +360,7 @@ pub fn week_chart(days: &[ChartDay], i18n: &I18n, colors: &Colors) -> Div {
             period: Period::Day,
             columns: &columns,
             bar_max_width: size::CHART_BAR_MAX_WIDTH,
+            select: None,
         },
         i18n,
         colors,
@@ -272,7 +370,7 @@ pub fn week_chart(days: &[ChartDay], i18n: &I18n, colors: &Colors) -> Div {
 pub fn bar_chart(chart: &Chart<'_>, i18n: &I18n, colors: &Colors) -> Div {
     let columns = chart.columns;
     let scale = scale(columns);
-    let rounded = is_rounded(columns);
+    let rounded = is_rounded(chart.period, columns);
     let height: f32 = size::CHART_HEIGHT.into();
     let spoken: Vec<_> = columns
         .iter()
@@ -289,42 +387,77 @@ pub fn bar_chart(chart: &Chart<'_>, i18n: &I18n, colors: &Colors) -> Div {
         i18n.text(match chart.period {
             Period::Day => Text::ChartHoursCaption,
             Period::Week => Text::ChartWeeksHoursCaption,
+            Period::Month => Text::HistoryMonthsCaption,
         }),
         colors.text_tertiary,
     )
     .text_size(type_size::CAPTION)
     .min_h(px(16.))
     .mb(space::S2);
+    let gap = if chart.period == Period::Month {
+        space::S1
+    } else {
+        space::S2
+    };
+    let plot = div()
+        .id(chart.id)
+        .aria_label(SharedString::from(description))
+        .relative()
+        .flex()
+        .gap(gap)
+        .children(
+            columns
+                .iter()
+                .enumerate()
+                .map(|(i, c)| column(i, c, chart, scale, rounded, i18n, colors)),
+        )
+        .child(
+            // L'axe, sur toute la largeur, sous le tracé de chaque colonne.
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(px(height + VALUE_ROOM))
+                .h(px(1.))
+                .bg(colors.border_strong),
+        );
+    let plot = match &chart.select {
+        None => plot.role(Role::Image),
+        Some(select) => {
+            // Les colonnes mesurées, dans l'ordre : les flèches y passent.
+            let order: Vec<usize> = columns
+                .iter()
+                .enumerate()
+                .filter_map(|(i, c)| c.active.map(|_| i))
+                .collect();
+            let current = columns.iter().position(|c| c.selected);
+            let focus: Vec<FocusHandle> = select.focus.to_vec();
+            let on_select = Rc::clone(&select.on_select);
+            plot.role(Role::Group)
+                .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                    let step: isize = match event.keystroke.key.as_str() {
+                        "left" => -1,
+                        "right" => 1,
+                        _ => return,
+                    };
+                    let Some(at) = current.and_then(|c| order.iter().position(|i| *i == c)) else {
+                        return;
+                    };
+                    let Some(next) = at.checked_add_signed(step).and_then(|n| order.get(n)) else {
+                        return;
+                    };
+                    cx.stop_propagation();
+                    window.focus(&focus[*next], cx);
+                    on_select(*next, window, cx);
+                })
+        }
+    };
     div()
         .mt(if rounded { px(0.) } else { space::S6 })
         .flex()
         .flex_col()
         .when(rounded, |c| c.child(caption))
-        .child(
-            div()
-                .id(chart.id)
-                .role(Role::Image)
-                .aria_label(SharedString::from(description))
-                .relative()
-                .flex()
-                .gap(space::S2)
-                .children(
-                    columns
-                        .iter()
-                        .enumerate()
-                        .map(|(i, c)| column(i, c, chart, scale, rounded, i18n, colors)),
-                )
-                .child(
-                    // L'axe, sur toute la largeur, sous le tracé de chaque colonne.
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .top(px(height + VALUE_ROOM))
-                        .h(px(1.))
-                        .bg(colors.border_strong),
-                ),
-        )
+        .child(plot)
 }
 
 #[cfg(test)]
@@ -341,6 +474,7 @@ mod tests {
             name: fr.date_long(date(2026, 12, 4)),
             active,
             current: today,
+            selected: false,
         }
     }
 
@@ -371,12 +505,17 @@ mod tests {
 
     #[test]
     fn values_are_rounded_hours_from_a_day_of_100_hours() {
-        assert!(!is_rounded(&[day(minutes(99 * 60 + 59), false)]));
-        assert!(is_rounded(&[
-            day(minutes(60), false),
-            day(minutes(100 * 60), true)
-        ]));
-        assert!(!is_rounded(&[day(None, false)]));
+        assert!(!is_rounded(
+            Period::Day,
+            &[day(minutes(99 * 60 + 59), false)]
+        ));
+        assert!(is_rounded(
+            Period::Day,
+            &[day(minutes(60), false), day(minutes(100 * 60), true)]
+        ));
+        assert!(!is_rounded(Period::Day, &[day(None, false)]));
+        // Les douze mois sont toujours en heures arrondies.
+        assert!(is_rounded(Period::Month, &[day(minutes(60), false)]));
     }
 
     #[test]

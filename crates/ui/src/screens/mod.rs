@@ -2,6 +2,7 @@
 
 pub mod game;
 pub mod games;
+pub mod history;
 pub mod home;
 pub mod popover;
 pub mod settings;

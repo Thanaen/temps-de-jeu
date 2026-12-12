@@ -261,14 +261,12 @@ fn enter_and_space_open_the_focused_tab(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_new_tab_opens_scrolled_to_the_top(cx: &mut TestAppContext) {
     let (fixture, cx) = open(cx, SATURDAY_EVENING);
-    let offset = |cx: &mut VisualTestContext| {
-        fixture
-            .shell
-            .read_with(cx, |shell, _| shell.history.scroll_y())
-    };
-    fixture.shell.update(cx, |shell, _| {
-        shell.history.scroll_to(px(-120.));
-    });
+    let history = fixture
+        .shell
+        .read_with(cx, |shell, _| shell.history.clone());
+    let offset =
+        |cx: &mut VisualTestContext| history.read_with(cx, |history, _| history.scroll_y());
+    history.read_with(cx, |history, _| history.scroll_to(px(-120.)));
     assert_eq!(offset(cx), px(-120.));
     fixture.shell.update_in(cx, |shell, window, cx| {
         shell.select(Tab::History, window, cx)

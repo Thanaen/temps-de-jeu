@@ -48,6 +48,13 @@ use model::{
     session_day_spoken, week_columns,
 };
 
+/// Le regroupement du graphique de la fiche.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Grouping {
+    Days,
+    Weeks,
+}
+
 /// Côté du visuel du jeu.
 const COVER: f32 = 96.;
 
@@ -67,7 +74,7 @@ pub struct GameSheet {
     loaded: Option<Loaded>,
     /// Par semaine d'abord : c'est l'évolution dans le temps que la fiche
     /// raconte (FR-011).
-    period: Period,
+    period: Grouping,
     /// Sessions montrées : 5, puis par pages de 50.
     shown: usize,
     scroll: ScrollArea,
@@ -95,7 +102,7 @@ impl GameSheet {
             feed,
             game: None,
             loaded: None,
-            period: Period::Week,
+            period: Grouping::Weeks,
             shown: SHOWN_SESSIONS,
             scroll: ScrollArea::new("screen-game"),
             back_focus: cx.focus_handle().tab_stop(true),
@@ -126,7 +133,7 @@ impl GameSheet {
     /// Ouvre la fiche de `game`, en haut, par semaine, la liste repliée.
     pub fn show(&mut self, game: GameId, cx: &mut Context<GameSheet>) {
         self.loaded = None;
-        self.period = Period::Week;
+        self.period = Grouping::Weeks;
         self.shown = SHOWN_SESSIONS;
         self.game = Some(game);
         self.scroll.scroll_to_top();
@@ -231,18 +238,18 @@ impl GameSheet {
     ) -> Div {
         let first_weekday = cx.global::<Env>().first_weekday;
         let (title, columns) = match self.period {
-            Period::Week => (
+            Grouping::Weeks => (
                 Text::GameChartWeeks,
                 week_columns(view, self.today, first_weekday, i18n),
             ),
-            Period::Day => (
+            Grouping::Days => (
                 Text::GameChartDays,
                 day_columns(view, self.today, first_weekday, i18n),
             ),
         };
         let segments = [
-            (Period::Day, Text::GameGroupDays),
-            (Period::Week, Text::GameGroupWeeks),
+            (Grouping::Days, Text::GameGroupDays),
+            (Grouping::Weeks, Text::GameGroupWeeks),
         ]
         .into_iter()
         .zip(&self.group_focus)
@@ -284,9 +291,13 @@ impl GameSheet {
                 &Chart {
                     id: "game-chart",
                     title: title.clone(),
-                    period: self.period,
+                    period: match self.period {
+                        Grouping::Days => Period::Day,
+                        Grouping::Weeks => Period::Week,
+                    },
                     columns: &columns,
                     bar_max_width: size::CHART_BAR_MAX_WIDTH_HISTORY,
+                    select: None,
                 },
                 i18n,
                 colors,

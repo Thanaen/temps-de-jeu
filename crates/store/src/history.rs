@@ -9,12 +9,12 @@
 
 use std::time::Duration;
 
-use jiff::ToSpan;
 use jiff::civil::{Date, DateTime};
+use jiff::{Timestamp, ToSpan};
 use tdj_core::model::{GameId, SessionId};
 
 use crate::counted::{COUNTED_FROM, GAME_NAME};
-use crate::stats::{DayTotal, GameTotal, millis, wall_time};
+use crate::stats::{DayTotal, GameTotal, millis, timestamp, wall_time};
 use crate::{ReadStore, Result};
 
 /// Une période de l'Historique, d'un seul instantané de la base : le total,
@@ -64,6 +64,9 @@ pub struct DaySession {
     /// Le jeu pour les stats (la cible d'une fusion, s'il y en a une).
     pub game: GameId,
     pub name: String,
+    /// L'instant où elle a commencé : ce qui la désigne dans l'état en direct
+    /// de l'agent.
+    pub started_at: Timestamp,
     /// Heures murales de début et de fin, à l'heure locale de la session.
     pub started: DateTime,
     pub ended: DateTime,
@@ -111,11 +114,13 @@ impl ReadStore {
         ))?;
         let rows = statement.query_map([date.to_string()], |row| {
             let offset_ms = row.get::<_, i64>(5)? * 60_000;
+            let started_at: i64 = row.get(3)?;
             Ok(DaySession {
                 id: SessionId(row.get(0)?),
                 game: GameId(row.get(1)?),
                 name: row.get(2)?,
-                started: wall_time(row.get::<_, i64>(3)? + offset_ms, 3)?,
+                started_at: timestamp(started_at, 3)?,
+                started: wall_time(started_at + offset_ms, 3)?,
                 ended: wall_time(row.get::<_, i64>(4)? + offset_ms, 4)?,
                 active: millis(row.get(6)?),
                 is_open: row.get(7)?,
