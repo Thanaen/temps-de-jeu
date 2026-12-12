@@ -118,6 +118,8 @@ message_ids! {
         SettingsInternet => "settings-internet",
         SettingsInternetUse => "settings-internet-use",
         SettingsInternetPrivacy => "settings-internet-privacy",
+        SettingsInternetStillOn => "settings-internet-still-on",
+        SettingsInternetStillOff => "settings-internet-still-off",
     }
 }
 

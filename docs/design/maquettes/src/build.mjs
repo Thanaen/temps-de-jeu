@@ -58,6 +58,7 @@ export const boards = [
   { file: 'A-Jeux-etroit', title: 'Jeux, largeur minimale de 820 px', T: D, body: A.gamesList(D), w: 820, h: 660, row: 3 },
   { file: 'A-Reglages-effacer', title: 'Effacer toutes les données : confirmation (thème clair)', T: L, body: A.withDialog(L, A.settings(L, { idle: true }), A.eraseAllDialog(L)), w: 1120, h: 918, row: 3 },
   { file: 'A-Reglages-efface', title: 'Après « Tout effacer » : message sans bouton (thème clair)', T: L, body: A.settings(L, { erased: true }), w: 1120, h: 940, row: 3 },
+  { file: 'A-Reglages-non-enregistre', title: 'Réglages, changement non enregistré : message sans bouton', T: D, body: A.settings(D, { message: 'L’accès à Internet est resté actif\u00a0: le changement n’a pas pu être enregistré.' }), w: 1120, h: 940, row: 3 },
   { file: 'A-Reglages-demarrage', title: 'Réglages, lancement au démarrage coupé depuis le système (thème clair)', T: L, body: A.settings(L, { autostartOff: true, idle: true }), w: 1120, h: 918, row: 3 },
   ...(ds.boards ? ds.boards(themes) : []),
   { file: 'A-Mouvement-demo', title: 'Animations à essayer (vitesse réelle ou ralenti ×4)', T: D, body: MD.demo(D), w: MD.W, h: MD.H, row: 5, css: MD.motionCss(D), logic: MD.dcLogic, script: MD.previewScript },

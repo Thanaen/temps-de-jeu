@@ -847,8 +847,28 @@ fn a_refused_toggle_comes_back_to_the_stored_value(cx: &mut TestAppContext) {
         press(cx, "space");
         cx.run_until_parked();
         assert!(internet_shown(&fixture, cx), "la base dit actif");
+        assert_eq!(
+            message(&fixture, cx).as_deref(),
+            Some(
+                "L’accès à Internet est resté actif\u{a0}: le changement n’a pas pu être enregistré."
+            )
+        );
     }
     assert_eq!(fixture.asked.lock().unwrap().len(), 2);
+}
+
+fn message(fixture: &Fixture, cx: &mut VisualTestContext) -> Option<String> {
+    fixture.shell.read_with(cx, |shell, cx| shell.message(cx))
+}
+
+#[gpui::test]
+fn a_saved_toggle_says_nothing(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx, SATURDAY_EVENING);
+    internet_toggle(&fixture, cx);
+    press(cx, "space");
+    cx.run_until_parked();
+    assert!(!internet_shown(&fixture, cx));
+    assert_eq!(message(&fixture, cx), None);
 }
 
 /// À la souris, la piste comme le bord de la cible de 44 × 32 basculent, une
@@ -883,9 +903,11 @@ fn a_late_write_by_the_agent_reaches_the_toggle(cx: &mut TestAppContext) {
     press(cx, "space");
     cx.run_until_parked();
     assert!(internet_shown(&fixture, cx));
+    assert!(message(&fixture, cx).is_some());
     fixture.store.set_internet_access(false).unwrap();
     fixture.send(cx, FeedEvent::DataChanged);
     assert!(!internet_shown(&fixture, cx));
+    assert_eq!(message(&fixture, cx), None, "le message ne dit plus vrai");
 }
 
 #[gpui::test]

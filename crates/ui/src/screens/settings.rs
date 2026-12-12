@@ -5,11 +5,14 @@
 //! La bascule change d'état au clic et l'agent écrit le réglage. Une fois
 //! toutes les réponses arrivées, ou quand l'agent dit avoir écrit, elle
 //! reprend ce que dit la base : refusée, perdue ou arrivée tard, une
-//! demande ne la laisse pas mentir.
+//! demande ne la laisse pas mentir. Si elle revient ainsi en arrière, un
+//! message le dit (T057a) ; il se retire si l'agent écrit finalement le
+//! réglage demandé.
 
 use gpui::{
-    Context, Div, Entity, FocusHandle, FontWeight, IntoElement, ParentElement as _, Render, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px, relative,
+    Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, IntoElement, ParentElement as _,
+    Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    relative,
 };
 use tdj_core::protocol::{Outcome, Setting};
 
@@ -19,6 +22,7 @@ use crate::data::Database;
 use crate::env::Env;
 use crate::feed::Feed;
 use crate::i18n::{I18n, Text};
+use crate::message::Notice;
 use crate::scroll::ScrollArea;
 use crate::text::exposed;
 use crate::theme::{Colors, size, space, type_size};
@@ -38,6 +42,12 @@ pub struct Settings {
     internet: ToggleState,
     /// Demandes envoyées à l'agent, sans réponse encore.
     pending: usize,
+    /// La dernière valeur demandée.
+    wanted: bool,
+    /// Une demande a échoué depuis que toutes les réponses sont arrivées.
+    failed: bool,
+    /// Le message affiché, et la valeur qu'il dit non enregistrée.
+    reported: Option<(SharedString, bool)>,
     data_version: u64,
     internet_focus: FocusHandle,
     /// Build perso : « Envoyer un retour ».
@@ -61,6 +71,9 @@ impl Settings {
             scroll: ScrollArea::new("screen-settings"),
             internet: ToggleState::new(stored_internet_access(cx)),
             pending: 0,
+            wanted: false,
+            failed: false,
+            reported: None,
             data_version,
             internet_focus: cx.focus_handle().tab_stop(true),
             feedback: feedback::Feedback::new(cx),
@@ -88,6 +101,7 @@ impl Settings {
             return;
         }
         self.pending += 1;
+        self.wanted = on;
         cx.notify();
         let sent = cx
             .global::<Commands>()
@@ -105,19 +119,42 @@ impl Settings {
             Ok(Outcome::Done { .. }) => {}
             Ok(Outcome::Failed(code)) => {
                 eprintln!("temps-de-jeu : accès à Internet refusé par l'agent : {code:?}");
+                self.failed = true;
             }
-            Err(e) => eprintln!("temps-de-jeu : accès à Internet : {e}"),
+            Err(e) => {
+                eprintln!("temps-de-jeu : accès à Internet : {e}");
+                self.failed = true;
+            }
         }
         self.sync(cx);
     }
 
-    /// Reprend ce que dit la base, une fois aucune demande en route.
+    /// Reprend ce que dit la base, une fois aucune demande en route, et dit
+    /// si une demande ratée n'a pas été écrite.
     fn sync(&mut self, cx: &mut Context<Settings>) {
-        if self.pending == 0 && self.internet.set(stored_internet_access(cx)) {
+        if self.pending > 0 {
+            return;
+        }
+        let stored = stored_internet_access(cx);
+        if self.internet.set(stored) {
             cx.notify();
+        }
+        if let Some((text, _)) = self.reported.take_if(|(_, wanted)| *wanted == stored) {
+            cx.emit(Notice::Withdraw(text));
+        }
+        if std::mem::take(&mut self.failed) && stored != self.wanted {
+            let text = SharedString::from(cx.global::<I18n>().text(if stored {
+                Text::SettingsInternetStillOn
+            } else {
+                Text::SettingsInternetStillOff
+            }));
+            self.reported = Some((text.clone(), self.wanted));
+            cx.emit(Notice::Show(text));
         }
     }
 }
+
+impl EventEmitter<Notice> for Settings {}
 
 /// Sans base encore, le réglage vaut sa valeur par défaut : actif. Une base
 /// illisible le dit aussi, quand l'agent, lui, le tient pour coupé : rien ne

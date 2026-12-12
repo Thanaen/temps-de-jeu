@@ -22,6 +22,7 @@ use crate::env::Env;
 use crate::feed::{Feed, FeedHandle, FeedNow};
 use crate::focus::focus_ring;
 use crate::i18n::{I18n, Text};
+use crate::message::{MessageArea, Notice};
 use crate::placeholder::Placeholder;
 use crate::screens::game::GameSheet;
 use crate::screens::games::Games;
@@ -58,6 +59,8 @@ pub struct Shell {
     games: Entity<Games>,
     game: Entity<GameSheet>,
     settings: Entity<Settings>,
+    /// Le message en bas à gauche du contenu, que les écrans demandent.
+    message: Entity<MessageArea>,
     /// Les écrans des lots suivants : chacun remplacera son écran provisoire
     /// par une entité, comme l'accueil.
     history: Placeholder,
@@ -81,6 +84,20 @@ impl Shell {
         let games = cx.new(|cx| Games::new(feed.clone(), window, cx));
         let game = cx.new(|cx| GameSheet::new(feed.clone(), cx));
         let settings = cx.new(|cx| Settings::new(feed.clone(), cx));
+        let message = cx.new(|_| MessageArea::new(window.is_window_active()));
+        cx.subscribe(&settings, |shell, _, notice: &Notice, cx| {
+            shell
+                .message
+                .update(cx, |message, cx| message.notice(notice, cx));
+        })
+        .detach();
+        cx.observe_window_activation(window, |shell, window, cx| {
+            let active = window.is_window_active();
+            shell
+                .message
+                .update(cx, |message, cx| message.set_window_active(active, cx));
+        })
+        .detach();
         cx.subscribe_in(&home, window, |shell, _, to: &Screen, window, cx| {
             shell.open(*to, window, cx);
         })
@@ -106,6 +123,7 @@ impl Shell {
             games,
             game,
             settings,
+            message,
             history: Placeholder::new("screen-history", Text::TabHistory),
             unrecognized: Placeholder::new("screen-unrecognized", Text::UnrecognizedTitle),
         }
@@ -119,6 +137,11 @@ impl Shell {
             gpui::KeyBinding::new("shift-tab", FocusPrevious, None),
             gpui::KeyBinding::new(SEARCH_KEY, FocusSearch, None),
         ]);
+    }
+
+    #[cfg(test)]
+    pub fn message(&self, cx: &App) -> Option<String> {
+        self.message.read(cx).text().map(ToString::to_string)
     }
 
     pub fn screen(&self) -> Screen {
@@ -393,6 +416,7 @@ impl Render for Shell {
         div()
             .id("shell")
             .track_focus(&self.root_focus)
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -413,6 +437,7 @@ impl Render for Shell {
             .child(self.tab_bar(&now, &colors, cx))
             .child(strip)
             .child(screen)
+            .child(self.message.clone())
     }
 }
 
