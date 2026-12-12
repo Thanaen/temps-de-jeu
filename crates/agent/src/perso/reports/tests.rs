@@ -84,8 +84,8 @@ fn feedback_leaves_and_is_removed_once_sent() {
     let dir = tempfile::tempdir().unwrap();
     let store = store(dir.path());
     let perso = dir.path().join("perso");
-    tdj_store::perso::deposit_feedback(&perso, "deuxième", 2).unwrap();
-    tdj_store::perso::deposit_feedback(&perso, "premier", 1).unwrap();
+    tdj_store::perso::deposit_feedback(&perso, "deuxième", &[], 2).unwrap();
+    tdj_store::perso::deposit_feedback(&perso, "premier", &[], 1).unwrap();
     let inbox = perso.join("retours");
     let (send, jobs) = sender(true);
     let mut reports = Reports::new(perso.clone(), send);
@@ -96,11 +96,51 @@ fn feedback_leaves_and_is_removed_once_sent() {
 }
 
 #[test]
+fn the_images_of_a_sent_feedback_are_removed_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(dir.path());
+    let perso = dir.path().join("perso");
+    let image = tdj_store::perso::Image {
+        extension: "png",
+        bytes: vec![1, 2, 3],
+    };
+    tdj_store::perso::deposit_feedback(&perso, "capture", &[image], 1).unwrap();
+    let (send, _jobs) = sender(true);
+    let mut reports = Reports::new(perso.clone(), send);
+    settle(&mut reports, &store, Instant::now(), wall(T0));
+    let left: Vec<_> = std::fs::read_dir(perso.join("retours")).unwrap().collect();
+    assert!(left.is_empty());
+}
+
+#[test]
+fn images_are_shown_in_the_issue_from_the_private_repository() {
+    let files = [
+        File {
+            path: "retours/7/1.png".to_owned(),
+            bytes: Vec::new(),
+        },
+        File {
+            path: "retours/7/2.jpg".to_owned(),
+            bytes: Vec::new(),
+        },
+    ];
+    let github = Repo {
+        api: tdj_net::perso::github_api("moi/prive"),
+        token: String::new(),
+    };
+    assert_eq!(
+        images_markdown(&github, &files),
+        "\n\n![Capture 1](https://github.com/moi/prive/blob/main/retours/7/1.png?raw=true)\
+         \n![Capture 2](https://github.com/moi/prive/blob/main/retours/7/2.jpg?raw=true)"
+    );
+}
+
+#[test]
 fn a_failure_keeps_the_feedback_and_waits_before_retrying() {
     let dir = tempfile::tempdir().unwrap();
     let store = store(dir.path());
     let perso = dir.path().join("perso");
-    tdj_store::perso::deposit_feedback(&perso, "premier", 1).unwrap();
+    tdj_store::perso::deposit_feedback(&perso, "premier", &[], 1).unwrap();
     let (send, jobs) = sender(false);
     let mut reports = Reports::new(perso.clone(), send);
     let start = Instant::now();

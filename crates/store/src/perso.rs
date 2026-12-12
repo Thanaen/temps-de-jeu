@@ -27,12 +27,35 @@ pub fn installed() -> Option<(PathBuf, PathBuf)> {
         .then(|| (data.clone(), data.join(DIR)))
 }
 
-/// Dépose un retour dans la boîte de `perso` : écrit sous un nom provisoire,
-/// puis renommé, pour que l'agent ne lise jamais un retour à moitié écrit.
-/// Coupé à [`FEEDBACK_MAX_CHARS`].
-pub fn deposit_feedback(perso: &Path, text: &str, now_ms: i64) -> std::io::Result<()> {
+/// Le plus d'images jointes à un retour.
+pub const FEEDBACK_MAX_IMAGES: usize = 10;
+/// Formats d'image qu'une issue GitHub affiche, par leur extension.
+pub const IMAGE_EXTENSIONS: [&str; 4] = ["png", "jpg", "gif", "webp"];
+
+/// Une image jointe à un retour (une capture d'écran) : ses octets, et
+/// l'extension de son format, l'une de [`IMAGE_EXTENSIONS`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image {
+    pub extension: &'static str,
+    pub bytes: Vec<u8>,
+}
+
+/// Dépose un retour dans la boîte de `perso`, avec ses images : les images
+/// d'abord (`<heure>-<n>.<extension>`), puis le texte, écrit sous un nom
+/// provisoire et renommé, pour que l'agent ne lise jamais un retour à moitié
+/// écrit. Coupé à [`FEEDBACK_MAX_CHARS`] et [`FEEDBACK_MAX_IMAGES`].
+pub fn deposit_feedback(
+    perso: &Path,
+    text: &str,
+    images: &[Image],
+    now_ms: i64,
+) -> std::io::Result<()> {
     let dir = perso.join(FEEDBACK_DIR);
     std::fs::create_dir_all(&dir)?;
+    for (n, image) in images.iter().take(FEEDBACK_MAX_IMAGES).enumerate() {
+        let name = format!("{now_ms}-{}.{}", n + 1, image.extension);
+        std::fs::write(dir.join(name), &image.bytes)?;
+    }
     let text: String = text.chars().take(FEEDBACK_MAX_CHARS).collect();
     let draft = dir.join(format!("{now_ms}.tmp"));
     std::fs::write(&draft, text)?;
@@ -52,6 +75,37 @@ pub fn waiting_feedback(perso: &Path) -> Vec<PathBuf> {
         .collect();
     paths.sort();
     paths
+}
+
+/// Les images jointes au retour `feedback` (un chemin rendu par
+/// [`waiting_feedback`]), dans l'ordre où elles ont été jointes.
+pub fn attachments(feedback: &Path) -> Vec<PathBuf> {
+    let (Some(dir), Some(stem)) = (feedback.parent(), feedback.file_stem()) else {
+        return Vec::new();
+    };
+    let prefix = format!("{}-", stem.to_string_lossy());
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut images: Vec<(u32, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let extension = path.extension()?.to_str()?;
+            if !IMAGE_EXTENSIONS.contains(&extension) {
+                return None;
+            }
+            let n = path
+                .file_stem()?
+                .to_str()?
+                .strip_prefix(&prefix)?
+                .parse()
+                .ok()?;
+            Some((n, path))
+        })
+        .collect();
+    images.sort();
+    images.into_iter().map(|(_, path)| path).collect()
 }
 
 #[cfg(test)]

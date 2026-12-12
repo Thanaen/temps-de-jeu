@@ -14,6 +14,7 @@ Le mainteneur se sert de l'app au quotidien dans un build à part, qui se met à
 
 - Une fois par jour, une copie complète de la base (`VACUUM INTO`), le journal de l'agent et `infos.json` (numéro de build, version, système) partent en un seul commit dans `donnees/` de la branche `main` du dépôt privé.
 - Réglages gagne un champ « Envoyer un retour ». Le texte est déposé dans `perso/retours` du dossier de données ; l'agent en fait une issue du dépôt privé dans la minute, puis supprime le fichier.
+- Un retour peut porter jusqu'à 10 captures d'écran : « Coller une capture » prend l'image du presse-papiers, « Joindre une image… » une image du disque (PNG, JPEG, GIF, WebP, ou BMP converti en PNG ; 20 Mio au plus chacune). Elles sont déposées à côté du texte (`<heure>-<n>.<extension>`), puis l'agent les écrit en un commit sous `retours/<heure>/` du dépôt privé avant d'ouvrir l'issue, qui les affiche par leur lien `?raw=true` : visible de qui peut lire le dépôt, et de personne d'autre.
 - Le journal (`perso/agent.log`, 1 Mio au plus, puis `agent.log.1`) reçoit les erreurs de l'agent et ses paniques : l'agent n'a pas de sortie d'erreur visible.
 - La copie de la base se fait dans le fil d'envoi, par sa propre connexion en lecture : le suivi n'attend pas.
 - Après un échec, l'envoi attend 15 minutes avant de réessayer. Si GitHub crée l'issue mais que sa réponse se perd, le retour repart au prochain essai : il peut alors apparaître deux fois. Un retour est coupé à 60 000 caractères, sous la limite des issues de GitHub.
@@ -27,6 +28,8 @@ Rien de tout cela si « Accès à Internet » est coupé (FR-036), si l'exécuta
 ## `perso.toml`
 
 Posé à la main dans le dossier de données (`%LOCALAPPDATA%\Temps de Jeu` sous Windows). Il ne quitte jamais la machine.
+
+Sous Windows, le poser depuis un terminal ordinaire. Un programme lancé depuis une app empaquetée (MSIX) écrit dans une copie de `%LOCALAPPDATA%` propre à cette app, que Temps de Jeu ne voit pas : le build se comporte alors comme un build public, sans champ de retour ni envoi.
 
 ```toml
 repo = "propriétaire/dépôt-privé"

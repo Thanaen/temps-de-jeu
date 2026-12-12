@@ -1,7 +1,9 @@
 //! Build perso (fonction `perso`, docs/perso.md) : « Envoyer un retour »,
-//! sous les réglages, quand le build perso est installé. Le texte est déposé
-//! dans la boîte des retours (`tdj_store::perso`) ; l'agent en fait une issue
-//! du dépôt privé dès que l'accès à Internet le permet. Textes en français
+//! sous les réglages, quand le build perso est installé. Le texte et ses
+//! captures d'écran (collées depuis le presse-papiers ou choisies sur le
+//! disque) sont déposés dans la boîte des retours (`tdj_store::perso`) ;
+//! l'agent en fait une issue du dépôt privé dès que l'accès à Internet le
+//! permet. Textes en français
 //! seulement : ce build n'a qu'un lecteur. Sans la fonction `perso`,
 //! [`Feedback`] ne dessine rien.
 
@@ -38,24 +40,33 @@ mod off {
 
 #[cfg(feature = "perso")]
 mod on {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use gpui::{
-        App, AppContext as _, Context, Div, Entity, FocusHandle, ParentElement as _, Styled as _,
-        Window, div, relative,
+        App, AppContext as _, ClipboardEntry, Context, Div, Entity, FocusHandle, ImageFormat,
+        InteractiveElement as _, ParentElement as _, PathPromptOptions, Role,
+        StatefulInteractiveElement as _, Styled as _, Window, div, relative,
     };
     use gpui_base::input::{InputEditorStyle, Textarea, TextareaState};
+    use tdj_store::perso::{FEEDBACK_MAX_IMAGES, Image};
 
     use super::super::Settings;
     use crate::button::secondary_button;
     use crate::theme::{Colors, radius, space, type_size};
+
+    /// La plus grosse image gardée : une capture d'un écran 4K en PNG pèse
+    /// rarement plus de 10 Mo.
+    const IMAGE_MAX_BYTES: usize = 20 * 1024 * 1024;
 
     pub struct Feedback {
         /// Le dossier du build perso ; `None` s'il n'est pas installé.
         perso: Option<PathBuf>,
         /// Créé au premier dessin, qui a la fenêtre.
         state: Option<Entity<TextareaState>>,
+        images: Vec<Image>,
         focus: FocusHandle,
+        paste_focus: FocusHandle,
+        pick_focus: FocusHandle,
         status: Option<String>,
     }
 
@@ -64,25 +75,29 @@ mod on {
             Feedback {
                 perso: tdj_store::perso::installed().map(|(_, perso)| perso),
                 state: None,
+                images: Vec::new(),
                 focus: cx.focus_handle().tab_stop(true),
+                paste_focus: cx.focus_handle().tab_stop(true),
+                pick_focus: cx.focus_handle().tab_stop(true),
                 status: None,
             }
         }
 
-        /// Dépose le texte saisi, puis vide le champ.
+        /// Dépose le texte saisi et les images jointes, puis vide le tout.
         fn send(&mut self, window: &mut Window, cx: &mut App) {
             let (Some(perso), Some(state)) = (&self.perso, &self.state) else {
                 return;
             };
             let text = state.read(cx).value().trim().to_owned();
-            if text.is_empty() {
+            if text.is_empty() && self.images.is_empty() {
                 return;
             }
             let now_ms = jiff::Timestamp::now().as_millisecond();
             self.status = Some(
-                match tdj_store::perso::deposit_feedback(perso, &text, now_ms) {
+                match tdj_store::perso::deposit_feedback(perso, &text, &self.images, now_ms) {
                     Ok(()) => {
                         state.update(cx, |state, cx| state.clean(window, cx));
+                        self.images.clear();
                         "Retour enregistré : il part bientôt si l'accès à Internet est actif."
                             .to_owned()
                     }
@@ -91,8 +106,46 @@ mod on {
             );
         }
 
-        /// Le titre, le champ, le bouton et ce qu'est devenu le dernier
-        /// envoi ; rien hors du build perso installé.
+        /// Joint l'image du presse-papiers (Win+Maj+S, Impr. écran…).
+        fn paste(&mut self, cx: &mut App) {
+            let image = cx.read_from_clipboard().and_then(|item| {
+                item.entries().iter().find_map(|entry| match entry {
+                    ClipboardEntry::Image(image) => Some((image.format, image.bytes.clone())),
+                    _ => None,
+                })
+            });
+            self.status = Some(match image {
+                Some((format, bytes)) => self.attach(attachment(format, bytes)),
+                None => "Pas d'image dans le presse-papiers : fais une capture (Win+Maj+S), \
+                         puis recommence."
+                    .to_owned(),
+            });
+        }
+
+        /// Joint les images choisies sur le disque.
+        fn add_files(&mut self, paths: &[PathBuf]) {
+            let mut status = String::new();
+            for path in paths {
+                status = self.attach(read_file(path));
+            }
+            self.status = Some(status);
+        }
+
+        fn attach(&mut self, image: Result<Image, String>) -> String {
+            if self.images.len() >= FEEDBACK_MAX_IMAGES {
+                return format!("{FEEDBACK_MAX_IMAGES} images au plus par retour.");
+            }
+            match image {
+                Ok(image) => {
+                    self.images.push(image);
+                    format!("Capture {} jointe.", self.images.len())
+                }
+                Err(e) => format!("Image pas jointe : {e}"),
+            }
+        }
+
+        /// Le titre, le champ, les images jointes, les boutons et ce qu'est
+        /// devenu le dernier envoi ; rien hors du build perso installé.
         pub fn element(
             &mut self,
             colors: &Colors,
@@ -130,6 +183,54 @@ mod on {
                 settings.feedback.send(window, cx);
                 cx.notify();
             });
+            let paste = cx.listener(|settings: &mut Settings, _, _, cx| {
+                settings.feedback.paste(cx);
+                cx.notify();
+            });
+            let pick = cx.listener(|_: &mut Settings, _, _, cx| {
+                let chosen = cx.prompt_for_paths(PathPromptOptions {
+                    files: true,
+                    directories: false,
+                    multiple: true,
+                    prompt: Some("Joindre".into()),
+                });
+                cx.spawn(async move |settings, cx| {
+                    let Ok(Ok(Some(paths))) = chosen.await else {
+                        return;
+                    };
+                    let _ = settings.update(cx, |settings, cx| {
+                        settings.feedback.add_files(&paths);
+                        cx.notify();
+                    });
+                })
+                .detach();
+            });
+            let images = self.images.iter().enumerate().map(|(n, image)| {
+                let remove = cx.listener(move |settings: &mut Settings, _, _, cx| {
+                    if n < settings.feedback.images.len() {
+                        settings.feedback.images.remove(n);
+                        settings.feedback.status = None;
+                        cx.notify();
+                    }
+                });
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::S2)
+                    .text_size(type_size::CAPTION)
+                    .text_color(colors.text_secondary)
+                    .child(format!("Capture {} · {}", n + 1, weight(image.bytes.len())))
+                    .child(
+                        div()
+                            .id(("settings-feedback-image-remove", n))
+                            .role(Role::Button)
+                            .cursor_pointer()
+                            .text_color(colors.text_tertiary)
+                            .hover(|style| style.text_color(colors.text_primary))
+                            .on_click(remove)
+                            .child("Retirer"),
+                    )
+            });
             Some(
                 div()
                     .flex()
@@ -144,7 +245,8 @@ mod on {
                             .child("Envoyer un retour"),
                     )
                     .child(div().text_size(type_size::SMALL).text_color(colors.text_secondary).child(
-                        "Build perso : le retour part dans le dépôt privé, avec le numéro du build.",
+                        "Build perso : le retour part dans le dépôt privé, avec le numéro du build \
+                         et les captures jointes.",
                     ))
                     .child(
                         div()
@@ -157,9 +259,11 @@ mod on {
                             .text_color(colors.text_primary)
                             .child(Textarea::new(&state)),
                     )
+                    .children(images)
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .gap(space::S3)
                             .child(secondary_button(
@@ -169,6 +273,22 @@ mod on {
                                 colors.bg_app,
                                 colors,
                                 move |event, window, cx| send(event, window, cx),
+                            ))
+                            .child(secondary_button(
+                                "settings-feedback-paste",
+                                "Coller une capture".to_owned(),
+                                &self.paste_focus,
+                                colors.bg_app,
+                                colors,
+                                move |event, window, cx| paste(event, window, cx),
+                            ))
+                            .child(secondary_button(
+                                "settings-feedback-pick",
+                                "Joindre une image…".to_owned(),
+                                &self.pick_focus,
+                                colors.bg_app,
+                                colors,
+                                move |event, window, cx| pick(event, window, cx),
                             ))
                             .children(self.status.clone().map(|status| {
                                 div()
@@ -180,4 +300,79 @@ mod on {
             )
         }
     }
+
+    /// Une image prête à joindre : PNG, JPEG, GIF et WebP tels quels (une
+    /// issue les affiche), les autres formats (le BMP du presse-papiers de
+    /// Windows) convertis en PNG.
+    pub(super) fn attachment(format: ImageFormat, bytes: Vec<u8>) -> Result<Image, String> {
+        let extension = match format {
+            ImageFormat::Png => "png",
+            ImageFormat::Jpeg => "jpg",
+            ImageFormat::Gif => "gif",
+            ImageFormat::Webp => "webp",
+            _ => {
+                let decoded = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
+                let mut png = Vec::new();
+                decoded
+                    .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+                    .map_err(|e| e.to_string())?;
+                return checked("png", png);
+            }
+        };
+        checked(extension, bytes)
+    }
+
+    fn checked(extension: &'static str, bytes: Vec<u8>) -> Result<Image, String> {
+        if bytes.len() > IMAGE_MAX_BYTES {
+            return Err(format!("plus de {}", weight(IMAGE_MAX_BYTES)));
+        }
+        Ok(Image { extension, bytes })
+    }
+
+    /// Une image du disque, reconnue à son extension.
+    fn read_file(path: &Path) -> Result<Image, String> {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let extension = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        let format = match extension.as_str() {
+            "png" => ImageFormat::Png,
+            "jpg" | "jpeg" => ImageFormat::Jpeg,
+            "gif" => ImageFormat::Gif,
+            "webp" => ImageFormat::Webp,
+            "bmp" => ImageFormat::Bmp,
+            _ => {
+                return Err(format!(
+                    "{name} n'est pas une image PNG, JPEG, GIF, WebP ou BMP"
+                ));
+            }
+        };
+        let size = std::fs::metadata(path)
+            .map_err(|e| format!("{name} : {e}"))?
+            .len();
+        if size > IMAGE_MAX_BYTES as u64 * 4 {
+            return Err(format!("{name} pèse plus de {}", weight(IMAGE_MAX_BYTES)));
+        }
+        let bytes = std::fs::read(path).map_err(|e| format!("{name} : {e}"))?;
+        attachment(format, bytes).map_err(|e| format!("{name} : {e}"))
+    }
+
+    /// Un poids lisible : « 245 Ko », « 3,2 Mo ».
+    pub(super) fn weight(bytes: usize) -> String {
+        const KIB: usize = 1024;
+        if bytes < KIB * KIB {
+            format!("{} Ko", bytes.div_ceil(KIB))
+        } else {
+            let tenths = (bytes * 10).div_ceil(KIB * KIB);
+            format!("{},{} Mo", tenths / 10, tenths % 10)
+        }
+    }
 }
+
+#[cfg(all(test, feature = "perso"))]
+mod tests;

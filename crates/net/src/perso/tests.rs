@@ -305,3 +305,16 @@ fn feedback_becomes_an_issue() {
     assert_eq!(body["title"], "Retour");
     assert_eq!(body["body"], "Le graphe saute.");
 }
+
+#[test]
+fn a_file_link_points_to_the_repository_on_github() {
+    let github = repo(github_api("moi/prive"));
+    assert_eq!(
+        github.raw_link("main", "retours/7/1.png").as_deref(),
+        Some("https://github.com/moi/prive/blob/main/retours/7/1.png?raw=true")
+    );
+    assert_eq!(
+        repo("http://127.0.0.1:9/repos/x/y".to_owned()).raw_link("main", "a"),
+        None
+    );
+}

@@ -2,7 +2,8 @@
 //! une copie complète de la base, le journal de l'agent et quelques
 //! informations sur la machine partent en un seul commit. Chaque retour écrit
 //! depuis l'interface (un fichier texte dans `perso/retours`) y devient une
-//! issue.
+//! issue ; ses captures d'écran partent d'abord dans le dépôt, sous
+//! `retours/`, et l'issue les affiche.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -139,7 +140,13 @@ impl Reports {
 
     fn keep(&mut self, sent: Sent, now: Instant, wall: Timestamp) {
         for path in &sent.feedback {
+            // Le texte d'abord : un arrêt entre les deux laisse des images
+            // seules, que rien ne renvoie, plutôt qu'une issue en double.
+            let images = tdj_store::perso::attachments(path);
             let _ = std::fs::remove_file(path);
+            for image in images {
+                let _ = std::fs::remove_file(image);
+            }
         }
         if !sent.feedback.is_empty() {
             log(&format_args!("{} retour(s) envoyé(s)", sent.feedback.len()));
@@ -206,7 +213,14 @@ pub(super) fn github(repo: Repo, build: u64, dir: PathBuf, online: Arc<AtomicBoo
                     continue;
                 }
             };
-            let body = format!("{text}\n\n---\nBuild perso {build}");
+            let images = match send_images(&client, &repo, &path) {
+                Ok(images) => images,
+                Err(e) => {
+                    sent.errors.push(format!("captures d'un retour : {e}"));
+                    continue;
+                }
+            };
+            let body = format!("{text}{images}\n\n---\nBuild perso {build}");
             match tdj_net::perso::open_issue(&client, &repo, &title(&text), &body) {
                 Ok(()) => sent.feedback.push(path),
                 Err(e) => sent.errors.push(format!("envoi d'un retour : {e}")),
@@ -228,6 +242,49 @@ pub(super) fn github(repo: Repo, build: u64, dir: PathBuf, online: Arc<AtomicBoo
         }
         sent
     })
+}
+
+/// Écrit les images jointes au retour `feedback` dans le dépôt, en un
+/// commit, sous `retours/<heure du retour>/`, et rend le Markdown qui les
+/// affiche dans l'issue (vide sans image).
+fn send_images(client: &tdj_net::Client, repo: &Repo, feedback: &Path) -> Result<String, String> {
+    let images = tdj_store::perso::attachments(feedback);
+    if images.is_empty() {
+        return Ok(String::new());
+    }
+    let stem = feedback
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut files = Vec::with_capacity(images.len());
+    for image in &images {
+        let name = image
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let name = name.strip_prefix(&format!("{stem}-")).unwrap_or(&name);
+        files.push(File {
+            path: format!("retours/{stem}/{name}"),
+            bytes: std::fs::read(image).map_err(|e| format!("{}: {e}", image.display()))?,
+        });
+    }
+    let message = format!("Captures du retour {stem}");
+    tdj_net::perso::commit_files(client, repo, BRANCH, &message, &files)
+        .map_err(|e| e.to_string())?;
+    Ok(images_markdown(repo, &files))
+}
+
+/// Une image par ligne, sous le texte du retour.
+fn images_markdown(repo: &Repo, files: &[File]) -> String {
+    let mut markdown = String::from("\n");
+    for (n, file) in files.iter().enumerate() {
+        let n = n + 1;
+        match repo.raw_link(BRANCH, &file.path) {
+            Some(link) => markdown.push_str(&format!("\n![Capture {n}]({link})")),
+            None => markdown.push_str(&format!("\nCapture {n} : `{}`", file.path)),
+        }
+    }
+    markdown
 }
 
 /// La copie de la base, le journal et les informations sur la machine.
