@@ -207,6 +207,26 @@ impl Lists {
     pub fn is_runtime(&self, key: &str) -> bool {
         matches!(self.get(key), Some(Listed::Runtime))
     }
+
+    /// Le programme à ce chemin est-il exclu (règle 5) : par son nom, ou
+    /// parce qu'il vit dans le dossier de Windows ?
+    pub fn excludes(&self, path: &str) -> bool {
+        let exe = ExePath::parse(path);
+        self.is_excluded(exe.key()) || in_windows_dir(&exe)
+    }
+}
+
+/// Programme du système Windows (`C:\Windows\…`, écran de verrouillage
+/// compris), ou de son équivalent dans un préfixe Wine (`drive_c/windows`).
+/// Aucun jeu ne s'y installe.
+fn in_windows_dir(exe: &ExePath<'_>) -> bool {
+    let windows = |part: &&str| part.eq_ignore_ascii_case("windows");
+    match exe.parts() {
+        [drive, dir, _, ..] if drive.len() == 2 && drive.ends_with(':') && windows(dir) => true,
+        parts => parts
+            .windows(2)
+            .any(|pair| pair[0].eq_ignore_ascii_case("drive_c") && windows(&pair[1])),
+    }
 }
 
 /// Classe un programme selon les règles de R8, dans l'ordre.
@@ -230,7 +250,7 @@ pub fn classify(candidate: &Candidate<'_>, installed: &[InstalledGame], lists: &
     // outil qui porte l'identifiant Steam d'un jeu (Proton) reste un non-jeu
     // (FR-004). Les listes ne se recouvrent pas : cela ne retire rien aux
     // règles 3 et 4.
-    if listed == Some(&Listed::Excluded) {
+    if listed == Some(&Listed::Excluded) || in_windows_dir(&exe) {
         return Verdict::Excluded;
     }
 

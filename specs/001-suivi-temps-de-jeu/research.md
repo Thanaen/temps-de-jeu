@@ -182,7 +182,7 @@ Formats VDF lus avec `keyvalues-parser`. Chaque catalogue est testé avec des fi
 2. Exécutable sous un dossier d'installation d'un launcher (R7) : jeu.
 3. Exécutable présent dans le catalogue embarqué de jeux connus (construit à partir du panel de SC-001, issue #6) : jeu.
 4. Émulateur connu (RetroArch, Dolphin, PCSX2, RPCS3, Ryujinx, Cemu, DuckStation, PPSSPP, etc.) : jeu, sous le nom de l'émulateur (FR-057).
-5. Liste d'exclusion embarquée (navigateurs, outils de développement, bureautique, lecteurs vidéo, launchers eux-mêmes, OBS, Discord…) : ignoré, rien n'est conservé (FR-004, FR-042).
+5. Liste d'exclusion embarquée (navigateurs, outils de développement, bureautique, lecteurs vidéo, launchers eux-mêmes, OBS, Discord, écrans de verrouillage et économiseurs d'écran…), et tout programme du dossier de Windows (`C:\Windows\`, ou `drive_c/windows` d'un préfixe Wine : écran de verrouillage `LockApp.exe`, ouverture de session) : ignoré, rien n'est conservé (FR-004, FR-042). Un non reconnu que personne n'a tranché et qu'une version plus récente de ces listes exclut est oublié, avec ses sessions, au démarrage de l'agent.
 6. Indices de jeu (fichiers d'un moteur à côté de l'exécutable : `UnityPlayer.dll` ou dossier `*_Data`, `Engine/Binaries` d'Unreal, paquet Godot ; `steam_api64.dll` ; exécutable Windows lancé par Wine ; plein écran au premier plan pendant au moins 2 minutes) : non reconnu (FR-008).
 7. Sinon : ignoré.
 

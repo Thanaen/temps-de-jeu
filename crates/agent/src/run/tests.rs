@@ -388,6 +388,52 @@ fn a_program_fullscreen_long_enough_becomes_unrecognized() {
     assert!(world.gamepads_enabled());
 }
 
+#[test]
+fn the_windows_lock_screen_is_never_proposed_even_if_an_older_version_did() {
+    const LOCK: &str = r"C:\Windows\SystemApps\Microsoft.LockApp_cw5n1h2txyewy\LockApp.exe";
+    let dir = tempfile::tempdir().unwrap();
+    let mut world = World::new(START);
+    {
+        // Ce qu'une version d'avant #109 a laissé en base.
+        let store = Store::open(&dir.path().join("t.db")).unwrap();
+        let program = store
+            .find_or_create_program(
+                "c:/windows/systemapps/microsoft.lockapp_cw5n1h2txyewy/lockapp.exe",
+                "LockApp",
+                None,
+            )
+            .unwrap();
+        store
+            .open_session(&NewSession {
+                program_id: program.id,
+                started_at_ms: START.0 - 60_000,
+                local_date: "2025-12-06",
+                utc_offset_min: 0,
+                detection: tdj_core::model::Detection::Heuristic,
+                precision: Precision::Full,
+            })
+            .unwrap();
+    }
+    let mut agent = agent_in(&dir, &world);
+    assert_eq!(agent.live().unrecognized_pending, 0);
+    assert!(program_names(&agent).is_empty());
+
+    world
+        .at(Duration::ZERO, Event::Start(process(1, LOCK)))
+        .at(Duration::ZERO, Event::Foreground(Foreground::Process(1)))
+        .at(Duration::ZERO, Event::Fullscreen(1, Some(true)));
+    world.advance(Duration::ZERO);
+    play(&mut agent, &mut world, 600, |_| {});
+    assert_eq!(agent.live().unrecognized_pending, 0);
+    assert!(program_names(&agent).is_empty());
+    let sessions: i64 = agent
+        .store
+        .connection()
+        .query_row("SELECT COUNT(*) FROM session", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(sessions, 0);
+}
+
 /// Steam dont on change le contenu en cours de route.
 #[derive(Clone, Default)]
 struct FakeSteam(Arc<Mutex<Vec<tdj_core::launcher::InstalledGame>>>);
