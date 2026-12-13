@@ -15,10 +15,9 @@
 
 use std::time::Duration;
 
-use jiff::ToSpan;
 use jiff::civil::{Date, DateTime, date};
 use tdj_core::platform::Weekday;
-use tdj_core::stats::{Compare, Period, PeriodKind};
+use tdj_core::stats::{Gap, Period, PeriodKind};
 use tdj_store::{DaySession, GameTotal, HistoryPeriod};
 
 use crate::feed::LiveNow;
@@ -50,12 +49,7 @@ impl View {
     /// Le même jour, `by` périodes plus tôt ou plus tard ; le 31 devient le
     /// dernier jour d'un mois plus court.
     fn shift(self, day: Date, by: i64) -> Date {
-        let span = match self {
-            View::Week => (7 * by).days(),
-            View::Month => by.months(),
-            View::Year => by.years(),
-        };
-        day.saturating_add(span)
+        day.saturating_add(self.kind().span(by))
     }
 }
 
@@ -134,7 +128,7 @@ pub struct HistoryView<'a> {
     /// Les jeux de la période, du plus joué au moins joué.
     pub games: Vec<GameTotal>,
     /// L'écart avec la période d'avant (FR-012), avance du direct comprise.
-    pub compare: Option<Compare>,
+    pub compare: Option<Gap>,
 }
 
 /// Ce que la session en cours ajoute à aujourd'hui.
@@ -232,9 +226,7 @@ impl<'a> HistoryView<'a> {
         let total = period.total() + by;
         HistoryView {
             total,
-            compare: period
-                .previous
-                .and_then(|previous| Compare::of(total, previous)),
+            compare: period.previous.and_then(|previous| previous.gap(total)),
             selected_total: if (period.first..=period.last).contains(&selected) {
                 played(selected)
             } else {

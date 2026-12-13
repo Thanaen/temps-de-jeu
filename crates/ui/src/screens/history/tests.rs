@@ -12,7 +12,7 @@ use tdj_core::identity::Title;
 use tdj_core::model::{Detection, GameId, Launcher, Precision, SessionId, SourceKind};
 use tdj_core::platform::{HourCycle, Weekday};
 use tdj_core::protocol::{CurrentSession, Outcome};
-use tdj_core::stats::Compare;
+use tdj_core::stats::{Baseline, Compare, Period, PeriodKind, Previous};
 use tdj_store::{DaySession, DayTotal, GameTotal, NewSession, Store};
 
 use super::model::{HistoryView, Range, View, heat, neighbor};
@@ -198,16 +198,29 @@ fn the_session_in_progress_moves_today_its_row_and_its_game() {
 #[test]
 fn the_gap_counts_the_session_in_progress() {
     let start: Timestamp = "2026-12-05T20:00:00Z".parse().unwrap();
+    let november = Period::containing(PeriodKind::Month, date(2026, 11, 1), Weekday::Monday);
     let period = HistoryPeriod {
-        previous: Some(minutes(538)),
+        previous: Some(Previous {
+            baseline: Baseline {
+                period: november,
+                until: Some(date(2026, 11, 5).at(20, 30, 0, 0)),
+            },
+            total: minutes(538),
+        }),
         ..december()
     };
     let alone = HistoryView::compose(&period, None, View::Month, SATURDAY, SATURDAY);
-    assert_eq!(alone.compare, Some(Compare::Less(minutes(3))));
+    assert_eq!(
+        alone.compare.map(|g| g.compare),
+        Some(Compare::Less(minutes(3)))
+    );
     // L'agent annonce 6 minutes de plus que la base aujourd'hui.
     let live = playing(start, SATURDAY, SATURDAY, 131);
     let view = HistoryView::compose(&period, Some(&live), View::Month, SATURDAY, SATURDAY);
-    assert_eq!(view.compare, Some(Compare::More(minutes(3))));
+    assert_eq!(
+        view.compare.map(|g| g.compare),
+        Some(Compare::More(minutes(3)))
+    );
     let untracked = december();
     let view = HistoryView::compose(&untracked, None, View::Month, SATURDAY, SATURDAY);
     assert_eq!(view.compare, None);
@@ -404,8 +417,9 @@ fn shown_screen(fixture: &Fixture, cx: &mut VisualTestContext) -> Shown {
                 })
                 .collect(),
             games: view.games.iter().map(|g| g.name.clone()).collect(),
-            compare: super::compare_line(&view, &loaded.period, history.view, history.today, i18n)
-                .map_or_else(String::new, |line| line.text),
+            compare: view
+                .compare
+                .map_or_else(String::new, |gap| i18n.compare(gap, false)),
             previous: history.neighbor(-1, cx).is_some(),
             next: history.neighbor(1, cx).is_some(),
         }
@@ -680,7 +694,7 @@ fn a_new_session_is_read_on_data_changed(cx: &mut TestAppContext) {
 
 /// Remplace les espaces insécables par `~` pour que les attentes les montrent.
 fn visible(text: &str) -> String {
-    text.replace('\u{a0}', "~")
+    text.replace(tdj_core::format::NBSP, "~")
 }
 
 #[gpui::test]
@@ -759,4 +773,37 @@ fn the_current_period_is_compared_again_each_minute(cx: &mut TestAppContext) {
         visible(&shown_screen(&fixture, cx).compare),
         "14~min~de moins qu’en novembre à ce stade"
     );
+}
+
+#[gpui::test]
+fn a_period_that_ends_is_compared_with_the_whole_one_before(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(
+        cx,
+        "2026-12-31T23:59:00Z",
+        &[
+            ("Astérie", "2026-11-01T10:00:00", 29),
+            // De 23 h à 0 h 36 : à 23 h 59, 59 minutes comptent.
+            ("Astérie", "2026-11-30T23:00:00", 96),
+            ("Astérie", "2026-12-15T15:00:00", 125),
+        ],
+    );
+    click(cx, "history-day-15");
+    // Le 31 à 23 h 59 : novembre jusqu'au 30 à 23 h 59, 29 + 59 minutes.
+    assert_eq!(
+        visible(&shown_screen(&fixture, cx).compare),
+        "37~min~de plus qu’en novembre à ce stade"
+    );
+    cx.update(|_, cx| {
+        cx.set_global(Clock::fixed(
+            "2027-01-01T00:00:00Z".parse().unwrap(),
+            TimeZone::UTC,
+        ));
+    });
+    fixture.history.update(cx, |history, cx| {
+        assert!(history.refresh(cx), "minuit relit décembre, devenu fini");
+    });
+    let december = shown_screen(&fixture, cx);
+    assert_eq!(december.selected, date(2026, 12, 15));
+    // Tout novembre : 29 + 96 minutes.
+    assert_eq!(visible(&december.compare), "Autant qu’en novembre");
 }

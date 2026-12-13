@@ -224,7 +224,10 @@ fn a_session_in_progress_at_the_cutoff_counts_only_up_to_it() {
         .week_stats(friday_evening(), Weekday::Monday)
         .unwrap();
     // Le mardi 24 (3 h) et la demi-heure de la session à cheval.
-    assert_eq!(stats.previous_stage, Some(hours(3) + hours(1) / 2));
+    assert_eq!(
+        stats.previous.map(|p| p.total),
+        Some(hours(3) + hours(1) / 2)
+    );
 }
 
 #[test]
@@ -261,7 +264,8 @@ fn nothing_is_compared_with_a_week_that_was_not_tracked_from_its_first_day() {
             .read
             .week_stats(now, Weekday::Monday)
             .unwrap()
-            .previous_stage
+            .previous
+            .map(|p| p.total)
     };
     // Le suivi a commencé le mardi 24 novembre : le lundi 23 n'a pas été
     // mesuré, la semaine du 23 n'est donc pas comparée, même le vendredi.
@@ -309,10 +313,10 @@ fn the_week_is_read_whole_and_adds_up() {
     let by_day: Duration = stats.days.iter().map(|d| d.active).sum();
     assert_eq!(by_game, by_day);
     assert_eq!(stats.today_games.len(), 2);
-    assert_eq!(stats.previous_stage, Some(hours(3)));
+    assert_eq!(stats.previous.map(|p| p.total), Some(hours(3)));
     let empty = WeekStats::empty(friday_evening(), Weekday::Monday);
     assert_eq!((empty.today, empty.week), (stats.today, stats.week));
-    assert!(empty.days.is_empty() && empty.previous_stage.is_none());
+    assert!(empty.days.is_empty() && empty.previous.is_none());
 }
 
 /// Garde-fou des agrégats (docs/perf/agregats.md) : le travail de l'accueil

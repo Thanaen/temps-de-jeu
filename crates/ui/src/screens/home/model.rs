@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use jiff::civil::Date;
 use tdj_core::protocol::CurrentSession;
-use tdj_core::stats::{Compare, Period};
+use tdj_core::stats::Gap;
 use tdj_store::{GameTotal, WeekStats};
 
 use crate::chart::ChartDay;
@@ -27,10 +27,8 @@ pub struct HomeView {
     pub days: Vec<ChartDay>,
     pub today_games: Vec<GameTotal>,
     pub week_games: Vec<GameTotal>,
-    /// La semaine affichée, que l'écart compare à la semaine d'avant.
-    pub period: Period,
     /// L'écart avec la semaine d'avant, à ce stade.
-    pub compare: Option<Compare>,
+    pub compare: Option<Gap>,
 }
 
 /// Ce que la session en cours ajoute à ce que la base sait.
@@ -116,10 +114,7 @@ impl HomeView {
             days,
             today_games: Ahead::credit(ahead.as_ref(), &stats.today_games),
             week_games: Ahead::credit(ahead.as_ref(), &stats.week_games),
-            period: Period::week(stats.week),
-            compare: stats
-                .previous_stage
-                .and_then(|previous| Compare::of(week, previous)),
+            compare: stats.previous.and_then(|previous| previous.gap(week)),
         }
     }
 }

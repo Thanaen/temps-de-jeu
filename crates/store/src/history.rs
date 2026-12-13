@@ -12,7 +12,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use jiff::civil::{Date, DateTime};
 use tdj_core::model::{GameId, SessionId};
-use tdj_core::stats::Period;
+use tdj_core::stats::{Period, Previous};
 
 use crate::counted::{COUNTED_FROM, GAME_NAME};
 use crate::stats::{DayTotal, GameTotal, millis, timestamp, wall_time};
@@ -48,7 +48,7 @@ pub struct HistoryPeriod {
     /// Le temps de la période d'avant, arrêté au même jour et à la même
     /// heure si la période est en cours ; `None` si elle n'a pas été suivie
     /// dès son premier jour ([`Period::baseline`]).
-    pub previous: Option<Duration>,
+    pub previous: Option<Previous>,
 }
 
 impl HistoryPeriod {
@@ -101,10 +101,7 @@ impl ReadStore {
         let Period { first, last, .. } = period;
         let snapshot = self.conn.unchecked_transaction()?;
         let tracking_start = self.tracking_start()?;
-        let previous = period
-            .baseline(now, tracking_start)
-            .map(|baseline| self.baseline_total(baseline))
-            .transpose()?;
+        let previous = self.previous(period, now, tracking_start)?;
         let (games, sessions) = match detail {
             HistoryDetail::Games => (self.game_totals(first, last)?, Vec::new()),
             HistoryDetail::Day(day) => (Vec::new(), self.day_sessions(day)?),

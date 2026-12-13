@@ -33,8 +33,9 @@ fn month_at(
         .unwrap()
 }
 
-/// Une heure de jeu sur Astérie, le jour `day` à `hour` h (UTC).
+/// Une session d'Astérie de `active_ms`, le jour `day` à `hour` h (UTC).
 fn play_at(history: &History, day: Date, hour: i64, active_ms: i64) {
+    // `play` compte à partir de SATURDAY, le 5 décembre à minuit.
     let days = date(2026, 12, 5).until(day).unwrap().get_days();
     history.play(
         history.asterie,
@@ -123,8 +124,16 @@ fn a_session_past_midnight_counts_on_the_day_it_started() {
             HistoryDetail::Games,
         )
         .unwrap();
-    assert!(days(&week).contains(&("2026-12-05".to_owned(), 4)));
-    assert!(days(&week).iter().all(|(day, _)| day != "2026-12-06"));
+    // Avec la semaine du fixture : lundi 30, jeudi 3 et vendredi 4.
+    assert_eq!(
+        days(&week),
+        [
+            ("2026-11-30".to_owned(), 2),
+            ("2026-12-03".to_owned(), 1),
+            ("2026-12-04".to_owned(), 6),
+            ("2026-12-05".to_owned(), 4),
+        ]
+    );
     let sunday = history.read.day_sessions(date(2026, 12, 6)).unwrap();
     assert!(sunday.is_empty());
     let saturday = history.read.day_sessions(date(2026, 12, 5)).unwrap();
@@ -223,7 +232,7 @@ fn a_past_month_is_compared_with_the_whole_month_before() {
     play_at(&history, date(2026, 10, 31), 22, HOUR);
     let november = month(&history, date(2026, 11, 1), HistoryDetail::Games);
     assert_eq!(november.total(), hours(5));
-    assert_eq!(november.previous, Some(hours(3)));
+    assert_eq!(november.previous.map(|p| p.total), Some(hours(3)));
 }
 
 #[test]
@@ -235,16 +244,20 @@ fn the_current_month_is_compared_up_to_the_same_day_and_hour() {
     play_at(&history, date(2026, 11, 4), 20, 2 * HOUR);
     let now = date(2026, 12, 4).at(20, 30, 0, 0);
     let december = month_at(&history, date(2026, 12, 1), now, HistoryDetail::Games);
-    // Le 1er (1 h) et la demi-heure ; ni le 24, ni le 28, ni le 30 novembre.
-    assert_eq!(december.previous, Some(hours(1) + hours(1) / 2));
-    // Le même mois, vu une fois fini : toute la période d'avant.
+    // Le 1er (1 h) et la demi-heure ; pas les sessions du fixture, plus
+    // tard dans le mois (24 novembre, 3 h ; 28, 1 h ; 30, 1 h).
+    assert_eq!(
+        december.previous.map(|p| p.total),
+        Some(hours(1) + hours(1) / 2)
+    );
+    // Le même mois, vu une fois fini : tout novembre, 1 + 2 + 3 + 1 + 1 h.
     let later = month_at(
         &history,
         date(2026, 12, 1),
         date(2027, 1, 2).at(9, 0, 0, 0),
         HistoryDetail::Games,
     );
-    assert_eq!(later.previous, Some(hours(8)));
+    assert_eq!(later.previous.map(|p| p.total), Some(hours(8)));
 }
 
 #[test]
@@ -261,7 +274,7 @@ fn the_current_year_is_compared_up_to_the_same_day_and_hour() {
             HistoryDetail::Games,
         )
         .unwrap();
-    assert_eq!(year.previous, Some(hours(1)));
+    assert_eq!(year.previous.map(|p| p.total), Some(hours(1)));
 }
 
 #[test]

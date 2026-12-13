@@ -25,7 +25,7 @@ fn declared_ids() -> BTreeSet<String> {
     let counted = Counted::ALL.iter().map(|m| m.id());
     let calendar = Calendar::ALL.iter().map(|m| m.id());
     let counted_year = CountedYear::ALL.iter().map(|m| m.id());
-    let comparison = Comparison::ALL.iter().map(|m| m.id());
+    let comparison = CompareMessage::ALL.iter().map(|m| m.id());
     let templates = Template::IDS.iter().copied();
     texts
         .chain(counted)
@@ -370,54 +370,72 @@ fn the_games_beyond_the_top_of_a_year_are_counted_with_the_year() {
 #[test]
 fn a_gap_names_the_period_before() {
     use tdj_core::platform::Weekday;
-    use tdj_core::stats::{Compare, Period, PeriodKind};
+    use tdj_core::stats::{Baseline, Compare, Gap, Period, PeriodKind};
 
     let day = jiff::civil::date(2026, 11, 5);
-    let period = |kind| Period::containing(kind, day, Weekday::Monday);
+    // La période d'avant, arrêtée ou non.
+    let gap = |compare, kind, stage: bool| Gap {
+        compare,
+        against: Baseline {
+            period: Period::containing(kind, day, Weekday::Monday),
+            until: stage.then(|| day.at(20, 30, 0, 0)),
+        },
+    };
     let more = Compare::More(Duration::from_secs(145 * 60));
+    let less = Compare::Less(Duration::from_secs(41 * 60));
     let fr = I18n::new(Lang::Fr);
     let en = I18n::new(Lang::En);
-    let write = |i18n: &I18n, compare, kind, current| {
-        i18n.compare(compare, period(kind), current, false)
-            .replace(NBSP, "~")
-    };
+    let write = |i18n: &I18n, gap| i18n.compare(gap, false).replace(NBSP, "~");
+    // L'accueil : la semaine en cours.
     assert_eq!(
-        write(&fr, more, PeriodKind::Week, true),
+        write(&fr, gap(more, PeriodKind::Week, true)),
         "2~h~25~de plus que la semaine dernière à ce stade"
     );
     assert_eq!(
-        write(&fr, Compare::Same, PeriodKind::Week, false),
-        "Autant que la semaine précédente"
+        write(&fr, gap(less, PeriodKind::Week, true)),
+        "41~min~de moins que la semaine dernière à ce stade"
     );
     assert_eq!(
-        write(&fr, more, PeriodKind::Month, false),
-        "2~h~25~de plus qu’en octobre"
+        write(&fr, gap(Compare::Same, PeriodKind::Week, true)),
+        "Autant que la semaine dernière à ce stade"
     );
     assert_eq!(
-        write(
-            &fr,
-            Compare::Less(Duration::from_secs(41 * 60)),
-            PeriodKind::Year,
-            true
-        ),
-        "41~min~de moins qu’en 2025 à ce stade"
-    );
-    assert_eq!(
-        write(&en, more, PeriodKind::Week, true),
+        write(&en, gap(more, PeriodKind::Week, true)),
         "2~h~25 more than last week at this point"
     );
     assert_eq!(
-        write(&en, Compare::Same, PeriodKind::Month, true),
-        "Same as in October at this point"
+        write(&en, gap(less, PeriodKind::Week, true)),
+        "41~min less than last week at this point"
     );
     assert_eq!(
-        write(&en, more, PeriodKind::Year, false),
-        "2~h~25 more than in 2025"
+        write(&en, gap(Compare::Same, PeriodKind::Week, true)),
+        "Same as last week at this point"
+    );
+    // L'Historique : chaque période nomme celle d'avant.
+    assert_eq!(
+        write(&fr, gap(Compare::Same, PeriodKind::Week, false)),
+        "Autant que la semaine précédente"
+    );
+    assert_eq!(
+        write(&fr, gap(more, PeriodKind::Month, false)),
+        "2~h~25~de plus qu’en novembre"
+    );
+    assert_eq!(
+        write(&fr, gap(less, PeriodKind::Year, true)),
+        "41~min~de moins qu’en 2026 à ce stade"
+    );
+    assert_eq!(
+        write(&en, gap(Compare::Same, PeriodKind::Month, true)),
+        "Same as in November at this point"
+    );
+    assert_eq!(
+        write(&en, gap(more, PeriodKind::Year, false)),
+        "2~h~25 more than in 2026"
     );
     // Lu par un lecteur d'écran : la durée en toutes lettres.
     assert_eq!(
-        fr.compare(more, period(PeriodKind::Month), true, true)
+        fr.compare(gap(more, PeriodKind::Month, true), true)
             .replace(NBSP, "~"),
-        "2~heures 25~minutes~de plus qu’en octobre à ce stade"
+        "2~heures 25~minutes~de plus qu’en novembre à ce stade"
     );
 }

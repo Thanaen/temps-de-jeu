@@ -12,7 +12,7 @@ use gpui::Global;
 use jiff::civil::{Date, DateTime};
 use tdj_core::format::{DurationParts, Lang, NBSP, duration_text, number};
 use tdj_core::platform::HourCycle;
-use tdj_core::stats::{Compare, Period, PeriodKind};
+use tdj_core::stats::{Compare, Gap, PeriodKind};
 use unic_langid::LanguageIdentifier;
 
 const FR: &str = include_str!("../locales/fr/main.ftl");
@@ -169,7 +169,7 @@ message_ids! {
 message_ids! {
     /// L'écart d'une période avec celle d'avant, qu'ils nomment : seule
     /// [`I18n::compare`] les appelle.
-    Comparison {
+    CompareMessage {
         Same => "compare-same",
         More => "compare-more",
         Less => "compare-less",
@@ -734,16 +734,15 @@ impl I18n {
         self.format(message.id(), Some(&args))
     }
 
-    /// L'écart de `period` avec la période d'avant, qu'il nomme : « 2 h 25
-    /// de plus que la semaine dernière à ce stade », « Autant qu'en
-    /// octobre ». `current` : `period` est en cours, comparée jusqu'à l'heure
-    /// qu'il est. `spoken` écrit la durée pour un lecteur d'écran.
-    pub fn compare(&self, compare: Compare, period: Period, current: bool, spoken: bool) -> String {
-        let previous = period.previous();
-        let (message, duration) = match compare {
-            Compare::Same => (Comparison::Same, None),
-            Compare::More(d) => (Comparison::More, Some(d)),
-            Compare::Less(d) => (Comparison::Less, Some(d)),
+    /// Un écart, qui nomme la période d'avant : « 2 h 25 de plus que la
+    /// semaine dernière à ce stade », « Autant qu'en octobre ». `spoken`
+    /// écrit la durée pour un lecteur d'écran.
+    pub fn compare(&self, gap: Gap, spoken: bool) -> String {
+        let previous = gap.against.period;
+        let (message, duration) = match gap.compare {
+            Compare::Same => (CompareMessage::Same, None),
+            Compare::More(d) => (CompareMessage::More, Some(d)),
+            Compare::Less(d) => (CompareMessage::Less, Some(d)),
         };
         let mut args = FluentArgs::new();
         let period = match previous.kind {
@@ -752,7 +751,7 @@ impl I18n {
             PeriodKind::Year => "year",
         };
         args.set("period", period);
-        args.set("current", if current { "yes" } else { "no" });
+        args.set("current", if gap.against.is_stage() { "yes" } else { "no" });
         args.set("month", i64::from(previous.first.month()));
         args.set("year", previous.first.year().to_string());
         if let Some(d) = duration {

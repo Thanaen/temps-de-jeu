@@ -20,10 +20,9 @@ mod tests;
 
 use std::time::Instant;
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
     ClickEvent, Context, Entity, EventEmitter, FocusHandle, IntoElement, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, px,
+    Render, Styled as _, Task, Window, div, px,
 };
 use jiff::civil::DateTime;
 use tdj_store::WeekStats;
@@ -41,7 +40,7 @@ use crate::link::expander;
 use crate::rank::rank_list;
 use crate::scroll::ScrollArea;
 use crate::tab::Screen;
-use crate::text::{exposed, label, notice};
+use crate::text::{gap_line, label, notice};
 use crate::theme::{Colors, size, space, type_size};
 use crate::tooltip::{BoundsCell, measure};
 
@@ -151,12 +150,6 @@ impl Home {
         }
     }
 
-    fn compare_text(view: &HomeView, i18n: &I18n, spoken: bool) -> String {
-        view.compare.map_or_else(String::new, |compare| {
-            i18n.compare(compare, view.period, true, spoken)
-        })
-    }
-
     fn left(view: &HomeView, i18n: &I18n, colors: &Colors) -> gpui::Div {
         // Les infobulles des noms coupés passent sous les trois lignes.
         let lines = BoundsCell::default();
@@ -190,18 +183,6 @@ impl Home {
     }
 
     fn right(view: &HomeView, lower: gpui::AnyElement, i18n: &I18n, colors: &Colors) -> gpui::Div {
-        let compare = Self::compare_text(view, i18n, false);
-        // La ligne est réservée, écrite ou non (DESIGN.md, règle 1).
-        let compare_line = div().min_h(px(18.)).when(!compare.is_empty(), |line| {
-            let spoken = Self::compare_text(view, i18n, true);
-            line.child(
-                exposed("home-compare", compare)
-                    .aria_label(SharedString::from(spoken))
-                    .text_size(type_size::SMALL)
-                    .line_height(gpui::relative(type_size::LINE_HEIGHT_TEXT))
-                    .text_color(colors.text_secondary),
-            )
-        });
         let mut column = div()
             .min_w_0()
             .flex()
@@ -214,7 +195,7 @@ impl Home {
                 &DurationStyle::display(colors),
                 i18n,
             ))
-            .child(compare_line)
+            .child(gap_line("home-compare", view.compare, i18n, colors))
             .child(lower);
         let style = column.style();
         style.flex_grow = Some(1.);

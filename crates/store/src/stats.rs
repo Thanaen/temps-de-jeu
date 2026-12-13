@@ -19,7 +19,7 @@ use rusqlite::{Row, params};
 use tdj_core::format::search_key;
 use tdj_core::model::GameId;
 use tdj_core::platform::Weekday;
-use tdj_core::stats::{Baseline, Period};
+use tdj_core::stats::{Baseline, Period, Previous};
 use tdj_core::week::Week;
 
 use crate::counted::{COUNTED_FROM, GAME_NAME};
@@ -66,7 +66,7 @@ pub struct WeekStats {
     pub week_games: Vec<GameTotal>,
     /// Temps de la semaine d'avant, arrêté au même jour et à la même heure
     /// (FR-012) ; `None` si le suivi n'a pas commencé dès son premier jour.
-    pub previous_stage: Option<Duration>,
+    pub previous: Option<Previous>,
 }
 
 impl WeekStats {
@@ -79,7 +79,7 @@ impl WeekStats {
             days: Vec::new(),
             today_games: Vec::new(),
             week_games: Vec::new(),
-            previous_stage: None,
+            previous: None,
         }
     }
 }
@@ -93,10 +93,7 @@ impl ReadStore {
         let today = now.date();
         let week = Week::containing(today, first_weekday);
         let tracking_start = self.tracking_start()?;
-        let previous_stage = Period::week(week)
-            .baseline(now, tracking_start)
-            .map(|baseline| self.baseline_total(baseline))
-            .transpose()?;
+        let previous = self.previous(Period::week(week), now, tracking_start)?;
         let stats = WeekStats {
             today,
             week,
@@ -104,7 +101,7 @@ impl ReadStore {
             days: self.daily_totals(week.first(), week.last())?,
             today_games: self.game_totals(today, today)?,
             week_games: self.game_totals(week.first(), week.last())?,
-            previous_stage,
+            previous,
         };
         snapshot.commit()?;
         Ok(stats)
@@ -145,6 +142,25 @@ impl ReadStore {
         let mut games: Vec<GameTotal> = rows.collect::<std::result::Result<_, _>>()?;
         GameTotal::rank(&mut games);
         Ok(games)
+    }
+
+    /// Le temps de la période d'avant `period`, vue à `now`
+    /// ([`Period::baseline`]).
+    pub(crate) fn previous(
+        &self,
+        period: Period,
+        now: DateTime,
+        tracking_start: Option<DateTime>,
+    ) -> Result<Option<Previous>> {
+        period
+            .baseline(now, tracking_start)
+            .map(|baseline| {
+                Ok(Previous {
+                    baseline,
+                    total: self.baseline_total(baseline)?,
+                })
+            })
+            .transpose()
     }
 
     /// Temps actif de la période de `baseline`, jusqu'à son instant de
