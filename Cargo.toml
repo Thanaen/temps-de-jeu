@@ -72,7 +72,7 @@ sha2 = "0.11"
 # Build perso : remplacement de l'exécutable en marche.
 self-replace = "1.5"
 # Build perso : contenu des fichiers envoyés au dépôt privé.
-base64 = "0.22"
+base64 = "0.23"
 # Build perso : les captures d'écran du presse-papiers (BMP) jointes en PNG.
 image = { version = "0.25", default-features = false, features = ["png", "bmp"] }
 fluent-syntax = "0.12"
