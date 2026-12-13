@@ -29,6 +29,19 @@ impl PurgeReport {
 const EXPIRED_GAMES: &str = "SELECT id FROM game WHERE purge_after <= ?1";
 
 impl Store {
+    /// Prochaine échéance en attente (millisecondes UTC), s'il y en a une :
+    /// l'agent purge alors sans attendre son prochain démarrage.
+    pub fn next_purge_at(&self) -> Result<Option<i64>> {
+        Ok(self.conn.query_row(
+            "SELECT MIN(at) FROM (
+                 SELECT MIN(purge_after) AS at FROM session
+                 UNION ALL SELECT MIN(purge_after) FROM program
+                 UNION ALL SELECT MIN(purge_after) FROM game)",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Applique toutes les échéances passées à `now_ms` :
     ///
     /// - une session échue est supprimée ;
@@ -175,8 +188,11 @@ mod tests {
         let game = f.game("hades");
         let program = f.program("hades.exe", Some(game));
         f.session(program);
+        assert_eq!(f.store.next_purge_at().unwrap(), None);
         let deadline = purge_deadline(REQUESTED);
         f.sql(&format!("UPDATE session SET purge_after = {deadline}"));
+        f.sql(&format!("UPDATE game SET purge_after = {}", deadline + 1));
+        assert_eq!(f.store.next_purge_at().unwrap(), Some(deadline));
 
         let report = f.store.purge_expired(deadline - 1).unwrap();
         assert!(report.is_empty());
@@ -184,6 +200,9 @@ mod tests {
 
         let report = f.store.purge_expired(deadline).unwrap();
         assert_eq!(report.sessions, 1);
+        assert_eq!(f.store.next_purge_at().unwrap(), Some(deadline + 1));
+        f.sql("UPDATE game SET purge_after = NULL");
+        assert_eq!(f.store.next_purge_at().unwrap(), None);
         assert_eq!(f.count("SELECT COUNT(*) FROM session"), 0);
         // La suppression d'une session ne touche ni le jeu ni le programme.
         assert_eq!(f.count("SELECT COUNT(*) FROM program"), 1);

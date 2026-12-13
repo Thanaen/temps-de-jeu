@@ -9,9 +9,9 @@ use tdj_core::testing::{Event, FakeAutostart, FakeProbe, World, process};
 use super::*;
 
 /// 2025-12-06 06:26:40 UTC.
-const START: Timestamp = Timestamp(1_765_000_000_000);
+pub(super) const START: Timestamp = Timestamp(1_765_000_000_000);
 
-type TestAgent<S = FakeAutostart> = Agent<
+pub(super) type TestAgent<S = FakeAutostart> = Agent<
     tdj_core::testing::FakeClock,
     tdj_core::testing::FakeProcesses,
     tdj_core::testing::FakeForeground,
@@ -24,7 +24,7 @@ fn agent_with<S: Autostart>(dir: &tempfile::TempDir, world: &World, autostart: S
     agent_full(dir, world, autostart, Vec::new())
 }
 
-fn agent_full<S: Autostart>(
+pub(super) fn agent_full<S: Autostart>(
     dir: &tempfile::TempDir,
     world: &World,
     autostart: S,
@@ -39,7 +39,7 @@ fn agent_in(dir: &tempfile::TempDir, world: &World) -> TestAgent {
     agent_with(dir, world, world.autostart())
 }
 
-fn setup() -> (tempfile::TempDir, World, TestAgent) {
+pub(super) fn setup() -> (tempfile::TempDir, World, TestAgent) {
     let dir = tempfile::tempdir().unwrap();
     let world = World::new(START);
     let agent = agent_in(&dir, &world);
@@ -47,7 +47,12 @@ fn setup() -> (tempfile::TempDir, World, TestAgent) {
 }
 
 /// Fait jouer `seconds` : une action à chaque sondage, et `check` après chacun.
-fn play(agent: &mut TestAgent, world: &mut World, seconds: u64, mut check: impl FnMut(&TestAgent)) {
+pub(super) fn play(
+    agent: &mut TestAgent,
+    world: &mut World,
+    seconds: u64,
+    mut check: impl FnMut(&TestAgent),
+) {
     let mut elapsed = Duration::ZERO;
     while elapsed < Duration::from_secs(seconds) {
         world.apply(Event::Input);
@@ -71,7 +76,7 @@ fn checked_rows(agent: &TestAgent) -> i64 {
         .unwrap()
 }
 
-fn start_games(world: &mut World) {
+pub(super) fn start_games(world: &mut World) {
     world
         .at(
             Duration::ZERO,
@@ -84,7 +89,7 @@ fn start_games(world: &mut World) {
         .at(Duration::ZERO, Event::Foreground(Foreground::Process(1)));
 }
 
-fn name(live: &Live) -> Option<&str> {
+pub(super) fn name(live: &Live) -> Option<&str> {
     live.current.as_ref().map(|c| c.name.as_str())
 }
 
@@ -325,7 +330,7 @@ fn a_session_the_store_could_not_open_is_opened_at_the_next_event() {
 }
 
 /// `(started_at, active_ms, is_open)` des sessions écrites.
-fn rows(agent: &TestAgent) -> Vec<(i64, i64, bool)> {
+pub(super) fn rows(agent: &TestAgent) -> Vec<(i64, i64, bool)> {
     agent
         .store
         .connection()
@@ -436,7 +441,7 @@ fn the_windows_lock_screen_is_never_proposed_even_if_an_older_version_did() {
 
 /// Steam dont on change le contenu en cours de route.
 #[derive(Clone, Default)]
-struct FakeSteam(Arc<Mutex<Vec<tdj_core::launcher::InstalledGame>>>);
+pub(super) struct FakeSteam(pub(super) Arc<Mutex<Vec<tdj_core::launcher::InstalledGame>>>);
 
 impl LauncherCatalog for FakeSteam {
     fn launcher(&self) -> tdj_core::model::Launcher {

@@ -36,7 +36,8 @@ pub enum Decision {
     /// Une ligne `program` existe, jeu ou non reconnu : une session s'ouvre
     /// tant qu'il tourne.
     Track(Tracked),
-    /// Écarté (liste d'exclusion, ou « pas un jeu ») : jamais réexaminé.
+    /// Écarté (liste d'exclusion, ou « pas un jeu ») : réexaminé seulement
+    /// après une correction (`forget`).
     Ignore,
     /// Aucun indice pour l'instant (R8, règle 7). Rien n'est écrit ; le
     /// plein écran prolongé ou une relecture des catalogues le fait
@@ -123,6 +124,13 @@ impl Recognizer {
         self.installed
             .iter()
             .any(|game| game.launcher == Launcher::Steam && game.external_id == app_id.to_string())
+    }
+
+    /// Oublie la décision prise pour `identity` : une correction l'a
+    /// changée en base, le prochain passage la relit.
+    pub fn forget(&mut self, identity: &str) {
+        self.cache.remove(identity);
+        self.stale.remove(identity);
     }
 
     pub fn tracked(&self, key: &str) -> Option<&Tracked> {

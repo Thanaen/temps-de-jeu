@@ -24,6 +24,8 @@ use tdj_store::{GameName, NewSession, SessionProgress, Store};
 use crate::recognize::Recognizer;
 use crate::report;
 
+mod corrections;
+
 /// Clé de `app_state` posée quand l'agent a inscrit le démarrage automatique.
 /// Une fois posée, il ne l'inscrit plus que s'il l'est encore : désactivé ou
 /// supprimé depuis l'OS, il le reste (FR-016).
@@ -85,6 +87,12 @@ pub struct Agent<C, P, F, A, W, S> {
     /// Temps actif écrit du jour, sessions ouvertes comprises.
     today: Option<(String, i64)>,
     unrecognized: u32,
+    undos: corrections::Undos,
+    /// Prochaine échéance de purge que la base retient.
+    next_purge: Option<i64>,
+    /// Une correction appliquée depuis le dernier sondage : le suivant dit
+    /// aux écrans de relire la base.
+    corrected: bool,
 }
 
 impl<C, P, F, A, W, S> Agent<C, P, F, A, W, S>
@@ -128,6 +136,7 @@ where
         }
         let recognizer = Recognizer::new(catalogs, probe.clock.monotonic());
         let unrecognized = store.unrecognized_pending()?;
+        let next_purge = store.next_purge_at()?;
         Ok(Agent {
             probe,
             autostart,
@@ -143,6 +152,9 @@ where
             names: HashMap::new(),
             today: None,
             unrecognized,
+            undos: corrections::Undos::new(now.0),
+            next_purge,
+            corrected: false,
         })
     }
 
@@ -152,6 +164,7 @@ where
         let before = self.store.total_changes();
         let mono = self.probe.clock.monotonic();
         let wall = self.probe.clock.now();
+        self.purge_due(wall.0);
         self.recognizer.refresh_if_due(mono);
         let fullscreen = self.fullscreen;
         let (recognizer, store, leads) = (&mut self.recognizer, &mut self.store, &mut self.leads);
@@ -184,12 +197,15 @@ where
                 open.game = self.recognizer.tracked(key).and_then(|t| t.game);
             }
         }
-        let wrote = self.store.total_changes() != before;
+        let wrote = self.store.total_changes() != before || std::mem::take(&mut self.corrected);
         self.refresh(wrote, observation.wall);
-        Tick {
-            wrote,
-            next: self.tracker.poll_interval(),
-        }
+        let poll = self.tracker.poll_interval();
+        // Le sondage suivant ne laisse pas passer l'échéance d'une purge.
+        let next = self.next_purge.map_or(poll, |at| {
+            let left = u64::try_from(at - observation.wall.0).unwrap_or(0);
+            poll.min(Duration::from_millis(left))
+        });
+        Tick { wrote, next }
     }
 
     /// Dernière observation : précision de la mesure, et plein écran au

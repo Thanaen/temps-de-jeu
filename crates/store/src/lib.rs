@@ -10,6 +10,7 @@ use std::sync::LazyLock;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use rusqlite_migration::{M, Migrations};
 
+mod corrections;
 mod counted;
 mod game_detail;
 mod history;
@@ -25,6 +26,7 @@ mod stats;
 mod test_history;
 mod write;
 
+pub use corrections::{Dismissal, Refused};
 pub use game_detail::{GameDetail, GameSession, PriorTime};
 pub use history::{DaySession, HistoryDetail, HistoryPeriod};
 pub use library::{LastSession, LibraryGame, LibraryOrder};
@@ -59,6 +61,8 @@ pub enum Error {
     SessionNotOpen(SessionId),
     /// Session demandée pour un programme que la base ne connaît pas.
     UnknownProgram(ProgramId),
+    /// Correction contraire à l'état ou visant un objet absent.
+    Refused(Refused),
 }
 
 impl fmt::Display for Error {
@@ -70,6 +74,8 @@ impl fmt::Display for Error {
             Error::NoDataDir => f.write_str("aucun dossier de données"),
             Error::UnknownProgram(id) => write!(f, "programme {} inconnu", id.0),
             Error::SessionNotOpen(id) => write!(f, "session {} absente ou déjà close", id.0),
+            Error::Refused(Refused::NotFound) => f.write_str("correction : objet introuvable"),
+            Error::Refused(Refused::Invalid) => f.write_str("correction contraire à l'état"),
         }
     }
 }
@@ -85,6 +91,12 @@ impl From<rusqlite::Error> for Error {
 impl From<rusqlite_migration::Error> for Error {
     fn from(e: rusqlite_migration::Error) -> Self {
         Error::Migration(e)
+    }
+}
+
+impl From<Refused> for Error {
+    fn from(refused: Refused) -> Error {
+        Error::Refused(refused)
     }
 }
 
