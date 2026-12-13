@@ -39,9 +39,9 @@ pub enum Decision {
     /// Écarté (liste d'exclusion, ou « pas un jeu ») : jamais réexaminé.
     Ignore,
     /// Aucun indice pour l'instant (R8, règle 7). Rien n'est écrit ; seul le
-    /// plein écran prolongé le fait réexaminer. Ses fichiers voisins ne sont
-    /// pas gardés : ils n'ont rien donné, et le dossier d'un programme du
-    /// système en compte des milliers.
+    /// plein écran prolongé ou une relecture des catalogues le fait
+    /// réexaminer. Ses fichiers voisins ne sont pas gardés : ils n'ont rien
+    /// donné, et le dossier d'un programme du système en compte des milliers.
     Pending,
 }
 
@@ -97,14 +97,17 @@ impl Recognizer {
             .filter_map(|catalog| catalog.installed_games().ok())
             .flatten()
             .collect();
-        self.cache
-            .retain(|_, decision| *decision != Decision::Pending);
+        // Les programmes en attente restent dans le cache, marqués à
+        // réexaminer : leurs fichiers voisins, déjà lus, ne le sont pas de
+        // nouveau (le dossier d'un programme du système en compte des
+        // milliers, relus toutes les 15 minutes sinon).
         self.stale.extend(
             self.cache
                 .iter()
-                .filter(|(_, decision)| {
-                    matches!(decision, Decision::Track(t)
-                        if t.game.is_none() && t.detection != Detection::User)
+                .filter(|(_, decision)| match decision {
+                    Decision::Pending => true,
+                    Decision::Track(t) => t.game.is_none() && t.detection != Detection::User,
+                    Decision::Ignore => false,
                 })
                 .map(|(identity, _)| identity.clone()),
         );
@@ -306,5 +309,7 @@ fn siblings_of(exe: &Path) -> Vec<String> {
     names
 }
 
+#[cfg(test)]
+mod bench;
 #[cfg(test)]
 mod tests;

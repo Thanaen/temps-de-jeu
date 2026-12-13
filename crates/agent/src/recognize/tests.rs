@@ -188,6 +188,23 @@ fn siblings_of_the_executable_are_read_once_for_hints() {
 }
 
 #[test]
+fn a_catalog_refresh_does_not_read_the_siblings_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("outil");
+    let tool = process(1, exe.to_str().unwrap());
+    let mut fx = Fixture::new(Vec::new());
+    assert_eq!(fx.key(&tool, NO_FULLSCREEN), None);
+    // Un fichier apparu ensuite à côté n'est pas vu : les voisins ne se
+    // lisent qu'au premier passage, même après la relecture des catalogues.
+    std::fs::write(dir.path().join("UnityPlayer.dll"), b"").unwrap();
+    fx.recognizer.refresh_if_due(Monotonic(CATALOG_REFRESH));
+    assert_eq!(fx.key_at(&tool, NO_FULLSCREEN, CATALOG_REFRESH), None);
+    assert_eq!(fx.count("program"), 0);
+    // Le plein écran prolongé le fait toujours suivre.
+    assert!(fx.key_at(&tool, FULLSCREEN_HINT, CATALOG_REFRESH).is_some());
+}
+
+#[test]
 fn a_user_correction_is_followed_and_tagged() {
     let mut fx = Fixture::new(Vec::new());
     let game = fx
