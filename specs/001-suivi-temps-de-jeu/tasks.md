@@ -198,8 +198,8 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 ### L22 · Programmes non reconnus et programmes écartés (issue #63)
 
-- [ ] T062 [P] [US5] Tests des transitions de `program.state` (data-model.md) et du délai d'annulation de 8 s dans `crates/store/tests/corrections.rs`
-- [ ] T063 [US5] Commandes `mark_not_game`, `mark_game`, `restore_dismissed`, `undo` dans l'agent (`crates/agent/src/commands.rs`), avec `program.purge_after` et `session.purge_after` (FR-020, FR-021, FR-024)
+- [x] T062 [P] [US5] Tests des transitions de `program.state` (data-model.md) et du délai d'annulation de 8 s dans `crates/store/tests/corrections.rs`
+- [x] T063 [US5] Commandes `mark_not_game`, `mark_game`, `restore_dismissed`, `undo` dans l'agent (`crates/agent/src/run/corrections.rs`, écritures dans `crates/store/src/corrections.rs`), avec `program.purge_after` et `session.purge_after` (FR-020, FR-021, FR-024)
 - [ ] T064 [US5] Liste des programmes non reconnus et des programmes écartés, message d'annulation, dans `crates/ui/src/screens/programs.rs`
 
 ### L23 · Renommer, fusionner, séparer, supprimer (issue #64)

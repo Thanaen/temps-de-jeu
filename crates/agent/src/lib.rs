@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use jiff::tz::TimeZone;
 use tdj_core::format::Lang;
-use tdj_core::protocol::UiMessage;
+use tdj_core::protocol::{AgentMessage, Outcome, UiMessage};
 use tdj_platform::ipc::{BindError, Endpoint, Server};
 use tdj_store::Store;
 
@@ -228,7 +228,17 @@ impl Running {
     fn handle(&mut self, input: Input) -> Flow {
         let quit = match input {
             Input::Command(command) => {
-                if let Some(reply) = commands::answer(&command.message, self.agent.store()) {
+                if let Some(result) = self.agent.correct(&command.message) {
+                    let done = matches!(result.outcome, Outcome::Done { .. });
+                    self.service
+                        .reply(command.from, AgentMessage::Result(result));
+                    if done {
+                        // Les écrans relisent la base tout de suite ; le
+                        // sondage, avancé, ouvre ou clôt les sessions.
+                        self.publish(true);
+                        self.due = Instant::now();
+                    }
+                } else if let Some(reply) = commands::answer(&command.message, self.agent.store()) {
                     self.service.reply(command.from, reply);
                 }
                 if matches!(command.message, UiMessage::SetSetting { .. }) {

@@ -1,0 +1,285 @@
+//! T062 : transitions de `program.state` (data-model.md) et délai
+//! d'annulation de 8 secondes (FR-020, FR-021, FR-024).
+
+use std::time::Duration;
+
+use tdj_core::identity::Title;
+use tdj_core::model::{
+    Detection, GameId, Precision, ProgramId, ProgramState, SessionId, SourceKind,
+};
+use tdj_core::protocol::NotGameTarget;
+use tdj_core::undo::UNDO_DELAY;
+use tdj_store::{NewSession, ReadStore, Refused, SessionProgress, Store};
+
+const NOW: i64 = 1_765_000_000_000;
+const DELAY: i64 = UNDO_DELAY.as_millis() as i64;
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    store: Store,
+}
+
+impl Fixture {
+    fn new() -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join(tdj_store::DATABASE_FILE)).unwrap();
+        Fixture { dir, store }
+    }
+
+    fn read(&self) -> ReadStore {
+        ReadStore::open(&self.dir.path().join(tdj_store::DATABASE_FILE)).unwrap()
+    }
+
+    fn game(&mut self, name: &str) -> GameId {
+        self.store
+            .game_for_title(
+                &Title {
+                    name: name.into(),
+                    source: SourceKind::Catalog,
+                    external_id: name.into(),
+                },
+                0,
+            )
+            .unwrap()
+    }
+
+    /// Un programme et une session close d'une heure, dont 50 minutes
+    /// actives.
+    fn played(&self, identity: &str, game: Option<GameId>) -> ProgramId {
+        let program = self
+            .store
+            .find_or_create_program(identity, identity, game)
+            .unwrap()
+            .id;
+        let session = self.session(program);
+        self.store
+            .close_session(
+                session,
+                &SessionProgress {
+                    ended_at_ms: NOW - 1_000,
+                    active_ms: 50 * 60_000,
+                    launched_ms: 60 * 60_000,
+                    precision: Precision::Full,
+                },
+            )
+            .unwrap();
+        program
+    }
+
+    fn session(&self, program_id: ProgramId) -> SessionId {
+        self.store
+            .open_session(&NewSession {
+                program_id,
+                started_at_ms: NOW - 3_600_000,
+                local_date: "2025-12-06",
+                utc_offset_min: 60,
+                detection: Detection::Heuristic,
+                precision: Precision::Full,
+            })
+            .unwrap()
+    }
+
+    fn state(&self, identity: &str) -> Option<(ProgramState, Option<GameId>, bool)> {
+        self.store
+            .program(identity)
+            .unwrap()
+            .map(|p| (p.state, p.game_id, p.decided_by_user))
+    }
+
+    /// Temps actif que la fiche du jeu compte.
+    fn counted(&self, game: GameId) -> Option<Duration> {
+        self.read().game_detail(game).unwrap().map(|d| d.active)
+    }
+
+    fn sessions(&self) -> i64 {
+        self.store
+            .connection()
+            .query_row("SELECT COUNT(*) FROM session", [], |r| r.get(0))
+            .unwrap()
+    }
+}
+
+#[test]
+fn an_unrecognized_program_becomes_a_new_game_with_its_time() {
+    let mut f = Fixture::new();
+    let program = f.played("c:/jeux/trap.exe", None);
+    assert_eq!(f.store.unrecognized_pending().unwrap(), 1);
+
+    let (identity, game) = f.store.mark_game(program, None, NOW).unwrap().unwrap();
+    assert_eq!(identity, "c:/jeux/trap.exe");
+    assert_eq!(
+        f.state("c:/jeux/trap.exe"),
+        Some((ProgramState::Game, Some(game), true))
+    );
+    assert_eq!(f.counted(game), Some(Duration::from_secs(50 * 60)));
+    assert_eq!(f.store.unrecognized_pending().unwrap(), 0);
+}
+
+#[test]
+fn an_unrecognized_program_can_join_an_existing_game() {
+    let mut f = Fixture::new();
+    let lumen = f.game("Lumen");
+    f.played("c:/jeux/lumen/lumen.exe", Some(lumen));
+    let helper = f.played("c:/jeux/lumen/lumen-dx12.exe", None);
+
+    let (_, game) = f
+        .store
+        .mark_game(helper, Some(lumen), NOW)
+        .unwrap()
+        .unwrap();
+    assert_eq!(game, lumen);
+    assert_eq!(f.counted(lumen), Some(Duration::from_secs(100 * 60)));
+}
+
+#[test]
+fn not_a_game_leaves_the_stats_at_once_and_is_undone_exactly() {
+    let mut f = Fixture::new();
+    let lumen = f.game("Lumen");
+    f.played("c:/jeux/lumen/lumen.exe", Some(lumen));
+
+    let dismissal = f
+        .store
+        .dismiss(NotGameTarget::Game { game_id: lumen }, NOW)
+        .unwrap()
+        .unwrap();
+    // Huit secondes pour annuler (FR-020).
+    assert_eq!(dismissal.until, NOW + 8_000);
+    assert_eq!(
+        f.state("c:/jeux/lumen/lumen.exe"),
+        Some((ProgramState::Dismissed, Some(lumen), true))
+    );
+    assert_eq!(f.counted(lumen).unwrap_or_default(), Duration::ZERO);
+
+    assert!(f.store.undo_dismissal(&dismissal).unwrap());
+    // L'état exact d'avant : un jeu détecté, que l'utilisateur n'a pas tranché.
+    assert_eq!(
+        f.state("c:/jeux/lumen/lumen.exe"),
+        Some((ProgramState::Game, Some(lumen), false))
+    );
+    assert_eq!(f.counted(lumen), Some(Duration::from_secs(50 * 60)));
+    // Rien à purger une fois annulé.
+    assert!(f.store.purge_expired(NOW + DELAY).unwrap().is_empty());
+}
+
+#[test]
+fn a_dismissed_game_is_erased_once_the_delay_is_over() {
+    let mut f = Fixture::new();
+    let lumen = f.game("Lumen");
+    let epic = f.game("Lumen Epic");
+    f.played("c:/jeux/lumen/lumen.exe", Some(lumen));
+    f.played("d:/epic/lumen/lumen.exe", Some(epic));
+    f.store
+        .connection()
+        .execute(
+            "UPDATE game SET merged_into = ?1 WHERE id = ?2",
+            [lumen.0, epic.0],
+        )
+        .unwrap();
+
+    let dismissal = f
+        .store
+        .dismiss(NotGameTarget::Game { game_id: lumen }, NOW)
+        .unwrap()
+        .unwrap();
+    // Le programme du jeu fusionné dans celui-ci part avec lui.
+    assert_eq!(dismissal.programs.len(), 2);
+
+    assert!(f.store.purge_expired(NOW + DELAY - 1).unwrap().is_empty());
+    let report = f.store.purge_expired(NOW + DELAY).unwrap();
+    assert_eq!(report.sessions, 2);
+    assert_eq!(f.sessions(), 0);
+    // Réduits à leur nom pour ne plus être proposés (FR-042).
+    assert_eq!(
+        f.state("c:/jeux/lumen/lumen.exe"),
+        Some((ProgramState::Dismissed, None, true))
+    );
+    assert_eq!(f.counted(lumen), None);
+    // Trop tard pour annuler.
+    assert!(!f.store.undo_dismissal(&dismissal).unwrap());
+}
+
+#[test]
+fn a_dismissed_program_can_be_offered_again_after_the_delay() {
+    let mut f = Fixture::new();
+    let program = f.played("c:/outils/capture.exe", None);
+    f.store
+        .dismiss(
+            NotGameTarget::Program {
+                program_id: program,
+            },
+            NOW,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(f.store.unrecognized_pending().unwrap(), 0);
+    // Pendant le délai d'annulation, c'est l'annulation qui sert.
+    assert_eq!(
+        f.store.restore_dismissed(program).unwrap(),
+        Err(Refused::Invalid)
+    );
+
+    f.store.purge_expired(NOW + DELAY).unwrap();
+    assert_eq!(
+        f.store.restore_dismissed(program).unwrap(),
+        Ok("c:/outils/capture.exe".to_owned())
+    );
+    assert_eq!(f.state("c:/outils/capture.exe"), None);
+    // Il tourne de nouveau : il redevient un non reconnu.
+    f.played("c:/outils/capture.exe", None);
+    assert_eq!(
+        f.state("c:/outils/capture.exe"),
+        Some((ProgramState::Unrecognized, None, false))
+    );
+}
+
+#[test]
+fn corrections_contrary_to_the_state_are_refused() {
+    let mut f = Fixture::new();
+    let lumen = f.game("Lumen");
+    let game_program = f.played("c:/jeux/lumen/lumen.exe", Some(lumen));
+    let unknown = ProgramId(999);
+
+    assert_eq!(
+        f.store.mark_game(unknown, None, NOW).unwrap(),
+        Err(Refused::NotFound)
+    );
+    assert_eq!(
+        f.store.mark_game(game_program, None, NOW).unwrap(),
+        Err(Refused::Invalid)
+    );
+    assert_eq!(
+        f.store
+            .dismiss(
+                NotGameTarget::Game {
+                    game_id: GameId(999)
+                },
+                NOW
+            )
+            .unwrap(),
+        Err(Refused::NotFound)
+    );
+    assert_eq!(
+        f.store.restore_dismissed(game_program).unwrap(),
+        Err(Refused::Invalid)
+    );
+    let target = NotGameTarget::Program {
+        program_id: game_program,
+    };
+    f.store.dismiss(target, NOW).unwrap().unwrap();
+    assert_eq!(f.store.dismiss(target, NOW).unwrap(), Err(Refused::Invalid));
+    // Un jeu sans programme à écarter.
+    let empty = f.game("Celeste");
+    assert_eq!(
+        f.store
+            .dismiss(NotGameTarget::Game { game_id: empty }, NOW)
+            .unwrap(),
+        Err(Refused::Invalid)
+    );
+    let unrecognized = f.played("c:/jeux/trap.exe", None);
+    assert_eq!(
+        f.store
+            .mark_game(unrecognized, Some(GameId(999)), NOW)
+            .unwrap(),
+        Err(Refused::NotFound)
+    );
+}

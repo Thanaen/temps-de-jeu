@@ -10,6 +10,7 @@ use std::sync::LazyLock;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use rusqlite_migration::{M, Migrations};
 
+mod corrections;
 mod counted;
 mod game_detail;
 mod history;
@@ -25,6 +26,7 @@ mod stats;
 mod test_history;
 mod write;
 
+pub use corrections::{Before, Dismissal, Refused};
 pub use game_detail::{GameDetail, GameSession, PriorTime};
 pub use history::{DaySession, HistoryDetail, HistoryPeriod};
 pub use library::{LastSession, LibraryGame, LibraryOrder};

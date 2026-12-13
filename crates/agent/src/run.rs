@@ -24,6 +24,8 @@ use tdj_store::{GameName, NewSession, SessionProgress, Store};
 use crate::recognize::Recognizer;
 use crate::report;
 
+mod corrections;
+
 /// Clé de `app_state` posée quand l'agent a inscrit le démarrage automatique.
 /// Une fois posée, il ne l'inscrit plus que s'il l'est encore : désactivé ou
 /// supprimé depuis l'OS, il le reste (FR-016).
@@ -85,6 +87,7 @@ pub struct Agent<C, P, F, A, W, S> {
     /// Temps actif écrit du jour, sessions ouvertes comprises.
     today: Option<(String, i64)>,
     unrecognized: u32,
+    undos: corrections::Undos,
 }
 
 impl<C, P, F, A, W, S> Agent<C, P, F, A, W, S>
@@ -143,6 +146,7 @@ where
             names: HashMap::new(),
             today: None,
             unrecognized,
+            undos: corrections::Undos::default(),
         })
     }
 
@@ -152,6 +156,7 @@ where
         let before = self.store.total_changes();
         let mono = self.probe.clock.monotonic();
         let wall = self.probe.clock.now();
+        self.purge_due(wall.0);
         self.recognizer.refresh_if_due(mono);
         let fullscreen = self.fullscreen;
         let (recognizer, store, leads) = (&mut self.recognizer, &mut self.store, &mut self.leads);
@@ -186,10 +191,12 @@ where
         }
         let wrote = self.store.total_changes() != before;
         self.refresh(wrote, observation.wall);
-        Tick {
-            wrote,
-            next: self.tracker.poll_interval(),
-        }
+        let poll = self.tracker.poll_interval();
+        let next = self.undos.next_deadline().map_or(poll, |until| {
+            let left = u64::try_from(until - observation.wall.0).unwrap_or(0);
+            poll.min(Duration::from_millis(left))
+        });
+        Tick { wrote, next }
     }
 
     /// Dernière observation : précision de la mesure, et plein écran au

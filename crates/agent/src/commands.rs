@@ -1,6 +1,7 @@
-//! Réponses aux commandes de l'interface (contracts/ipc.md). Seuls `quit` et
-//! `set_setting` sont servis pour l'instant ; les corrections arrivent avec
-//! les lots qui les écrivent en base.
+//! Réponses aux commandes de l'interface (contracts/ipc.md) qui ne touchent
+//! pas au suivi : `quit` et `set_setting`. Les corrections des programmes
+//! sont à l'agent (`Agent::correct`) ; les autres arrivent avec les lots qui
+//! les écrivent en base.
 
 use tdj_core::protocol::{AgentMessage, CommandResult, ErrorCode, Outcome, Setting, UiMessage};
 use tdj_store::Store;
@@ -8,26 +9,26 @@ use tdj_store::Store;
 use crate::report;
 
 /// La réponse à `message`, après l'avoir appliqué à `store`. `hello` n'en
-/// appelle pas.
+/// appelle pas, ni les corrections que sert `Agent::correct`.
 pub fn answer(message: &UiMessage, store: &Store) -> Option<AgentMessage> {
     let not_yet = Outcome::Failed(ErrorCode::Internal);
     let (request_id, outcome) = match message {
-        UiMessage::Hello(_) => return None,
+        UiMessage::Hello(_)
+        | UiMessage::MarkNotGame { .. }
+        | UiMessage::MarkGame { .. }
+        | UiMessage::Undo { .. }
+        | UiMessage::RestoreDismissed { .. } => return None,
         UiMessage::Quit { request_id } => (*request_id, Outcome::Done { undo: None }),
         UiMessage::SetSetting {
             request_id,
             key,
             value,
         } => (*request_id, set(store, key, value)),
-        UiMessage::MarkNotGame { request_id, .. }
-        | UiMessage::MarkGame { request_id, .. }
-        | UiMessage::RenameGame { request_id, .. }
+        UiMessage::RenameGame { request_id, .. }
         | UiMessage::MergeGames { request_id, .. }
         | UiMessage::SplitGame { request_id, .. }
         | UiMessage::DeleteSession { request_id, .. }
         | UiMessage::DeleteGame { request_id, .. }
-        | UiMessage::Undo { request_id, .. }
-        | UiMessage::RestoreDismissed { request_id, .. }
         | UiMessage::WipeAll { request_id, .. }
         | UiMessage::RefreshMetadata { request_id, .. } => (*request_id, not_yet),
     };

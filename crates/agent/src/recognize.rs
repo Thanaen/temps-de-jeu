@@ -125,6 +125,13 @@ impl Recognizer {
             .any(|game| game.launcher == Launcher::Steam && game.external_id == app_id.to_string())
     }
 
+    /// Oublie la décision prise pour `identity` : une correction l'a
+    /// changée en base, le prochain passage la relit.
+    pub fn forget(&mut self, identity: &str) {
+        self.cache.remove(identity);
+        self.stale.remove(identity);
+    }
+
     pub fn tracked(&self, key: &str) -> Option<&Tracked> {
         match self.cache.get(key) {
             Some(Decision::Track(tracked)) => Some(tracked),

@@ -354,7 +354,11 @@ fn known_games(tx: &rusqlite::Connection) -> Result<Vec<KnownGame>> {
 }
 
 /// Voir [`Store::game_for_title`], dans la transaction `tx`.
-fn game_for_title(tx: &rusqlite::Connection, title: &Title, now_ms: i64) -> Result<GameId> {
+pub(crate) fn game_for_title(
+    tx: &rusqlite::Connection,
+    title: &Title,
+    now_ms: i64,
+) -> Result<GameId> {
     let exact: Option<i64> = tx
         .query_row(
             "SELECT game_id FROM game_source WHERE launcher = ?1 AND external_id = ?2",
