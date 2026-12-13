@@ -145,7 +145,7 @@ impl Recognizer {
         mono: Monotonic,
     ) -> Option<ProgramKey> {
         let lists = self.lists;
-        let identity = program_identity(info, |key| lists.is_excluded(key));
+        let identity = program_identity(info, |path| lists.excludes(path));
         let stale = self.stale.contains(&identity);
         let cached = self.cache.get(&identity);
         let tracked = matches!(cached, Some(Decision::Track(_)));

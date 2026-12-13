@@ -145,6 +145,54 @@ fn promotion_turns_an_unrecognized_program_into_a_game() {
 }
 
 #[test]
+fn excluded_unrecognized_programs_are_forgotten_with_their_sessions() {
+    let (_dir, mut store) = store();
+    let game = store
+        .game_for_title(&title("Hades", SourceKind::Catalog, "hades"), 0)
+        .unwrap();
+    let program = |identity: &str, game: Option<GameId>, sessions: i64| {
+        let id = store
+            .find_or_create_program(identity, identity, game)
+            .unwrap()
+            .id;
+        for i in 0..sessions {
+            store.open_session(&new_session(id, i)).unwrap();
+        }
+        id
+    };
+    program("c:/windows/lockapp.exe", None, 2);
+    program("c:/jeux/trap.exe", None, 1);
+    program("c:/windows/played.exe", Some(game), 1);
+    // Non reconnu mais tranché par l'utilisateur : jamais touché.
+    let decided = program("c:/windows/decided.exe", None, 0);
+    store
+        .connection()
+        .execute(
+            "UPDATE program SET decided_by_user = 1 WHERE id = ?1",
+            [decided.0],
+        )
+        .unwrap();
+    let excluded = |identity: &str| identity.starts_with("c:/windows/");
+
+    assert_eq!(store.forget_excluded(excluded).unwrap(), 1);
+    assert!(store.program("c:/windows/lockapp.exe").unwrap().is_none());
+    for kept in [
+        "c:/jeux/trap.exe",
+        "c:/windows/played.exe",
+        "c:/windows/decided.exe",
+    ] {
+        assert!(store.program(kept).unwrap().is_some(), "{kept}");
+    }
+    let sessions: i64 = store
+        .connection()
+        .query_row("SELECT COUNT(*) FROM session", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(sessions, 2);
+    // Une seconde fois, rien de plus.
+    assert_eq!(store.forget_excluded(excluded).unwrap(), 0);
+}
+
+#[test]
 fn promotion_never_touches_a_user_decision_or_a_dismissed_program() {
     let (_dir, mut store) = store();
     let game = store

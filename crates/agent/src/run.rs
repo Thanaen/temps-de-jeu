@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 use jiff::tz::TimeZone;
+use tdj_core::classify::Lists;
 use tdj_core::clock::{Clock, Monotonic, Timestamp};
 use tdj_core::model::{GameId, Precision, SessionId};
 use tdj_core::platform::{
@@ -95,8 +96,9 @@ where
     W: PowerEvents,
     S: Autostart,
 {
-    /// Clôt les sessions restées ouvertes par un arrêt brutal et purge les
-    /// échéances passées (FR-007), puis inscrit le démarrage automatique au
+    /// Clôt les sessions restées ouvertes par un arrêt brutal, purge les
+    /// échéances passées (FR-007) et oublie les non reconnus désormais
+    /// exclus, puis inscrit le démarrage automatique au
     /// premier lancement (FR-001) et le réécrit tant qu'il est actif, pour
     /// qu'il suive l'app déplacée. Au premier lancement aussi, importe le
     /// temps déjà connu des launchers (FR-032).
@@ -109,6 +111,12 @@ where
     ) -> tdj_store::Result<Agent<C, P, F, A, W, S>> {
         let now = probe.clock.now();
         store.on_agent_start(now.0)?;
+        // Un programme qu'une version plus ancienne proposait, et que les
+        // listes excluent désormais, n'est plus proposé. Un échec sera
+        // retenté au prochain démarrage.
+        if let Err(e) = store.forget_excluded(|identity| Lists::embedded().excludes(identity)) {
+            report(e);
+        }
         ensure_autostart(&autostart, &store, now);
         // Un import manqué sera retenté au prochain démarrage.
         if let Err(e) = crate::import::prior_time_once(&mut store, &catalogs, now.0) {

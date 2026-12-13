@@ -434,6 +434,40 @@ fn rule_5_excluded_even_fullscreen_and_among_engine_files() {
     assert_eq!(helper.verdict(), Verdict::Excluded);
 }
 
+#[test]
+fn rule_5_screen_locks_and_windows_system_programs_are_never_proposed() {
+    for path in [
+        // L'écran de verrouillage de Windows, en plein écran à chaque verrou.
+        r"C:\Windows\SystemApps\Microsoft.LockApp_cw5n1h2txyewy\LockApp.exe",
+        r"\\?\C:\WINDOWS\System32\LogonUI.exe",
+        "c:/windows/systemapps/microsoftwindows.client.cbs_cw5n1h2txyewy/textinputhost.exe",
+        "/home/a/.wine/drive_c/windows/system32/conhost.exe",
+        "/System/Library/CoreServices/ScreenSaverEngine.app/Contents/MacOS/ScreenSaverEngine",
+        "/System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow",
+        "/usr/bin/swaylock",
+        "/usr/libexec/kscreenlocker_greet",
+    ] {
+        let case = Case::new(path)
+            .fullscreen(Duration::from_secs(3600))
+            .sibling("UnityPlayer.dll");
+        assert_eq!(case.verdict(), Verdict::Excluded, "{path}");
+        assert!(Lists::embedded().excludes(path), "{path}");
+    }
+
+    // Un dossier qui s'appelle seulement « Windows » ailleurs ne compte pas.
+    for path in [
+        "D:/Jeux/Windows/Trap/trap.exe",
+        "C:/Program Files/WindowsApps/Game/game.exe",
+    ] {
+        let case = Case::new(path).fullscreen(Duration::from_secs(3600));
+        assert!(
+            matches!(case.verdict(), Verdict::Unrecognized { .. }),
+            "{path}"
+        );
+        assert!(!Lists::embedded().excludes(path), "{path}");
+    }
+}
+
 // ------------------------------------------------------------ Règle 6
 
 #[test]

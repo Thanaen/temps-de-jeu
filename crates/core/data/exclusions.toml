@@ -10,6 +10,11 @@
 # partout, sauf sous le dossier d'un jeu installé ou avec son identifiant
 # Steam (règle 2). Le corpus de SC-002 (tests/panel/non-games.toml) y est
 # repris en entier ; un test le vérifie.
+#
+# En plus de cette liste, tout ce qui vit dans le dossier de Windows
+# (`C:\Windows`, ou `drive_c/windows` d'un préfixe Wine) est exclu : écran
+# de verrouillage (LockApp.exe), ouverture de session, applications du
+# système.
 
 browser = [
   "chrome.exe", "chrome", "google-chrome", "chromium", "chromium-browser", "Google Chrome.app",
@@ -65,6 +70,15 @@ launcher = [
   "MinecraftLauncher.exe", "minecraft-launcher",
   "lutris", "heroic", "Heroic.app",
   "App Store.app",
+]
+
+# Écrans de verrouillage et économiseurs d'écran : plein écran au premier
+# plan, sans être des jeux.
+screen_lock = [
+  "ScreenSaverEngine.app", "loginwindow.app",
+  "xscreensaver", "gnome-screensaver", "cinnamon-screensaver", "mate-screensaver",
+  "xfce4-screensaver", "light-locker", "kscreenlocker_greet", "i3lock", "swaylock",
+  "hyprlock", "xsecurelock",
 ]
 
 runtime = [
