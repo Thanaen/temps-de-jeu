@@ -2,39 +2,15 @@
 //! coûte `Recognizer::key_for` pour les processus d'un bureau, au premier
 //! sondage, aux sondages suivants et après une relecture des catalogues.
 //!
-//! `cargo test --release -p tdj-agent --lib recognize::bench -- --ignored
+//! `cargo test --release -p tdj-agent --lib recognize::tests::bench -- --ignored
 //! --nocapture`. Variables : `TDJ_BENCH_PROCS` (processus, 400),
 //! `TDJ_BENCH_IDENTITIES` (programmes distincts, 120), `TDJ_BENCH_GAMES`
 //! (jeux installés, 300), `TDJ_BENCH_SIBLINGS` (fichiers voisins d'un
 //! programme du système, 2 000), `TDJ_BENCH_RUNS` (exécutions, 11).
 
-use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use tdj_core::launcher::PriorPlaytime;
-use tdj_core::model::Launcher;
-use tdj_core::testing::process;
-use tdj_launchers::CatalogError;
-
 use super::*;
-
-const NOW: Timestamp = Timestamp(1_765_000_000_000);
-
-struct Catalog(Arc<Mutex<Vec<InstalledGame>>>);
-
-impl LauncherCatalog for Catalog {
-    fn launcher(&self) -> Launcher {
-        Launcher::Steam
-    }
-
-    fn installed_games(&self) -> Result<Vec<InstalledGame>, CatalogError> {
-        Ok(self.0.lock().unwrap().clone())
-    }
-
-    fn prior_playtime(&self) -> Result<Vec<PriorPlaytime>, CatalogError> {
-        Ok(Vec::new())
-    }
-}
 
 fn var(name: &str, default: usize) -> usize {
     std::env::var(name)
@@ -58,7 +34,7 @@ fn spread(mut times: Vec<f64>) -> String {
 #[ignore = "banc, à lancer en release"]
 fn bench_recognizer() {
     let procs = var("TDJ_BENCH_PROCS", 400);
-    let identities = var("TDJ_BENCH_IDENTITIES", 120).max(2);
+    let identities = var("TDJ_BENCH_IDENTITIES", 120).max(1);
     let games = var("TDJ_BENCH_GAMES", 300);
     let siblings = var("TDJ_BENCH_SIBLINGS", 2_000);
     let runs = var("TDJ_BENCH_RUNS", 11).max(1);
@@ -99,31 +75,31 @@ fn bench_recognizer() {
     let mut cold = Vec::new();
     let mut warm = Vec::new();
     let mut reloaded = Vec::new();
+    // Les processus des jeux installés, seuls suivis.
+    let expected = (0..procs).filter(|pid| pid % identities < played).count();
     for run in 0..runs {
-        let dir = tempfile::tempdir().unwrap();
-        let mut store = Store::open(&dir.path().join("t.db")).unwrap();
-        let catalog = Catalog(Arc::new(Mutex::new(installed.clone())));
-        let mut recognizer = Recognizer::new(vec![Box::new(catalog)], Monotonic(Duration::ZERO));
-        let mut poll = |recognizer: &mut Recognizer, mono: Duration| {
+        let steam = FakeSteam::default();
+        *steam.0.lock().unwrap() = installed.clone();
+        let mut fx = Fixture::new(vec![Box::new(steam)]);
+        let poll = |fx: &mut Fixture, mono: Duration| {
             let start = Instant::now();
             let keys = snapshot
                 .iter()
-                .filter_map(|info| {
-                    recognizer.key_for(&mut store, info, Duration::ZERO, NOW, Monotonic(mono))
-                })
+                .filter_map(|info| fx.key_at(info, NO_FULLSCREEN, mono))
                 .count();
+            assert_eq!(keys, expected, "processus suivis");
             (start.elapsed().as_secs_f64() * 1e6, keys)
         };
-        let (time, keys) = poll(&mut recognizer, Duration::ZERO);
+        let (time, keys) = poll(&mut fx, Duration::ZERO);
         cold.push(time);
-        warm.push(poll(&mut recognizer, Duration::from_secs(5)).0);
+        warm.push(poll(&mut fx, Duration::from_secs(5)).0);
         // Quinze minutes plus tard : catalogues relus, programmes sans indice
         // réexaminés.
         let later = CATALOG_REFRESH + Duration::from_secs(5);
         let start = Instant::now();
-        recognizer.refresh_if_due(Monotonic(later));
+        fx.recognizer.refresh_if_due(Monotonic(later));
         let refresh = start.elapsed().as_secs_f64() * 1e6;
-        reloaded.push(refresh + poll(&mut recognizer, later).0);
+        reloaded.push(refresh + poll(&mut fx, later).0);
         if run == 0 {
             println!(
                 "{procs} processus, {identities} programmes, {games} jeux installés, \
