@@ -187,8 +187,8 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 ### L21 · Comparaison de périodes (issue #62)
 
-- [ ] T060 [P] [US4] Tests de coupure dans `crates/core/tests/periods.rs` : semaine, mois, année ; période en cours coupée au même jour et à la même heure, session à cheval sur la coupure (FR-012)
-- [ ] T061 [US4] Calcul dans `crates/core/src/stats.rs` et affichage de l'écart en mots, sans signe ni couleur (DESIGN.md)
+- [x] T060 [P] [US4] Tests de coupure dans `crates/core/tests/periods.rs` : semaine, mois, année ; période en cours coupée au même jour et à la même heure, session à cheval sur la coupure (FR-012 ; la somme jusqu'à la coupure, session à cheval comprise, est testée avec la base dans `crates/store/src/history/tests.rs`)
+- [x] T061 [US4] Calcul dans `crates/core/src/stats.rs` et affichage de l'écart en mots, sans signe ni couleur (DESIGN.md)
 
 ---
 

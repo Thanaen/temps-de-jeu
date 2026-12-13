@@ -18,7 +18,7 @@ use std::time::Duration;
 use jiff::ToSpan;
 use jiff::civil::{Date, DateTime, date};
 use tdj_core::platform::Weekday;
-use tdj_core::week::Week;
+use tdj_core::stats::{Compare, Period, PeriodKind};
 use tdj_store::{DaySession, GameTotal, HistoryPeriod};
 
 use crate::feed::LiveNow;
@@ -34,17 +34,17 @@ pub enum View {
 impl View {
     pub const ALL: [View; 3] = [View::Week, View::Month, View::Year];
 
-    /// Le premier et le dernier jour de la période de la vue qui contient
-    /// `day`.
-    pub fn period(self, day: Date, first_weekday: Weekday) -> (Date, Date) {
+    pub fn kind(self) -> PeriodKind {
         match self {
-            View::Week => {
-                let week = Week::containing(day, first_weekday);
-                (week.first(), week.last())
-            }
-            View::Month => (day.first_of_month(), day.last_of_month()),
-            View::Year => (day.first_of_year(), day.last_of_year()),
+            View::Week => PeriodKind::Week,
+            View::Month => PeriodKind::Month,
+            View::Year => PeriodKind::Year,
         }
+    }
+
+    /// La période de la vue qui contient `day`.
+    pub fn period(self, day: Date, first_weekday: Weekday) -> Period {
+        Period::containing(self.kind(), day, first_weekday)
     }
 
     /// Le même jour, `by` périodes plus tôt ou plus tard ; le 31 devient le
@@ -92,11 +92,11 @@ pub fn neighbor(
     range: Range,
     first_weekday: Weekday,
 ) -> Option<Date> {
-    let (first, last) = view.period(day, first_weekday);
+    let period = view.period(day, first_weekday);
     let open = if by < 0 {
-        range.first < first
+        range.first < period.first
     } else {
-        range.today > last
+        range.today > period.last
     };
     open.then(|| range.clamp(view.shift(day, by)))
 }
@@ -133,6 +133,8 @@ pub struct HistoryView<'a> {
     pub rows: Vec<Row<'a>>,
     /// Les jeux de la période, du plus joué au moins joué.
     pub games: Vec<GameTotal>,
+    /// L'écart avec la période d'avant (FR-012), avance du direct comprise.
+    pub compare: Option<Compare>,
 }
 
 /// Ce que la session en cours ajoute à aujourd'hui.
@@ -227,8 +229,12 @@ impl<'a> HistoryView<'a> {
                 }
             })
             .collect();
+        let total = period.total() + by;
         HistoryView {
-            total: period.total() + by,
+            total,
+            compare: period
+                .previous
+                .and_then(|previous| Compare::of(total, previous)),
             selected_total: if (period.first..=period.last).contains(&selected) {
                 played(selected)
             } else {

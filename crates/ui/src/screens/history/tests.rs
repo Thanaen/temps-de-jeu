@@ -12,6 +12,7 @@ use tdj_core::identity::Title;
 use tdj_core::model::{Detection, GameId, Launcher, Precision, SessionId, SourceKind};
 use tdj_core::platform::{HourCycle, Weekday};
 use tdj_core::protocol::{CurrentSession, Outcome};
+use tdj_core::stats::Compare;
 use tdj_store::{DaySession, DayTotal, GameTotal, NewSession, Store};
 
 use super::model::{HistoryView, Range, View, heat, neighbor};
@@ -47,6 +48,7 @@ fn period(first: Date, last: Date, days: &[(Date, u64)]) -> HistoryPeriod {
             active: minutes(days.iter().map(|(_, m)| m).sum()),
         }],
         sessions: Vec::new(),
+        previous: None,
     }
 }
 
@@ -191,6 +193,24 @@ fn the_session_in_progress_moves_today_its_row_and_its_game() {
     let view = HistoryView::compose(&period, None, View::Month, SATURDAY, SATURDAY);
     assert!(!view.rows[1].ongoing);
     assert_eq!(view.selected_total, minutes(125));
+}
+
+#[test]
+fn the_gap_counts_the_session_in_progress() {
+    let start: Timestamp = "2026-12-05T20:00:00Z".parse().unwrap();
+    let period = HistoryPeriod {
+        previous: Some(minutes(538)),
+        ..december()
+    };
+    let alone = HistoryView::compose(&period, None, View::Month, SATURDAY, SATURDAY);
+    assert_eq!(alone.compare, Some(Compare::Less(minutes(3))));
+    // L'agent annonce 6 minutes de plus que la base aujourd'hui.
+    let live = playing(start, SATURDAY, SATURDAY, 131);
+    let view = HistoryView::compose(&period, Some(&live), View::Month, SATURDAY, SATURDAY);
+    assert_eq!(view.compare, Some(Compare::More(minutes(3))));
+    let untracked = december();
+    let view = HistoryView::compose(&untracked, None, View::Month, SATURDAY, SATURDAY);
+    assert_eq!(view.compare, None);
 }
 
 #[test]
@@ -348,6 +368,8 @@ struct Shown {
     /// Nom et heures de chaque session du jour choisi.
     rows: Vec<(String, String, String)>,
     games: Vec<String>,
+    /// L'écart avec la période d'avant, tel qu'écrit ; vide sans écart.
+    compare: String,
     previous: bool,
     next: bool,
 }
@@ -382,6 +404,8 @@ fn shown_screen(fixture: &Fixture, cx: &mut VisualTestContext) -> Shown {
                 })
                 .collect(),
             games: view.games.iter().map(|g| g.name.clone()).collect(),
+            compare: super::compare_line(&view, &loaded.period, history.view, history.today, i18n)
+                .map_or_else(String::new, |line| line.text),
             previous: history.neighbor(-1, cx).is_some(),
             next: history.neighbor(1, cx).is_some(),
         }
@@ -652,4 +676,87 @@ fn a_new_session_is_read_on_data_changed(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let shown = shown_screen(&fixture, cx);
     assert_eq!((shown.total, shown.rows.len()), (40, 1));
+}
+
+/// Remplace les espaces insécables par `~` pour que les attentes les montrent.
+fn visible(text: &str) -> String {
+    text.replace('\u{a0}', "~")
+}
+
+#[gpui::test]
+fn each_period_is_compared_with_the_one_before(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(
+        cx,
+        SATURDAY_EVENING,
+        &[
+            ("Astérie", "2026-10-01T10:00:00", 30),
+            // De 20 h à 22 h le 5 novembre : à 21 h 36, 96 minutes comptent.
+            ("Astérie", "2026-11-05T20:00:00", 120),
+            ("Astérie", "2026-11-20T10:00:00", 50),
+            ("Astérie", "2026-12-05T15:00:00", 125),
+        ],
+    );
+    let december = shown_screen(&fixture, cx);
+    assert_eq!(december.total, 125);
+    assert_eq!(
+        visible(&december.compare),
+        "29~min~de plus qu’en novembre à ce stade"
+    );
+    assert!(
+        cx.debug_bounds("history-compare").is_some(),
+        "la ligne est dessinée"
+    );
+    // Le mois fini se compare à tout octobre.
+    click(cx, "history-previous");
+    let november = shown_screen(&fixture, cx);
+    assert_eq!(november.total, 170);
+    assert_eq!(visible(&november.compare), "2~h~20~de plus qu’en octobre");
+    // La semaine du 2 novembre, finie : celle d'avant n'a rien.
+    fixture
+        .history
+        .update(cx, |history, cx| history.show(View::Week, cx));
+    let week = shown_screen(&fixture, cx);
+    assert_eq!(
+        visible(&week.compare),
+        "2~h~00~de plus que la semaine précédente"
+    );
+    // 2025 n'a pas été suivie : pas d'écart, la place reste.
+    fixture
+        .history
+        .update(cx, |history, cx| history.show(View::Year, cx));
+    assert_eq!(shown_screen(&fixture, cx).compare, "");
+    assert!(cx.debug_bounds("history-compare").is_none());
+}
+
+#[gpui::test]
+fn the_current_period_is_compared_again_each_minute(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(
+        cx,
+        SATURDAY_EVENING,
+        &[
+            ("Astérie", "2026-11-01T10:00:00", 29),
+            ("Astérie", "2026-11-05T20:00:00", 120),
+            ("Astérie", "2026-12-05T15:00:00", 125),
+        ],
+    );
+    // À 21 h 36 : 29 + 96 minutes en novembre à ce stade, autant qu'en
+    // décembre.
+    assert_eq!(
+        visible(&shown_screen(&fixture, cx).compare),
+        "Autant qu’en novembre à ce stade"
+    );
+    cx.update(|_, cx| {
+        cx.set_global(Clock::fixed(
+            "2026-12-05T21:50:00Z".parse().unwrap(),
+            TimeZone::UTC,
+        ));
+    });
+    fixture
+        .history
+        .update(cx, |history, cx| history.refresh(cx));
+    // À 21 h 50 : 29 + 110 minutes.
+    assert_eq!(
+        visible(&shown_screen(&fixture, cx).compare),
+        "14~min~de moins qu’en novembre à ce stade"
+    );
 }

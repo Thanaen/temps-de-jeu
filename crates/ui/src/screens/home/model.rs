@@ -13,35 +13,11 @@ use std::time::Duration;
 
 use jiff::civil::Date;
 use tdj_core::protocol::CurrentSession;
+use tdj_core::stats::{Compare, Period};
 use tdj_store::{GameTotal, WeekStats};
 
 use crate::chart::ChartDay;
 use crate::feed::LiveNow;
-
-/// En dessous, deux périodes sont « autant » (design-system.md, section 5).
-const SAME_BELOW: Duration = Duration::from_secs(60);
-
-/// Écart avec la semaine d'avant, à ce stade.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Compare {
-    Same,
-    More(Duration),
-    Less(Duration),
-}
-
-impl Compare {
-    fn of(week: Duration, previous: Duration) -> Option<Compare> {
-        if week.is_zero() && previous.is_zero() {
-            None
-        } else if week.abs_diff(previous) < SAME_BELOW {
-            Some(Compare::Same)
-        } else if week > previous {
-            Some(Compare::More(week - previous))
-        } else {
-            Some(Compare::Less(previous - week))
-        }
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HomeView {
@@ -51,6 +27,9 @@ pub struct HomeView {
     pub days: Vec<ChartDay>,
     pub today_games: Vec<GameTotal>,
     pub week_games: Vec<GameTotal>,
+    /// La semaine affichée, que l'écart compare à la semaine d'avant.
+    pub period: Period,
+    /// L'écart avec la semaine d'avant, à ce stade.
     pub compare: Option<Compare>,
 }
 
@@ -137,6 +116,7 @@ impl HomeView {
             days,
             today_games: Ahead::credit(ahead.as_ref(), &stats.today_games),
             week_games: Ahead::credit(ahead.as_ref(), &stats.week_games),
+            period: Period::week(stats.week),
             compare: stats
                 .previous_stage
                 .and_then(|previous| Compare::of(week, previous)),

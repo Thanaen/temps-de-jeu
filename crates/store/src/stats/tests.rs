@@ -8,6 +8,14 @@ use super::*;
 
 use crate::test_history::*;
 
+/// La semaine du 23 novembre, arrêtée à `until`.
+fn previous_week(until: Option<DateTime>) -> Baseline {
+    Baseline {
+        period: Period::week(this_week().weeks_before(1)),
+        until,
+    }
+}
+
 impl History {
     fn days(&self, week: Week) -> Vec<(String, u64)> {
         self.read
@@ -183,7 +191,7 @@ fn the_same_stage_of_the_previous_week_stops_at_the_same_day_and_hour() {
     let stage = |until: DateTime| {
         history
             .read
-            .stage_total(this_week().weeks_before(1), until)
+            .baseline_total(previous_week(Some(until)))
             .unwrap()
     };
     let cutoff = date(2026, 11, 27).at(20, 30, 0, 0);
@@ -239,10 +247,7 @@ fn the_active_time_of_a_session_at_the_cutoff_is_spread_over_its_length() {
     );
     let stage = history
         .read
-        .stage_total(
-            this_week().weeks_before(1),
-            date(2026, 11, 27).at(20, 30, 0, 0),
-        )
+        .baseline_total(previous_week(Some(date(2026, 11, 27).at(20, 30, 0, 0))))
         .unwrap();
     // Le mardi 24 (3 h) et le quart d'heure.
     assert_eq!(stage, hours(3) + hours(1) / 4);

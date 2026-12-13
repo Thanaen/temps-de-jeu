@@ -2,16 +2,17 @@
 //! mois ou d'une année, et ce qu'a été un jour.
 //!
 //! En tête, les flèches de période, le titre et le choix Semaine, Mois ou
-//! Année ; dessous, deux colonnes. À gauche, le total de la période (sa
-//! ligne de comparaison est réservée pour L21), puis le calendrier à
+//! Année ; dessous, deux colonnes. À gauche, le total de la période et son
+//! écart en mots avec la période d'avant (FR-012), puis le calendrier à
 //! teintes du mois, les sept barres de la semaine ou les douze barres de
 //! l'année. À droite, le jour choisi, son total et ses sessions ; pour
 //! l'année, les jeux les plus joués. L'écran s'ouvre sur le mois en cours,
 //! aujourd'hui choisi.
 //!
 //! La période et les sessions du jour sont relues à `data_changed`, quand le
-//! choix change et quand le jour tourne (un réveil par minute, comme
-//! l'accueil) ; le temps du jour et de la session en cours avance avec
+//! choix change, quand le jour tourne et, pour la période en cours, à chaque
+//! minute, puisque sa comparaison « à ce stade » avance avec l'heure (un
+//! réveil par minute, comme l'accueil) ; le temps du jour et de la session en cours avance avec
 //! l'état en direct, sans requête ([`HistoryView`]).
 
 mod calendar;
@@ -28,9 +29,10 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, Task, Window, div, px, relative,
 };
-use jiff::civil::Date;
+use jiff::civil::{Date, DateTime};
 use tdj_core::model::SessionId;
 use tdj_core::platform::Weekday;
+use tdj_core::stats;
 use tdj_store::{GameTotal, HistoryDetail, HistoryPeriod};
 
 use crate::appearance::Appearance;
@@ -54,7 +56,7 @@ use crate::theme::{Colors, size, space, type_size};
 
 use calendar::{Calendar, OnDay, calendar, legend};
 use model::{HistoryView, Range, View, neighbor};
-use parts::{period_total, session_list};
+use parts::{CompareLine, period_total, session_list};
 
 /// Les jeux montrés pour une année.
 const TOP_GAMES: usize = 5;
@@ -64,6 +66,9 @@ struct Loaded {
     version: u64,
     view: View,
     selected: Date,
+    /// La minute de la lecture, pour la période en cours seulement : la
+    /// période d'avant y est arrêtée.
+    minute: Option<DateTime>,
     /// Avec les sessions du jour choisi, ou les jeux pour une année.
     period: HistoryPeriod,
 }
@@ -131,10 +136,8 @@ impl History {
                     let wait = cx.update(|cx| until_next_minute(cx.global::<Clock>().now()));
                     cx.background_executor().timer(wait).await;
                     let alive = history.update(cx, |history, cx| {
-                        if cx.global::<Clock>().now().date() != history.today {
-                            history.refresh(cx);
-                            cx.notify();
-                        }
+                        history.refresh(cx);
+                        cx.notify();
                     });
                     if alive.is_err() {
                         break;
@@ -202,7 +205,8 @@ impl History {
     /// Relit la base si les données, le choix ou le jour ont changé. Une base
     /// absente ou illisible laisse ce qu'on avait.
     fn refresh(&mut self, cx: &mut Context<History>) {
-        let today = cx.global::<Clock>().now().date();
+        let now = cx.global::<Clock>().now();
+        let today = now.date();
         if today != self.today {
             if self.selected == self.today {
                 self.selected = today;
@@ -212,26 +216,28 @@ impl History {
         }
         let version = self.feed.read(cx).data_version();
         let (view, selected) = (self.view, self.selected);
-        if self
-            .loaded
-            .as_ref()
-            .is_some_and(|l| l.version == version && l.view == view && l.selected == selected)
-        {
+        let shown = view.period(selected, Self::first_weekday(cx));
+        let minute = shown
+            .contains(today)
+            .then(|| now.date().at(now.hour(), now.minute(), 0, 0));
+        if self.loaded.as_ref().is_some_and(|l| {
+            l.version == version && l.view == view && l.selected == selected && l.minute == minute
+        }) {
             return;
         }
-        let (first, last) = view.period(selected, Self::first_weekday(cx));
         let detail = match view {
             View::Year => HistoryDetail::Games,
             View::Week | View::Month => HistoryDetail::Day(selected),
         };
         if let Some(period) = cx
             .global::<Database>()
-            .read(|store| store.history_period(first, last, detail))
+            .read(|store| store.history_period(shown, now, detail))
         {
             self.loaded = Some(Loaded {
                 version,
                 view,
                 selected,
+                minute,
                 period,
             });
         }
@@ -388,12 +394,13 @@ impl History {
         cx: &Context<History>,
     ) -> Div {
         let first_weekday = Self::first_weekday(cx);
+        let compare = compare_line(view, period, self.view, self.today, i18n);
         let mut column = div()
             .min_w_0()
             .flex()
             .flex_col()
             .gap(space::S5)
-            .child(period_total(view.total, i18n, colors));
+            .child(period_total(view.total, compare, i18n, colors));
         column = match self.view {
             View::Month => column
                 .child(calendar(
@@ -632,14 +639,34 @@ impl History {
     }
 }
 
+/// L'écart de la période montrée avec celle d'avant, écrit et lu.
+fn compare_line(
+    view: &HistoryView<'_>,
+    period: &HistoryPeriod,
+    kind: View,
+    today: Date,
+    i18n: &I18n,
+) -> Option<CompareLine> {
+    let shown = stats::Period {
+        kind: kind.kind(),
+        first: period.first,
+        last: period.last,
+    };
+    let current = shown.contains(today);
+    view.compare.map(|compare| CompareLine {
+        text: i18n.compare(compare, shown, current, false),
+        spoken: i18n.compare(compare, shown, current, true),
+    })
+}
+
 impl Render for History {
     fn render(&mut self, _: &mut Window, cx: &mut Context<History>) -> impl IntoElement {
         let colors = Appearance::colors(cx);
         let now = self.feed.read(cx).now(Instant::now(), cx.global::<Clock>());
-        let (first, last) = self.view.period(self.selected, Self::first_weekday(cx));
+        let shown = self.view.period(self.selected, Self::first_weekday(cx));
         // Une lecture ratée laisse l'ancienne période : elle n'est pas
         // dessinée sous un autre choix.
-        let empty = HistoryPeriod::empty(first, last);
+        let empty = HistoryPeriod::empty(shown.first, shown.last);
         let period = match &self.loaded {
             Some(loaded) if loaded.view == self.view && loaded.selected == self.selected => {
                 &loaded.period
@@ -661,7 +688,7 @@ impl Render for History {
             .flex()
             .flex_col()
             .gap(space::S6)
-            .child(self.header(first, i18n, &colors, cx))
+            .child(self.header(shown.first, i18n, &colors, cx))
             .child(
                 div()
                     .flex()

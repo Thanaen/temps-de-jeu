@@ -61,10 +61,54 @@ others-year =
        *[other] and { $number } other games in { $year }
     }
 
-# Gap with last week, stopped at the same day and hour.
-compare-same = Same as last week at this point
-compare-more = { $duration } more than last week at this point
-compare-less = { $duration } less than last week at this point
+# Gap with the period before; $period: week, month or year; $current: yes when
+# the period compared is under way, stopped at the same day and hour; $month
+# (1 to 12) and $year name the period before.
+compare-same =
+    { $period ->
+        [week] { $current ->
+            [yes] Same as last week at this point
+           *[no] Same as the week before
+        }
+        [month] { $current ->
+            [yes] Same as in { month-name } at this point
+           *[no] Same as in { month-name }
+        }
+       *[year] { $current ->
+            [yes] Same as in { $year } at this point
+           *[no] Same as in { $year }
+        }
+    }
+compare-more =
+    { $period ->
+        [week] { $current ->
+            [yes] { $duration } more than last week at this point
+           *[no] { $duration } more than the week before
+        }
+        [month] { $current ->
+            [yes] { $duration } more than in { month-name } at this point
+           *[no] { $duration } more than in { month-name }
+        }
+       *[year] { $current ->
+            [yes] { $duration } more than in { $year } at this point
+           *[no] { $duration } more than in { $year }
+        }
+    }
+compare-less =
+    { $period ->
+        [week] { $current ->
+            [yes] { $duration } less than last week at this point
+           *[no] { $duration } less than the week before
+        }
+        [month] { $current ->
+            [yes] { $duration } less than in { month-name } at this point
+           *[no] { $duration } less than in { month-name }
+        }
+       *[year] { $current ->
+            [yes] { $duration } less than in { $year } at this point
+           *[no] { $duration } less than in { $year }
+        }
+    }
 
 # First launch : the same screen, at zero, and what will fill it.
 ready-title = All set

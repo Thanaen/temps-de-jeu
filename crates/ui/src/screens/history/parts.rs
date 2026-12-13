@@ -14,7 +14,7 @@ use crate::duration::{DurationStyle, duration};
 use crate::focus::inset_focus_ring;
 use crate::i18n::{I18n, Template, Text};
 use crate::name::{NameStyle, name_label};
-use crate::text::label;
+use crate::text::{exposed, label};
 use crate::theme::{Colors, radius, size, space, type_size};
 
 /// Le fond du survol d'une ligne déborde de 12 px de chaque côté ; le contenu
@@ -24,9 +24,20 @@ const ROW_BLEED: gpui::Pixels = px(12.);
 /// Place du bouton « … » d'une session, réservée (DESIGN.md, règle 1).
 const MORE_WIDTH: gpui::Pixels = px(32.);
 
+/// Ce que la ligne de comparaison écrit, et ce qu'un lecteur d'écran en lit.
+pub struct CompareLine {
+    pub text: String,
+    pub spoken: String,
+}
+
 /// « Temps de jeu », le total de la période et la ligne de comparaison, dont
-/// la place est gardée même vide : rien ne saute quand elle arrivera (L21).
-pub fn period_total(total: std::time::Duration, i18n: &I18n, colors: &Colors) -> Div {
+/// la place est gardée même vide (DESIGN.md, règle 1).
+pub fn period_total(
+    total: std::time::Duration,
+    compare: Option<CompareLine>,
+    i18n: &I18n,
+    colors: &Colors,
+) -> Div {
     div()
         .flex()
         .flex_col()
@@ -42,7 +53,16 @@ pub fn period_total(total: std::time::Duration, i18n: &I18n, colors: &Colors) ->
             &DurationStyle::display(colors),
             i18n,
         ))
-        .child(div().min_h(px(18.)))
+        .child(div().min_h(px(18.)).when_some(compare, |line, compare| {
+            line.child(
+                exposed("history-compare", compare.text)
+                    .debug_selector(|| "history-compare".into())
+                    .aria_label(SharedString::from(compare.spoken))
+                    .text_size(type_size::SMALL)
+                    .line_height(relative(type_size::LINE_HEIGHT_TEXT))
+                    .text_color(colors.text_secondary),
+            )
+        }))
 }
 
 /// Une session : jaquette, nom, heures, place du « … », durée. Un clic, ou

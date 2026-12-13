@@ -36,7 +36,7 @@ use crate::data::Database;
 use crate::duration::{DurationStyle, duration};
 use crate::env::Env;
 use crate::feed::Feed;
-use crate::i18n::{Counted, I18n, Template, Text};
+use crate::i18n::{Counted, I18n, Text};
 use crate::link::expander;
 use crate::rank::rank_list;
 use crate::scroll::ScrollArea;
@@ -45,7 +45,7 @@ use crate::text::{exposed, label, notice};
 use crate::theme::{Colors, size, space, type_size};
 use crate::tooltip::{BoundsCell, measure};
 
-use model::{Compare, HomeView};
+use model::HomeView;
 use parts::{ready_card, today_lines};
 
 /// Ce que la base a donné, et quand.
@@ -151,24 +151,10 @@ impl Home {
         }
     }
 
-    fn compare_text(compare: Option<Compare>, i18n: &I18n, spoken: bool) -> String {
-        let write = |d| {
-            if spoken {
-                i18n.duration_spoken(d)
-            } else {
-                i18n.duration(d)
-            }
-        };
-        match compare {
-            None => String::new(),
-            Some(Compare::Same) => i18n.text(Text::CompareSame),
-            Some(Compare::More(d)) => i18n.template(Template::CompareMore {
-                duration: &write(d),
-            }),
-            Some(Compare::Less(d)) => i18n.template(Template::CompareLess {
-                duration: &write(d),
-            }),
-        }
+    fn compare_text(view: &HomeView, i18n: &I18n, spoken: bool) -> String {
+        view.compare.map_or_else(String::new, |compare| {
+            i18n.compare(compare, view.period, true, spoken)
+        })
     }
 
     fn left(view: &HomeView, i18n: &I18n, colors: &Colors) -> gpui::Div {
@@ -204,10 +190,10 @@ impl Home {
     }
 
     fn right(view: &HomeView, lower: gpui::AnyElement, i18n: &I18n, colors: &Colors) -> gpui::Div {
-        let compare = Self::compare_text(view.compare, i18n, false);
+        let compare = Self::compare_text(view, i18n, false);
         // La ligne est réservée, écrite ou non (DESIGN.md, règle 1).
         let compare_line = div().min_h(px(18.)).when(!compare.is_empty(), |line| {
-            let spoken = Self::compare_text(view.compare, i18n, true);
+            let spoken = Self::compare_text(view, i18n, true);
             line.child(
                 exposed("home-compare", compare)
                     .aria_label(SharedString::from(spoken))

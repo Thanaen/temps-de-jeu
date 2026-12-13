@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use jiff::civil::Date;
 use rusqlite::params;
 use tdj_core::platform::Weekday;
+use tdj_core::stats::{Period, PeriodKind};
 use tdj_store::{GameId, HistoryDetail, ReadStore, Store};
 
 /// Générateur congruentiel : le même historique à chaque exécution.
@@ -63,13 +64,13 @@ fn main() {
         read.game_detail(GameId(1)).unwrap();
     });
     measure("history (mois)", runs, || {
-        let first = today.first_of_month();
-        read.history_period(first, first.last_of_month(), HistoryDetail::Day(today))
+        let month = Period::containing(PeriodKind::Month, today, Weekday::Monday);
+        read.history_period(month, now, HistoryDetail::Day(today))
             .unwrap();
     });
     measure("history (année)", runs, || {
-        let first = today.first_of_year();
-        read.history_period(first, today.last_of_year(), HistoryDetail::Games)
+        let year = Period::containing(PeriodKind::Year, today, Weekday::Monday);
+        read.history_period(year, now, HistoryDetail::Games)
             .unwrap();
     });
     let writer = Store::open(&path).unwrap();

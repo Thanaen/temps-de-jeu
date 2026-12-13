@@ -4,10 +4,11 @@ use jiff::civil::{Date, date};
 use tdj_core::model::GameId;
 use tdj_core::platform::Weekday;
 use tdj_core::protocol::CurrentSession;
+use tdj_core::stats::Compare;
 use tdj_core::week::Week;
 use tdj_store::{DayTotal, GameTotal, WeekStats};
 
-use super::model::{Compare, HomeView};
+use super::model::HomeView;
 use crate::feed::LiveNow;
 
 const MIN: Duration = Duration::from_secs(60);
