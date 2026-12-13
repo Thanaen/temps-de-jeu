@@ -85,16 +85,29 @@ impl Fixture {
     }
 }
 
-fn row(exe: &str, start: i64, end: i64, active: i64, day: &str) -> Stored {
+fn row(exe: &str, start: i64, end: i64, active: i64, day: &str, precision: &str) -> Stored {
     (
         exe.into(),
         start,
         end,
         active,
         end - start,
-        "full".into(),
+        precision.into(),
         day.into(),
     )
+}
+
+impl Fixture {
+    fn degrade(&self, exe: &str) {
+        self.store
+            .connection()
+            .execute(
+                "UPDATE session SET precision = 'degraded'
+                 WHERE program_id IN (SELECT id FROM program WHERE display_name = ?1)",
+                [exe],
+            )
+            .unwrap();
+    }
 }
 
 /// L'historique d'avant « une seule session par jeu » : lanceur, client,
@@ -113,17 +126,19 @@ fn the_executables_of_one_game_become_one_session() {
         ],
     );
 
-    assert_eq!(f.store.merge_overlapping_sessions(0).unwrap(), 3);
-    assert_eq!(
-        f.stored(),
-        [row(
-            "client",
-            0,
-            120 * MIN,
-            110 * MIN + MIN / 4,
-            "2026-12-11"
-        )]
+    f.store.merge_overlapping_sessions().unwrap();
+    let merged = row(
+        "client",
+        0,
+        120 * MIN,
+        110 * MIN + MIN / 4,
+        "2026-12-11",
+        "full",
     );
+    assert_eq!(f.stored(), std::slice::from_ref(&merged));
+    // Un second passage ne change plus rien.
+    f.store.merge_overlapping_sessions().unwrap();
+    assert_eq!(f.stored(), [merged]);
 }
 
 #[test]
@@ -142,7 +157,7 @@ fn sessions_that_only_follow_each_other_or_belong_to_other_games_stay_apart() {
     f.sessions(trap, &[("trap", 5 * MIN, 15 * MIN, 5 * MIN, "2026-12-11")]);
     let before = f.stored();
 
-    assert_eq!(f.store.merge_overlapping_sessions(0).unwrap(), 0);
+    f.store.merge_overlapping_sessions().unwrap();
     assert_eq!(f.stored(), before);
 }
 
@@ -157,19 +172,54 @@ fn a_session_that_starts_before_midnight_keeps_its_day_and_worst_precision() {
             ("client", MIN, 90 * MIN, 80 * MIN, "2026-12-12"),
         ],
     );
-    f.store
-        .connection()
-        .execute_batch("UPDATE session SET precision = 'degraded' WHERE active_ms = 0")
-        .unwrap();
+    f.degrade("launcher");
 
-    f.store.merge_overlapping_sessions(0).unwrap();
-    let mut merged = row("client", 0, 90 * MIN, 80 * MIN, "2026-12-11");
-    merged.5 = "degraded".into();
-    assert_eq!(f.stored(), [merged]);
+    f.store.merge_overlapping_sessions().unwrap();
+    assert_eq!(
+        f.stored(),
+        [row(
+            "client",
+            0,
+            90 * MIN,
+            80 * MIN,
+            "2026-12-11",
+            "degraded"
+        )]
+    );
+}
+
+/// Premier plan inconnu : chaque programme du jeu a compté le même temps
+/// comme actif. Le plus grand est gardé, sans les additionner.
+#[test]
+fn a_degraded_measure_keeps_the_largest_active_time() {
+    let mut f = Fixture::new();
+    let game = f.game("Lumen");
+    f.sessions(
+        game,
+        &[
+            ("client", 0, 120 * MIN, 110 * MIN, "2026-12-11"),
+            ("crashpad_handler", MIN, 120 * MIN, 108 * MIN, "2026-12-11"),
+        ],
+    );
+    f.degrade("client");
+    f.degrade("crashpad_handler");
+
+    f.store.merge_overlapping_sessions().unwrap();
+    assert_eq!(
+        f.stored(),
+        [row(
+            "client",
+            0,
+            120 * MIN,
+            110 * MIN,
+            "2026-12-11",
+            "degraded"
+        )]
+    );
 }
 
 #[test]
-fn the_cleanup_runs_once_and_leaves_pending_and_open_sessions_alone() {
+fn sessions_waiting_for_their_deletion_are_left_alone() {
     let mut f = Fixture::new();
     let game = f.game("Lumen");
     f.sessions(
@@ -183,30 +233,8 @@ fn the_cleanup_runs_once_and_leaves_pending_and_open_sessions_alone() {
         .connection()
         .execute_batch("UPDATE session SET purge_after = 1 WHERE active_ms = 0")
         .unwrap();
-    f.sessions(
-        game,
-        &[
-            ("client", 100 * MIN, 160 * MIN, 50 * MIN, "2026-12-11"),
-            ("crashpad_handler", 100 * MIN, 160 * MIN, 0, "2026-12-11"),
-        ],
-    );
-    f.store
-        .connection()
-        .execute_batch(&format!(
-            "UPDATE session SET is_open = 1 WHERE started_at = {} AND active_ms = 0",
-            100 * MIN
-        ))
-        .unwrap();
     let before = f.stored();
 
-    assert_eq!(f.store.merge_overlapping_sessions(0).unwrap(), 0);
+    f.store.merge_overlapping_sessions().unwrap();
     assert_eq!(f.stored(), before);
-
-    // Une fois l'historique nettoyé, plus rien n'est relu.
-    f.store
-        .connection()
-        .execute_batch("UPDATE session SET purge_after = NULL, is_open = 0")
-        .unwrap();
-    assert_eq!(f.store.merge_overlapping_sessions(1).unwrap(), 0);
-    assert_eq!(f.stored().len(), 4);
 }
