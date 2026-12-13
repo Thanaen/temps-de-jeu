@@ -314,3 +314,59 @@ fn other_commands_are_left_to_the_command_handler() {
     let (_dir, _world, mut agent) = setup();
     assert_eq!(agent.correct(&UiMessage::Quit { request_id: 6 }), None);
 }
+
+/// La base refuse l'annulation : l'échec est dit, et le jeton reste valable
+/// pour un nouvel essai avant l'échéance.
+#[test]
+fn an_undo_the_store_could_not_write_can_be_retried() {
+    let (_dir, mut world, mut agent) = setup();
+    let game = hades(&mut world, &mut agent);
+    let token = undo_of(outcome(&mut agent, not_game(game_target(game)))).token;
+    let sql = &agent.store.connection();
+    sql.execute_batch(
+        "CREATE TRIGGER refuse BEFORE UPDATE ON program BEGIN SELECT RAISE(ABORT, 'disque'); END;",
+    )
+    .unwrap();
+    assert_eq!(
+        outcome(&mut agent, undo(&token)),
+        Outcome::Failed(ErrorCode::Internal)
+    );
+    let sql = &agent.store.connection();
+    sql.execute_batch("DROP TRIGGER refuse;").unwrap();
+    assert_eq!(
+        outcome(&mut agent, undo(&token)),
+        Outcome::Done { undo: None }
+    );
+}
+
+/// Une purge que la base refuse est retentée plus tard, sans sondages
+/// rapprochés entre-temps.
+#[test]
+fn a_purge_the_store_refused_is_retried_without_spinning() {
+    let (_dir, mut world, mut agent) = setup();
+    let game = hades(&mut world, &mut agent);
+    undo_of(outcome(&mut agent, not_game(game_target(game))));
+    let sql = &agent.store.connection();
+    sql.execute_batch(
+        "CREATE TRIGGER refuse BEFORE DELETE ON session BEGIN SELECT RAISE(ABORT, 'disque'); END;",
+    )
+    .unwrap();
+    let mut ticks = 0;
+    play(&mut agent, &mut world, 50, |_| ticks += 1);
+    assert!(ticks <= 12, "{ticks} sondages en 50 s");
+    assert_eq!(games(&agent), 2);
+    let sql = &agent.store.connection();
+    sql.execute_batch("DROP TRIGGER refuse;").unwrap();
+    play(&mut agent, &mut world, 30, |_| {});
+    assert_eq!(games(&agent), 1);
+}
+
+/// Une écriture hors des corrections (un réglage) ne fait pas relire la
+/// base aux écrans une seconde fois.
+#[test]
+fn only_corrections_make_the_next_tick_report_a_write() {
+    let (_dir, _world, mut agent) = setup();
+    agent.tick();
+    agent.store.set_internet_access(false).unwrap();
+    assert!(!agent.tick().wrote);
+}

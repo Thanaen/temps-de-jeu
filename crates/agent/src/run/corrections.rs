@@ -130,6 +130,7 @@ where
                 // Un jeu dont le programme de tête est écarté prend la clé
                 // d'un autre : la session du programme écarté se clôt.
                 self.leads.retain(|_, key| !forget.contains(key));
+                self.corrected = true;
                 Outcome::Done { undo }
             }
             Err(Error::Refused(Refused::NotFound)) => Outcome::Failed(ErrorCode::NotFound),

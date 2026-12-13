@@ -90,9 +90,9 @@ pub struct Agent<C, P, F, A, W, S> {
     undos: corrections::Undos,
     /// Prochaine échéance de purge que la base retient.
     next_purge: Option<i64>,
-    /// `Store::total_changes` au dernier sondage : une écriture faite entre
-    /// deux sondages (une correction) compte pour le suivant.
-    seen_changes: u64,
+    /// Une correction appliquée depuis le dernier sondage : le suivant dit
+    /// aux écrans de relire la base.
+    corrected: bool,
 }
 
 impl<C, P, F, A, W, S> Agent<C, P, F, A, W, S>
@@ -137,7 +137,6 @@ where
         let recognizer = Recognizer::new(catalogs, probe.clock.monotonic());
         let unrecognized = store.unrecognized_pending()?;
         let next_purge = store.next_purge_at()?;
-        let seen_changes = store.total_changes();
         Ok(Agent {
             probe,
             autostart,
@@ -155,13 +154,14 @@ where
             unrecognized,
             undos: corrections::Undos::new(now.0),
             next_purge,
-            seen_changes,
+            corrected: false,
         })
     }
 
     /// Un sondage : observe le système, fait avancer le suivi et écrit les
     /// sessions. Une erreur d'écriture est dite et n'arrête rien.
     pub fn tick(&mut self) -> Tick {
+        let before = self.store.total_changes();
         let mono = self.probe.clock.monotonic();
         let wall = self.probe.clock.now();
         self.purge_due(wall.0);
@@ -197,9 +197,7 @@ where
                 open.game = self.recognizer.tracked(key).and_then(|t| t.game);
             }
         }
-        let changes = self.store.total_changes();
-        let wrote = changes != self.seen_changes;
-        self.seen_changes = changes;
+        let wrote = self.store.total_changes() != before || std::mem::take(&mut self.corrected);
         self.refresh(wrote, observation.wall);
         let poll = self.tracker.poll_interval();
         // Le sondage suivant ne laisse pas passer l'échéance d'une purge.
