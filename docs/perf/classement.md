@@ -44,7 +44,7 @@ Les décisions sont les mêmes, à une exception voulue près. Un programme en a
 
 ## Ce qui reste
 
-- **Premier sondage** (89 ms, une fois au démarrage de l'agent) : il lit les voisins de chaque programme sans autre indice. C'est le seul moyen de voir Unity, Unreal ou Godot sans regarder le processus (principe IV).
+- **Premier sondage** (87 ms, une fois au démarrage de l'agent) : il lit les voisins de chaque programme sans autre indice. C'est le seul moyen de voir Unity, Unreal ou Godot sans regarder le processus (principe IV).
 - **Après relecture** (4,3 ms) : surtout le classement, qui compare l'exécutable de chacun des 108 programmes aux dossiers des 300 jeux installés. Sans jeu installé, le même sondage prend 0,65 ms. Un index des dossiers gagnerait encore 4 ms toutes les 15 minutes, environ 0,0005 % d'un cœur : il ne se justifie pas.
 - **Mémoire** : le cache garde les programmes en attente vus pendant les deux dernières périodes de 15 minutes, comme avant à une période près.
 
