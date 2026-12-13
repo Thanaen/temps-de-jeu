@@ -7463,7 +7463,7 @@ dependencies = [
  "self-replace",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "tao",
  "tdj-core",
  "tdj-launchers",
@@ -7497,7 +7497,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_norway",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "tdj-core",
  "tdj-launchers",
  "tempfile",
@@ -7513,7 +7513,7 @@ dependencies = [
  "rustls-native-certs",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "ureq",
 ]
 
