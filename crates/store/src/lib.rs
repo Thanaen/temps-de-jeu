@@ -16,6 +16,7 @@ mod history;
 mod library;
 mod live;
 mod metadata;
+mod overlaps;
 #[cfg(feature = "perso")]
 pub mod perso;
 mod purge;
