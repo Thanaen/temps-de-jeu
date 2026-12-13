@@ -99,34 +99,6 @@ impl Store {
             programs_reduced,
         })
     }
-
-    /// Oublie les programmes non reconnus que personne n'a tranchés et que
-    /// `excluded` écarte d'office : ce que les listes embarquées d'une
-    /// version plus récente excluent (l'écran de verrouillage de Windows,
-    /// #109). Le programme et ses sessions sont supprimés, comme s'il avait
-    /// été exclu dès le départ (FR-042). `excluded` reçoit l'identité du
-    /// programme, son chemin. Rend le nombre de programmes oubliés.
-    pub fn forget_excluded(&mut self, excluded: impl Fn(&str) -> bool) -> Result<usize> {
-        let tx = self.conn.transaction()?;
-        let candidates: Vec<(i64, String)> = tx
-            .prepare(
-                "SELECT id, identity FROM program
-                 WHERE state = 'unrecognized' AND decided_by_user = 0",
-            )?
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-        let forgotten: Vec<i64> = candidates
-            .into_iter()
-            .filter(|(_, identity)| excluded(identity))
-            .map(|(id, _)| id)
-            .collect();
-        for id in &forgotten {
-            tx.execute("DELETE FROM session WHERE program_id = ?1", [id])?;
-            tx.execute("DELETE FROM program WHERE id = ?1", [id])?;
-        }
-        tx.commit()?;
-        Ok(forgotten.len())
-    }
 }
 
 #[cfg(test)]
@@ -196,39 +168,6 @@ mod tests {
     }
 
     const REQUESTED: i64 = 1_000_000;
-
-    #[test]
-    fn excluded_unrecognized_programs_are_forgotten_with_their_sessions() {
-        let mut f = Fixture::new();
-        let game = f.game("hades");
-        let lock = f.program("c:/windows/lockapp.exe", None);
-        f.session(lock);
-        f.session(lock);
-        let kept = f.program("c:/games/trap.exe", None);
-        f.session(kept);
-        // Ce que l'utilisateur a tranché, ou un jeu, ne bouge pas.
-        let decided = f.program("c:/windows/decided.exe", None);
-        f.sql(&format!(
-            "UPDATE program SET decided_by_user = 1 WHERE id = {}",
-            decided.0
-        ));
-        let played = f.program("c:/windows/played.exe", Some(game));
-        f.session(played);
-        let excluded = |identity: &str| identity.starts_with("c:/windows/");
-
-        assert_eq!(f.store.forget_excluded(excluded).unwrap(), 1);
-        assert_eq!(f.count("SELECT COUNT(*) FROM session"), 2);
-        assert_eq!(
-            f.count(&format!(
-                "SELECT COUNT(*) FROM program WHERE id = {}",
-                lock.0
-            )),
-            0
-        );
-        assert_eq!(f.count("SELECT COUNT(*) FROM program"), 3);
-        // Une seconde fois, rien de plus.
-        assert_eq!(f.store.forget_excluded(excluded).unwrap(), 0);
-    }
 
     #[test]
     fn nothing_expires_before_the_undo_delay() {

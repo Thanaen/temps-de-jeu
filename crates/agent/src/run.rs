@@ -112,8 +112,11 @@ where
         let now = probe.clock.now();
         store.on_agent_start(now.0)?;
         // Un programme qu'une version plus ancienne proposait, et que les
-        // listes excluent désormais, n'est plus proposé.
-        store.forget_excluded(|identity| Lists::embedded().excludes(identity))?;
+        // listes excluent désormais, n'est plus proposé. Un échec sera
+        // retenté au prochain démarrage.
+        if let Err(e) = store.forget_excluded(|identity| Lists::embedded().excludes(identity)) {
+            report(e);
+        }
         ensure_autostart(&autostart, &store, now);
         // Un import manqué sera retenté au prochain démarrage.
         if let Err(e) = crate::import::prior_time_once(&mut store, &catalogs, now.0) {

@@ -317,6 +317,29 @@ fn a_fresh_steam_game_reloads_the_catalogs_before_it_is_written() {
     assert_eq!(program_state(&fx).0, "game");
 }
 
+/// Un utilitaire de Wine lancé dans le préfixe du jeu avant lui (installation
+/// d'un redistribuable) porte l'identifiant Steam du jeu. Exclu, il garde
+/// son chemin : il ne fait pas ignorer le jeu qui suit.
+#[test]
+fn a_wine_helper_in_the_game_prefix_does_not_hide_the_game() {
+    let steam = FakeSteam::default();
+    steam.0.lock().unwrap().push(hades_on_steam());
+    let mut fx = Fixture::new(vec![Box::new(steam)]);
+    let mut helper = process(
+        2,
+        "/jeux/steamapps/compatdata/1145360/pfx/drive_c/windows/system32/reg.exe",
+    );
+    helper.steam_app_id = Some(1145360);
+    helper.runs_under_wine = true;
+
+    assert_eq!(fx.key(&helper, LONG), None);
+    assert_eq!(
+        fx.key(&wine_hades(), NO_FULLSCREEN).as_deref(),
+        Some("steam:1145360")
+    );
+    assert_eq!(program_state(&fx).0, "game");
+}
+
 #[test]
 fn catalogs_are_not_reloaded_more_than_once_a_minute() {
     let steam = FakeSteam::default();

@@ -211,8 +211,11 @@ impl Lists {
     /// Le programme à ce chemin est-il exclu (règle 5) : par son nom, ou
     /// parce qu'il vit dans le dossier de Windows ?
     pub fn excludes(&self, path: &str) -> bool {
-        let exe = ExePath::parse(path);
-        self.is_excluded(exe.key()) || in_windows_dir(&exe)
+        self.excludes_exe(&ExePath::parse(path))
+    }
+
+    fn excludes_exe(&self, exe: &ExePath<'_>) -> bool {
+        self.is_excluded(exe.key()) || in_windows_dir(exe)
     }
 }
 
@@ -220,12 +223,14 @@ impl Lists {
 /// compris), ou de son équivalent dans un préfixe Wine (`drive_c/windows`).
 /// Aucun jeu ne s'y installe.
 fn in_windows_dir(exe: &ExePath<'_>) -> bool {
-    let windows = |part: &&str| part.eq_ignore_ascii_case("windows");
+    let is_windows_dir = |part: &str| part.eq_ignore_ascii_case("windows");
     match exe.parts() {
-        [drive, dir, _, ..] if drive.len() == 2 && drive.ends_with(':') && windows(dir) => true,
+        [drive, dir, _, ..] if drive.len() == 2 && drive.ends_with(':') && is_windows_dir(dir) => {
+            true
+        }
         parts => parts
             .windows(2)
-            .any(|pair| pair[0].eq_ignore_ascii_case("drive_c") && windows(&pair[1])),
+            .any(|pair| pair[0].eq_ignore_ascii_case("drive_c") && is_windows_dir(pair[1])),
     }
 }
 
@@ -250,7 +255,7 @@ pub fn classify(candidate: &Candidate<'_>, installed: &[InstalledGame], lists: &
     // outil qui porte l'identifiant Steam d'un jeu (Proton) reste un non-jeu
     // (FR-004). Les listes ne se recouvrent pas : cela ne retire rien aux
     // règles 3 et 4.
-    if listed == Some(&Listed::Excluded) || in_windows_dir(&exe) {
+    if lists.excludes_exe(&exe) {
         return Verdict::Excluded;
     }
 

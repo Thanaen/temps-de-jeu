@@ -398,7 +398,7 @@ fn the_windows_lock_screen_is_never_proposed_even_if_an_older_version_did() {
         let store = Store::open(&dir.path().join("t.db")).unwrap();
         let program = store
             .find_or_create_program(
-                "c:/windows/systemapps/microsoft.lockapp_cw5n1h2txyewy/lockapp.exe",
+                &tdj_core::identity::program_identity(&process(1, LOCK), |_| false),
                 "LockApp",
                 None,
             )

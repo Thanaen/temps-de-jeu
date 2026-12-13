@@ -182,6 +182,35 @@ impl Store {
         Ok(promoted > 0)
     }
 
+    /// Oublie les programmes non reconnus que personne n'a tranchés et que
+    /// `excluded` écarte d'office : ce que les listes embarquées d'une
+    /// version plus récente excluent (l'écran de verrouillage de Windows,
+    /// #109). Le programme et ses sessions sont supprimés, comme s'il avait
+    /// été exclu dès le départ (FR-042). `excluded` reçoit l'identité du
+    /// programme, son chemin (`steam:<id>` pour un jeu Steam, que la règle 5
+    /// n'exclut jamais). Rend le nombre de programmes oubliés.
+    pub fn forget_excluded(&mut self, excluded: impl Fn(&str) -> bool) -> Result<usize> {
+        let tx = self.conn.transaction()?;
+        let candidates: Vec<(i64, String)> = tx
+            .prepare(
+                "SELECT id, identity FROM program
+                 WHERE state = 'unrecognized' AND decided_by_user = 0",
+            )?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let forgotten: Vec<i64> = candidates
+            .into_iter()
+            .filter(|(_, identity)| excluded(identity))
+            .map(|(id, _)| id)
+            .collect();
+        for id in &forgotten {
+            tx.execute("DELETE FROM session WHERE program_id = ?1", [id])?;
+            tx.execute("DELETE FROM program WHERE id = ?1", [id])?;
+        }
+        tx.commit()?;
+        Ok(forgotten.len())
+    }
+
     /// Le programme enregistré sous cette identité, s'il y en a un.
     pub fn program(&self, identity: &str) -> Result<Option<Program>> {
         let row = self

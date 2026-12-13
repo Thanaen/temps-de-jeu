@@ -58,15 +58,15 @@ pub fn normalize_name(name: &str) -> String {
 ///
 /// `steam:<appid>` quand Steam le donne : tous les processus d'un jeu Steam
 /// (Proton compris) sont alors un seul programme. Les outils de Steam et de
-/// Wine qui portent le même identifiant (`excluded`, la liste d'exclusion)
-/// gardent leur chemin, pour ne jamais hériter de l'état du jeu. Sinon, le
+/// Wine qui portent le même identifiant (`excluded`, la règle 5 appliquée au
+/// chemin) gardent leur chemin, pour ne jamais hériter de l'état du jeu. Sinon, le
 /// chemin de l'exécutable (le paquet `.app` sous macOS), séparateurs en `/`,
 /// en minuscules quand le système ignore la casse.
 pub fn program_identity(process: &ProcessInfo, excluded: impl Fn(&str) -> bool) -> String {
     let path = process.exe_path.to_string_lossy();
     let exe = ExePath::parse(&path);
     match process.steam_app_id {
-        Some(app_id) if !excluded(exe.key()) => format!("steam:{app_id}"),
+        Some(app_id) if !excluded(&path) => format!("steam:{app_id}"),
         _ => exe.identity(),
     }
 }
@@ -129,7 +129,7 @@ mod tests {
 
     #[test]
     fn identity_prefers_the_steam_id_except_for_excluded_tools() {
-        let excluded = |key: &str| key == "reaper";
+        let excluded = |path: &str| path.ends_with("/reaper");
         let mut game = process(1, "/home/a/.steam/steamapps/common/Hades/Hades.exe");
         game.steam_app_id = Some(1145360);
         assert_eq!(program_identity(&game, excluded), "steam:1145360");

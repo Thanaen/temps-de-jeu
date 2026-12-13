@@ -11,9 +11,10 @@
 # Steam (règle 2). Le corpus de SC-002 (tests/panel/non-games.toml) y est
 # repris en entier ; un test le vérifie.
 #
-# Sous Windows, tout ce qui vit dans le dossier de Windows est exclu en plus
-# de cette liste (`classify::in_windows_dir`) : écran de verrouillage
-# (LockApp.exe), ouverture de session, applications du système.
+# En plus de cette liste, tout ce qui vit dans le dossier de Windows
+# (`C:\Windows`, ou `drive_c/windows` d'un préfixe Wine) est exclu : écran
+# de verrouillage (LockApp.exe), ouverture de session, applications du
+# système.
 
 browser = [
   "chrome.exe", "chrome", "google-chrome", "chromium", "chromium-browser", "Google Chrome.app",
