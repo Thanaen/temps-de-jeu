@@ -97,8 +97,8 @@ where
     S: Autostart,
 {
     /// Clôt les sessions restées ouvertes par un arrêt brutal, purge les
-    /// échéances passées (FR-007) et oublie les non reconnus désormais
-    /// exclus, puis inscrit le démarrage automatique au
+    /// échéances passées (FR-007), oublie les non reconnus désormais
+    /// exclus et fusionne les sessions d'un jeu qui se chevauchent, puis inscrit le démarrage automatique au
     /// premier lancement (FR-001) et le réécrit tant qu'il est actif, pour
     /// qu'il suive l'app déplacée. Au premier lancement aussi, importe le
     /// temps déjà connu des launchers (FR-032).
@@ -115,6 +115,10 @@ where
         // listes excluent désormais, n'est plus proposé. Un échec sera
         // retenté au prochain démarrage.
         if let Err(e) = store.forget_excluded(|identity| Lists::embedded().excludes(identity)) {
+            report(e);
+        }
+        // Sessions d'un même jeu qui se chevauchent (#110).
+        if let Err(e) = store.merge_overlapping_sessions() {
             report(e);
         }
         ensure_autostart(&autostart, &store, now);
