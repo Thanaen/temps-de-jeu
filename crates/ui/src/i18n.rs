@@ -12,6 +12,7 @@ use gpui::Global;
 use jiff::civil::{Date, DateTime};
 use tdj_core::format::{DurationParts, Lang, NBSP, duration_text, number};
 use tdj_core::platform::HourCycle;
+use tdj_core::stats::{Compare, Gap, PeriodKind};
 use unic_langid::LanguageIdentifier;
 
 const FR: &str = include_str!("../locales/fr/main.ftl");
@@ -61,7 +62,6 @@ message_ids! {
         ChartHoursCaption => "chart-hours-caption",
         HomeNoGames => "home-no-games",
         HomeCollapse => "home-collapse",
-        CompareSame => "compare-same",
         ReadyTitle => "ready-title",
         ReadyNoSetup => "ready-no-setup",
         ReadyPlay => "ready-play",
@@ -167,6 +167,16 @@ message_ids! {
 }
 
 message_ids! {
+    /// L'écart d'une période avec celle d'avant, qu'ils nomment : seule
+    /// [`I18n::compare`] les appelle.
+    CompareMessage {
+        Same => "compare-same",
+        More => "compare-more",
+        Less => "compare-less",
+    }
+}
+
+message_ids! {
     /// Les jours du calendrier : numéros en paramètres, mots dans le
     /// catalogue. Seules les méthodes de dates de [`I18n`] les appellent.
     Calendar {
@@ -219,12 +229,6 @@ pub enum Template<'a> {
         game: &'a str,
         duration: &'a str,
         since: &'a str,
-    },
-    CompareMore {
-        duration: &'a str,
-    },
-    CompareLess {
-        duration: &'a str,
     },
     UpdateAvailable {
         version: &'a str,
@@ -371,8 +375,6 @@ impl<'a> Template<'a> {
         "live-since",
         "live-since-date",
         "live-aria",
-        "compare-more",
-        "compare-less",
         "signal-update",
         "chart-day",
         "chart-day-today",
@@ -411,8 +413,6 @@ impl<'a> Template<'a> {
             Template::LiveSince { .. } => "live-since",
             Template::LiveSinceDate { .. } => "live-since-date",
             Template::LiveAria { .. } => "live-aria",
-            Template::CompareMore { .. } => "compare-more",
-            Template::CompareLess { .. } => "compare-less",
             Template::UpdateAvailable { .. } => "signal-update",
             Template::ChartDay { .. } => "chart-day",
             Template::ChartDayToday { .. } => "chart-day-today",
@@ -464,9 +464,6 @@ impl<'a> Template<'a> {
                 set("game", game);
                 set("duration", duration);
                 set("since", since);
-            }
-            Template::CompareMore { duration } | Template::CompareLess { duration } => {
-                set("duration", duration);
             }
             Template::UpdateAvailable { version } => set("version", version),
             Template::ChartDay { date, duration }
@@ -734,6 +731,37 @@ impl I18n {
         let mut args = FluentArgs::new();
         args.set(message.variable(), n);
         args.set("number", number(n, self.lang));
+        self.format(message.id(), Some(&args))
+    }
+
+    /// Un écart, qui nomme la période d'avant : « 2 h 25 de plus que la
+    /// semaine dernière à ce stade », « Autant qu'en octobre ». `spoken`
+    /// écrit la durée pour un lecteur d'écran.
+    pub fn compare(&self, gap: Gap, spoken: bool) -> String {
+        let previous = gap.against.period;
+        let (message, duration) = match gap.compare {
+            Compare::Same => (CompareMessage::Same, None),
+            Compare::More(d) => (CompareMessage::More, Some(d)),
+            Compare::Less(d) => (CompareMessage::Less, Some(d)),
+        };
+        let mut args = FluentArgs::new();
+        let period = match previous.kind {
+            PeriodKind::Week => "week",
+            PeriodKind::Month => "month",
+            PeriodKind::Year => "year",
+        };
+        args.set("period", period);
+        args.set("current", if gap.against.is_stage() { "yes" } else { "no" });
+        args.set("month", i64::from(previous.first.month()));
+        args.set("year", previous.first.year().to_string());
+        if let Some(d) = duration {
+            let written = if spoken {
+                self.duration_spoken(d)
+            } else {
+                self.duration(d)
+            };
+            args.set("duration", written);
+        }
         self.format(message.id(), Some(&args))
     }
 

@@ -4,10 +4,11 @@ use jiff::civil::{Date, date};
 use tdj_core::model::GameId;
 use tdj_core::platform::Weekday;
 use tdj_core::protocol::CurrentSession;
+use tdj_core::stats::{Baseline, Compare, Period, Previous};
 use tdj_core::week::Week;
 use tdj_store::{DayTotal, GameTotal, WeekStats};
 
-use super::model::{Compare, HomeView};
+use super::model::HomeView;
 use crate::feed::LiveNow;
 
 const MIN: Duration = Duration::from_secs(60);
@@ -21,6 +22,18 @@ fn game(id: i64, name: &str, n: u64) -> GameTotal {
         id: GameId(id),
         name: name.into(),
         active: minutes(n),
+    }
+}
+
+/// La semaine d'avant celle du samedi 5 décembre, à ce stade, et son temps.
+fn previous(total: Duration) -> Previous {
+    let week = Period::week(Week::containing(SATURDAY, Weekday::Monday)).previous();
+    Previous {
+        baseline: Baseline {
+            period: week,
+            until: Some(date(2026, 11, 28).at(21, 36, 0, 0)),
+        },
+        total,
     }
 }
 
@@ -54,7 +67,7 @@ fn week() -> WeekStats {
             game(3, "Orbite basse", 110),
             game(4, "Le Dernier Phare", 65),
         ],
-        previous_stage: Some(minutes(555)),
+        previous: Some(previous(minutes(555))),
     }
 }
 
@@ -117,20 +130,20 @@ fn the_week_is_summed_from_its_games_and_its_days() {
 #[test]
 fn the_gap_with_last_week_is_written_in_words_and_signs_are_never_colors() {
     let mut stats = week();
-    let compare = |stats: &WeekStats| HomeView::compose(stats, None).compare;
+    let compare = |stats: &WeekStats| HomeView::compose(stats, None).compare.map(|g| g.compare);
     assert_eq!(compare(&stats), Some(Compare::More(minutes(145))));
-    stats.previous_stage = Some(minutes(800));
+    stats.previous = Some(previous(minutes(800)));
     assert_eq!(compare(&stats), Some(Compare::Less(minutes(100))));
     // Sous une minute d'écart : autant.
-    stats.previous_stage = Some(minutes(700) + Duration::from_secs(59));
+    stats.previous = Some(previous(minutes(700) + Duration::from_secs(59)));
     assert_eq!(compare(&stats), Some(Compare::Same));
     // Pas de semaine d'avant : rien n'est écrit.
-    stats.previous_stage = None;
+    stats.previous = None;
     assert_eq!(compare(&stats), None);
     // Deux zéros : rien non plus.
     let mut quiet = WeekStats::empty(date(2026, 12, 7).at(9, 0, 0, 0), Weekday::Monday);
     quiet.tracking_start = Some(date(2026, 10, 12).at(10, 0, 0, 0));
-    quiet.previous_stage = Some(Duration::ZERO);
+    quiet.previous = Some(previous(Duration::ZERO));
     assert_eq!(HomeView::compose(&quiet, None).compare, None);
 }
 
@@ -198,7 +211,7 @@ fn a_session_started_today_moves_the_week_when_midnight_opens_it() {
         days: vec![],
         today_games: vec![],
         week_games: vec![],
-        previous_stage: Some(minutes(700)),
+        previous: Some(previous(minutes(700))),
     };
     let last_night = playing_on(monday, SATURDAY, 1, "Astérie", 0);
     assert_eq!(
@@ -254,7 +267,7 @@ fn a_week_with_nothing_played_is_not_a_first_launch() {
     stats.days.clear();
     stats.today_games.clear();
     stats.week_games.clear();
-    stats.previous_stage = Some(Duration::ZERO);
+    stats.previous = Some(previous(Duration::ZERO));
     let view = HomeView::compose(&stats, None);
     assert!(!view.first_launch);
     assert_eq!(shown(&view), [Some(0), None, None, None, None, None, None]);

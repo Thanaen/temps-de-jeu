@@ -12,6 +12,7 @@ pub mod model;
 pub mod path;
 pub mod platform;
 pub mod protocol;
+pub mod stats;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod tracker;

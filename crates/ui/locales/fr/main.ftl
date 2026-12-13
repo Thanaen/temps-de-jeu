@@ -61,10 +61,54 @@ others-year =
        *[other] et { $number } autres jeux en { $year }
     }
 
-# Écart avec la semaine d'avant, arrêtée au même jour et à la même heure.
-compare-same = Autant que la semaine dernière à ce stade
-compare-more = { $duration } de plus que la semaine dernière à ce stade
-compare-less = { $duration } de moins que la semaine dernière à ce stade
+# Écart avec la période d’avant ; $period : week, month ou year ; $current :
+# yes si la période comparée est en cours, arrêtée au même jour et à la même
+# heure ; $month (1 à 12) et $year nomment la période d’avant.
+compare-same =
+    { $period ->
+        [week] { $current ->
+            [yes] Autant que la semaine dernière à ce stade
+           *[no] Autant que la semaine précédente
+        }
+        [month] { $current ->
+            [yes] Autant qu’en { month-name } à ce stade
+           *[no] Autant qu’en { month-name }
+        }
+       *[year] { $current ->
+            [yes] Autant qu’en { $year } à ce stade
+           *[no] Autant qu’en { $year }
+        }
+    }
+compare-more =
+    { $period ->
+        [week] { $current ->
+            [yes] { $duration } de plus que la semaine dernière à ce stade
+           *[no] { $duration } de plus que la semaine précédente
+        }
+        [month] { $current ->
+            [yes] { $duration } de plus qu’en { month-name } à ce stade
+           *[no] { $duration } de plus qu’en { month-name }
+        }
+       *[year] { $current ->
+            [yes] { $duration } de plus qu’en { $year } à ce stade
+           *[no] { $duration } de plus qu’en { $year }
+        }
+    }
+compare-less =
+    { $period ->
+        [week] { $current ->
+            [yes] { $duration } de moins que la semaine dernière à ce stade
+           *[no] { $duration } de moins que la semaine précédente
+        }
+        [month] { $current ->
+            [yes] { $duration } de moins qu’en { month-name } à ce stade
+           *[no] { $duration } de moins qu’en { month-name }
+        }
+       *[year] { $current ->
+            [yes] { $duration } de moins qu’en { $year } à ce stade
+           *[no] { $duration } de moins qu’en { $year }
+        }
+    }
 
 # Premier lancement : le même écran, à zéro, et ce qui le remplira.
 ready-title = Tout est prêt

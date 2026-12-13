@@ -12,7 +12,6 @@ use std::cmp::Reverse;
 use std::time::Duration;
 
 use jiff::Timestamp;
-use jiff::ToSpan;
 use jiff::civil::{Date, DateTime};
 use jiff::tz::TimeZone;
 use rusqlite::types::Type;
@@ -20,6 +19,7 @@ use rusqlite::{Row, params};
 use tdj_core::format::search_key;
 use tdj_core::model::GameId;
 use tdj_core::platform::Weekday;
+use tdj_core::stats::{Baseline, Period, Previous};
 use tdj_core::week::Week;
 
 use crate::counted::{COUNTED_FROM, GAME_NAME};
@@ -66,7 +66,7 @@ pub struct WeekStats {
     pub week_games: Vec<GameTotal>,
     /// Temps de la semaine d'avant, arrêté au même jour et à la même heure
     /// (FR-012) ; `None` si le suivi n'a pas commencé dès son premier jour.
-    pub previous_stage: Option<Duration>,
+    pub previous: Option<Previous>,
 }
 
 impl WeekStats {
@@ -79,7 +79,7 @@ impl WeekStats {
             days: Vec::new(),
             today_games: Vec::new(),
             week_games: Vec::new(),
-            previous_stage: None,
+            previous: None,
         }
     }
 }
@@ -93,16 +93,7 @@ impl ReadStore {
         let today = now.date();
         let week = Week::containing(today, first_weekday);
         let tracking_start = self.tracking_start()?;
-        // Même jour, même heure, une semaine plus tôt. Une semaine suivie
-        // en partie n'est pas comparée : ses jours d'avant le suivi
-        // compteraient pour zéro, alors que zéro veut dire « rien joué ».
-        let previous = week.weeks_before(1);
-        let previous_stage = match tracking_start {
-            Some(start) if start.date() <= previous.first() => {
-                Some(self.stage_total(previous, now - 7.days())?)
-            }
-            _ => None,
-        };
+        let previous = self.previous(Period::week(week), now, tracking_start)?;
         let stats = WeekStats {
             today,
             week,
@@ -110,7 +101,7 @@ impl ReadStore {
             days: self.daily_totals(week.first(), week.last())?,
             today_games: self.game_totals(today, today)?,
             week_games: self.game_totals(week.first(), week.last())?,
-            previous_stage,
+            previous,
         };
         snapshot.commit()?;
         Ok(stats)
@@ -153,11 +144,32 @@ impl ReadStore {
         Ok(games)
     }
 
-    /// Temps actif de la semaine jusqu'à `until` (heure murale locale) : une
-    /// session commencée après n'est pas comptée, et une session en cours à
-    /// cet instant n'est comptée que jusqu'à lui, son temps actif étant
-    /// réparti linéairement sur sa durée (FR-012, data-model.md).
-    fn stage_total(&self, week: Week, until: DateTime) -> Result<Duration> {
+    /// Le temps de la période d'avant `period`, vue à `now`
+    /// ([`Period::baseline`]).
+    pub(crate) fn previous(
+        &self,
+        period: Period,
+        now: DateTime,
+        tracking_start: Option<DateTime>,
+    ) -> Result<Option<Previous>> {
+        period
+            .baseline(now, tracking_start)
+            .map(|baseline| {
+                Ok(Previous {
+                    baseline,
+                    total: self.baseline_total(baseline)?,
+                })
+            })
+            .transpose()
+    }
+
+    /// Temps actif de la période de `baseline`, jusqu'à son instant de
+    /// coupure s'il y en a un (heure murale locale) : une session commencée
+    /// après n'est pas comptée, et une session en cours à cet instant n'est
+    /// comptée que jusqu'à lui, son temps actif étant réparti linéairement
+    /// sur sa durée (FR-012, data-model.md).
+    pub(crate) fn baseline_total(&self, baseline: Baseline) -> Result<Duration> {
+        let until = baseline.until.map_or(i64::MAX, wall_ms);
         let total: i64 = self.conn.query_row(
             &format!(
                 "SELECT COALESCE(SUM(CASE
@@ -169,9 +181,9 @@ impl ReadStore {
                  {COUNTED_FROM} AND s.local_date BETWEEN ?1 AND ?2"
             ),
             params![
-                week.first().to_string(),
-                week.last().to_string(),
-                wall_ms(until)
+                baseline.period.first.to_string(),
+                baseline.period.last.to_string(),
+                until
             ],
             |row| row.get(0),
         )?;

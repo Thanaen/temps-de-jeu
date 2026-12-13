@@ -6,6 +6,10 @@ use gpui::{
     SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, div, px, relative,
 };
 
+use gpui::prelude::FluentBuilder as _;
+use tdj_core::stats::Gap;
+
+use crate::i18n::I18n;
 use crate::theme::{Colors, type_size};
 
 pub fn small(text: impl Into<SharedString>, color: Rgba) -> Div {
@@ -62,4 +66,20 @@ pub fn capitalized(text: &str) -> String {
         Some(first) => first.to_uppercase().chain(chars).collect(),
         None => String::new(),
     }
+}
+
+/// L'écart d'une période avec celle d'avant, en mots, sous son total : la
+/// ligne est réservée, écrite ou non (DESIGN.md, règle 1). Un lecteur
+/// d'écran lit la durée en toutes lettres.
+pub fn gap_line(id: &'static str, gap: Option<Gap>, i18n: &I18n, colors: &Colors) -> Div {
+    div().min_h(px(18.)).when_some(gap, |line, gap| {
+        line.child(
+            exposed(id, i18n.compare(gap, false))
+                .debug_selector(move || id.into())
+                .aria_label(SharedString::from(i18n.compare(gap, true)))
+                .text_size(type_size::SMALL)
+                .line_height(relative(type_size::LINE_HEIGHT_TEXT))
+                .text_color(colors.text_secondary),
+        )
+    })
 }

@@ -2,17 +2,18 @@
 //! mois ou d'une année, et ce qu'a été un jour.
 //!
 //! En tête, les flèches de période, le titre et le choix Semaine, Mois ou
-//! Année ; dessous, deux colonnes. À gauche, le total de la période (sa
-//! ligne de comparaison est réservée pour L21), puis le calendrier à
+//! Année ; dessous, deux colonnes. À gauche, le total de la période et son
+//! écart en mots avec la période d'avant (FR-012), puis le calendrier à
 //! teintes du mois, les sept barres de la semaine ou les douze barres de
 //! l'année. À droite, le jour choisi, son total et ses sessions ; pour
 //! l'année, les jeux les plus joués. L'écran s'ouvre sur le mois en cours,
 //! aujourd'hui choisi.
 //!
 //! La période et les sessions du jour sont relues à `data_changed`, quand le
-//! choix change et quand le jour tourne (un réveil par minute, comme
-//! l'accueil) ; le temps du jour et de la session en cours avance avec
-//! l'état en direct, sans requête ([`HistoryView`]).
+//! choix change, quand le jour tourne et, pour la période en cours, à chaque
+//! minute, puisque sa comparaison « à ce stade » avance avec l'heure (un
+//! réveil par minute, comme l'accueil) ; le temps du jour et de la session
+//! en cours avance avec l'état en direct, sans requête ([`HistoryView`]).
 
 mod calendar;
 mod model;
@@ -28,7 +29,7 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, Task, Window, div, px, relative,
 };
-use jiff::civil::Date;
+use jiff::civil::{Date, DateTime};
 use tdj_core::model::SessionId;
 use tdj_core::platform::Weekday;
 use tdj_store::{GameTotal, HistoryDetail, HistoryPeriod};
@@ -64,6 +65,9 @@ struct Loaded {
     version: u64,
     view: View,
     selected: Date,
+    /// La minute de la lecture, pour la période en cours seulement : la
+    /// période d'avant y est arrêtée.
+    minute: Option<DateTime>,
     /// Avec les sessions du jour choisi, ou les jeux pour une année.
     period: HistoryPeriod,
 }
@@ -131,8 +135,7 @@ impl History {
                     let wait = cx.update(|cx| until_next_minute(cx.global::<Clock>().now()));
                     cx.background_executor().timer(wait).await;
                     let alive = history.update(cx, |history, cx| {
-                        if cx.global::<Clock>().now().date() != history.today {
-                            history.refresh(cx);
+                        if history.refresh(cx) {
                             cx.notify();
                         }
                     });
@@ -199,11 +202,14 @@ impl History {
         Range::new(start, self.today)
     }
 
-    /// Relit la base si les données, le choix ou le jour ont changé. Une base
-    /// absente ou illisible laisse ce qu'on avait.
-    fn refresh(&mut self, cx: &mut Context<History>) {
-        let today = cx.global::<Clock>().now().date();
-        if today != self.today {
+    /// Relit la base si les données, le choix ou le jour ont changé, et à
+    /// chaque minute pour la période en cours. Une base absente ou illisible
+    /// laisse ce qu'on avait. Rend vrai si l'écran a changé.
+    fn refresh(&mut self, cx: &mut Context<History>) -> bool {
+        let now = cx.global::<Clock>().now();
+        let today = now.date();
+        let new_day = today != self.today;
+        if new_day {
             if self.selected == self.today {
                 self.selected = today;
                 self.expanded = false;
@@ -212,29 +218,32 @@ impl History {
         }
         let version = self.feed.read(cx).data_version();
         let (view, selected) = (self.view, self.selected);
-        if self
-            .loaded
-            .as_ref()
-            .is_some_and(|l| l.version == version && l.view == view && l.selected == selected)
-        {
-            return;
+        let shown = view.period(selected, Self::first_weekday(cx));
+        let minute = today.at(now.hour(), now.minute(), 0, 0);
+        let stage = shown.contains(today).then_some(minute);
+        if self.loaded.as_ref().is_some_and(|l| {
+            l.version == version && l.view == view && l.selected == selected && l.minute == stage
+        }) {
+            return new_day;
         }
-        let (first, last) = view.period(selected, Self::first_weekday(cx));
         let detail = match view {
             View::Year => HistoryDetail::Games,
             View::Week | View::Month => HistoryDetail::Day(selected),
         };
         if let Some(period) = cx
             .global::<Database>()
-            .read(|store| store.history_period(first, last, detail))
+            .read(|store| store.history_period(shown, minute, detail))
         {
             self.loaded = Some(Loaded {
                 version,
                 view,
                 selected,
+                minute: stage,
                 period,
             });
+            return true;
         }
+        new_day
     }
 
     fn select(&mut self, day: Date, cx: &mut Context<History>) {
@@ -393,7 +402,7 @@ impl History {
             .flex()
             .flex_col()
             .gap(space::S5)
-            .child(period_total(view.total, i18n, colors));
+            .child(period_total(view.total, view.compare, i18n, colors));
         column = match self.view {
             View::Month => column
                 .child(calendar(
@@ -636,10 +645,10 @@ impl Render for History {
     fn render(&mut self, _: &mut Window, cx: &mut Context<History>) -> impl IntoElement {
         let colors = Appearance::colors(cx);
         let now = self.feed.read(cx).now(Instant::now(), cx.global::<Clock>());
-        let (first, last) = self.view.period(self.selected, Self::first_weekday(cx));
+        let shown = self.view.period(self.selected, Self::first_weekday(cx));
         // Une lecture ratée laisse l'ancienne période : elle n'est pas
         // dessinée sous un autre choix.
-        let empty = HistoryPeriod::empty(first, last);
+        let empty = HistoryPeriod::empty(shown.first, shown.last);
         let period = match &self.loaded {
             Some(loaded) if loaded.view == self.view && loaded.selected == self.selected => {
                 &loaded.period
@@ -661,7 +670,7 @@ impl Render for History {
             .flex()
             .flex_col()
             .gap(space::S6)
-            .child(self.header(first, i18n, &colors, cx))
+            .child(self.header(shown.first, i18n, &colors, cx))
             .child(
                 div()
                     .flex()

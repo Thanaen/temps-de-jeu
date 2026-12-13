@@ -4,14 +4,15 @@
 //!
 //! Comme pour l'accueil ([`crate::WeekStats`]), une session compte en entier
 //! le jour local où elle a commencé (FR-054), dans le jeu où son jeu
-//! d'origine a été fusionné. La comparaison à la période précédente viendra
-//! avec L21.
+//! d'origine a été fusionné. Le temps de la période d'avant, arrêté au même
+//! jour et à la même heure pour la période en cours, vient avec (L21).
 
 use std::time::Duration;
 
 use jiff::Timestamp;
 use jiff::civil::{Date, DateTime};
 use tdj_core::model::{GameId, SessionId};
+use tdj_core::stats::{Period, Previous};
 
 use crate::counted::{COUNTED_FROM, GAME_NAME};
 use crate::stats::{DayTotal, GameTotal, millis, timestamp, wall_time};
@@ -44,6 +45,10 @@ pub struct HistoryPeriod {
     pub games: Vec<GameTotal>,
     /// Avec [`HistoryDetail::Day`] : les sessions de ce jour. Vide sinon.
     pub sessions: Vec<DaySession>,
+    /// Le temps de la période d'avant, arrêté au même jour et à la même
+    /// heure si la période est en cours ; `None` si elle n'a pas été suivie
+    /// dès son premier jour ([`Period::baseline`]).
+    pub previous: Option<Previous>,
 }
 
 impl HistoryPeriod {
@@ -56,6 +61,7 @@ impl HistoryPeriod {
             days: Vec::new(),
             games: Vec::new(),
             sessions: Vec::new(),
+            previous: None,
         }
     }
 
@@ -84,15 +90,18 @@ pub struct DaySession {
 }
 
 impl ReadStore {
-    /// La période de `first` à `last` inclus (dates locales) : une semaine,
-    /// un mois ou une année, avec ce que `detail` demande.
+    /// La période `period`, vue à `now` (heure murale locale), avec ce que
+    /// `detail` demande.
     pub fn history_period(
         &self,
-        first: Date,
-        last: Date,
+        period: Period,
+        now: DateTime,
         detail: HistoryDetail,
     ) -> Result<HistoryPeriod> {
+        let Period { first, last, .. } = period;
         let snapshot = self.conn.unchecked_transaction()?;
+        let tracking_start = self.tracking_start()?;
+        let previous = self.previous(period, now, tracking_start)?;
         let (games, sessions) = match detail {
             HistoryDetail::Games => (self.game_totals(first, last)?, Vec::new()),
             HistoryDetail::Day(day) => (Vec::new(), self.day_sessions(day)?),
@@ -100,10 +109,11 @@ impl ReadStore {
         let period = HistoryPeriod {
             first,
             last,
-            tracking_start: self.tracking_start()?,
+            tracking_start,
             days: self.daily_totals(first, last)?,
             games,
             sessions,
+            previous,
         };
         snapshot.commit()?;
         Ok(period)

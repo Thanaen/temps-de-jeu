@@ -8,13 +8,15 @@ use gpui::{
     relative,
 };
 
+use tdj_core::stats::Gap;
+
 use super::model::Row;
 use crate::cover::Covers;
 use crate::duration::{DurationStyle, duration};
 use crate::focus::inset_focus_ring;
 use crate::i18n::{I18n, Template, Text};
 use crate::name::{NameStyle, name_label};
-use crate::text::label;
+use crate::text::{gap_line, label};
 use crate::theme::{Colors, radius, size, space, type_size};
 
 /// Le fond du survol d'une ligne déborde de 12 px de chaque côté ; le contenu
@@ -24,9 +26,14 @@ const ROW_BLEED: gpui::Pixels = px(12.);
 /// Place du bouton « … » d'une session, réservée (DESIGN.md, règle 1).
 const MORE_WIDTH: gpui::Pixels = px(32.);
 
-/// « Temps de jeu », le total de la période et la ligne de comparaison, dont
-/// la place est gardée même vide : rien ne saute quand elle arrivera (L21).
-pub fn period_total(total: std::time::Duration, i18n: &I18n, colors: &Colors) -> Div {
+/// « Temps de jeu », le total de la période et son écart avec la période
+/// d'avant.
+pub fn period_total(
+    total: std::time::Duration,
+    gap: Option<Gap>,
+    i18n: &I18n,
+    colors: &Colors,
+) -> Div {
     div()
         .flex()
         .flex_col()
@@ -42,7 +49,7 @@ pub fn period_total(total: std::time::Duration, i18n: &I18n, colors: &Colors) ->
             &DurationStyle::display(colors),
             i18n,
         ))
-        .child(div().min_h(px(18.)))
+        .child(gap_line("history-compare", gap, i18n, colors))
 }
 
 /// Une session : jaquette, nom, heures, place du « … », durée. Un clic, ou
