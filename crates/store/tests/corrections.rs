@@ -9,10 +9,18 @@ use tdj_core::model::{
 };
 use tdj_core::protocol::NotGameTarget;
 use tdj_core::undo::UNDO_DELAY;
-use tdj_store::{NewSession, ReadStore, Refused, SessionProgress, Store};
+use tdj_store::{Error, NewSession, ReadStore, Refused, SessionProgress, Store};
 
 const NOW: i64 = 1_765_000_000_000;
 const DELAY: i64 = UNDO_DELAY.as_millis() as i64;
+
+/// Le refus d'une correction, ou l'échec du test.
+fn refused<T: std::fmt::Debug>(result: tdj_store::Result<T>) -> Refused {
+    match result {
+        Err(Error::Refused(refused)) => refused,
+        other => panic!("refus attendu, reçu {other:?}"),
+    }
+}
 
 struct Fixture {
     dir: tempfile::TempDir,
@@ -105,12 +113,11 @@ fn an_unrecognized_program_becomes_a_new_game_with_its_time() {
     let program = f.played("c:/jeux/trap.exe", None);
     assert_eq!(f.store.unrecognized_pending().unwrap(), 1);
 
-    let (identity, game) = f.store.mark_game(program, None, NOW).unwrap().unwrap();
+    let identity = f.store.mark_game(program, None, NOW).unwrap();
     assert_eq!(identity, "c:/jeux/trap.exe");
-    assert_eq!(
-        f.state("c:/jeux/trap.exe"),
-        Some((ProgramState::Game, Some(game), true))
-    );
+    let Some((ProgramState::Game, Some(game), true)) = f.state("c:/jeux/trap.exe") else {
+        panic!("jeu tranché par l'utilisateur attendu");
+    };
     assert_eq!(f.counted(game), Some(Duration::from_secs(50 * 60)));
     assert_eq!(f.store.unrecognized_pending().unwrap(), 0);
 }
@@ -122,12 +129,11 @@ fn an_unrecognized_program_can_join_an_existing_game() {
     f.played("c:/jeux/lumen/lumen.exe", Some(lumen));
     let helper = f.played("c:/jeux/lumen/lumen-dx12.exe", None);
 
-    let (_, game) = f
-        .store
-        .mark_game(helper, Some(lumen), NOW)
-        .unwrap()
-        .unwrap();
-    assert_eq!(game, lumen);
+    f.store.mark_game(helper, Some(lumen), NOW).unwrap();
+    assert_eq!(
+        f.state("c:/jeux/lumen/lumen-dx12.exe"),
+        Some((ProgramState::Game, Some(lumen), true))
+    );
     assert_eq!(f.counted(lumen), Some(Duration::from_secs(100 * 60)));
 }
 
@@ -140,7 +146,6 @@ fn not_a_game_leaves_the_stats_at_once_and_is_undone_exactly() {
     let dismissal = f
         .store
         .dismiss(NotGameTarget::Game { game_id: lumen }, NOW)
-        .unwrap()
         .unwrap();
     // Huit secondes pour annuler (FR-020).
     assert_eq!(dismissal.until, NOW + 8_000);
@@ -179,10 +184,9 @@ fn a_dismissed_game_is_erased_once_the_delay_is_over() {
     let dismissal = f
         .store
         .dismiss(NotGameTarget::Game { game_id: lumen }, NOW)
-        .unwrap()
         .unwrap();
     // Le programme du jeu fusionné dans celui-ci part avec lui.
-    assert_eq!(dismissal.programs.len(), 2);
+    assert_eq!(dismissal.identities().count(), 2);
 
     assert!(f.store.purge_expired(NOW + DELAY - 1).unwrap().is_empty());
     let report = f.store.purge_expired(NOW + DELAY).unwrap();
@@ -194,6 +198,7 @@ fn a_dismissed_game_is_erased_once_the_delay_is_over() {
         Some((ProgramState::Dismissed, None, true))
     );
     assert_eq!(f.counted(lumen), None);
+    assert_eq!(f.counted(epic), None);
     // Trop tard pour annuler.
     assert!(!f.store.undo_dismissal(&dismissal).unwrap());
 }
@@ -209,19 +214,22 @@ fn a_dismissed_program_can_be_offered_again_after_the_delay() {
             },
             NOW,
         )
-        .unwrap()
         .unwrap();
     assert_eq!(f.store.unrecognized_pending().unwrap(), 0);
     // Pendant le délai d'annulation, c'est l'annulation qui sert.
     assert_eq!(
-        f.store.restore_dismissed(program).unwrap(),
-        Err(Refused::Invalid)
+        refused(f.store.restore_dismissed(program)),
+        Refused::Invalid
     );
 
     f.store.purge_expired(NOW + DELAY).unwrap();
     assert_eq!(
         f.store.restore_dismissed(program).unwrap(),
-        Ok("c:/outils/capture.exe".to_owned())
+        "c:/outils/capture.exe"
+    );
+    assert_eq!(
+        refused(f.store.restore_dismissed(program)),
+        Refused::NotFound
     );
     assert_eq!(f.state("c:/outils/capture.exe"), None);
     // Il tourne de nouveau : il redevient un non reconnu.
@@ -240,46 +248,40 @@ fn corrections_contrary_to_the_state_are_refused() {
     let unknown = ProgramId(999);
 
     assert_eq!(
-        f.store.mark_game(unknown, None, NOW).unwrap(),
-        Err(Refused::NotFound)
+        refused(f.store.mark_game(unknown, None, NOW)),
+        Refused::NotFound
     );
     assert_eq!(
-        f.store.mark_game(game_program, None, NOW).unwrap(),
-        Err(Refused::Invalid)
+        refused(f.store.mark_game(game_program, None, NOW)),
+        Refused::Invalid
     );
     assert_eq!(
-        f.store
-            .dismiss(
-                NotGameTarget::Game {
-                    game_id: GameId(999)
-                },
-                NOW
-            )
-            .unwrap(),
-        Err(Refused::NotFound)
+        refused(f.store.dismiss(
+            NotGameTarget::Game {
+                game_id: GameId(999)
+            },
+            NOW
+        )),
+        Refused::NotFound
     );
     assert_eq!(
-        f.store.restore_dismissed(game_program).unwrap(),
-        Err(Refused::Invalid)
+        refused(f.store.restore_dismissed(game_program)),
+        Refused::Invalid
     );
     let target = NotGameTarget::Program {
         program_id: game_program,
     };
-    f.store.dismiss(target, NOW).unwrap().unwrap();
-    assert_eq!(f.store.dismiss(target, NOW).unwrap(), Err(Refused::Invalid));
+    f.store.dismiss(target, NOW).unwrap();
+    assert_eq!(refused(f.store.dismiss(target, NOW)), Refused::Invalid);
     // Un jeu sans programme à écarter.
     let empty = f.game("Celeste");
     assert_eq!(
-        f.store
-            .dismiss(NotGameTarget::Game { game_id: empty }, NOW)
-            .unwrap(),
-        Err(Refused::Invalid)
+        refused(f.store.dismiss(NotGameTarget::Game { game_id: empty }, NOW)),
+        Refused::Invalid
     );
     let unrecognized = f.played("c:/jeux/trap.exe", None);
     assert_eq!(
-        f.store
-            .mark_game(unrecognized, Some(GameId(999)), NOW)
-            .unwrap(),
-        Err(Refused::NotFound)
+        refused(f.store.mark_game(unrecognized, Some(GameId(999)), NOW)),
+        Refused::NotFound
     );
 }

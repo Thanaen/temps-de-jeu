@@ -233,9 +233,8 @@ impl Running {
                     self.service
                         .reply(command.from, AgentMessage::Result(result));
                     if done {
-                        // Les écrans relisent la base tout de suite ; le
-                        // sondage, avancé, ouvre ou clôt les sessions.
-                        self.publish(true);
+                        // Le sondage, avancé, ouvre ou clôt les sessions et
+                        // dit aux écrans de relire la base.
                         self.due = Instant::now();
                     }
                 } else if let Some(reply) = commands::answer(&command.message, self.agent.store()) {

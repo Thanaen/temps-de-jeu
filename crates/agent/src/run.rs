@@ -88,6 +88,11 @@ pub struct Agent<C, P, F, A, W, S> {
     today: Option<(String, i64)>,
     unrecognized: u32,
     undos: corrections::Undos,
+    /// Prochaine échéance de purge que la base retient.
+    next_purge: Option<i64>,
+    /// `Store::total_changes` au dernier sondage : une écriture faite entre
+    /// deux sondages (une correction) compte pour le suivant.
+    seen_changes: u64,
 }
 
 impl<C, P, F, A, W, S> Agent<C, P, F, A, W, S>
@@ -131,6 +136,8 @@ where
         }
         let recognizer = Recognizer::new(catalogs, probe.clock.monotonic());
         let unrecognized = store.unrecognized_pending()?;
+        let next_purge = store.next_purge_at()?;
+        let seen_changes = store.total_changes();
         Ok(Agent {
             probe,
             autostart,
@@ -146,14 +153,15 @@ where
             names: HashMap::new(),
             today: None,
             unrecognized,
-            undos: corrections::Undos::default(),
+            undos: corrections::Undos::new(now.0),
+            next_purge,
+            seen_changes,
         })
     }
 
     /// Un sondage : observe le système, fait avancer le suivi et écrit les
     /// sessions. Une erreur d'écriture est dite et n'arrête rien.
     pub fn tick(&mut self) -> Tick {
-        let before = self.store.total_changes();
         let mono = self.probe.clock.monotonic();
         let wall = self.probe.clock.now();
         self.purge_due(wall.0);
@@ -189,11 +197,14 @@ where
                 open.game = self.recognizer.tracked(key).and_then(|t| t.game);
             }
         }
-        let wrote = self.store.total_changes() != before;
+        let changes = self.store.total_changes();
+        let wrote = changes != self.seen_changes;
+        self.seen_changes = changes;
         self.refresh(wrote, observation.wall);
         let poll = self.tracker.poll_interval();
-        let next = self.undos.next_deadline().map_or(poll, |until| {
-            let left = u64::try_from(until - observation.wall.0).unwrap_or(0);
+        // Le sondage suivant ne laisse pas passer l'échéance d'une purge.
+        let next = self.next_purge.map_or(poll, |at| {
+            let left = u64::try_from(at - observation.wall.0).unwrap_or(0);
             poll.min(Duration::from_millis(left))
         });
         Tick { wrote, next }

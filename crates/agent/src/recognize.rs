@@ -36,7 +36,8 @@ pub enum Decision {
     /// Une ligne `program` existe, jeu ou non reconnu : une session s'ouvre
     /// tant qu'il tourne.
     Track(Tracked),
-    /// Écarté (liste d'exclusion, ou « pas un jeu ») : jamais réexaminé.
+    /// Écarté (liste d'exclusion, ou « pas un jeu ») : réexaminé seulement
+    /// après une correction (`forget`).
     Ignore,
     /// Aucun indice pour l'instant (R8, règle 7). Rien n'est écrit ; le
     /// plein écran prolongé ou une relecture des catalogues le fait

@@ -1,30 +1,67 @@
 //! T063 : une correction de l'interface change ce que l'agent suit dès le
-//! sondage suivant, s'annule pendant 8 secondes, puis se purge.
+//! sondage suivant, s'annule pendant 8 secondes, puis se purge, même si
+//! l'agent a redémarré entre-temps.
 
 use std::time::Duration;
 
-use tdj_core::model::{GameId, ProgramId};
+use tdj_core::launcher::InstalledGame;
+use tdj_core::model::{GameId, Launcher, ProgramId};
 use tdj_core::platform::Foreground;
 use tdj_core::protocol::{CommandResult, ErrorCode, NotGameTarget, Outcome, UiMessage, Undo};
 use tdj_core::testing::{Event, World, process};
 use tdj_core::undo::UNDO_DELAY;
 
-use super::super::tests::{TestAgent, name, play, setup, start_games};
+use super::super::tests::{
+    FakeSteam, START, TestAgent, agent_full, name, play, rows, setup, start_games,
+};
 
+/// Le résultat de la correction, qui reprend le numéro de la requête.
 fn outcome(agent: &mut TestAgent, message: UiMessage) -> Outcome {
-    match agent.correct(&message) {
-        Some(CommandResult {
-            request_id: 1,
-            outcome,
-        }) => outcome,
-        other => panic!("résultat de la requête 1 attendu, reçu {other:?}"),
-    }
+    let request_id = match &message {
+        UiMessage::MarkNotGame { request_id, .. }
+        | UiMessage::MarkGame { request_id, .. }
+        | UiMessage::RestoreDismissed { request_id, .. }
+        | UiMessage::Undo { request_id, .. } => *request_id,
+        other => panic!("pas une correction : {other:?}"),
+    };
+    let CommandResult {
+        request_id: echoed,
+        outcome,
+    } = agent
+        .correct(&message)
+        .expect("une correction a un résultat");
+    assert_eq!(echoed, request_id);
+    outcome
 }
 
 fn undo_of(outcome: Outcome) -> Undo {
     match outcome {
         Outcome::Done { undo: Some(undo) } => undo,
         other => panic!("jeton d'annulation attendu, reçu {other:?}"),
+    }
+}
+
+fn undo(token: &str) -> UiMessage {
+    UiMessage::Undo {
+        request_id: 2,
+        undo_token: token.to_owned(),
+    }
+}
+
+fn not_game(target: NotGameTarget) -> UiMessage {
+    UiMessage::MarkNotGame {
+        request_id: 1,
+        target,
+    }
+}
+
+fn game_target(game: GameId) -> NotGameTarget {
+    NotGameTarget::Game { game_id: game }
+}
+
+fn program_target(program: ProgramId) -> NotGameTarget {
+    NotGameTarget::Program {
+        program_id: program,
     }
 }
 
@@ -48,14 +85,8 @@ fn program_id(agent: &TestAgent, name: &str) -> ProgramId {
     )
 }
 
-fn not_game(game: GameId) -> UiMessage {
-    UiMessage::MarkNotGame {
-        request_id: 1,
-        target: NotGameTarget::Game { game_id: game },
-    }
-}
-
-/// Un programme inconnu lancé sous Wine : non reconnu dès le premier sondage.
+/// Un programme inconnu lancé sous Wine, au premier plan : non reconnu dès
+/// le premier sondage.
 fn start_unknown(world: &mut World) {
     let mut wine = process(1, "C:/Jeux/Inconnu/inconnu.exe");
     wine.runs_under_wine = true;
@@ -65,6 +96,7 @@ fn start_unknown(world: &mut World) {
     world.advance(Duration::ZERO);
 }
 
+/// Hades au premier plan pendant une minute, Stardew Valley derrière.
 fn hades(world: &mut World, agent: &mut TestAgent) -> GameId {
     start_games(world);
     world.advance(Duration::ZERO);
@@ -73,13 +105,25 @@ fn hades(world: &mut World, agent: &mut TestAgent) -> GameId {
     agent.live().current.unwrap().game_id
 }
 
+/// Sondages jusqu'à ce que `done` soit vrai ; ils ne laissent pas passer
+/// l'échéance d'une purge.
+fn tick_until(agent: &mut TestAgent, world: &mut World, done: impl Fn(&TestAgent) -> bool) {
+    let mut waited = Duration::ZERO;
+    while !done(agent) {
+        assert!(waited <= UNDO_DELAY, "purge attendue à l'échéance");
+        let tick = agent.tick();
+        world.advance(tick.next);
+        waited += tick.next;
+    }
+}
+
 #[test]
 fn a_running_game_marked_not_a_game_stops_at_once_and_comes_back_on_undo() {
     let (_dir, mut world, mut agent) = setup();
     let game = hades(&mut world, &mut agent);
     let played = agent.live().today_active_ms;
     assert!(played > 0);
-    let undo = undo_of(outcome(&mut agent, not_game(game)));
+    let token = undo_of(outcome(&mut agent, not_game(game_target(game)))).token;
     agent.tick();
     let live = agent.live();
     assert_eq!(name(&live), Some("Stardew Valley"));
@@ -87,12 +131,8 @@ fn a_running_game_marked_not_a_game_stops_at_once_and_comes_back_on_undo() {
     // sorti du total.
     assert_eq!(live.today_active_ms, 0);
 
-    let message = UiMessage::Undo {
-        request_id: 1,
-        undo_token: undo.token.clone(),
-    };
     assert_eq!(
-        outcome(&mut agent, message.clone()),
+        outcome(&mut agent, undo(&token)),
         Outcome::Done { undo: None }
     );
     play(&mut agent, &mut world, 10, |_| {});
@@ -101,7 +141,7 @@ fn a_running_game_marked_not_a_game_stops_at_once_and_comes_back_on_undo() {
     assert!(live.today_active_ms >= played);
     // Un jeton ne sert qu'une fois.
     assert_eq!(
-        outcome(&mut agent, message),
+        outcome(&mut agent, undo(&token)),
         Outcome::Failed(ErrorCode::Invalid)
     );
 }
@@ -111,26 +151,98 @@ fn a_dismissal_nobody_undoes_is_purged_at_its_deadline() {
     let (_dir, mut world, mut agent) = setup();
     let game = hades(&mut world, &mut agent);
     assert_eq!(games(&agent), 2);
-    let undo = undo_of(outcome(&mut agent, not_game(game)));
-    // Le sondage ne laisse pas passer l'échéance.
-    let mut waited = Duration::ZERO;
-    while games(&agent) == 2 {
-        let tick = agent.tick();
-        assert!(waited <= UNDO_DELAY, "purge attendue à l'échéance");
-        world.advance(tick.next);
-        waited += tick.next;
-    }
-    assert_eq!(games(&agent), 1);
+    let token = undo_of(outcome(&mut agent, not_game(game_target(game)))).token;
+    tick_until(&mut agent, &mut world, |agent| games(agent) == 1);
     play(&mut agent, &mut world, 30, |agent| {
         assert_eq!(name(&agent.live()), Some("Stardew Valley"));
     });
-    let message = UiMessage::Undo {
-        request_id: 1,
-        undo_token: undo.token,
-    };
     assert_eq!(
-        outcome(&mut agent, message),
+        outcome(&mut agent, undo(&token)),
         Outcome::Failed(ErrorCode::Invalid)
+    );
+}
+
+/// Un clic d'annulation arrivé trop tard (réveil de veille, file
+/// d'attente) est refusé et n'empêche pas la purge.
+#[test]
+fn a_late_undo_is_refused_and_the_purge_still_happens() {
+    let (_dir, mut world, mut agent) = setup();
+    let game = hades(&mut world, &mut agent);
+    let token = undo_of(outcome(&mut agent, not_game(game_target(game)))).token;
+    world.advance(UNDO_DELAY + Duration::from_secs(1));
+    assert_eq!(
+        outcome(&mut agent, undo(&token)),
+        Outcome::Failed(ErrorCode::Invalid)
+    );
+    agent.tick();
+    assert_eq!(games(&agent), 1);
+}
+
+/// L'agent redémarre pendant le délai d'annulation : le nouvel agent purge
+/// à l'échéance, et le jeton de l'ancien ne vaut rien.
+#[test]
+fn a_restart_within_the_undo_delay_still_purges_at_the_deadline() {
+    let (dir, mut world, mut agent) = setup();
+    let game = hades(&mut world, &mut agent);
+    let token = undo_of(outcome(&mut agent, not_game(game_target(game)))).token;
+    agent.tick();
+    agent.stop();
+    drop(agent);
+    world.advance(Duration::from_secs(2));
+    let mut agent = agent_full(&dir, &world, world.autostart(), Vec::new());
+    assert_eq!(
+        outcome(&mut agent, undo(&token)),
+        Outcome::Failed(ErrorCode::Invalid)
+    );
+    tick_until(&mut agent, &mut world, |agent| games(agent) == 1);
+}
+
+/// Le premier exécutable d'un jeu qui en a deux est écarté : la session
+/// passe à l'autre, et rien de ce qu'il joue ensuite n'est perdu à la
+/// purge.
+#[test]
+fn dismissing_the_first_program_of_a_running_game_keeps_the_other_one_counted() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut world = World::new(START);
+    let steam = FakeSteam::default();
+    steam.0.lock().unwrap().push(InstalledGame {
+        launcher: Launcher::Steam,
+        external_id: "4000".into(),
+        name: "Prototype Lumen".into(),
+        install_dirs: vec!["C:/Steam/steamapps/common/Lumen".into()],
+        executables: Vec::new(),
+    });
+    let mut agent = agent_full(&dir, &world, world.autostart(), vec![Box::new(steam)]);
+    world
+        .at(
+            Duration::ZERO,
+            Event::Start(process(1, "C:/Steam/steamapps/common/Lumen/Lumen.exe")),
+        )
+        .at(
+            Duration::ZERO,
+            Event::Start(process(
+                2,
+                "C:/Steam/steamapps/common/Lumen/LumenHelper.exe",
+            )),
+        )
+        .at(Duration::ZERO, Event::Foreground(Foreground::Process(2)));
+    world.advance(Duration::ZERO);
+    play(&mut agent, &mut world, 30, |_| {});
+    assert_eq!(rows(&agent).len(), 1);
+
+    let lumen = program_id(&agent, "Lumen");
+    undo_of(outcome(&mut agent, not_game(program_target(lumen))));
+    tick_until(&mut agent, &mut world, |agent| rows(agent).len() == 1);
+    play(&mut agent, &mut world, 120, |_| {});
+    let live = agent.live();
+    assert_eq!(name(&live), Some("Prototype Lumen"));
+    // Seule reste la session de LumenHelper, ouverte, avec ses deux minutes.
+    let rows = rows(&agent);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].2);
+    assert!(
+        (110_000..=125_000).contains(&live.today_active_ms),
+        "{live:?}"
     );
 }
 
@@ -141,14 +253,16 @@ fn an_unrecognized_program_marked_as_a_game_becomes_the_current_game() {
     play(&mut agent, &mut world, 30, |_| {});
     assert_eq!(agent.live().unrecognized_pending, 1);
     let message = UiMessage::MarkGame {
-        request_id: 1,
+        request_id: 3,
         program_id: program_id(&agent, "inconnu"),
         game_id: None,
     };
     assert_eq!(outcome(&mut agent, message), Outcome::Done { undo: None });
-    assert_eq!(agent.live().unrecognized_pending, 0);
+    // Le sondage suivant dit aux écrans de relire la base.
+    assert!(agent.tick().wrote);
     play(&mut agent, &mut world, 10, |_| {});
     let live = agent.live();
+    assert_eq!(live.unrecognized_pending, 0);
     assert_eq!(name(&live), Some("inconnu"));
     // Les 30 secondes d'avant la correction comptent pour le jeu.
     assert!(live.today_active_ms >= 30_000);
@@ -160,18 +274,12 @@ fn a_dismissed_program_offered_again_is_proposed_while_it_runs() {
     start_unknown(&mut world);
     play(&mut agent, &mut world, 10, |_| {});
     let program = program_id(&agent, "inconnu");
-    let message = UiMessage::MarkNotGame {
-        request_id: 1,
-        target: NotGameTarget::Program {
-            program_id: program,
-        },
-    };
-    undo_of(outcome(&mut agent, message));
+    undo_of(outcome(&mut agent, not_game(program_target(program))));
     play(&mut agent, &mut world, 20, |_| {});
     assert_eq!(agent.live().unrecognized_pending, 0);
 
     let message = UiMessage::RestoreDismissed {
-        request_id: 1,
+        request_id: 4,
         program_id: program,
     };
     assert_eq!(
@@ -188,11 +296,10 @@ fn a_dismissed_program_offered_again_is_proposed_while_it_runs() {
 }
 
 #[test]
-fn other_commands_are_not_corrections() {
+fn a_correction_of_a_missing_program_is_refused() {
     let (_dir, _world, mut agent) = setup();
-    assert_eq!(agent.correct(&UiMessage::Quit { request_id: 1 }), None);
     let missing = UiMessage::MarkGame {
-        request_id: 1,
+        request_id: 5,
         program_id: ProgramId(404),
         game_id: None,
     };
@@ -200,4 +307,10 @@ fn other_commands_are_not_corrections() {
         outcome(&mut agent, missing),
         Outcome::Failed(ErrorCode::NotFound)
     );
+}
+
+#[test]
+fn other_commands_are_left_to_the_command_handler() {
+    let (_dir, _world, mut agent) = setup();
+    assert_eq!(agent.correct(&UiMessage::Quit { request_id: 6 }), None);
 }

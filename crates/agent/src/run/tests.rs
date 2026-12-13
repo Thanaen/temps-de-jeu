@@ -24,7 +24,7 @@ fn agent_with<S: Autostart>(dir: &tempfile::TempDir, world: &World, autostart: S
     agent_full(dir, world, autostart, Vec::new())
 }
 
-fn agent_full<S: Autostart>(
+pub(super) fn agent_full<S: Autostart>(
     dir: &tempfile::TempDir,
     world: &World,
     autostart: S,
@@ -330,7 +330,7 @@ fn a_session_the_store_could_not_open_is_opened_at_the_next_event() {
 }
 
 /// `(started_at, active_ms, is_open)` des sessions écrites.
-fn rows(agent: &TestAgent) -> Vec<(i64, i64, bool)> {
+pub(super) fn rows(agent: &TestAgent) -> Vec<(i64, i64, bool)> {
     agent
         .store
         .connection()
@@ -441,7 +441,7 @@ fn the_windows_lock_screen_is_never_proposed_even_if_an_older_version_did() {
 
 /// Steam dont on change le contenu en cours de route.
 #[derive(Clone, Default)]
-struct FakeSteam(Arc<Mutex<Vec<tdj_core::launcher::InstalledGame>>>);
+pub(super) struct FakeSteam(pub(super) Arc<Mutex<Vec<tdj_core::launcher::InstalledGame>>>);
 
 impl LauncherCatalog for FakeSteam {
     fn launcher(&self) -> tdj_core::model::Launcher {
