@@ -38,10 +38,10 @@ pub enum Decision {
     Track(Tracked),
     /// Écarté (liste d'exclusion, ou « pas un jeu ») : jamais réexaminé.
     Ignore,
-    /// Aucun indice pour l'instant (R8, règle 7). Rien n'est écrit ; seul le
-    /// plein écran prolongé le fait réexaminer. Ses fichiers voisins ne sont
-    /// pas gardés : ils n'ont rien donné, et le dossier d'un programme du
-    /// système en compte des milliers.
+    /// Aucun indice pour l'instant (R8, règle 7). Rien n'est écrit ; le
+    /// plein écran prolongé ou une relecture des catalogues le fait
+    /// réexaminer, sans relire ses fichiers voisins : ils n'ont rien donné,
+    /// et le dossier d'un programme du système en compte des milliers.
     Pending,
 }
 
@@ -97,14 +97,23 @@ impl Recognizer {
             .filter_map(|catalog| catalog.installed_games().ok())
             .flatten()
             .collect();
-        self.cache
-            .retain(|_, decision| *decision != Decision::Pending);
+        // Un programme en attente encore à réexaminer depuis la relecture
+        // d'avant n'a pas tourné depuis : il sort du cache, qui ne garde que
+        // les programmes récents.
+        let stale = &self.stale;
+        self.cache.retain(|identity, decision| {
+            !(*decision == Decision::Pending && stale.contains(identity))
+        });
+        let cache = &self.cache;
+        self.stale.retain(|identity| cache.contains_key(identity));
+        // Les autres restent, marqués à réexaminer, sans relire leurs voisins.
         self.stale.extend(
             self.cache
                 .iter()
-                .filter(|(_, decision)| {
-                    matches!(decision, Decision::Track(t)
-                        if t.game.is_none() && t.detection != Detection::User)
+                .filter(|(_, decision)| match decision {
+                    Decision::Pending => true,
+                    Decision::Track(t) => t.game.is_none() && t.detection != Detection::User,
+                    Decision::Ignore => false,
                 })
                 .map(|(identity, _)| identity.clone()),
         );
