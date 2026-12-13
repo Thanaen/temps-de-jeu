@@ -154,9 +154,9 @@ fn cover(root: &Path, app_name: &str) -> Option<PathBuf> {
             .find(|art| art.app_name == app_name)?
             .art_square
             .filter(|url| url.starts_with("http"))?;
-        let path = root
-            .join("images-cache")
-            .join(format!("{:x}", Sha256::digest(format!("{art}{grid}"))));
+        let digest = Sha256::digest(format!("{art}{grid}"));
+        let name: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        let path = root.join("images-cache").join(name);
         path.is_file().then_some(path)
     })
 }

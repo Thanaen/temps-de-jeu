@@ -68,7 +68,7 @@ tao = { version = "0.38", default-features = false }
 fluent-bundle = "0.16"
 # Empreintes : jaquettes du cache d'images de Heroic (research.md R11) ;
 # build perso (fonction `perso`, docs/perso.md), exécutable téléchargé.
-sha2 = "0.10"
+sha2 = "0.11"
 # Build perso : remplacement de l'exécutable en marche.
 self-replace = "1.5"
 # Build perso : contenu des fichiers envoyés au dépôt privé.
