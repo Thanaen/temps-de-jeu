@@ -43,6 +43,46 @@ macro_rules! message_ids {
     };
 }
 
+/// Déclare l'énumération des textes à paramètres nommés depuis une seule
+/// table : chaque paramètre est un texte déjà écrit, passé au catalogue sous
+/// le nom de son champ. Le même test que pour [`message_ids!`] compare les
+/// identifiants au catalogue.
+macro_rules! templates {
+    (
+        $(#[$meta:meta])* $vis:vis $name:ident<$lt:lifetime> {
+            $($(#[$vmeta:meta])* $variant:ident { $($field:ident),* } => $id:literal,)+
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        $vis enum $name<$lt> {
+            $($(#[$vmeta])* $variant { $($field: &$lt str,)* },)+
+        }
+
+        impl<$lt> $name<$lt> {
+            /// Tous les identifiants, dans l'ordre des variantes.
+            #[cfg(test)]
+            const IDS: &'static [&'static str] = &[$($id,)+];
+
+            const fn id(self) -> &'static str {
+                match self {
+                    $($name::$variant { .. } => $id,)+
+                }
+            }
+
+            fn args(self) -> FluentArgs<$lt> {
+                let mut args = FluentArgs::new();
+                match self {
+                    $($name::$variant { $($field),* } => {
+                        $(args.set(stringify!($field), $field);)*
+                    })+
+                }
+                args
+            }
+        }
+    };
+}
+
 message_ids! {
     /// Un texte sans paramètre.
     pub Text {
@@ -276,594 +316,114 @@ impl Counted {
     }
 }
 
-/// Un texte à paramètres nommés : les paramètres font partie du type, donc un
-/// message du catalogue ne peut pas être appelé avec un paramètre en moins. Les
-/// valeurs arrivent déjà écrites (durée, heure, nom).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Template<'a> {
-    /// « depuis 20:12 », pour une session commencée aujourd'hui.
-    LiveSince {
-        time: &'a str,
-    },
-    /// « depuis le 13 oct., 10:16 », pour une session d'un autre jour.
-    LiveSinceDate {
-        date: &'a str,
-        time: &'a str,
-    },
-    /// `since` est le texte de [`Template::LiveSince`] ou de
-    /// [`Template::LiveSinceDate`].
-    LiveAria {
-        game: &'a str,
-        duration: &'a str,
-        since: &'a str,
-    },
-    UpdateAvailable {
-        version: &'a str,
-    },
-    ChartDay {
-        date: &'a str,
-        duration: &'a str,
-    },
-    ChartDayToday {
-        date: &'a str,
-        duration: &'a str,
-    },
-    NamedDuration {
-        name: &'a str,
-        duration: &'a str,
-    },
-    /// Le jeu en cours dans le menu de la zone de notification (lu aussi par
-    /// l'agent) et le popover.
-    TrayPlaying {
-        name: &'a str,
-        duration: &'a str,
-    },
-    /// « 118 h avant le suivi ».
-    GamesBefore {
-        duration: &'a str,
-    },
-    /// Une ligne de l'onglet Jeux, pour un lecteur d'écran.
-    GamesRowAria {
-        name: &'a str,
-        duration: &'a str,
-        last: &'a str,
-    },
-    GamesRowAriaBefore {
-        name: &'a str,
-        duration: &'a str,
-        last: &'a str,
-        before: &'a str,
-    },
-    /// « 2 sur 9 jeux » : `total` vient de [`Counted::GamesCount`], déjà
-    /// accordé.
-    GamesFound {
-        shown: &'a str,
-        total: &'a str,
-    },
-    /// « Aucun jeu ne correspond à « donjon ». » : `query` arrive coupée.
-    GamesNoMatch {
-        query: &'a str,
-    },
-    /// « 13 oct. 2025 » : `date` vient de [`I18n::date_short`].
-    DateWithYear {
-        date: &'a str,
-        year: &'a str,
-    },
-    ChartWeekCurrent {
-        date: &'a str,
-        duration: &'a str,
-    },
-    /// « semaine du 30 novembre » : `date` vient de [`I18n::date_month`].
-    WeekOf {
-        date: &'a str,
-    },
-    /// « le 22 nov. », après un nom.
-    DayOn {
-        date: &'a str,
-    },
-    GameSince {
-        date: &'a str,
-    },
-    /// `when` : « aujourd'hui », « jeudi », « le 22 nov. ».
-    GameLast {
-        when: &'a str,
-    },
-    GameOneSession {
-        when: &'a str,
-    },
-    /// « Avant le suivi (Steam) ».
-    GameBefore {
-        launcher: &'a str,
-    },
-    GameBeforeTip {
-        launcher: &'a str,
-    },
-    /// « Ven. 4 déc. » avant la majuscule.
-    SessionDay {
-        weekday: &'a str,
-        date: &'a str,
-    },
-    /// `day` : « aujourd'hui », « vendredi 4 décembre » : le texte lu
-    /// n'abrège rien.
-    SessionAria {
-        day: &'a str,
-        from: &'a str,
-        to: &'a str,
-        duration: &'a str,
-    },
-    SessionAriaOngoing {
-        day: &'a str,
-        from: &'a str,
-        duration: &'a str,
-    },
-    ChartMonthCurrent {
-        date: &'a str,
-        duration: &'a str,
-    },
-    /// « Calendrier, novembre 2026 » : `month` vient de
-    /// [`I18n::month_year`].
-    HistoryCalendar {
-        month: &'a str,
-    },
-    HistoryDayFuture {
-        date: &'a str,
-    },
-    HistoryDayUntracked {
-        date: &'a str,
-    },
-    HistorySessionAria {
-        name: &'a str,
-        from: &'a str,
-        to: &'a str,
-        duration: &'a str,
-    },
-    HistorySessionAriaOngoing {
-        name: &'a str,
-        from: &'a str,
-        duration: &'a str,
-    },
-    HistoryNoGamesYear {
-        year: &'a str,
-    },
-    HistoryNoGamesYearCurrent {
-        year: &'a str,
-    },
-    /// `date` : « 12 octobre 2026 ».
-    HistoryTrackingSince {
-        date: &'a str,
-    },
-    /// « Temps observé : 2 h 05 ».
-    ProgramObserved {
-        duration: &'a str,
-    },
-    ProgramIsGameAria {
-        name: &'a str,
-    },
-    ProgramNotGameAria {
-        name: &'a str,
-    },
-    /// Les messages d'après une décision : `name` arrive coupé au milieu.
-    ProgramDismissed {
-        name: &'a str,
-    },
-    ProgramMarkedGame {
-        name: &'a str,
-    },
-    ProgramRefused {
-        name: &'a str,
-    },
-    ProgramStillDismissed {
-        name: &'a str,
-    },
-    ProgramRestoreAria {
-        name: &'a str,
-    },
-    /// Les messages d'après « Proposer de nouveau » : `name` arrive coupé
-    /// au milieu.
-    ProgramRestored {
-        name: &'a str,
-    },
-    ProgramRestoreRefused {
-        name: &'a str,
-    },
-    /// Le lien du réglage « Programmes écartés », lu : `count` est son
-    /// texte, « 3 programmes ».
-    SettingsDismissedAria {
-        count: &'a str,
-    },
-    /// « Corriger Astérie » : le « … » de la fiche, lu (DESIGN.md, règle 21).
-    GameCorrectAria {
-        name: &'a str,
-    },
-    GameRenameAria {
-        name: &'a str,
-    },
-    /// « Séparer Prototype Lumen » : `name` est le jeu absorbé.
-    GameSplit {
-        name: &'a str,
-    },
-    /// « Jeux fusionnés avec Astérie », au-dessus de la liste de « Séparer… ».
-    GameSplitTitle {
-        name: &'a str,
-    },
-    GameMergeTitle {
-        name: &'a str,
-    },
-    GameMergeAria {
-        name: &'a str,
-    },
-    /// Le « … » d'une session, lu : `session` est la ligne telle qu'elle se lit.
-    SessionActionsAria {
-        session: &'a str,
-    },
-    /// Les messages d'après une correction : un nom de jeu y arrive coupé à 32
-    /// caractères.
-    GameDeleted {
-        name: &'a str,
-    },
-    GameDeletedPlaying {
-        name: &'a str,
-    },
-    GameDismissed {
-        name: &'a str,
-    },
-    GameMerged {
-        source: &'a str,
-        target: &'a str,
-    },
-    GameSplitDone {
-        name: &'a str,
-        target: &'a str,
-    },
-    GameRenameRefused {
-        name: &'a str,
-    },
-    GameMergeRefused {
-        source: &'a str,
-        target: &'a str,
-    },
-    GameSplitRefused {
-        name: &'a str,
-        target: &'a str,
-    },
-    GameDeleteRefused {
-        name: &'a str,
-    },
-    GameDismissRefused {
-        name: &'a str,
-    },
-    GameStillDeleted {
-        name: &'a str,
-    },
-    GameStillDismissed {
-        name: &'a str,
-    },
-    /// Une fusion qu'« Annuler » ne défait pas exactement : « Séparer » le
-    /// fait.
-    GameMergedForGood {
-        source: &'a str,
-        target: &'a str,
-    },
-    GameStillMerged {
-        name: &'a str,
-        target: &'a str,
-    },
-    GameStillSplit {
-        name: &'a str,
-        target: &'a str,
-    },
-}
-
-impl<'a> Template<'a> {
-    /// Tous les identifiants, dans l'ordre des variantes : un test les compare
-    /// au catalogue.
-    #[cfg(test)]
-    const IDS: &'static [&'static str] = &[
-        "live-since",
-        "live-since-date",
-        "live-aria",
-        "signal-update",
-        "chart-day",
-        "chart-day-today",
-        "named-duration",
-        "tray-playing",
-        "games-before",
-        "games-row-aria",
-        "games-row-aria-before",
-        "games-found",
-        "games-no-match",
-        "date-with-year",
-        "chart-week-current",
-        "week-of",
-        "day-on",
-        "game-since",
-        "game-last",
-        "game-one-session",
-        "game-before",
-        "game-before-tip",
-        "session-day",
-        "session-aria",
-        "session-aria-ongoing",
-        "chart-month-current",
-        "history-calendar",
-        "history-day-future",
-        "history-day-untracked",
-        "history-session-aria",
-        "history-session-aria-ongoing",
-        "history-no-games-year",
-        "history-no-games-year-current",
-        "history-tracking-since",
-        "program-observed",
-        "program-is-game-aria",
-        "program-not-game-aria",
-        "program-dismissed",
-        "program-marked-game",
-        "program-refused",
-        "program-still-dismissed",
-        "program-restore-aria",
-        "program-restored",
-        "program-restore-refused",
-        "settings-dismissed-aria",
-        "game-correct-aria",
-        "game-rename-aria",
-        "game-split",
-        "game-split-title",
-        "game-merge-title",
-        "game-merge-aria",
-        "session-actions-aria",
-        "game-deleted",
-        "game-deleted-playing",
-        "game-dismissed",
-        "game-merged",
-        "game-split-done",
-        "game-rename-refused",
-        "game-merge-refused",
-        "game-split-refused",
-        "game-delete-refused",
-        "game-dismiss-refused",
-        "game-still-deleted",
-        "game-still-dismissed",
-        "game-merged-for-good",
-        "game-still-merged",
-        "game-still-split",
-    ];
-
-    const fn id(self) -> &'static str {
-        match self {
-            Template::LiveSince { .. } => "live-since",
-            Template::LiveSinceDate { .. } => "live-since-date",
-            Template::LiveAria { .. } => "live-aria",
-            Template::UpdateAvailable { .. } => "signal-update",
-            Template::ChartDay { .. } => "chart-day",
-            Template::ChartDayToday { .. } => "chart-day-today",
-            Template::NamedDuration { .. } => "named-duration",
-            Template::TrayPlaying { .. } => "tray-playing",
-            Template::GamesBefore { .. } => "games-before",
-            Template::GamesRowAria { .. } => "games-row-aria",
-            Template::GamesRowAriaBefore { .. } => "games-row-aria-before",
-            Template::GamesFound { .. } => "games-found",
-            Template::GamesNoMatch { .. } => "games-no-match",
-            Template::DateWithYear { .. } => "date-with-year",
-            Template::ChartWeekCurrent { .. } => "chart-week-current",
-            Template::WeekOf { .. } => "week-of",
-            Template::DayOn { .. } => "day-on",
-            Template::GameSince { .. } => "game-since",
-            Template::GameLast { .. } => "game-last",
-            Template::GameOneSession { .. } => "game-one-session",
-            Template::GameBefore { .. } => "game-before",
-            Template::GameBeforeTip { .. } => "game-before-tip",
-            Template::SessionDay { .. } => "session-day",
-            Template::SessionAria { .. } => "session-aria",
-            Template::SessionAriaOngoing { .. } => "session-aria-ongoing",
-            Template::ChartMonthCurrent { .. } => "chart-month-current",
-            Template::HistoryCalendar { .. } => "history-calendar",
-            Template::HistoryDayFuture { .. } => "history-day-future",
-            Template::HistoryDayUntracked { .. } => "history-day-untracked",
-            Template::HistorySessionAria { .. } => "history-session-aria",
-            Template::HistorySessionAriaOngoing { .. } => "history-session-aria-ongoing",
-            Template::HistoryNoGamesYear { .. } => "history-no-games-year",
-            Template::HistoryNoGamesYearCurrent { .. } => "history-no-games-year-current",
-            Template::HistoryTrackingSince { .. } => "history-tracking-since",
-            Template::ProgramObserved { .. } => "program-observed",
-            Template::ProgramIsGameAria { .. } => "program-is-game-aria",
-            Template::ProgramNotGameAria { .. } => "program-not-game-aria",
-            Template::ProgramDismissed { .. } => "program-dismissed",
-            Template::ProgramMarkedGame { .. } => "program-marked-game",
-            Template::ProgramRefused { .. } => "program-refused",
-            Template::ProgramStillDismissed { .. } => "program-still-dismissed",
-            Template::ProgramRestoreAria { .. } => "program-restore-aria",
-            Template::ProgramRestored { .. } => "program-restored",
-            Template::ProgramRestoreRefused { .. } => "program-restore-refused",
-            Template::SettingsDismissedAria { .. } => "settings-dismissed-aria",
-            Template::GameCorrectAria { .. } => "game-correct-aria",
-            Template::GameRenameAria { .. } => "game-rename-aria",
-            Template::GameSplit { .. } => "game-split",
-            Template::GameSplitTitle { .. } => "game-split-title",
-            Template::GameMergeTitle { .. } => "game-merge-title",
-            Template::GameMergeAria { .. } => "game-merge-aria",
-            Template::SessionActionsAria { .. } => "session-actions-aria",
-            Template::GameDeleted { .. } => "game-deleted",
-            Template::GameDeletedPlaying { .. } => "game-deleted-playing",
-            Template::GameDismissed { .. } => "game-dismissed",
-            Template::GameMerged { .. } => "game-merged",
-            Template::GameSplitDone { .. } => "game-split-done",
-            Template::GameRenameRefused { .. } => "game-rename-refused",
-            Template::GameMergeRefused { .. } => "game-merge-refused",
-            Template::GameSplitRefused { .. } => "game-split-refused",
-            Template::GameDeleteRefused { .. } => "game-delete-refused",
-            Template::GameDismissRefused { .. } => "game-dismiss-refused",
-            Template::GameStillDeleted { .. } => "game-still-deleted",
-            Template::GameStillDismissed { .. } => "game-still-dismissed",
-            Template::GameMergedForGood { .. } => "game-merged-for-good",
-            Template::GameStillMerged { .. } => "game-still-merged",
-            Template::GameStillSplit { .. } => "game-still-split",
-        }
-    }
-
-    fn args(self) -> FluentArgs<'a> {
-        let mut args = FluentArgs::new();
-        let mut set = |name: &'static str, value: &'a str| args.set(name, value);
-        match self {
-            Template::LiveSince { time } => set("time", time),
-            Template::LiveSinceDate { date, time } => {
-                set("date", date);
-                set("time", time);
-            }
-            Template::LiveAria {
-                game,
-                duration,
-                since,
-            } => {
-                set("game", game);
-                set("duration", duration);
-                set("since", since);
-            }
-            Template::UpdateAvailable { version } => set("version", version),
-            Template::ChartDay { date, duration }
-            | Template::ChartDayToday { date, duration }
-            | Template::ChartWeekCurrent { date, duration }
-            | Template::ChartMonthCurrent { date, duration } => {
-                set("date", date);
-                set("duration", duration);
-            }
-            Template::NamedDuration { name, duration }
-            | Template::TrayPlaying { name, duration } => {
-                set("name", name);
-                set("duration", duration);
-            }
-            Template::GamesBefore { duration } | Template::ProgramObserved { duration } => {
-                set("duration", duration);
-            }
-            Template::ProgramIsGameAria { name }
-            | Template::ProgramNotGameAria { name }
-            | Template::ProgramDismissed { name }
-            | Template::ProgramMarkedGame { name }
-            | Template::ProgramRefused { name }
-            | Template::ProgramStillDismissed { name }
-            | Template::ProgramRestoreAria { name }
-            | Template::ProgramRestored { name }
-            | Template::ProgramRestoreRefused { name } => set("name", name),
-            Template::SettingsDismissedAria { count } => set("count", count),
-            Template::GameCorrectAria { name }
-            | Template::GameRenameAria { name }
-            | Template::GameSplit { name }
-            | Template::GameSplitTitle { name }
-            | Template::GameMergeTitle { name }
-            | Template::GameMergeAria { name }
-            | Template::GameDeleted { name }
-            | Template::GameDeletedPlaying { name }
-            | Template::GameDismissed { name }
-            | Template::GameRenameRefused { name }
-            | Template::GameDeleteRefused { name }
-            | Template::GameDismissRefused { name }
-            | Template::GameStillDeleted { name }
-            | Template::GameStillDismissed { name } => set("name", name),
-            Template::SessionActionsAria { session } => set("session", session),
-            Template::GameMerged { source, target }
-            | Template::GameMergedForGood { source, target }
-            | Template::GameMergeRefused { source, target } => {
-                set("source", source);
-                set("target", target);
-            }
-            Template::GameSplitDone { name, target }
-            | Template::GameSplitRefused { name, target }
-            | Template::GameStillMerged { name, target }
-            | Template::GameStillSplit { name, target } => {
-                set("name", name);
-                set("target", target);
-            }
-            Template::GamesRowAria {
-                name,
-                duration,
-                last,
-            } => {
-                set("name", name);
-                set("duration", duration);
-                set("last", last);
-            }
-            Template::GamesRowAriaBefore {
-                name,
-                duration,
-                last,
-                before,
-            } => {
-                set("name", name);
-                set("duration", duration);
-                set("last", last);
-                set("before", before);
-            }
-            Template::GamesFound { shown, total } => {
-                set("shown", shown);
-                set("total", total);
-            }
-            Template::GamesNoMatch { query } => set("query", query),
-            Template::DateWithYear { date, year } => {
-                set("date", date);
-                set("year", year);
-            }
-            Template::WeekOf { date }
-            | Template::DayOn { date }
-            | Template::GameSince { date }
-            | Template::HistoryDayFuture { date }
-            | Template::HistoryDayUntracked { date }
-            | Template::HistoryTrackingSince { date } => {
-                set("date", date);
-            }
-            Template::HistoryCalendar { month } => set("month", month),
-            Template::HistoryNoGamesYear { year }
-            | Template::HistoryNoGamesYearCurrent { year } => {
-                set("year", year);
-            }
-            Template::HistorySessionAria {
-                name,
-                from,
-                to,
-                duration,
-            } => {
-                set("name", name);
-                set("from", from);
-                set("to", to);
-                set("duration", duration);
-            }
-            Template::HistorySessionAriaOngoing {
-                name,
-                from,
-                duration,
-            } => {
-                set("name", name);
-                set("from", from);
-                set("duration", duration);
-            }
-            Template::GameLast { when } | Template::GameOneSession { when } => set("when", when),
-            Template::GameBefore { launcher } | Template::GameBeforeTip { launcher } => {
-                set("launcher", launcher);
-            }
-            Template::SessionDay { weekday, date } => {
-                set("weekday", weekday);
-                set("date", date);
-            }
-            Template::SessionAria {
-                day,
-                from,
-                to,
-                duration,
-            } => {
-                set("day", day);
-                set("from", from);
-                set("to", to);
-                set("duration", duration);
-            }
-            Template::SessionAriaOngoing {
-                day,
-                from,
-                duration,
-            } => {
-                set("day", day);
-                set("from", from);
-                set("duration", duration);
-            }
-        }
-        args
+templates! {
+    /// Un texte à paramètres nommés : les paramètres font partie du type, donc un
+    /// message du catalogue ne peut pas être appelé avec un paramètre en moins. Les
+    /// valeurs arrivent déjà écrites (durée, heure, nom).
+    pub Template<'a> {
+        /// « depuis 20:12 », pour une session commencée aujourd'hui.
+        LiveSince { time } => "live-since",
+        /// « depuis le 13 oct., 10:16 », pour une session d'un autre jour.
+        LiveSinceDate { date, time } => "live-since-date",
+        /// `since` est le texte de [`Template::LiveSince`] ou de
+        /// [`Template::LiveSinceDate`].
+        LiveAria { game, duration, since } => "live-aria",
+        UpdateAvailable { version } => "signal-update",
+        ChartDay { date, duration } => "chart-day",
+        ChartDayToday { date, duration } => "chart-day-today",
+        NamedDuration { name, duration } => "named-duration",
+        /// Le jeu en cours dans le menu de la zone de notification (lu aussi par
+        /// l'agent) et le popover.
+        TrayPlaying { name, duration } => "tray-playing",
+        /// « 118 h avant le suivi ».
+        GamesBefore { duration } => "games-before",
+        /// Une ligne de l'onglet Jeux, pour un lecteur d'écran.
+        GamesRowAria { name, duration, last } => "games-row-aria",
+        GamesRowAriaBefore { name, duration, last, before } => "games-row-aria-before",
+        /// « 2 sur 9 jeux » : `total` vient de [`Counted::GamesCount`], déjà
+        /// accordé.
+        GamesFound { shown, total } => "games-found",
+        /// « Aucun jeu ne correspond à « donjon ». » : `query` arrive coupée.
+        GamesNoMatch { query } => "games-no-match",
+        /// « 13 oct. 2025 » : `date` vient de [`I18n::date_short`].
+        DateWithYear { date, year } => "date-with-year",
+        ChartWeekCurrent { date, duration } => "chart-week-current",
+        /// « semaine du 30 novembre » : `date` vient de [`I18n::date_month`].
+        WeekOf { date } => "week-of",
+        /// « le 22 nov. », après un nom.
+        DayOn { date } => "day-on",
+        GameSince { date } => "game-since",
+        /// `when` : « aujourd'hui », « jeudi », « le 22 nov. ».
+        GameLast { when } => "game-last",
+        GameOneSession { when } => "game-one-session",
+        /// « Avant le suivi (Steam) ».
+        GameBefore { launcher } => "game-before",
+        GameBeforeTip { launcher } => "game-before-tip",
+        /// « Ven. 4 déc. » avant la majuscule.
+        SessionDay { weekday, date } => "session-day",
+        /// `day` : « aujourd'hui », « vendredi 4 décembre » : le texte lu
+        /// n'abrège rien.
+        SessionAria { day, from, to, duration } => "session-aria",
+        SessionAriaOngoing { day, from, duration } => "session-aria-ongoing",
+        ChartMonthCurrent { date, duration } => "chart-month-current",
+        /// « Calendrier, novembre 2026 » : `month` vient de
+        /// [`I18n::month_year`].
+        HistoryCalendar { month } => "history-calendar",
+        HistoryDayFuture { date } => "history-day-future",
+        HistoryDayUntracked { date } => "history-day-untracked",
+        HistorySessionAria { name, from, to, duration } => "history-session-aria",
+        HistorySessionAriaOngoing { name, from, duration } => "history-session-aria-ongoing",
+        HistoryNoGamesYear { year } => "history-no-games-year",
+        HistoryNoGamesYearCurrent { year } => "history-no-games-year-current",
+        /// `date` : « 12 octobre 2026 ».
+        HistoryTrackingSince { date } => "history-tracking-since",
+        /// « Temps observé : 2 h 05 ».
+        ProgramObserved { duration } => "program-observed",
+        ProgramIsGameAria { name } => "program-is-game-aria",
+        ProgramNotGameAria { name } => "program-not-game-aria",
+        /// Les messages d'après une décision : `name` arrive coupé au milieu.
+        ProgramDismissed { name } => "program-dismissed",
+        ProgramMarkedGame { name } => "program-marked-game",
+        ProgramRefused { name } => "program-refused",
+        ProgramStillDismissed { name } => "program-still-dismissed",
+        ProgramRestoreAria { name } => "program-restore-aria",
+        /// Les messages d'après « Proposer de nouveau » : `name` arrive coupé
+        /// au milieu.
+        ProgramRestored { name } => "program-restored",
+        ProgramRestoreRefused { name } => "program-restore-refused",
+        /// Le lien du réglage « Programmes écartés », lu : `count` est son
+        /// texte, « 3 programmes ».
+        SettingsDismissedAria { count } => "settings-dismissed-aria",
+        /// « Corriger Astérie » : le « … » de la fiche, lu (DESIGN.md, règle 21).
+        GameCorrectAria { name } => "game-correct-aria",
+        GameRenameAria { name } => "game-rename-aria",
+        /// « Séparer Prototype Lumen » : `name` est le jeu absorbé.
+        GameSplit { name } => "game-split",
+        /// « Jeux fusionnés avec Astérie », au-dessus de la liste de « Séparer… ».
+        GameSplitTitle { name } => "game-split-title",
+        GameMergeTitle { name } => "game-merge-title",
+        GameMergeAria { name } => "game-merge-aria",
+        /// Le « … » d'une session, lu : `session` est la ligne telle qu'elle se lit.
+        SessionActionsAria { session } => "session-actions-aria",
+        /// Les messages d'après une correction : un nom de jeu y arrive coupé à 32
+        /// caractères.
+        GameDeleted { name } => "game-deleted",
+        GameDeletedPlaying { name } => "game-deleted-playing",
+        GameDismissed { name } => "game-dismissed",
+        GameMerged { source, target } => "game-merged",
+        GameSplitDone { name, target } => "game-split-done",
+        GameRenameRefused { name } => "game-rename-refused",
+        GameMergeRefused { source, target } => "game-merge-refused",
+        GameSplitRefused { name, target } => "game-split-refused",
+        GameDeleteRefused { name } => "game-delete-refused",
+        GameDismissRefused { name } => "game-dismiss-refused",
+        GameStillDeleted { name } => "game-still-deleted",
+        GameStillDismissed { name } => "game-still-dismissed",
+        /// Une fusion qu'« Annuler » ne défait pas exactement : « Séparer » le
+        /// fait.
+        GameMergedForGood { source, target } => "game-merged-for-good",
+        GameStillMerged { name, target } => "game-still-merged",
+        GameStillSplit { name, target } => "game-still-split",
     }
 }
 
