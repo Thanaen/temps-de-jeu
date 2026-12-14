@@ -622,6 +622,32 @@ fn a_menu_tooltip_sits_8_px_left_of_the_menu_border(cx: &mut TestAppContext) {
     assert_eq!(tooltip.top(), entry.top());
 }
 
+/// Le titre d'un menu et celui de « Fusionner avec… » commencent dans la
+/// colonne des icônes et des jaquettes en dessous.
+#[gpui::test]
+fn panel_titles_line_up_with_the_icons_below(cx: &mut TestAppContext) {
+    let mut absorbed = Vec::new();
+    let (fixture, cx, games) = open_with(cx, |store, games| {
+        for name in ["Un", "Deux", "Trois", "Quatre"] {
+            let id = game(store, name, &[("2026-11-01", 5)]);
+            store.merge_games(id, games.asterie).unwrap();
+            absorbed.push(id);
+        }
+    });
+    click(cx, "game-more");
+    click(cx, "menu-split-many");
+    let title = cx.debug_bounds("menu-title").unwrap();
+    let icon = Box::leak(format!("{}-icon", split_entry(absorbed[0])).into_boxed_str());
+    assert_eq!(title.left(), cx.debug_bounds(icon).unwrap().left());
+    key(cx, "escape");
+    fixture.open_screen(cx, Screen::Game(games.orbite, Tab::Games));
+    click(cx, "game-more");
+    click(cx, "menu-merge");
+    let title = cx.debug_bounds("merge-title").unwrap();
+    let cover = Box::leak(format!("merge-cover-{}", games.asterie.0).into_boxed_str());
+    assert_eq!(title.left(), cx.debug_bounds(cover).unwrap().left());
+}
+
 /// Plus de trois jeux absorbés : « Séparer… » ouvre leur liste, dans le
 /// même menu ; Échap ferme tout et rend le focus au « … ».
 #[gpui::test]
@@ -1105,6 +1131,35 @@ fn renaming_again_starts_from_the_name_sent(cx: &mut TestAppContext) {
     key(cx, "enter");
     fixture.press_button(cx, &pencil);
     assert_eq!(renaming(&fixture, cx).as_deref(), Some("Astéroïde"));
+}
+
+/// Tant que l'agent n'a pas répondu au renommage, « Fusionner avec… » et
+/// le message d'une suppression parlent du nom envoyé, comme l'en-tête.
+#[gpui::test]
+fn a_pending_name_is_the_one_corrections_speak_of(cx: &mut TestAppContext) {
+    let (fixture, cx, _) = open(cx);
+    fixture.late("rename_game", Duration::from_secs(2));
+    let pencil = pencil(&fixture, cx);
+    fixture.press_button(cx, &pencil);
+    cx.simulate_input("Astéroïde");
+    key(cx, "enter");
+    click(cx, "game-more");
+    click(cx, "menu-merge");
+    let picker = read(&fixture, cx, |sheet| match sheet.floating.popup() {
+        Some(Popup::Merge(picker)) => Some(picker.clone()),
+        _ => None,
+    })
+    .unwrap();
+    let source = picker.read_with(cx, |picker, _| picker.source_for_test().to_owned());
+    assert_eq!(source, "Astéroïde");
+    key(cx, "escape");
+    key(cx, "escape");
+    click(cx, "game-more");
+    click(cx, "menu-delete");
+    assert_eq!(
+        fixture.message(cx).as_deref(),
+        Some("Astéroïde supprimé avec son historique. Il sera de nouveau suivi s’il est relancé.")
+    );
 }
 
 /// Deux jeux supprimés dans le délai, dont celui qui tourne : le message

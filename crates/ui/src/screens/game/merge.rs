@@ -78,6 +78,11 @@ impl MergePicker {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn source_for_test(&self) -> &str {
+        &self.source
+    }
+
     /// Le nom du jeu de la fiche, que le titre dit.
     pub(super) fn set_source(&mut self, source: String) {
         self.source = source;
@@ -143,7 +148,12 @@ impl MergePicker {
                     cx.emit(MergeEvent::Chosen(target.clone()));
                 }
             }))
-            .child(cx.global::<Covers>().visual(id, &game.name, COVER, colors))
+            .child({
+                let selector = format!("merge-cover-{}", id.0);
+                cx.global::<Covers>()
+                    .visual(id, &game.name, COVER, colors)
+                    .debug_selector(move || selector.clone())
+            })
             .child(name_label(
                 ("merge-name", id.0 as u64),
                 &game.name,
@@ -270,12 +280,15 @@ impl Render for MergePicker {
             }))
             .child(
                 div()
-                    .px(space::S2)
+                    // Dans la colonne des jaquettes et de la loupe.
+                    .ml(ICON_INSET + px(1.))
+                    .mr(space::S2)
                     .pt(space::S1)
                     .flex()
                     .flex_col()
                     .child(
                         div()
+                            .debug_selector(|| "merge-title".to_owned())
                             .text_size(type_size::CAPTION)
                             .text_color(colors.text_secondary)
                             .child(SharedString::from(title)),

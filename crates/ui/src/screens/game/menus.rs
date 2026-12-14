@@ -133,7 +133,7 @@ impl GameSheet {
     /// « Fusionner avec… » : les autres jeux, dans l'ordre de l'écran Jeux
     /// par défaut, du plus joué au moins joué.
     fn open_merge(&mut self, window: &mut Window, cx: &mut Context<GameSheet>) {
-        let (Some(game), Some(source)) = (self.game, self.detail().map(|d| d.name.clone())) else {
+        let (Some(game), Some(source)) = (self.game, self.shown_name()) else {
             return;
         };
         let Some(mut games) = cx.global::<Database>().read(|store| store.library()) else {
@@ -195,6 +195,8 @@ impl GameSheet {
         cx: &mut Context<GameSheet>,
     ) -> Option<(MenuAnchor, AnyElement)> {
         let detail = self.detail()?.clone();
+        // Le nom envoyé tant que l'agent n'a pas répondu, comme l'en-tête.
+        let name = self.shown_name()?;
         let popup = self.floating.popup()?;
         let anchor = popup.anchor();
         let i18n = cx.global::<I18n>();
@@ -202,7 +204,7 @@ impl GameSheet {
             Popup::Merge(picker) => {
                 // Le titre suit le nom lu, comme l'en-tête.
                 let picker = picker.clone();
-                picker.update(cx, |picker, _| picker.set_source(detail.name));
+                picker.update(cx, |picker, _| picker.set_source(name));
                 return Some((anchor, picker.into_any_element()));
             }
             Popup::Game { others } => {
@@ -275,11 +277,11 @@ impl GameSheet {
                     .danger()
                     .tip(i18n.text(Text::GameDeleteTip)),
                 ));
-                let label = i18n.template(Template::GameCorrectAria { name: &detail.name });
+                let label = i18n.template(Template::GameCorrectAria { name: &name });
                 (entries, label)
             }
             Popup::Split => {
-                let title = i18n.template(Template::GameSplitTitle { name: &detail.name });
+                let title = i18n.template(Template::GameSplitTitle { name: &name });
                 let mut entries = vec![Entry::Title(title.clone())];
                 for absorbed in &detail.absorbed {
                     let target = absorbed.clone();

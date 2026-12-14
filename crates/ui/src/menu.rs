@@ -187,7 +187,9 @@ pub fn menu(
             ),
             Entry::Title(title) => Some(
                 div()
-                    .px(space::S2)
+                    .debug_selector(|| "menu-title".to_owned())
+                    // Dans la colonne des icônes des entrées.
+                    .mx(space::S3)
                     .pt(space::S1)
                     .pb(space::S1)
                     .text_size(type_size::CAPTION)
@@ -315,6 +317,7 @@ fn item_element(
     let on_click = item.on_click;
     let selector = item.id.to_string();
     let label_selector = format!("{selector}-label");
+    let icon_selector = format!("{selector}-icon");
     let label = SharedString::from(item.label.clone());
     let text = menu_label(
         (item.id.clone(), "label"),
@@ -354,7 +357,11 @@ fn item_element(
                 on_click(event, window, cx);
             }
         })
-        .child(item.icon.element(px(16.), color))
+        .child(
+            item.icon
+                .element(px(16.), color)
+                .debug_selector(move || icon_selector.clone()),
+        )
         .child(text);
     match item.tip {
         Some(tip) => {

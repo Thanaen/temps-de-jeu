@@ -503,12 +503,12 @@ impl GameSheet {
         window: &mut Window,
         cx: &mut Context<GameSheet>,
     ) {
-        let Some(detail) = self.detail() else {
+        let (Some(detail), Some(name)) = (self.detail(), self.shown_name()) else {
             return;
         };
         let source = Named {
             id: detail.id,
-            name: detail.name.clone(),
+            name,
         };
         let exact = detail.absorbed.is_empty();
         let target = Named {
@@ -585,12 +585,12 @@ impl GameSheet {
         window: &mut Window,
         cx: &mut Context<GameSheet>,
     ) {
-        let Some(detail) = self.detail() else {
+        let (Some(detail), Some(name)) = (self.detail(), self.shown_name()) else {
             return;
         };
         let target = Named {
             id: detail.id,
-            name: detail.name.clone(),
+            name,
         };
         let game = Named::from(absorbed);
         self.floating = Floating::None;
@@ -636,12 +636,12 @@ impl GameSheet {
         window: &mut Window,
         cx: &mut Context<GameSheet>,
     ) {
-        let Some(detail) = self.detail() else {
+        let (Some(detail), Some(name)) = (self.detail(), self.shown_name()) else {
             return;
         };
         let game = Named {
             id: detail.id,
-            name: detail.name.clone(),
+            name,
         };
         let id = game.id;
         let (message, change) = match erasure {
