@@ -1,10 +1,11 @@
-//! Corrections demandées par l'interface (T063, contracts/ipc.md) :
-//! `mark_not_game`, `mark_game`, `restore_dismissed` et `undo`.
+//! Corrections demandées par l'interface (T063, T066, contracts/ipc.md) :
+//! `mark_not_game`, `mark_game`, `restore_dismissed`, `rename_game`,
+//! `merge_games`, `split_game`, `delete_session`, `delete_game` et `undo`.
 //!
 //! La base fait l'écriture (`tdj_store::corrections`). L'agent garde les
-//! jetons d'annulation, purge à l'échéance que la base retient (FR-020), et
-//! oublie ce qu'il avait conclu des programmes touchés : le sondage suivant
-//! les réexamine, ouvre ou clôt leurs sessions.
+//! jetons d'annulation, purge à l'échéance que la base retient (FR-020,
+//! FR-023, FR-026), et oublie ce qu'il avait conclu des programmes touchés :
+//! le sondage suivant les réexamine, ouvre ou clôt leurs sessions.
 
 use std::collections::BTreeMap;
 
@@ -18,7 +19,7 @@ use crate::report;
 
 const PURGE_RETRY_MS: i64 = 60_000;
 
-/// Écarts encore annulables, par jeton.
+/// Effacements encore annulables, par jeton.
 pub(super) struct Undos {
     /// Début de l'agent : un jeton d'un agent d'avant ne vaut rien ici.
     epoch: i64,
@@ -35,26 +36,28 @@ impl Undos {
         }
     }
 
-    fn add(&mut self, dismissal: Erasure, now_ms: i64) -> Undo {
-        self.pending.retain(|_, dismissal| now_ms < dismissal.until);
+    fn add(&mut self, erasure: Erasure, now_ms: i64) -> Undo {
+        self.pending.retain(|_, erasure| now_ms < erasure.until);
         self.next += 1;
         let undo = Undo {
             token: format!("u-{}-{}", self.epoch, self.next),
-            until: dismissal.until,
+            until: erasure.until,
         };
-        self.pending.insert(undo.token.clone(), dismissal);
+        self.pending.insert(undo.token.clone(), erasure);
         undo
     }
 
-    /// L'écart du jeton, s'il est encore annulable à `now_ms`.
+    /// L'effacement du jeton, s'il est encore annulable à `now_ms`.
     fn get(&self, token: &str, now_ms: i64) -> Option<&Erasure> {
         self.pending
             .get(token)
-            .filter(|dismissal| now_ms < dismissal.until)
+            .filter(|erasure| now_ms < erasure.until)
     }
 }
 
-/// Une correction appliquée.
+/// Une correction appliquée ; par défaut, rien à oublier ni à annuler (nom,
+/// fusion).
+#[derive(Default)]
 struct Applied {
     /// Identités dont la décision est à revoir.
     forget: Vec<String>,
@@ -86,16 +89,54 @@ where
         let (request_id, applied) = match message {
             UiMessage::MarkNotGame { request_id, target } => (
                 *request_id,
-                self.store.dismiss(*target, now).map(|dismissal| {
-                    self.next_purge = Some(
-                        self.next_purge
-                            .map_or(dismissal.until, |at| at.min(dismissal.until)),
-                    );
-                    Applied {
-                        forget: dismissal.identities().map(str::to_owned).collect(),
-                        undo: Some(self.undos.add(dismissal, now)),
-                    }
-                }),
+                self.store
+                    .dismiss(*target, now)
+                    .map(|erasure| self.erased(erasure, now)),
+            ),
+            UiMessage::DeleteSession {
+                request_id,
+                session_id,
+            } => (
+                *request_id,
+                self.store
+                    .delete_session(*session_id, now)
+                    .map(|erasure| self.erased(erasure, now)),
+            ),
+            UiMessage::DeleteGame {
+                request_id,
+                game_id,
+            } => (
+                *request_id,
+                self.store
+                    .delete_game(*game_id, now)
+                    .map(|erasure| self.erased(erasure, now)),
+            ),
+            UiMessage::RenameGame {
+                request_id,
+                game_id,
+                name,
+            } => (
+                *request_id,
+                self.store
+                    .rename_game(*game_id, name)
+                    .map(|()| Applied::default()),
+            ),
+            UiMessage::MergeGames {
+                request_id,
+                source_id,
+                target_id,
+            } => (
+                *request_id,
+                self.store
+                    .merge_games(*source_id, *target_id)
+                    .map(|()| Applied::default()),
+            ),
+            UiMessage::SplitGame {
+                request_id,
+                game_id,
+            } => (
+                *request_id,
+                self.store.split_game(*game_id).map(|()| Applied::default()),
             ),
             UiMessage::MarkGame {
                 request_id,
@@ -128,7 +169,8 @@ where
                     self.recognizer.forget(identity);
                 }
                 // Un jeu dont le programme de tête est écarté prend la clé
-                // d'un autre : la session du programme écarté se clôt.
+                // d'un autre : la session du programme écarté se clôt. Le
+                // sondage relit aussi le nom et le jeu en cours.
                 self.leads.retain(|_, key| !forget.contains(key));
                 self.corrected = true;
                 Outcome::Done { undo }
@@ -146,14 +188,27 @@ where
         })
     }
 
+    /// Un effacement appliqué : la purge est attendue à son échéance, et
+    /// son jeton l'annule jusque-là.
+    fn erased(&mut self, erasure: Erasure, now: i64) -> Applied {
+        self.next_purge = Some(
+            self.next_purge
+                .map_or(erasure.until, |at| at.min(erasure.until)),
+        );
+        Applied {
+            forget: erasure.identities().map(str::to_owned).collect(),
+            undo: Some(self.undos.add(erasure, now)),
+        }
+    }
+
     /// Un jeton échu, inconnu ou déjà servi est refusé. Après un échec de la
     /// base, il reste valable jusqu'à son échéance.
     fn undo(&mut self, token: &str, now: i64) -> tdj_store::Result<Applied> {
-        let dismissal = self.undos.get(token, now).ok_or(Refused::Invalid)?;
-        if !self.store.undo_erasure(dismissal)? {
+        let erasure = self.undos.get(token, now).ok_or(Refused::Invalid)?;
+        if !self.store.undo_erasure(erasure)? {
             return Err(Refused::Invalid.into());
         }
-        let forget = dismissal.identities().map(str::to_owned).collect();
+        let forget = erasure.identities().map(str::to_owned).collect();
         self.undos.pending.remove(token);
         Ok(Applied { forget, undo: None })
     }
@@ -164,19 +219,50 @@ where
         if self.next_purge.is_none_or(|at| now < at) {
             return;
         }
-        let next = self
+        let purged = self
             .store
             .purge_expired(now)
-            .and_then(|_| self.store.next_purge_at());
-        match next {
-            Ok(next) => self.next_purge = next,
+            .and_then(|report| Ok((report, self.store.next_purge_at()?)));
+        match purged {
+            Ok((report, next)) => {
+                self.next_purge = next;
+                if report.programs_deleted > 0 {
+                    self.drop_deleted_programs();
+                }
+            }
             Err(e) => {
                 report(e);
                 self.next_purge = Some(now + PURGE_RETRY_MS);
             }
         }
     }
+
+    /// La purge a effacé des programmes suivis, avec leur jeu (FR-026) :
+    /// l'agent oublie ce qu'il en avait conclu, et leur session ouverte, dont
+    /// la ligne n'existe plus. Un programme qui tourne encore est détecté de
+    /// nouveau au sondage suivant, et sa session repart de zéro.
+    fn drop_deleted_programs(&mut self) {
+        let store = &self.store;
+        let gone = self
+            .recognizer
+            .forget_where(|identity| match store.program(identity) {
+                Ok(program) => program.is_none(),
+                // La décision tient ; la session suivra son cours.
+                Err(e) => {
+                    report(e);
+                    false
+                }
+            });
+        for key in &gone {
+            self.tracker.forget(key);
+            self.open.remove(key);
+            self.unopened.remove(key);
+        }
+        self.leads.retain(|_, key| !gone.contains(key));
+    }
 }
 
+#[cfg(test)]
+mod game_tests;
 #[cfg(test)]
 mod tests;

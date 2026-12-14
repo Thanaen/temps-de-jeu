@@ -359,9 +359,10 @@ where
             .filter(|(day, _)| *day == date)
             .map_or(0, |(_, total)| *total);
         // Le temps déjà écrit des sessions ouvertes est dans le total : on
-        // n'y ajoute que ce qui a couru depuis.
+        // n'y ajoute que ce qui a couru depuis. Un jeu sans nom attend sa
+        // suppression : il n'est plus compté.
         for (key, open) in &self.open {
-            if open.game.is_some()
+            if open.game.is_some_and(|game| self.names.contains_key(&game))
                 && open.local_date == date
                 && let Some(measure) = self.tracker.measure(key, now)
             {
@@ -390,12 +391,14 @@ where
     }
 
     /// La session d'un jeu dont un processus a le premier plan, sinon celle
-    /// qui a le plus de temps actif. Les programmes non reconnus n'y sont pas.
+    /// qui a le plus de temps actif. Les programmes non reconnus n'y sont pas,
+    /// ni un jeu qui attend sa suppression (FR-026).
     fn current(&self, now: Timestamp) -> Option<CurrentSession> {
         let (open, measure) = self
             .open
             .iter()
-            .filter(|(_, open)| open.game.is_some())
+            // Un jeu sans nom attend sa suppression : il n'est plus en cours.
+            .filter(|(_, open)| open.game.is_some_and(|game| self.names.contains_key(&game)))
             .filter_map(|(key, open)| Some((open, self.tracker.measure(key, now)?)))
             .max_by_key(|(open, measure)| {
                 let in_front = self.foreground.holds(open.pids.iter().copied()) == Some(true);

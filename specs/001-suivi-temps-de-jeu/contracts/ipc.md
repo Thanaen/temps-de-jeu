@@ -21,7 +21,7 @@ Socket local : tube nommé `\\.\pipe\temps-de-jeu-<utilisateur>` sous Windows, s
 
 Envoyé à la connexion, à chaque changement, et toutes les 10 secondes pendant une session (l'interface interpole entre deux messages pour l'affichage à la seconde). Le passage du temps n'est pas un changement : ni `now`, ni, pendant une session, `current.active_ms` et `today_active_ms`.
 
-`current` est le jeu en cours : parmi les sessions ouvertes d'un jeu, celle dont un processus a le premier plan, sinon celle qui a le plus de temps actif. Un programme non reconnu n'y est jamais, ni dans `today_active_ms`. `precision` vaut `degraded` quand le dernier sondage n'a pas pu lire le premier plan ou l'activité.
+`current` est le jeu en cours : parmi les sessions ouvertes d'un jeu, celle dont un processus a le premier plan, sinon celle qui a le plus de temps actif. Un programme non reconnu n'y est jamais, ni dans `today_active_ms`, ni un jeu qui attend sa suppression (`delete_game`). `precision` vaut `degraded` quand le dernier sondage n'a pas pu lire le premier plan ou l'activité.
 
 ```json
 {"type":"data_changed"}
@@ -34,7 +34,7 @@ Après toute écriture qui touche les stats : l'interface relit ce qu'elle affic
 {"type":"result","request_id":7,"ok":false,"error":"not_found"}
 ```
 
-Codes d'erreur : `not_found` (l'objet n'existe pas ou plus), `invalid` (commande mal formée ou contraire à l'état, par exemple un jeton d'annulation expiré), `internal` (échec de l'agent : base, disque). Un résultat dont `ok` ne s'accorde pas avec les autres champs est refusé.
+Codes d'erreur : `not_found` (l'objet n'existe pas ou plus, ou attend sa suppression), `invalid` (commande mal formée ou contraire à l'état, par exemple un jeton d'annulation expiré), `internal` (échec de l'agent : base, disque). Un résultat dont `ok` ne s'accorde pas avec les autres champs est refusé.
 
 ## Interface → agent
 
@@ -44,11 +44,11 @@ Chaque commande porte un `request_id`. Les commandes annulables renvoient un `un
 | --- | --- | --- | --- |
 | `mark_not_game` | `game_id` ou `program_id` | FR-020, FR-021 | oui |
 | `mark_game` | `program_id`, `game_id` facultatif (rattacher à un jeu existant) | FR-021 | non |
-| `rename_game` | `game_id`, `name` (vide = revenir au nom détecté) | FR-022 | non |
-| `merge_games` | `source_id`, `target_id` | FR-025 | non (on sépare) |
-| `split_game` | `game_id` | FR-025 | non |
-| `delete_session` | `session_id` | FR-023 | oui |
-| `delete_game` | `game_id` | FR-026 | oui |
+| `rename_game` | `game_id`, `name`, pris sans les espaces qui l'entourent (vide = revenir au nom officiel ou détecté) ; un jeu fusionné est refusé (`invalid`) | FR-022 | non |
+| `merge_games` | `source_id`, `target_id` ; les jeux déjà fusionnés dans `source_id` passent dans `target_id`. Refusé vers soi-même, depuis ou vers un jeu fusionné (`invalid`) | FR-025 | non (on sépare) |
+| `split_game` | `game_id` d'un jeu fusionné (`invalid` sinon) : il retrouve ses sessions, et lui seul | FR-025 | non |
+| `delete_session` | `session_id` d'une session close : une session ouverte est refusée (`invalid`) | FR-023 | oui |
+| `delete_game` | `game_id`, avec les jeux fusionnés dans le sien ; un jeu fusionné est refusé (`invalid`). S'il tourne, sa session repart de zéro à l'échéance | FR-026 | oui |
 | `undo` | `undo_token` | | |
 | `restore_dismissed` | `program_id` d'un programme écarté dont le délai d'annulation est passé (`not_found` s'il n'existe pas, `invalid` sinon) : il redevient non reconnu, et sera proposé la prochaine fois qu'il tourne | FR-024 | non |
 | `wipe_all` | `confirmed: true` | FR-026 | non, confirmation dans l'interface |

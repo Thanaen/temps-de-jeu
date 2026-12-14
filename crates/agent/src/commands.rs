@@ -1,7 +1,7 @@
 //! Réponses aux commandes de l'interface (contracts/ipc.md) qui ne touchent
-//! pas au suivi : `quit` et `set_setting`. Les corrections des programmes
-//! sont à l'agent (`Agent::correct`) ; les autres arrivent avec les lots qui
-//! les écrivent en base.
+//! pas au suivi : `quit` et `set_setting`. Les corrections des programmes et
+//! des jeux sont à l'agent (`Agent::correct`) ; les autres arrivent avec les
+//! lots qui les écrivent en base.
 
 use tdj_core::protocol::{AgentMessage, CommandResult, ErrorCode, Outcome, Setting, UiMessage};
 use tdj_store::Store;
@@ -17,20 +17,21 @@ pub fn answer(message: &UiMessage, store: &Store) -> Option<AgentMessage> {
         | UiMessage::MarkNotGame { .. }
         | UiMessage::MarkGame { .. }
         | UiMessage::Undo { .. }
-        | UiMessage::RestoreDismissed { .. } => return None,
+        | UiMessage::RestoreDismissed { .. }
+        | UiMessage::RenameGame { .. }
+        | UiMessage::MergeGames { .. }
+        | UiMessage::SplitGame { .. }
+        | UiMessage::DeleteSession { .. }
+        | UiMessage::DeleteGame { .. } => return None,
         UiMessage::Quit { request_id } => (*request_id, Outcome::Done { undo: None }),
         UiMessage::SetSetting {
             request_id,
             key,
             value,
         } => (*request_id, set(store, key, value)),
-        UiMessage::RenameGame { request_id, .. }
-        | UiMessage::MergeGames { request_id, .. }
-        | UiMessage::SplitGame { request_id, .. }
-        | UiMessage::DeleteSession { request_id, .. }
-        | UiMessage::DeleteGame { request_id, .. }
-        | UiMessage::WipeAll { request_id, .. }
-        | UiMessage::RefreshMetadata { request_id, .. } => (*request_id, not_yet),
+        UiMessage::WipeAll { request_id, .. } | UiMessage::RefreshMetadata { request_id, .. } => {
+            (*request_id, not_yet)
+        }
     };
     Some(AgentMessage::Result(CommandResult {
         request_id,

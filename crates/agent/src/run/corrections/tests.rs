@@ -16,11 +16,16 @@ use super::super::tests::{
 };
 
 /// Le résultat de la correction, qui reprend le numéro de la requête.
-fn outcome(agent: &mut TestAgent, message: UiMessage) -> Outcome {
+pub(super) fn outcome(agent: &mut TestAgent, message: UiMessage) -> Outcome {
     let request_id = match &message {
         UiMessage::MarkNotGame { request_id, .. }
         | UiMessage::MarkGame { request_id, .. }
         | UiMessage::RestoreDismissed { request_id, .. }
+        | UiMessage::RenameGame { request_id, .. }
+        | UiMessage::MergeGames { request_id, .. }
+        | UiMessage::SplitGame { request_id, .. }
+        | UiMessage::DeleteSession { request_id, .. }
+        | UiMessage::DeleteGame { request_id, .. }
         | UiMessage::Undo { request_id, .. } => *request_id,
         other => panic!("pas une correction : {other:?}"),
     };
@@ -34,14 +39,14 @@ fn outcome(agent: &mut TestAgent, message: UiMessage) -> Outcome {
     outcome
 }
 
-fn undo_of(outcome: Outcome) -> Undo {
+pub(super) fn undo_of(outcome: Outcome) -> Undo {
     match outcome {
         Outcome::Done { undo: Some(undo) } => undo,
         other => panic!("jeton d'annulation attendu, reçu {other:?}"),
     }
 }
 
-fn undo(token: &str) -> UiMessage {
+pub(super) fn undo(token: &str) -> UiMessage {
     UiMessage::Undo {
         request_id: 2,
         undo_token: token.to_owned(),
@@ -65,7 +70,7 @@ fn program_target(program: ProgramId) -> NotGameTarget {
     }
 }
 
-fn games(agent: &TestAgent) -> i64 {
+pub(super) fn games(agent: &TestAgent) -> i64 {
     let sql = "SELECT COUNT(*) FROM game";
     agent
         .store
@@ -97,7 +102,7 @@ fn start_unknown(world: &mut World) {
 }
 
 /// Hades au premier plan pendant une minute, Stardew Valley derrière.
-fn hades(world: &mut World, agent: &mut TestAgent) -> GameId {
+pub(super) fn hades(world: &mut World, agent: &mut TestAgent) -> GameId {
     start_games(world);
     world.advance(Duration::ZERO);
     play(agent, world, 60, |_| {});
@@ -107,7 +112,11 @@ fn hades(world: &mut World, agent: &mut TestAgent) -> GameId {
 
 /// Sondages jusqu'à ce que `done` soit vrai ; ils ne laissent pas passer
 /// l'échéance d'une purge.
-fn tick_until(agent: &mut TestAgent, world: &mut World, done: impl Fn(&TestAgent) -> bool) {
+pub(super) fn tick_until(
+    agent: &mut TestAgent,
+    world: &mut World,
+    done: impl Fn(&TestAgent) -> bool,
+) {
     let mut waited = Duration::ZERO;
     while !done(agent) {
         assert!(waited <= UNDO_DELAY, "purge attendue à l'échéance");
@@ -289,7 +298,7 @@ fn restore(agent: &mut TestAgent, program: ProgramId) -> Outcome {
 }
 
 /// Le programme s'arrête : sa session se clôt sur sa mesure.
-fn stop(agent: &mut TestAgent, world: &mut World, pid: u32) {
+pub(super) fn stop(agent: &mut TestAgent, world: &mut World, pid: u32) {
     world.at(Duration::ZERO, Event::Stop(pid));
     world.advance(Duration::ZERO);
     agent.tick();
