@@ -64,6 +64,21 @@ impl Store {
             )
             .optional()?)
     }
+
+    /// Jeu pour les stats de `game` : la cible de sa fusion, sinon lui-même,
+    /// qu'il attende sa suppression ou non (le regroupement des sessions
+    /// en cours ne change pas pendant le délai d'annulation). `None` si le
+    /// jeu n'existe plus.
+    pub fn stats_game(&self, game: GameId) -> Result<Option<GameId>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT COALESCE(merged_into, id) FROM game WHERE id = ?1",
+                [game.0],
+                |row| Ok(GameId(row.get(0)?)),
+            )
+            .optional()?)
+    }
 }
 
 #[cfg(test)]

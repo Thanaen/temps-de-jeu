@@ -90,6 +90,11 @@ pub struct Agent<C, P, F, A, W, S> {
     /// les stats, ou `None` s'ils n'existent plus ou attendent leur
     /// suppression (FR-026). Un jeu absent n'a pas encore été lu.
     names: HashMap<GameId, Option<GameName>>,
+    /// Jeu pour les stats de chaque jeu d'origine déjà lu, qui regroupe les
+    /// programmes en cours sous une seule session (FR-003, FR-025). Il
+    /// ignore le délai d'annulation d'une suppression, et une lecture ratée
+    /// garde la dernière valeur lue.
+    grouping: HashMap<GameId, GameId>,
     /// Temps actif écrit du jour, sessions ouvertes comprises.
     today: Option<(String, i64)>,
     /// Ce que `refresh` lit est à relire : une écriture l'a changé, ou une
@@ -159,6 +164,7 @@ where
             foreground: Foreground::Other,
             degraded: false,
             names: HashMap::new(),
+            grouping: HashMap::new(),
             today: None,
             reread: false,
             unrecognized,
@@ -177,11 +183,11 @@ where
         self.purge_due(wall.0);
         self.recognizer.refresh_if_due(mono);
         let fullscreen = self.fullscreen;
-        let (recognizer, store, leads, names) = (
+        let (recognizer, store, leads, grouping) = (
             &mut self.recognizer,
             &mut self.store,
             &mut self.leads,
-            &mut self.names,
+            &mut self.grouping,
         );
         let (observation, events) = self.probe.step(&mut self.tracker, |info| {
             let fullscreen_for = match fullscreen {
@@ -189,14 +195,14 @@ where
                 _ => Duration::ZERO,
             };
             let identity = recognizer.key_for(store, info, fullscreen_for, wall, mono)?;
-            let Some(game) = stats_game(recognizer, store, names, &identity) else {
+            let Some(game) = stats_game(recognizer, store, grouping, &identity) else {
                 return Some(identity);
             };
             // La clé du jeu ne sert que tant que son programme compte encore
             // pour ce jeu : une fusion, une séparation ou une correction a pu
             // l'en sortir depuis.
             Some(match leads.get(&game) {
-                Some(lead) if stats_game(recognizer, store, names, lead) == Some(game) => {
+                Some(lead) if stats_game(recognizer, store, grouping, lead) == Some(game) => {
                     lead.clone()
                 }
                 _ => {
@@ -366,6 +372,9 @@ where
                 open.counted_active_ms = open.written_active_ms;
             }
         }
+        if reread {
+            self.reread_grouping(&mut failed);
+        }
         let games: HashSet<GameId> = self.open.values().filter_map(|open| open.game).collect();
         if reread {
             self.names.retain(|game, _| games.contains(game));
@@ -390,7 +399,25 @@ where
                 self.names.insert(game, name);
             }
         }
+        self.reread_grouping(&mut failed);
         self.reread |= failed;
+    }
+
+    /// Relit le jeu pour les stats de chaque jeu d'origine déjà lu : un jeu
+    /// qui n'existe plus est oublié, un échec garde la dernière valeur.
+    fn reread_grouping(&mut self, failed: &mut bool) {
+        let origins: Vec<GameId> = self.grouping.keys().copied().collect();
+        for origin in origins {
+            match read_or_report(self.store.stats_game(origin), failed) {
+                Some(Some(game)) => {
+                    self.grouping.insert(origin, game);
+                }
+                Some(None) => {
+                    self.grouping.remove(&origin);
+                }
+                None => {}
+            }
+        }
     }
 
     /// État en direct pour l'interface (contracts/ipc.md).
@@ -479,28 +506,32 @@ fn read_or_report<T>(result: tdj_store::Result<T>, failed: &mut bool) -> Option<
 }
 
 /// Jeu pour les stats du programme suivi `key` : la cible de la fusion de
-/// son jeu d'origine, s'il a été fusionné (FR-025). Lu en base au besoin et
-/// retenu dans `names`. Un jeu qui attend sa suppression, ou que la base n'a
-/// pas pu lire, reste à part sous son jeu d'origine. `None` pour un
-/// programme non reconnu ou qui n'est plus suivi.
+/// son jeu d'origine, s'il a été fusionné (FR-025), même pendant le délai
+/// d'annulation d'une suppression. Lu en base au besoin et retenu dans
+/// `grouping` ; un jeu jamais lu que la base ne peut pas lire reste sous
+/// son jeu d'origine. `None` pour un programme non reconnu ou qui n'est
+/// plus suivi.
 fn stats_game(
     recognizer: &Recognizer,
     store: &Store,
-    names: &mut HashMap<GameId, Option<GameName>>,
+    grouping: &mut HashMap<GameId, GameId>,
     key: &str,
 ) -> Option<GameId> {
     let origin = recognizer.tracked(key)?.game?;
-    let name = match names.get(&origin) {
-        Some(name) => name,
-        None => match store.game_name(origin) {
-            Ok(name) => names.entry(origin).or_insert(name),
-            Err(e) => {
-                report(e);
-                return Some(origin);
-            }
-        },
-    };
-    Some(name.as_ref().map_or(origin, |name| name.id))
+    if let Some(game) = grouping.get(&origin) {
+        return Some(*game);
+    }
+    match store.stats_game(origin) {
+        Ok(Some(game)) => {
+            grouping.insert(origin, game);
+            Some(game)
+        }
+        Ok(None) => Some(origin),
+        Err(e) => {
+            report(e);
+            Some(origin)
+        }
+    }
 }
 
 fn progress(measure: &Measure) -> SessionProgress {

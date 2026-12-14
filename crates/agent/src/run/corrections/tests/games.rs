@@ -158,6 +158,60 @@ fn two_running_games_merged_share_one_session_until_split() {
     assert!(current.session_started_at >= split_at, "{current:?}");
 }
 
+/// Une lecture ratée après une fusion ne sort pas le jeu absorbé de la
+/// session commune : son temps reste compté sous le jeu qui l'absorbe.
+#[test]
+fn a_failed_read_keeps_a_merged_game_in_the_shared_session() {
+    let (_dir, mut world, mut agent) = setup();
+    let hades = hades(&mut world, &mut agent);
+    let stardew = game_named(&agent, "Stardew Valley");
+    let open = |agent: &TestAgent| rows(agent).iter().filter(|row| row.2).count();
+    assert_eq!(outcome(&mut agent, merge(hades, stardew)), DONE);
+    play(&mut agent, &mut world, 10, |_| {});
+    let sessions = rows(&agent).len();
+    let before = agent.live().today_active_ms;
+
+    let sql = agent.store.connection();
+    sql.execute_batch("ALTER TABLE game_metadata RENAME TO illisible")
+        .unwrap();
+    play(&mut agent, &mut world, 70, |agent| {
+        assert_eq!(open(agent), 1, "{:?}", rows(agent));
+    });
+    let live = agent.live();
+    assert!(
+        live.today_active_ms >= before + 60_000,
+        "{before} puis {live:?}"
+    );
+    let sql = agent.store.connection();
+    sql.execute_batch("ALTER TABLE illisible RENAME TO game_metadata")
+        .unwrap();
+    agent.tick();
+    assert_eq!(rows(&agent).len(), sessions, "{:?}", rows(&agent));
+}
+
+/// Un jeu fusionné qui tourne, supprimé puis rétabli : sa session commune
+/// continue, sans session de plus pour le jeu absorbé.
+#[test]
+fn a_merged_running_game_deleted_then_undone_keeps_one_session() {
+    let (_dir, mut world, mut agent) = setup();
+    let hades = hades(&mut world, &mut agent);
+    let stardew = game_named(&agent, "Stardew Valley");
+    assert_eq!(outcome(&mut agent, merge(hades, stardew)), DONE);
+    play(&mut agent, &mut world, 10, |_| {});
+    let sessions = rows(&agent).len();
+
+    let token = undo_of(outcome(&mut agent, delete_game(stardew))).token;
+    play(&mut agent, &mut world, 4, |_| {});
+    assert_eq!(outcome(&mut agent, undo(&token)), DONE);
+    play(&mut agent, &mut world, 10, |_| {});
+    assert_eq!(rows(&agent).len(), sessions, "{:?}", rows(&agent));
+    let current = agent.live().current.unwrap();
+    assert_eq!(
+        (current.game_id, current.session_started_at),
+        (stardew, START.0)
+    );
+}
+
 #[test]
 fn a_deleted_session_leaves_the_total_and_comes_back_on_undo() {
     let (_dir, mut world, mut agent) = setup();
