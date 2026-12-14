@@ -49,6 +49,7 @@ use crate::icon::Icon;
 use crate::link::{back_link, expander};
 use crate::menu::{Entry, Item, menu, under_button};
 use crate::message::MessageArea;
+use crate::screens::undo_offer::UndoOffer;
 use crate::scroll::ScrollArea;
 use crate::segmented::{Segment, segmented};
 use crate::tab::{Screen, Tab};
@@ -56,7 +57,7 @@ use crate::text::{dots, exposed, label, notice};
 use crate::theme::{Colors, size, space, type_size};
 use crate::tooltip::{Anchor, with_tooltip};
 
-use correct::{GameErasure, Offer, Popup, Told};
+use correct::{GameErasure, Popup, Reversible, Told};
 use model::{
     Expand, SESSION_PAGE, SHOWN_SESSIONS, SheetView, day_columns, expand, meta, session_day,
     session_day_spoken, week_columns,
@@ -127,7 +128,7 @@ pub struct GameSheet {
     /// le menu ne s'ouvre plus.
     leaving: bool,
     /// Le message qui défait, tant qu'il est affiché.
-    offer: Option<Offer>,
+    offer: UndoOffer<Reversible>,
     /// « Annuler » attend ses réponses : le focus resté sur le bouton du
     /// message ira à ce qui revient.
     undoing: bool,
@@ -195,7 +196,7 @@ impl GameSheet {
             pending_name: None,
             asked_sessions: Vec::new(),
             leaving: false,
-            offer: None,
+            offer: UndoOffer::new(),
             undoing: false,
             teller: crate::screens::teller::Teller::new(crate::message::Subject::Game),
         }

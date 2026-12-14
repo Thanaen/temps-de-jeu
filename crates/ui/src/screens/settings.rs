@@ -18,7 +18,7 @@ use gpui::{
 use tdj_core::protocol::{Outcome, Setting};
 
 use crate::appearance::Appearance;
-use crate::commands::Commands;
+use crate::commands::{Commands, log};
 use crate::data::Database;
 use crate::env::Env;
 use crate::feed::Feed;
@@ -214,13 +214,7 @@ impl Settings {
 
     fn answered(&mut self, outcome: Result<Outcome, String>, cx: &mut Context<Settings>) {
         self.pending -= 1;
-        match outcome {
-            Ok(Outcome::Done { .. }) => {}
-            Ok(Outcome::Failed(code)) => {
-                eprintln!("temps-de-jeu : accès à Internet refusé par l'agent : {code:?}");
-            }
-            Err(e) => eprintln!("temps-de-jeu : accès à Internet : {e}"),
-        }
+        log("accès à Internet", &outcome);
         // Toutes les réponses arrivées, la base ne dit pas ce qui a été
         // demandé en dernier : la demande n'a pas été écrite.
         if let Some(stored) = self.sync(cx)

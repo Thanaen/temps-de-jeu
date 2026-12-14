@@ -15,7 +15,7 @@
 //! son message aussi ([`Teller`]) : une décision qui n'a pas été écrite
 //! ramène sa ligne et le dit, une annulation dit ce qui est resté écarté,
 //! et un message qui ne dit plus vrai se retire. Tant que des écarts se
-//! défont encore, leur message reste ([`Offer`]) : ce que l'écran a d'autre
+//! défont encore, leur message reste ([`UndoOffer`]) : ce que l'écran a d'autre
 //! à dire attend qu'il s'en aille, chaque échec à son tour, et ne se montre
 //! que s'il est encore vrai. Un écart dont le jeton échoit n'est plus
 //! proposé, même message en pause.
@@ -23,11 +23,9 @@
 #[cfg(test)]
 mod tests;
 
-use std::time::Duration;
-
 use gpui::{
     App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, IntoElement, Render,
-    Styled as _, Task, Window,
+    Styled as _, Window,
 };
 use jiff::civil::Date;
 use tdj_core::model::{ProgramId, ProgramState};
@@ -38,13 +36,14 @@ use super::rows::{Named, Rows, Taken};
 use super::{page, program_row, row_button};
 use crate::appearance::Appearance;
 use crate::clock::Clock;
-use crate::commands::Commands;
+use crate::commands::{Commands, log};
 use crate::data::Database;
 use crate::feed::Feed;
 use crate::i18n::{Counted, I18n, Template, Text};
 use crate::link::back_link;
-use crate::message::{MessageEvent, Notice, Subject, UndoScope};
-use crate::screens::teller::Teller;
+use crate::message::{MessageEvent, Notice, Subject};
+use crate::screens::teller::{self, Teller};
+use crate::screens::undo_offer::{UndoOffer, UndoScreen, Undoable};
 use crate::scroll::ScrollArea;
 use crate::tab::{Screen, Tab};
 use crate::text::notice;
@@ -139,18 +138,32 @@ enum Focus {
 
 /// Un écart que l'agent peut défaire jusqu'à `until`, en millisecondes
 /// UTC : chaque jeton a sa propre échéance, huit secondes après son écart.
-struct Undoable {
+pub(crate) struct Dismissal {
     program: Named,
     token: String,
     until: i64,
 }
 
-/// Le message qui propose de défaire, tant qu'il est affiché : les écarts
-/// dans le délai, du plus ancien au plus récent. `_expiry` le refait sans
-/// le premier jeton échu, à son échéance.
-struct Offer {
-    undoable: Vec<Undoable>,
-    _expiry: Task<()>,
+impl Undoable for Dismissal {
+    fn until(&self) -> i64 {
+        self.until
+    }
+
+    fn reverse(&self) -> UiMessage {
+        UiMessage::Undo {
+            request_id: 1,
+            undo_token: self.token.clone(),
+        }
+    }
+
+    fn offer_text(all: &[Dismissal], i18n: &I18n) -> String {
+        match all {
+            [one] => i18n.template(Template::ProgramDismissed {
+                name: &one.program.name,
+            }),
+            all => i18n.count(Counted::ProgramsDismissed, all.len() as u64),
+        }
+    }
 }
 
 /// Un message sans bouton : ce que la base dit de programmes décidés.
@@ -166,7 +179,7 @@ enum Told {
     StillDismissed(Vec<Named>),
 }
 
-impl crate::screens::teller::Told for Told {
+impl teller::Told for Told {
     type Key = ProgramId;
 
     fn still_true(&self, listed: &dyn Fn(ProgramId) -> Option<bool>) -> Option<Told> {
@@ -221,7 +234,7 @@ pub struct Unrecognized {
     data_version: u64,
     rows: Rows<UnrecognizedProgram, RowButtons>,
     /// Le message qui défait, tant qu'il est affiché.
-    offer: Option<Offer>,
+    offer: UndoOffer<Dismissal>,
     teller: Teller<Told>,
 }
 
@@ -252,7 +265,7 @@ impl Unrecognized {
             on_screen: false,
             data_version: feed.read(cx).data_version(),
             rows: Rows::new(),
-            offer: None,
+            offer: UndoOffer::new(),
             teller: Teller::new(Subject::Programs),
         };
         screen.reload(cx);
@@ -279,9 +292,9 @@ impl Unrecognized {
         cx: &mut Context<Unrecognized>,
     ) {
         if let MessageEvent::Undo(_) = event {
-            self.undo_all(window, cx);
+            self.undo_offered(window, cx, Unrecognized::undone);
         }
-        self.offer = None;
+        self.offer.clear();
         self.teller.ended(&|id| self.rows.listing(id), cx);
     }
 
@@ -318,55 +331,6 @@ impl Unrecognized {
         self.teller.refresh(&|id| self.rows.listing(id), cx);
         cx.notify();
         true
-    }
-
-    /// Ajoute un écart au message qui défait ; il repart pour 8 secondes.
-    fn offer(&mut self, undo: Undoable, cx: &mut Context<Unrecognized>) {
-        let mut undoable = self.offer.take().map_or_else(Vec::new, |o| o.undoable);
-        undoable.push(undo);
-        self.propose(undoable, cx);
-    }
-
-    /// Propose de défaire les écarts dont le jeton vaut encore, et se refait
-    /// quand le premier échoit, même message en pause. Plus aucun : le
-    /// message s'en va, et ce qui l'attendait se dit.
-    fn propose(&mut self, mut undoable: Vec<Undoable>, cx: &mut Context<Unrecognized>) {
-        let now = cx.global::<Clock>().timestamp().as_millisecond();
-        undoable.retain(|undo| now < undo.until);
-        let Some(first) = undoable.iter().map(|undo| undo.until).min() else {
-            cx.emit(Notice::Withdraw(Subject::Programs));
-            self.offer = None;
-            self.teller.ended(&|id| self.rows.listing(id), cx);
-            return;
-        };
-        let i18n = cx.global::<I18n>();
-        let (text, scope) = match undoable.as_slice() {
-            [one] => (
-                i18n.template(Template::ProgramDismissed {
-                    name: &one.program.name,
-                }),
-                UndoScope::One,
-            ),
-            all => (
-                i18n.count(Counted::ProgramsDismissed, all.len() as u64),
-                UndoScope::All,
-            ),
-        };
-        self.teller.hold();
-        cx.emit(Notice::with_undo(Subject::Programs, text, scope));
-        let left = Duration::from_millis((first - now).unsigned_abs());
-        let expiry = cx.spawn(async move |screen, cx| {
-            cx.background_executor().timer(left).await;
-            let _ = screen.update(cx, |screen, cx| {
-                if let Some(offer) = screen.offer.take() {
-                    screen.propose(offer.undoable, cx);
-                }
-            });
-        });
-        self.offer = Some(Offer {
-            undoable,
-            _expiry: expiry,
-        });
     }
 
     /// Le bouton `decision` de la ligne `row`, ou le lien de retour sans
@@ -420,21 +384,14 @@ impl Unrecognized {
     ) {
         self.rows.answered(program.id);
         let listed = self.reload(cx).then(|| self.rows.listed(program.id));
-        match &outcome {
-            Ok(Outcome::Done { .. }) => {}
-            Ok(Outcome::Failed(code)) => eprintln!(
-                "temps-de-jeu : décision sur {} refusée par l'agent : {code:?}",
-                program.name
-            ),
-            Err(e) => eprintln!("temps-de-jeu : décision sur {} : {e}", program.name),
-        }
+        log(&format!("décision sur {}", program.name), &outcome);
         match (outcome, listed) {
             // Toujours dans la liste : la décision n'a pas été écrite, quoi
             // qu'ait répondu l'agent.
             (_, Some(true)) => self.teller.tell(Told::Refused(program), cx),
             (Ok(Outcome::Done { undo: Some(undo) }), _) if decision == Decision::NotGame => {
-                self.offer(
-                    Undoable {
+                self.offer_undo(
+                    Dismissal {
                         program,
                         token: undo.token,
                         until: undo.until,
@@ -461,53 +418,15 @@ impl Unrecognized {
         }
     }
 
-    /// Défait les écarts du message. Un jeton échu ne part pas : l'agent le
-    /// refuserait.
-    fn undo_all(&mut self, window: &mut Window, cx: &mut Context<Unrecognized>) {
-        let Some(Offer { undoable, .. }) = self.offer.take() else {
-            return;
-        };
-        let now = cx.global::<Clock>().timestamp().as_millisecond();
-        let commands = cx.global::<Commands>();
-        let sent: Vec<_> = undoable
-            .iter()
-            .filter(|undo| now < undo.until)
-            .map(|undo| {
-                commands.send(
-                    UiMessage::Undo {
-                        request_id: 1,
-                        undo_token: undo.token.clone(),
-                    },
-                    cx,
-                )
-            })
-            .collect();
-        let programs: Vec<Named> = undoable.into_iter().map(|undo| undo.program).collect();
-        cx.spawn_in(window, async move |screen, cx| {
-            for answer in sent {
-                match answer.await {
-                    Ok(Outcome::Done { .. }) => {}
-                    Ok(Outcome::Failed(code)) => {
-                        eprintln!("temps-de-jeu : annulation refusée par l'agent : {code:?}");
-                    }
-                    Err(e) => eprintln!("temps-de-jeu : annulation : {e}"),
-                }
-            }
-            let _ = screen.update_in(cx, |screen, window, cx| {
-                screen.undone(programs, window, cx);
-            });
-        })
-        .detach();
-    }
-
     /// Les réponses arrivées, ce que dit la base : ce qui est revenu, ce
     /// qui est resté écarté. Une réponse manquée a pu aboutir quand même.
     fn undone(
         &mut self,
-        programs: Vec<Named>,
+        undone: Vec<Dismissal>,
         window: &mut Window,
         cx: &mut Context<Unrecognized>,
     ) {
+        let programs = undone.into_iter().map(|undo| undo.program);
         let focus = self.focus(window, cx);
         if !self.reload(cx) {
             if focus == Focus::Lost {
@@ -515,9 +434,8 @@ impl Unrecognized {
             }
             return;
         }
-        let (back, still): (Vec<Named>, Vec<Named>) = programs
-            .into_iter()
-            .partition(|program| self.rows.listed(program.id));
+        let (back, still): (Vec<Named>, Vec<Named>) =
+            programs.partition(|program| self.rows.listed(program.id));
         if !still.is_empty() {
             self.teller.tell(Told::StillDismissed(still), cx);
         }
@@ -545,10 +463,13 @@ impl Unrecognized {
         }
         match window.focused(cx) {
             None => Focus::Lost,
-            Some(focus) if focus == self.message_button => match self.offer {
-                Some(_) => Focus::Elsewhere,
-                None => Focus::Lost,
-            },
+            Some(focus) if focus == self.message_button => {
+                if self.offer.is_some() {
+                    Focus::Elsewhere
+                } else {
+                    Focus::Lost
+                }
+            }
             Some(focus)
                 if focus == self.back_focus
                     || self
@@ -608,13 +529,31 @@ fn settled(program: Named, cx: &Context<Unrecognized>) -> Option<Told> {
     }
 }
 
+impl UndoScreen for Unrecognized {
+    type Undoable = Dismissal;
+
+    const SUBJECT: Subject = Subject::Programs;
+
+    fn undo_offer(&mut self) -> &mut UndoOffer<Dismissal> {
+        &mut self.offer
+    }
+
+    fn offer_shown(&mut self) {
+        self.teller.hold();
+    }
+
+    fn offer_ended(&mut self, cx: &mut Context<Unrecognized>) {
+        self.teller.ended(&|id| self.rows.listing(id), cx);
+    }
+}
+
 impl Render for Unrecognized {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Unrecognized>) -> impl IntoElement {
         // « Annuler » avait le focus et le message est parti sans réponse
         // à attendre (délai échu, ou remplacé) : GPUI laisserait le focus
         // sur un bouton qui n'est plus dessiné, et Tab repartirait du haut
         // de la fenêtre. Il revient à la première ligne.
-        if self.on_screen && self.message_button.is_focused(window) && self.offer.is_none() {
+        if self.on_screen && self.message_button.is_focused(window) && !self.offer.is_some() {
             let first = self.rows.visible().next().map(|program| program.id);
             self.focus_row_or_back(first, Decision::NotGame, window, cx);
         }

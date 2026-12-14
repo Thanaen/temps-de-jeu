@@ -73,3 +73,15 @@ impl Commands {
         cx.background_spawn(async move { ask(message) })
     }
 }
+
+/// Écrit dans le journal une demande refusée par l'agent ou restée sans
+/// réponse ; une demande faite ne dit rien.
+pub fn log(what: &str, outcome: &Result<Outcome, String>) {
+    match outcome {
+        Ok(Outcome::Done { .. }) => {}
+        Ok(Outcome::Failed(code)) => {
+            eprintln!("temps-de-jeu : {what} refusé par l'agent : {code:?}");
+        }
+        Err(e) => eprintln!("temps-de-jeu : {what} : {e}"),
+    }
+}

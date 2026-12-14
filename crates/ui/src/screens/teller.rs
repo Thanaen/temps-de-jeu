@@ -20,8 +20,11 @@ pub(crate) trait Told: Clone + PartialEq {
 
     /// Ce qui reste vrai du message quand la liste est celle que dit
     /// `listing` (dans la liste ou non, `None` tant qu'une demande sur la
-    /// ligne attend sa réponse) ; `None` s'il ne dit plus rien de vrai.
-    fn still_true(&self, listing: &dyn Fn(Self::Key) -> Option<bool>) -> Option<Self>;
+    /// ligne attend sa réponse) ; `None` s'il ne dit plus rien de vrai. Sans
+    /// liste, rien ne le retire : il dit ce qui vient d'avoir lieu.
+    fn still_true(&self, _listing: &dyn Fn(Self::Key) -> Option<bool>) -> Option<Self> {
+        Some(self.clone())
+    }
 
     /// Ce qui n'a pas été fait comme demandé : rien ne le remplace tant
     /// qu'il est à dire.
@@ -122,6 +125,14 @@ impl<T: Told> Teller<T> {
                 self.ended(listing, cx);
             }
         }
+    }
+
+    /// [`Teller::ended`], pour un écran sans liste.
+    pub(crate) fn ended_unlisted<S: EventEmitter<Notice>>(&mut self, cx: &mut Context<S>)
+    where
+        T: Told<Key = ()>,
+    {
+        self.ended(&|()| Some(true), cx);
     }
 
     fn say<S: EventEmitter<Notice>>(&mut self, told: T, cx: &mut Context<S>) {

@@ -13,7 +13,6 @@
 //! délai, et ce que la fiche a d'autre à dire attend qu'il s'en aille.
 
 use std::mem::discriminant;
-use std::time::Duration;
 
 use gpui::{App, Context, Window};
 use tdj_core::model::{GameId, SessionId};
@@ -24,12 +23,13 @@ use tdj_store::{AbsorbedGame, GameDetail, LibraryGame, LibraryOrder};
 use super::GameSheet;
 use super::merge::Merge;
 use crate::clock::Clock;
-use crate::commands::Commands;
+use crate::commands::{Commands, log};
 use crate::data::Database;
 use crate::i18n::{Counted, I18n, Template, Text};
-use crate::message::{MessageEvent, Notice, Subject, UndoScope};
+use crate::message::{MessageEvent, Subject};
 use crate::name::message_cut;
 use crate::screens::teller;
+use crate::screens::undo_offer::{UndoOffer, UndoScreen, Undoable};
 use crate::tab::Screen;
 
 #[cfg(test)]
@@ -50,7 +50,7 @@ pub(super) enum Popup {
 
 /// Un jeu tel que les messages le nomment.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Named {
+pub(crate) struct Named {
     pub(super) id: GameId,
     pub(super) name: String,
 }
@@ -66,7 +66,7 @@ impl From<AbsorbedGame> for Named {
 
 /// Une action que l'agent sait défaire : ce qu'elle a changé.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Change {
+pub(crate) enum Change {
     SessionDeleted {
         id: SessionId,
         /// Le jeu de la fiche d'où elle a été supprimée.
@@ -223,17 +223,25 @@ impl Reverse {
 
 /// Une action que l'agent peut défaire jusqu'à `until`, en millisecondes
 /// UTC.
-struct Undoable {
+pub(crate) struct Reversible {
     change: Change,
     reverse: Reverse,
     until: i64,
 }
 
-/// Le message qui propose de défaire, tant qu'il est affiché. `_expiry` le
-/// refait sans le premier jeton échu, à son échéance.
-pub(super) struct Offer {
-    undoable: Vec<Undoable>,
-    _expiry: gpui::Task<()>,
+impl Undoable for Reversible {
+    fn until(&self) -> i64 {
+        self.until
+    }
+
+    fn reverse(&self) -> UiMessage {
+        self.reverse.message()
+    }
+
+    fn offer_text(all: &[Reversible], i18n: &I18n) -> String {
+        let changes: Vec<&Change> = all.iter().map(|undo| &undo.change).collect();
+        offer_text(&changes, i18n)
+    }
 }
 
 /// Un message sans bouton : ce qui a eu lieu, ou non.
@@ -267,10 +275,6 @@ impl teller::Told for Told {
     /// Rien ne retire un message de la fiche : il dit ce qui vient d'avoir
     /// lieu.
     type Key = ();
-
-    fn still_true(&self, _: &dyn Fn(()) -> Option<bool>) -> Option<Told> {
-        Some(self.clone())
-    }
 
     fn failure(&self) -> bool {
         !matches!(self, Told::Done(_) | Told::MergedForGood { .. })
@@ -367,16 +371,6 @@ fn verdict(written: Option<bool>, outcome: Result<Outcome, String>) -> Verdict {
 pub(super) enum GameErasure {
     Delete,
     NotGame,
-}
-
-fn log(what: &str, outcome: &Result<Outcome, String>) {
-    match outcome {
-        Ok(Outcome::Done { .. }) => {}
-        Ok(Outcome::Failed(code)) => {
-            eprintln!("temps-de-jeu : {what} refusé par l'agent : {code:?}");
-        }
-        Err(e) => eprintln!("temps-de-jeu : {what} : {e}"),
-    }
 }
 
 impl GameSheet {
@@ -902,8 +896,8 @@ impl GameSheet {
     /// ou dit seulement qu'elle a eu lieu si le jeton s'est perdu.
     fn done(&mut self, change: Change, undo: Option<Undo>, cx: &mut Context<GameSheet>) {
         match undo {
-            Some(undo) => self.offer(
-                Undoable {
+            Some(undo) => self.offer_undo(
+                Reversible {
                     change,
                     reverse: Reverse::Token(undo.token),
                     until: undo.until,
@@ -919,56 +913,14 @@ impl GameSheet {
     fn offer_for(&mut self, change: Change, reverse: Reverse, cx: &mut Context<GameSheet>) {
         let now = cx.global::<Clock>().timestamp().as_millisecond();
         let until = now + UNDO_DELAY.as_millis() as i64;
-        self.offer(
-            Undoable {
+        self.offer_undo(
+            Reversible {
                 change,
                 reverse,
                 until,
             },
             cx,
         );
-    }
-
-    fn offer(&mut self, undo: Undoable, cx: &mut Context<GameSheet>) {
-        let mut undoable = self.offer.take().map_or_else(Vec::new, |o| o.undoable);
-        undoable.push(undo);
-        self.propose(undoable, cx);
-    }
-
-    /// Propose de défaire les actions dont le jeton vaut encore, et se
-    /// refait quand le premier échoit. Plus aucune : le message s'en va, et
-    /// ce qui l'attendait se dit.
-    fn propose(&mut self, mut undoable: Vec<Undoable>, cx: &mut Context<GameSheet>) {
-        let now = cx.global::<Clock>().timestamp().as_millisecond();
-        undoable.retain(|undo| now < undo.until);
-        let Some(first) = undoable.iter().map(|undo| undo.until).min() else {
-            cx.emit(Notice::Withdraw(Subject::Game));
-            self.offer = None;
-            self.teller.ended(&|_| Some(true), cx);
-            return;
-        };
-        let changes: Vec<&Change> = undoable.iter().map(|undo| &undo.change).collect();
-        let text = offer_text(&changes, cx.global::<I18n>());
-        let scope = if undoable.len() == 1 {
-            UndoScope::One
-        } else {
-            UndoScope::All
-        };
-        self.teller.hold();
-        cx.emit(Notice::with_undo(Subject::Game, text, scope));
-        let left = Duration::from_millis((first - now).unsigned_abs());
-        let expiry = cx.spawn(async move |sheet, cx| {
-            cx.background_executor().timer(left).await;
-            let _ = sheet.update(cx, |sheet, cx| {
-                if let Some(offer) = sheet.offer.take() {
-                    sheet.propose(offer.undoable, cx);
-                }
-            });
-        });
-        self.offer = Some(Offer {
-            undoable,
-            _expiry: expiry,
-        });
     }
 
     /// Le message de la fiche est parti, défait ou de lui-même.
@@ -979,43 +931,27 @@ impl GameSheet {
         cx: &mut Context<GameSheet>,
     ) {
         if let MessageEvent::Undo(_) = event {
-            self.undo_all(window, cx);
+            // Jusqu'aux réponses, le focus resté sur « Annuler » attend : il
+            // ira à ce qui revient.
+            self.undoing = self.offer.is_some();
+            self.undo_offered(window, cx, GameSheet::undone);
         }
-        self.offer = None;
-        self.teller.ended(&|_| Some(true), cx);
+        self.offer.clear();
+        self.teller.ended_unlisted(cx);
     }
 
-    /// Défait les actions du message ; un jeton échu ne part pas, l'agent
-    /// le refuserait. La base dit ensuite ce qui est revenu.
-    fn undo_all(&mut self, window: &mut Window, cx: &mut Context<GameSheet>) {
-        let Some(Offer { undoable, .. }) = self.offer.take() else {
-            return;
-        };
-        let now = cx.global::<Clock>().timestamp().as_millisecond();
-        let commands = cx.global::<Commands>();
-        let sent: Vec<_> = undoable
-            .iter()
-            .filter(|undo| now < undo.until)
-            .map(|undo| commands.send(undo.reverse.message(), cx))
-            .collect();
-        let changes: Vec<Change> = undoable.into_iter().map(|undo| undo.change).collect();
-        // Jusqu'à la réponse, le focus resté sur « Annuler » attend : il ira à
-        // ce qui revient.
-        self.undoing = true;
-        cx.spawn_in(window, async move |sheet, cx| {
-            for answer in sent {
-                log("annulation", &answer.await);
-            }
-            let _ = sheet.update_in(cx, |sheet, window, cx| sheet.undone(changes, window, cx));
-        })
-        .detach();
-    }
-
-    fn undone(&mut self, changes: Vec<Change>, window: &mut Window, cx: &mut Context<GameSheet>) {
+    /// Les réponses arrivées, ce que dit la base : ce qui est revenu, ce
+    /// qui est resté en place.
+    fn undone(
+        &mut self,
+        undone: Vec<Reversible>,
+        window: &mut Window,
+        cx: &mut Context<GameSheet>,
+    ) {
         self.undoing = false;
         let mut back = Vec::new();
         let mut still = Vec::new();
-        for change in changes {
+        for change in undone.into_iter().map(|undo| undo.change) {
             match change.is_back(cx) {
                 Some(true) => back.push(change),
                 Some(false) => still.push(change),
@@ -1045,6 +981,24 @@ impl GameSheet {
             });
             window.focus(session.unwrap_or(&self.more_focus), cx);
         }
+    }
+}
+
+impl UndoScreen for GameSheet {
+    type Undoable = Reversible;
+
+    const SUBJECT: Subject = Subject::Game;
+
+    fn undo_offer(&mut self) -> &mut UndoOffer<Reversible> {
+        &mut self.offer
+    }
+
+    fn offer_shown(&mut self) {
+        self.teller.hold();
+    }
+
+    fn offer_ended(&mut self, cx: &mut Context<GameSheet>) {
+        self.teller.ended_unlisted(cx);
     }
 }
 

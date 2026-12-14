@@ -30,7 +30,7 @@ use tdj_store::DismissedProgram;
 use super::rows::{Named, Rows, Taken};
 use super::{bottom, column, content_width, header, program_row, row_button};
 use crate::appearance::Appearance;
-use crate::commands::Commands;
+use crate::commands::{Commands, log};
 use crate::data::Database;
 use crate::feed::Feed;
 use crate::i18n::{I18n, Template, Text};
@@ -210,14 +210,7 @@ impl Dismissed {
     ) {
         self.rows.answered(program.id);
         let listed = self.reload(cx).then(|| self.rows.listed(program.id));
-        match &outcome {
-            Ok(Outcome::Done { .. }) => {}
-            Ok(Outcome::Failed(code)) => eprintln!(
-                "temps-de-jeu : {} non reproposé, refusé par l'agent : {code:?}",
-                program.name
-            ),
-            Err(e) => eprintln!("temps-de-jeu : {} non reproposé : {e}", program.name),
-        }
+        log(&format!("{} non reproposé", program.name), &outcome);
         match (outcome, listed) {
             // Toujours dans la liste : la demande n'a pas été écrite, quoi
             // qu'ait répondu l'agent.
