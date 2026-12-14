@@ -267,6 +267,28 @@ fn a_confirmation_waits_for_a_refusal(cx: &mut TestAppContext) {
     );
 }
 
+/// Deux refus et une confirmation entre eux : les refus se disent dans
+/// l'ordre, la confirmation après eux.
+#[gpui::test]
+fn a_confirmation_waits_for_every_refusal(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx);
+    fixture.answer(Answer::Refuse);
+    fixture.restore(cx, OBS);
+    fixture.answer(Answer::Apply);
+    fixture.restore(cx, TERRA);
+    fixture.answer(Answer::Refuse);
+    fixture.restore(cx, DISCORD);
+    assert_eq!(fixture.shown(cx), [DISCORD, OBS]);
+    assert_eq!(
+        fixture.told_during(Duration::from_secs(30), cx),
+        [
+            refused_text(OBS),
+            refused_text(DISCORD),
+            restored_text(TERRA)
+        ]
+    );
+}
+
 /// Le même refus, redit pendant qu'il est affiché : il ne se redit pas, et
 /// part à son heure.
 #[gpui::test]

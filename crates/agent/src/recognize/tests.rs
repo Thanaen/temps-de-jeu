@@ -153,6 +153,28 @@ fn excluded_and_dismissed_programs_are_never_tracked() {
     assert_eq!(fx.count("program"), 1);
 }
 
+/// Proposé de nouveau par l'utilisateur, un programme que les listes
+/// excluent depuis reste écarté : l'exclusion l'emporte.
+#[test]
+fn a_program_offered_again_that_the_lists_exclude_is_not_tracked() {
+    let mut fx = Fixture::new(Vec::new());
+    let chrome = process(1, "C:/Program Files/Google/Chrome/chrome.exe");
+    let identity = program_identity(&chrome, |_| false);
+    let program = fx
+        .store
+        .find_or_create_program(&identity, "chrome", None)
+        .unwrap();
+    fx.store
+        .connection()
+        .execute(
+            "UPDATE program SET decided_by_user = 1 WHERE id = ?1",
+            [program.id.0],
+        )
+        .unwrap();
+    assert_eq!(fx.key(&chrome, LONG), None);
+    assert_eq!(fx.count("session"), 0);
+}
+
 #[test]
 fn an_unknown_program_writes_nothing_until_fullscreen_lasts() {
     let mut fx = Fixture::new(Vec::new());

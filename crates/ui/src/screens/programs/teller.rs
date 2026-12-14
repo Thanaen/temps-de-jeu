@@ -35,8 +35,8 @@ pub(super) struct Teller<T> {
     said: Option<T>,
     /// L'écran montre un message à lui, que rien ne remplace.
     held: bool,
-    /// Ce qui attend, dans l'ordre : chaque échec, ou à défaut la
-    /// confirmation la plus récente.
+    /// Ce qui attend, dans l'ordre : chaque échec, puis la confirmation
+    /// la plus récente.
     waiting: Vec<T>,
 }
 
@@ -59,12 +59,17 @@ impl<T: Told> Teller<T> {
         if !self.held && !self.said.as_ref().is_some_and(Told::failure) {
             self.say(told, cx);
         } else if told.failure() {
-            self.waiting.retain(Told::failure);
             if !self.waiting.contains(&told) {
-                self.waiting.push(told);
+                let after_failures = self
+                    .waiting
+                    .iter()
+                    .position(|waiting| !waiting.failure())
+                    .unwrap_or(self.waiting.len());
+                self.waiting.insert(after_failures, told);
             }
-        } else if !self.waiting.iter().any(Told::failure) {
-            self.waiting = vec![told];
+        } else {
+            self.waiting.retain(Told::failure);
+            self.waiting.push(told);
         }
     }
 

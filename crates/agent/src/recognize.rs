@@ -252,6 +252,9 @@ impl Recognizer {
             };
             return Ok(match program.state {
                 ProgramState::Dismissed => Decision::Ignore,
+                // Un programme proposé de nouveau que les listes excluent
+                // depuis n'est plus jamais un jeu : il ne se propose pas.
+                ProgramState::Unrecognized if verdict == Verdict::Excluded => Decision::Ignore,
                 ProgramState::Game | ProgramState::Unrecognized => Decision::Track(Tracked {
                     program: program.id,
                     game,
