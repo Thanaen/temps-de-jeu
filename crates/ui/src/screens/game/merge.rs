@@ -22,7 +22,7 @@ use crate::menu::panel;
 use crate::name::{NameStyle, name_label};
 use crate::screens::games::{echo, matches};
 use crate::scroll::ScrollArea;
-use crate::search::{Enter, Escape, MoveDown, MoveUp, SearchField};
+use crate::search::{Enter, Escape, ICON_INSET, MoveDown, MoveUp, SearchField};
 use crate::shell::{FocusNext, FocusPrevious};
 use crate::theme::{Colors, radius, space, type_size};
 
@@ -249,7 +249,10 @@ impl Merge {
             .aria_label(SharedString::from(game.name.clone()))
             .aria_selected(index == self.active)
             .h(px(ROW_HEIGHT))
-            .px(space::S2)
+            // La jaquette s'aligne sur la loupe du champ, au-dessus : même
+            // retrait, plus le contour du champ.
+            .pl(ICON_INSET + px(1.))
+            .pr(space::S2)
             .flex()
             .items_center()
             .gap(space::S3)

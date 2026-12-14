@@ -26,6 +26,8 @@ use crate::tooltip::{Anchor, with_tooltip};
 /// cette hauteur, centré dans la ligne, et GPUI arrondit chacun de ses bords
 /// au pixel : 18 px donnent les 16 px des maquettes (mesuré).
 const LINE_HEIGHT: gpui::Pixels = px(18.);
+/// Écart entre le contour du champ et la loupe.
+pub const ICON_INSET: gpui::Pixels = px(10.);
 
 #[derive(Clone)]
 pub struct SearchField {
@@ -133,7 +135,7 @@ impl SearchField {
             .flex()
             .items_center()
             .gap(space::S2)
-            .pl(px(10.))
+            .pl(ICON_INSET)
             .rounded(radius::MD)
             .border_1()
             .border_color(colors.border_strong)
