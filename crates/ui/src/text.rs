@@ -45,6 +45,30 @@ pub fn notice(
         .text_color(color)
 }
 
+/// « Steam · suivi depuis le 12 oct. 2026 · dernière session aujourd'hui » :
+/// le même écart autour de chaque point. Un lecteur d'écran lit les parties
+/// séparées par des virgules.
+pub fn dots(id: impl Into<ElementId>, parts: Vec<String>, colors: &Colors) -> Stateful<Div> {
+    let spoken = parts.join(", ");
+    let mut line = div()
+        .id(id)
+        .role(Role::Label)
+        .aria_label(SharedString::from(spoken))
+        .flex()
+        .flex_wrap()
+        .items_baseline()
+        .text_size(type_size::SMALL)
+        .line_height(relative(type_size::LINE_HEIGHT_TEXT))
+        .text_color(colors.text_secondary);
+    for (index, part) in parts.into_iter().enumerate() {
+        if index > 0 {
+            line = line.child(div().mx(px(6.)).child("·"));
+        }
+        line = line.child(div().child(SharedString::from(part)));
+    }
+    line
+}
+
 /// Étiquette d'une valeur (« Aujourd'hui »), lue avec elle.
 pub fn label(id: impl Into<ElementId>, text: String, colors: &Colors) -> Stateful<Div> {
     let text = SharedString::from(text);

@@ -132,7 +132,7 @@ impl Settings {
             } else {
                 Text::SettingsInternetStillOff
             });
-            cx.emit(Notice::Show(Subject::InternetAccess, text.into()));
+            cx.emit(Notice::show(Subject::InternetAccess, text));
         }
     }
 

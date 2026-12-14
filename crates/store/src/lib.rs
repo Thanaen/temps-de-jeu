@@ -20,6 +20,7 @@ mod metadata;
 mod overlaps;
 #[cfg(feature = "perso")]
 pub mod perso;
+mod programs;
 mod purge;
 mod stats;
 #[cfg(test)]
@@ -32,6 +33,7 @@ pub use history::{DaySession, HistoryDetail, HistoryPeriod};
 pub use library::{LastSession, LibraryGame, LibraryOrder};
 pub use live::GameName;
 pub use metadata::{MetadataOutcome, MetadataRequest, RETRY_AFTER_MS};
+pub use programs::UnrecognizedProgram;
 pub use purge::PurgeReport;
 pub use stats::{DayTotal, GameTotal, WeekStats};
 pub use tdj_core::model::{GameId, ProgramId, SessionId};

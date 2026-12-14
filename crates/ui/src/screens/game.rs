@@ -39,7 +39,7 @@ use crate::link::{back_link, expander};
 use crate::scroll::ScrollArea;
 use crate::segmented::{Segment, segmented};
 use crate::tab::{Screen, Tab};
-use crate::text::{exposed, label, notice};
+use crate::text::{dots, exposed, label, notice};
 use crate::theme::{Colors, size, space, type_size};
 use crate::tooltip::{Anchor, with_tooltip};
 
@@ -213,7 +213,7 @@ impl GameSheet {
             .flex_col()
             .gap(space::S1)
             .child(name)
-            .child(dots(meta(view, self.today, i18n), colors));
+            .child(dots("game-meta", meta(view, self.today, i18n), colors));
         let mut column = div()
             .min_w_0()
             .flex()
@@ -393,29 +393,6 @@ impl GameSheet {
         style.flex_basis = Some(px(320.).into());
         column
     }
-}
-
-/// « Steam · suivi depuis le 12 oct. 2026 · dernière session aujourd'hui » :
-/// le même écart autour de chaque point.
-fn dots(parts: Vec<String>, colors: &Colors) -> Stateful<Div> {
-    let spoken = parts.join(", ");
-    let mut line = div()
-        .id("game-meta")
-        .role(Role::Label)
-        .aria_label(SharedString::from(spoken))
-        .flex()
-        .flex_wrap()
-        .items_baseline()
-        .text_size(type_size::SMALL)
-        .line_height(relative(type_size::LINE_HEIGHT_TEXT))
-        .text_color(colors.text_secondary);
-    for (index, part) in parts.into_iter().enumerate() {
-        if index > 0 {
-            line = line.child(div().mx(px(6.)).child("·"));
-        }
-        line = line.child(div().child(SharedString::from(part)));
-    }
-    line
 }
 
 /// Une ligne de titre de bloc : l'étiquette, et un contrôle à droite.

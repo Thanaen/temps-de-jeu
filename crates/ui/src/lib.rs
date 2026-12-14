@@ -33,7 +33,6 @@ mod icon;
 mod link;
 mod message;
 mod name;
-mod placeholder;
 mod placement;
 mod rank;
 pub mod screens;

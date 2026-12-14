@@ -5,4 +5,5 @@ pub mod games;
 pub mod history;
 pub mod home;
 pub mod popover;
+pub mod programs;
 pub mod settings;

@@ -212,8 +212,34 @@ chart-day-today = { $date }: { $duration } (today)
 chart-less-than = <
 named-duration = { $name }: { $duration }
 
-# Unrecognized programs screen, until it has its content.
+# Unrecognized programs screen (FR-021).
 unrecognized-title = Unrecognized programs
+unrecognized-intro = An unrecognized program counts in no statistic. "It’s a game" adds its observed time to the statistics. "Not a game" erases it, and the program is no longer suggested.
+unrecognized-empty = No unrecognized programs for now.
+program-observed = Observed time: { $duration }
+# First session of a program: $date is written short ("Nov 28"), with its year when it is not this year.
+program-seen =
+    { $count ->
+        [one] seen once, on { $date }
+       *[other] seen { $number } times since { $date }
+    }
+program-is-game = It’s a game
+program-not-game = Not a game
+program-is-game-aria = It’s a game: { $name }
+program-not-game-aria = Not a game: { $name }
+# Messages after a decision; $name is cut in the middle.
+program-dismissed = { $name } won’t be suggested again. Observed time erased.
+programs-dismissed =
+    { $count ->
+        [one] { $number } program won’t be suggested again. Observed time erased.
+       *[other] { $number } programs won’t be suggested again. Observed time erased.
+    }
+program-marked-game = { $name } is now a game. Observed time added to the statistics.
+program-refused = { $name } couldn’t be sorted: it stays in the list.
+programs-undo-failed = The undo couldn’t be done.
+# The message's button: "Undo all" as soon as several actions are within the delay.
+message-undo = Undo
+message-undo-all = Undo all
 
 # Notification area: the icon's menu (also read by the agent) and the popover.
 tray-open = Open Temps de Jeu

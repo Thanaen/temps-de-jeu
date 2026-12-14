@@ -218,8 +218,34 @@ chart-day-today = { $date } : { $duration } (aujourd’hui)
 chart-less-than = <
 named-duration = { $name } : { $duration }
 
-# Écran des programmes non reconnus, en attendant son contenu.
+# Écran des programmes non reconnus (FR-021).
 unrecognized-title = Programmes non reconnus
+unrecognized-intro = Un programme non reconnu ne compte dans aucune statistique. « C’est un jeu » ajoute son temps observé aux statistiques. « Ce n’est pas un jeu » l’efface, et le programme n’est plus proposé.
+unrecognized-empty = Aucun programme non reconnu pour l’instant.
+program-observed = Temps observé : { $duration }
+# Première session d’un programme : $date est écrite court (« 28 nov. »), avec son année si ce n’est pas celle d’aujourd’hui.
+program-seen =
+    { $count ->
+        [one] vu une fois, le { $date }
+       *[other] vu { $number } fois depuis le { $date }
+    }
+program-is-game = C’est un jeu
+program-not-game = Ce n’est pas un jeu
+program-is-game-aria = C’est un jeu : { $name }
+program-not-game-aria = Ce n’est pas un jeu : { $name }
+# Messages après une décision ; $name est coupé au milieu.
+program-dismissed = { $name } ne sera plus proposé. Temps observé effacé.
+programs-dismissed =
+    { $count ->
+        [one] { $number } programme ne sera plus proposé. Temps observé effacé.
+       *[other] { $number } programmes ne seront plus proposés. Temps observé effacé.
+    }
+program-marked-game = { $name } est maintenant un jeu. Temps observé ajouté aux statistiques.
+program-refused = { $name } n’a pas pu être classé : il reste dans la liste.
+programs-undo-failed = L’annulation n’a pas pu se faire.
+# Le bouton du message : « Tout annuler » dès que plusieurs actions sont dans le délai.
+message-undo = Annuler
+message-undo-all = Tout annuler
 
 # Zone de notification : menu de l'icône (lu aussi par l'agent) et popover.
 tray-open = Ouvrir Temps de Jeu

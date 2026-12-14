@@ -5,8 +5,9 @@
 //! d'opacité, ne se clique plus et sort de l'ordre de tabulation.
 
 use gpui::{
-    App, ClickEvent, Div, FocusHandle, FontWeight, InteractiveElement as _, ParentElement as _,
-    Rgba, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div,
+    App, ClickEvent, Div, ElementId, FocusHandle, FontWeight, InteractiveElement as _,
+    ParentElement as _, Rgba, Role, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Window, div,
 };
 
 use crate::focus::focus_ring;
@@ -17,7 +18,7 @@ use crate::tooltip::{Anchor, with_tooltip};
 /// `background` est le fond sur lequel le bouton pose, pour la marge de
 /// l'anneau de focus.
 pub fn secondary_button(
-    id: &'static str,
+    id: impl Into<ElementId>,
     label: String,
     focus: &FocusHandle,
     background: Rgba,

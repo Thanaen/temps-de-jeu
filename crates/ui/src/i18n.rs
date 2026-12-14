@@ -53,6 +53,13 @@ message_ids! {
         TabGames => "tab-games",
         TabSettings => "tab-settings",
         UnrecognizedTitle => "unrecognized-title",
+        UnrecognizedIntro => "unrecognized-intro",
+        UnrecognizedEmpty => "unrecognized-empty",
+        ProgramIsGame => "program-is-game",
+        ProgramNotGame => "program-not-game",
+        ProgramsUndoFailed => "programs-undo-failed",
+        MessageUndo => "message-undo",
+        MessageUndoAll => "message-undo-all",
         DurationUnderMinute => "duration-spoken-under-minute",
         HomeToday => "home-today",
         HomeTodayGames => "home-today-games",
@@ -155,6 +162,7 @@ message_ids! {
         SpokenMinutes => "duration-spoken-minutes",
         GameAllSessions => "game-all-sessions",
         GameMoreSessions => "game-more-sessions",
+        ProgramsDismissed => "programs-dismissed",
     }
 }
 
@@ -163,6 +171,14 @@ message_ids! {
     /// [`I18n::count_in_year`] les appelle.
     CountedYear {
         OthersYear => "others-year",
+    }
+}
+
+message_ids! {
+    /// Un texte accordé avec un nombre et qui nomme un jour : seule
+    /// [`I18n::program_seen`] les appelle.
+    CountedDate {
+        ProgramSeen => "program-seen",
     }
 }
 
@@ -202,7 +218,8 @@ impl Counted {
             | Counted::UnrecognizedPrograms
             | Counted::UnrecognizedWaiting
             | Counted::GameAllSessions
-            | Counted::GameMoreSessions => "count",
+            | Counted::GameMoreSessions
+            | Counted::ProgramsDismissed => "count",
             Counted::SpokenHours => "hours",
             Counted::SpokenMinutes => "minutes",
         }
@@ -365,6 +382,26 @@ pub enum Template<'a> {
     HistoryTrackingSince {
         date: &'a str,
     },
+    /// « Temps observé : 2 h 05 ».
+    ProgramObserved {
+        duration: &'a str,
+    },
+    ProgramIsGameAria {
+        name: &'a str,
+    },
+    ProgramNotGameAria {
+        name: &'a str,
+    },
+    /// Les messages d'après une décision : `name` arrive coupé au milieu.
+    ProgramDismissed {
+        name: &'a str,
+    },
+    ProgramMarkedGame {
+        name: &'a str,
+    },
+    ProgramRefused {
+        name: &'a str,
+    },
 }
 
 impl<'a> Template<'a> {
@@ -406,6 +443,12 @@ impl<'a> Template<'a> {
         "history-no-games-year",
         "history-no-games-year-current",
         "history-tracking-since",
+        "program-observed",
+        "program-is-game-aria",
+        "program-not-game-aria",
+        "program-dismissed",
+        "program-marked-game",
+        "program-refused",
     ];
 
     const fn id(self) -> &'static str {
@@ -444,6 +487,12 @@ impl<'a> Template<'a> {
             Template::HistoryNoGamesYear { .. } => "history-no-games-year",
             Template::HistoryNoGamesYearCurrent { .. } => "history-no-games-year-current",
             Template::HistoryTrackingSince { .. } => "history-tracking-since",
+            Template::ProgramObserved { .. } => "program-observed",
+            Template::ProgramIsGameAria { .. } => "program-is-game-aria",
+            Template::ProgramNotGameAria { .. } => "program-not-game-aria",
+            Template::ProgramDismissed { .. } => "program-dismissed",
+            Template::ProgramMarkedGame { .. } => "program-marked-game",
+            Template::ProgramRefused { .. } => "program-refused",
         }
     }
 
@@ -478,7 +527,14 @@ impl<'a> Template<'a> {
                 set("name", name);
                 set("duration", duration);
             }
-            Template::GamesBefore { duration } => set("duration", duration),
+            Template::GamesBefore { duration } | Template::ProgramObserved { duration } => {
+                set("duration", duration);
+            }
+            Template::ProgramIsGameAria { name }
+            | Template::ProgramNotGameAria { name }
+            | Template::ProgramDismissed { name }
+            | Template::ProgramMarkedGame { name }
+            | Template::ProgramRefused { name } => set("name", name),
             Template::GamesRowAria {
                 name,
                 duration,
@@ -773,6 +829,25 @@ impl I18n {
         args.set("number", number(n, self.lang));
         args.set("year", year.to_string());
         self.format(CountedYear::OthersYear.id(), Some(&args))
+    }
+
+    /// « vu 4 fois depuis le 28 nov. » : la première session d'un
+    /// programme, écrite court, avec son année si ce n'est pas celle de
+    /// `today`.
+    pub fn program_seen(&self, sightings: u32, first: Date, today: Date) -> String {
+        let date = if first.year() == today.year() {
+            self.date_short(first)
+        } else {
+            self.template(Template::DateWithYear {
+                date: &self.date_short(first),
+                year: &first.year().to_string(),
+            })
+        };
+        let mut args = FluentArgs::new();
+        args.set("count", sightings);
+        args.set("number", number(u64::from(sightings), self.lang));
+        args.set("date", date);
+        self.format(CountedDate::ProgramSeen.id(), Some(&args))
     }
 
     /// Durée écrite, comme l'écran l'affiche : « 2 h 05 », « 41 min », « moins

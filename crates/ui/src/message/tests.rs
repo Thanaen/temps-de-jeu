@@ -1,3 +1,6 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 
 use super::*;
@@ -15,9 +18,33 @@ fn area(cx: &mut TestAppContext) -> (Entity<MessageArea>, &mut VisualTestContext
 }
 
 fn show(area: &Entity<MessageArea>, text: &'static str, cx: &mut VisualTestContext) {
-    area.update(cx, |area, cx| {
-        area.notice(&Notice::Show(SUBJECT, text.into()), cx)
+    area.update(cx, |area, cx| area.notice(&Notice::show(SUBJECT, text), cx));
+}
+
+/// Un message des programmes, avec son bouton « Annuler ».
+fn offer(area: &Entity<MessageArea>, text: &'static str, cx: &mut VisualTestContext) {
+    let notice = Notice::Show {
+        subject: Subject::Programs,
+        text: text.into(),
+        undo: Some("Annuler".into()),
+    };
+    area.update(cx, |area, cx| area.notice(&notice, cx));
+}
+
+/// Ce que la zone dit à la coquille, dans l'ordre.
+fn events(
+    area: &Entity<MessageArea>,
+    cx: &mut VisualTestContext,
+) -> Rc<RefCell<Vec<MessageEvent>>> {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&events);
+    cx.update(|_, cx| {
+        cx.subscribe(area, move |_, event: &MessageEvent, _| {
+            sink.borrow_mut().push(*event);
+        })
+        .detach();
     });
+    events
 }
 
 fn shown(area: &Entity<MessageArea>, cx: &mut VisualTestContext) -> Option<String> {
@@ -88,6 +115,72 @@ fn a_message_withdrawn_under_the_pointer_does_not_hold_the_next(cx: &mut TestApp
     assert_eq!(shown(&area, cx), None);
     wait(motion::FAST, cx);
     show(&area, "Deux", cx);
+    wait(SHOWN_FOR, cx);
+    assert_eq!(shown(&area, cx), None);
+}
+
+#[gpui::test]
+fn undo_reports_to_the_subject_and_the_message_leaves(cx: &mut TestAppContext) {
+    let (area, cx) = area(cx);
+    let events = events(&area, cx);
+    // Sans bouton, rien à défaire.
+    show(&area, "Un", cx);
+    assert!(!area.update(cx, |area, cx| area.undo(cx)));
+    offer(&area, "Deux", cx);
+    assert!(area.update(cx, |area, cx| area.undo(cx)));
+    cx.run_until_parked();
+    assert_eq!(shown(&area, cx), None);
+    assert_eq!(
+        *events.borrow(),
+        [
+            MessageEvent::Ended(SUBJECT),
+            MessageEvent::Undo(Subject::Programs),
+            MessageEvent::Ended(Subject::Programs),
+        ]
+    );
+    assert!(!area.update(cx, |area, cx| area.undo(cx)), "déjà parti");
+}
+
+/// Une nouvelle action du même sujet met le message à jour et le délai
+/// repart, sans dire que le message précédent est fini.
+#[gpui::test]
+fn a_message_of_the_same_subject_starts_over_without_ending(cx: &mut TestAppContext) {
+    let (area, cx) = area(cx);
+    let events = events(&area, cx);
+    offer(&area, "Un", cx);
+    wait(Duration::from_secs(5), cx);
+    offer(&area, "Deux", cx);
+    wait(Duration::from_secs(5), cx);
+    assert_eq!(shown(&area, cx).as_deref(), Some("Deux"));
+    assert!(events.borrow().is_empty());
+    wait(Duration::from_secs(3), cx);
+    assert_eq!(shown(&area, cx), None);
+    assert_eq!(*events.borrow(), [MessageEvent::Ended(Subject::Programs)]);
+}
+
+#[gpui::test]
+fn the_delay_stops_while_the_button_has_focus(cx: &mut TestAppContext) {
+    // Dessiné, cette fois : le focus ne tient que sur un bouton affiché.
+    cx.update(|cx| {
+        cx.set_global(Appearance::dark());
+        cx.set_global(Env {
+            lang: tdj_core::format::Lang::Fr,
+            first_weekday: tdj_core::platform::Weekday::Monday,
+            hour_cycle: tdj_core::platform::HourCycle::H24,
+            reduce_motion: false,
+        });
+    });
+    let (area, cx) = cx.add_window_view(MessageArea::new);
+    cx.update(|window, _| window.activate_window());
+    offer(&area, "Un", cx);
+    cx.run_until_parked();
+    let button = area.read_with(cx, |area, _| area.button_focus().clone());
+    cx.update(|window, cx| window.focus(&button, cx));
+    cx.run_until_parked();
+    wait(Duration::from_secs(60), cx);
+    assert_eq!(shown(&area, cx).as_deref(), Some("Un"));
+    cx.update(|window, cx| window.blur(cx));
+    cx.run_until_parked();
     wait(SHOWN_FOR, cx);
     assert_eq!(shown(&area, cx), None);
 }

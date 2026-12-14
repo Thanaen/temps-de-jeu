@@ -1,0 +1,2 @@
+fr: Un écran liste les programmes non reconnus, avec leur temps observé : « C'est un jeu » les ajoute aux statistiques, « Ce n'est pas un jeu » les écarte, annulable pendant 8 secondes depuis le message ou avec Ctrl+Z.
+en: A screen lists unrecognized programs with their observed time: "It's a game" adds them to the statistics, "Not a game" dismisses them, which can be undone for 8 seconds from the message or with Ctrl+Z.
