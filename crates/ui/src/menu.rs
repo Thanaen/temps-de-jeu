@@ -5,10 +5,10 @@
 //! atteinte au clavier prend le fond `bg_hover`. Il apparaît et disparaît
 //! d'un coup (design-system.md, section 6 : les menus ne bougent pas).
 //!
-//! Au clavier, les flèches, Tab et Maj+Tab passent d'une entrée à l'autre
-//! sans sortir du menu ; Entrée et Espace choisissent (GPUI) ; Échap, comme
-//! un clic hors du menu, le ferme. L'écran qui l'ouvre rend alors le focus
-//! au bouton qui l'a ouvert. Le second appui d'un double clic ne le ferme
+//! Au clavier, les flèches, Début et Fin passent d'une entrée à l'autre
+//! sans sortir du menu ; Entrée et Espace choisissent (GPUI) ; Échap, Tab,
+//! Maj+Tab ou un clic hors du menu le ferment. L'écran qui l'ouvre rend
+//! alors le focus au bouton qui l'a ouvert. Le second appui d'un double clic ne le ferme
 //! pas : le premier l'a ouvert, et lui seul décide.
 
 use gpui::{
@@ -123,9 +123,9 @@ pub fn menu(
                 .into_any_element(),
         })
         .collect();
-    let (next, previous) = (focus.clone(), focus.clone());
     let keys = focus.clone();
-    let (escape, outside) = (on_close.clone(), on_close);
+    let (escape, outside) = (on_close.clone(), on_close.clone());
+    let (next, previous) = (on_close.clone(), on_close);
     panel(colors)
         .id(id)
         .debug_selector(move || id.to_owned())
@@ -136,12 +136,14 @@ pub fn menu(
         .p(space::S1)
         .flex()
         .flex_col()
+        // Tab ne se promène pas dans un menu : il le quitte, le focus rendu
+        // au bouton qui l'a ouvert.
         .capture_action(move |_: &FocusNext, window, cx| {
-            step(&next, 1, window, cx);
+            next(window, cx);
             cx.stop_propagation();
         })
         .capture_action(move |_: &FocusPrevious, window, cx| {
-            step(&previous, -1, window, cx);
+            previous(window, cx);
             cx.stop_propagation();
         })
         .on_key_down(move |event: &KeyDownEvent, window, cx| {

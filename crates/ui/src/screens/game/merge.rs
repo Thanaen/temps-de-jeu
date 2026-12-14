@@ -23,6 +23,7 @@ use crate::name::{NameStyle, name_label};
 use crate::screens::games::{echo, matches};
 use crate::scroll::ScrollArea;
 use crate::search::{Enter, Escape, MoveDown, MoveUp, SearchField};
+use crate::shell::{FocusNext, FocusPrevious};
 use crate::theme::{Colors, radius, space, type_size};
 
 const WIDTH: Pixels = px(312.);
@@ -99,6 +100,7 @@ impl Merge {
         let i18n = cx.global::<I18n>();
         let title = i18n.template(Template::GameMergeTitle { name: source });
         let aria = SharedString::from(i18n.template(Template::GameMergeAria { name: source }));
+        let caption = i18n.text(Text::GameMergeCaption);
         let search_label = i18n.text(Text::GamesSearchLabel);
         let list_label = SharedString::from(i18n.text(Text::MergeList));
         let typed = self.field.typed(cx);
@@ -182,6 +184,16 @@ impl Merge {
             .flex()
             .flex_col()
             .gap(space::S2)
+            // Comme un menu : Tab et Maj+Tab le ferment, le focus rendu au
+            // « … ».
+            .capture_action(cx.listener(|sheet, _: &FocusNext, window, cx| {
+                sheet.close_popup(window, cx);
+                cx.stop_propagation();
+            }))
+            .capture_action(cx.listener(|sheet, _: &FocusPrevious, window, cx| {
+                sheet.close_popup(window, cx);
+                cx.stop_propagation();
+            }))
             .on_mouse_down_out(cx.listener(|sheet, event: &MouseDownEvent, window, cx| {
                 if event.click_count == 1 {
                     sheet.close_popup(window, cx);
@@ -191,9 +203,21 @@ impl Merge {
                 div()
                     .px(space::S2)
                     .pt(space::S1)
-                    .text_size(type_size::CAPTION)
-                    .text_color(colors.text_secondary)
-                    .child(SharedString::from(title)),
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_size(type_size::CAPTION)
+                            .text_color(colors.text_secondary)
+                            .child(SharedString::from(title)),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "merge-caption".to_owned())
+                            .text_size(type_size::CAPTION)
+                            .text_color(colors.text_tertiary)
+                            .child(SharedString::from(caption)),
+                    ),
             )
             .child(field)
             .child(list)

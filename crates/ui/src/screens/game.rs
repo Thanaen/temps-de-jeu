@@ -29,7 +29,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Task, Window, div, px, relative,
+    StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window, div, px, relative,
 };
 use jiff::civil::Date;
 use tdj_core::model::{GameId, SessionId};
@@ -48,6 +48,7 @@ use crate::i18n::{Counted, I18n, Template, Text};
 use crate::icon::Icon;
 use crate::link::{back_link, expander};
 use crate::menu::{Entry, Item, menu, under_button};
+use crate::message::MessageArea;
 use crate::scroll::ScrollArea;
 use crate::segmented::{Segment, segmented};
 use crate::tab::{Screen, Tab};
@@ -55,7 +56,7 @@ use crate::text::{dots, exposed, label, notice};
 use crate::theme::{Colors, size, space, type_size};
 use crate::tooltip::{Anchor, with_tooltip};
 
-use correct::{Offer, Popup, Told};
+use correct::{GameErasure, Offer, Popup, Told};
 use model::{
     Expand, SESSION_PAGE, SHOWN_SESSIONS, SheetView, day_columns, expand, meta, session_day,
     session_day_spoken, week_columns,
@@ -112,7 +113,8 @@ pub struct GameSheet {
     session_focus: HashMap<SessionId, FocusHandle>,
     /// Les entrées du menu ouvert, dans l'ordre.
     item_focus: Vec<FocusHandle>,
-    /// Le bouton du message, que la coquille affiche.
+    /// Le message, que la coquille affiche, et son bouton.
+    message: WeakEntity<MessageArea>,
     message_button: FocusHandle,
     popup: Option<Popup>,
     renaming: Option<rename::Rename>,
@@ -126,6 +128,9 @@ pub struct GameSheet {
     leaving: bool,
     /// Le message qui défait, tant qu'il est affiché.
     offer: Option<Offer>,
+    /// « Annuler » attend ses réponses : le focus resté sur le bouton du
+    /// message ira à ce qui revient.
+    undoing: bool,
     teller: crate::screens::teller::Teller<Told>,
 }
 
@@ -138,9 +143,10 @@ impl EventEmitter<crate::message::Notice> for GameSheet {}
 impl GameSheet {
     pub fn new(
         feed: Entity<Feed>,
-        message_button: FocusHandle,
+        message: &Entity<MessageArea>,
         cx: &mut Context<GameSheet>,
     ) -> GameSheet {
+        let message_button = message.read(cx).button_focus().clone();
         cx.observe(&feed, |sheet, _, cx| {
             if sheet.game.is_some() {
                 sheet.refresh(cx);
@@ -182,6 +188,7 @@ impl GameSheet {
             more_focus: cx.focus_handle().tab_stop(true),
             session_focus: HashMap::new(),
             item_focus: Vec::new(),
+            message: message.downgrade(),
             message_button,
             popup: None,
             renaming: None,
@@ -189,6 +196,7 @@ impl GameSheet {
             asked_sessions: Vec::new(),
             leaving: false,
             offer: None,
+            undoing: false,
             teller: crate::screens::teller::Teller::new(crate::message::Subject::Game),
         }
     }
@@ -199,6 +207,7 @@ impl GameSheet {
         self.popup = None;
         self.renaming = None;
         self.pending_name = None;
+        self.leaving = false;
         self.back = back;
         self.period = Grouping::Weeks;
         self.shown = SHOWN_SESSIONS;
@@ -248,6 +257,9 @@ impl GameSheet {
                 self.loaded = Some(Loaded { version, detail });
                 cx.notify();
             }
+            // Une suppression ou une fusion demandée d'ici : sa réponse dit
+            // où aller, et quoi en dire.
+            Some(None) if self.leaving => {}
             Some(None) => {
                 self.loaded = None;
                 cx.emit(Screen::Tab(self.back));
@@ -459,7 +471,7 @@ impl GameSheet {
                             i18n.text(Text::ProgramNotGame),
                             &next(),
                             cx.listener(|sheet, _: &ClickEvent, window, cx| {
-                                sheet.erase_game(true, window, cx);
+                                sheet.erase_game(GameErasure::NotGame, window, cx);
                             }),
                         )
                         .tip(i18n.text(Text::GameNotGameTip)),
@@ -473,7 +485,7 @@ impl GameSheet {
                         i18n.text(Text::GameDelete),
                         &next(),
                         cx.listener(|sheet, _: &ClickEvent, window, cx| {
-                            sheet.erase_game(false, window, cx);
+                            sheet.erase_game(GameErasure::Delete, window, cx);
                         }),
                     )
                     .danger()
@@ -1033,9 +1045,11 @@ impl Render for GameSheet {
 
 impl GameSheet {
     /// Les focus du dessin à venir : un « … » par session close montrée,
-    /// assez d'entrées pour le menu ; et le focus resté sur « Annuler »
-    /// d'un message parti sans réponse à attendre revient au « … » de
-    /// l'en-tête, plutôt que sur un bouton qui n'est plus dessiné.
+    /// assez d'entrées pour le menu ; et le focus resté sur le bouton d'un
+    /// message parti, sans annulation à attendre, revient au « … » de
+    /// l'en-tête, plutôt que sur un bouton qui n'est plus dessiné. Le
+    /// bouton d'un message encore affiché, de la fiche ou d'un autre écran,
+    /// garde le focus.
     fn prepare_focus(&mut self, window: &mut Window, cx: &mut Context<GameSheet>) {
         let missing: Vec<SessionId> = self
             .loaded
@@ -1054,7 +1068,15 @@ impl GameSheet {
                 .insert(id, cx.focus_handle().tab_stop(true));
         }
         self.ensure_items(cx);
-        if self.game.is_some() && self.message_button.is_focused(window) && self.offer.is_none() {
+        let button_shown = self
+            .message
+            .upgrade()
+            .is_some_and(|message| message.read(cx).shows_button());
+        if self.game.is_some()
+            && !self.undoing
+            && !button_shown
+            && self.message_button.is_focused(window)
+        {
             window.focus(&self.more_focus, cx);
         }
     }

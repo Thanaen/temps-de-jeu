@@ -355,11 +355,12 @@ game-split = Séparer { $name }
 # Plus de trois jeux absorbés : une seule entrée ouvre leur liste.
 game-split-many = Séparer…
 game-split-title = Jeux fusionnés avec { $name }
-game-not-game-tip = Erreur de détection : efface ses sessions ; ce programme ne sera plus suivi.
+game-not-game-tip = Erreur de détection : efface ses sessions ; il ne sera plus suivi.
 game-delete = Supprimer le jeu
 game-delete-tip = Efface son historique ; il sera de nouveau suivi s’il est relancé.
 game-name-label = Nom du jeu
-game-merge-title = Fusionner « { $name } » avec
+game-merge-title = Fusionner { $name } avec
+game-merge-caption = Le jeu choisi garde son nom et sa jaquette.
 game-merge-aria = Fusionner { $name } avec un autre jeu
 merge-list = Jeux
 session-actions = Actions sur la session
@@ -379,6 +380,12 @@ games-deleted =
         [one] { $number } jeu supprimé avec son historique. Il sera de nouveau suivi s’il est relancé.
        *[other] { $number } jeux supprimés avec leur historique. Ils seront de nouveau suivis s’ils sont relancés.
     }
+# Plusieurs jeux supprimés dans le délai, dont celui qui tourne.
+games-deleted-playing =
+    { $count ->
+        [one] { $number } jeu supprimé avec son historique. Sa session en cours repart de zéro.
+       *[other] { $number } jeux supprimés avec leur historique. Celui qui tourne repart de zéro ; les autres seront de nouveau suivis s’ils sont relancés.
+    }
 game-dismissed = { $name } n’est plus suivi. Sessions effacées.
 games-dismissed =
     { $count ->
@@ -391,7 +398,19 @@ changes-done =
        *[other] { $number } modifications effectuées.
     }
 game-merged = { $source } fusionné avec { $target }.
+# Fusion d’un jeu qui en avait déjà absorbé d’autres : « Annuler » ne la déferait pas exactement.
+game-merged-for-good = { $source } fusionné avec { $target }. « Séparer », dans Corriger, le défait.
+games-merged =
+    { $count ->
+        [one] { $number } jeu fusionné.
+       *[other] { $number } jeux fusionnés.
+    }
 game-split-done = { $name } et { $target } sont de nouveau séparés.
+games-split-done =
+    { $count ->
+        [one] { $number } jeu séparé.
+       *[other] { $number } jeux séparés.
+    }
 # Ce qui n’a pas eu lieu.
 game-rename-refused = { $name } garde son nom : le changement n’a pas pu être enregistré.
 game-merge-refused = { $source } n’a pas été fusionné avec { $target } : la demande n’a pas pu être enregistrée.
@@ -402,10 +421,37 @@ game-dismiss-refused = { $name } est toujours suivi : la demande n’a pas pu �
 session-still-deleted = La session est restée supprimée : l’annulation n’a pas abouti.
 game-still-deleted = { $name } est resté supprimé : l’annulation n’a pas abouti.
 game-still-dismissed = { $name } est resté écarté : l’annulation n’a pas abouti.
+game-still-merged = { $name } est resté fusionné avec { $target } : l’annulation n’a pas abouti.
+game-still-split = { $name } est resté séparé de { $target } : l’annulation n’a pas abouti.
+sessions-still-deleted =
+    { $count ->
+        [one] { $number } session est restée supprimée : l’annulation n’a pas abouti.
+       *[other] { $number } sessions sont restées supprimées : l’annulation n’a pas abouti.
+    }
+games-still-deleted =
+    { $count ->
+        [one] { $number } jeu est resté supprimé : l’annulation n’a pas abouti.
+       *[other] { $number } jeux sont restés supprimés : l’annulation n’a pas abouti.
+    }
+games-still-dismissed =
+    { $count ->
+        [one] { $number } jeu est resté écarté : l’annulation n’a pas abouti.
+       *[other] { $number } jeux sont restés écartés : l’annulation n’a pas abouti.
+    }
+games-still-merged =
+    { $count ->
+        [one] { $number } jeu est resté fusionné : l’annulation n’a pas abouti.
+       *[other] { $number } jeux sont restés fusionnés : l’annulation n’a pas abouti.
+    }
+games-still-split =
+    { $count ->
+        [one] { $number } jeu est resté séparé : l’annulation n’a pas abouti.
+       *[other] { $number } jeux sont restés séparés : l’annulation n’a pas abouti.
+    }
 changes-not-undone =
     { $count ->
-        [one] { $number } modification n’a pas été annulée : l’annulation n’a pas abouti.
-       *[other] { $number } modifications n’ont pas été annulées : l’annulation n’a pas abouti.
+        [one] { $number } modification est restée en place : l’annulation n’a pas abouti.
+       *[other] { $number } modifications sont restées en place : l’annulation n’a pas abouti.
     }
 week-of = semaine du { $date }
 chart-week-current = { $date } : { $duration } (cette semaine)

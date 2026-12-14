@@ -215,6 +215,18 @@ fn templates() -> Vec<Template<'static>> {
         Template::GameDismissRefused { name: "Astérie" },
         Template::GameStillDeleted { name: "Astérie" },
         Template::GameStillDismissed { name: "Astérie" },
+        Template::GameMergedForGood {
+            source: "Prototype Lumen",
+            target: "Astérie",
+        },
+        Template::GameStillMerged {
+            name: "Prototype Lumen",
+            target: "Astérie",
+        },
+        Template::GameStillSplit {
+            name: "Prototype Lumen",
+            target: "Astérie",
+        },
     ]
 }
 

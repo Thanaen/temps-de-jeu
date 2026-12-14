@@ -291,6 +291,11 @@ impl MessageArea {
         self.visible().and_then(|shown| shown.undo)
     }
 
+    /// Le message affiché a un bouton : le focus peut y rester.
+    pub fn shows_button(&self) -> bool {
+        self.visible().is_some_and(|shown| shown.undo.is_some())
+    }
+
     /// Le bouton du message : un écran sait ainsi si le focus y est resté.
     pub fn button_focus(&self) -> &FocusHandle {
         &self.button_focus

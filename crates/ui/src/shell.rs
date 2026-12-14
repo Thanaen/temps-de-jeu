@@ -92,7 +92,7 @@ impl Shell {
         let games = cx.new(|cx| Games::new(feed.clone(), window, cx));
         let message = cx.new(|cx| MessageArea::new(window, cx));
         let message_button = message.read(cx).button_focus().clone();
-        let game = cx.new(|cx| GameSheet::new(feed.clone(), message_button.clone(), cx));
+        let game = cx.new(|cx| GameSheet::new(feed.clone(), &message, cx));
         let settings = cx.new(|cx| Settings::new(feed.clone(), cx));
         let unrecognized = cx.new(|cx| Unrecognized::new(feed.clone(), message_button, cx));
         let dismissed = cx.new(|cx| Dismissed::new(feed.clone(), cx));
@@ -201,6 +201,12 @@ impl Shell {
     }
 
     /// Le lien « N programmes non reconnus » de la barre d'onglets.
+    /// Le bouton de l'onglet `tab`, dans la barre de navigation.
+    #[cfg(test)]
+    pub fn tab_focus(&self, tab: Tab) -> &FocusHandle {
+        &self.tab_focus[tab.index()]
+    }
+
     #[cfg(test)]
     pub fn unrecognized_link(&self) -> &FocusHandle {
         &self.unrecognized_focus
@@ -241,13 +247,23 @@ impl Shell {
         }
         if screen != self.screen {
             let from = std::mem::replace(&mut self.screen, screen);
-            if matches!(from, Screen::Game(..)) {
+            let from_sheet = matches!(from, Screen::Game(..));
+            if from_sheet {
                 self.game.update(cx, |game, _| game.close());
+                // Le focus de la fiche ne reste pas dans une vue cachée :
+                // l'écran d'arrivée le place, ou l'onglet le prend.
+                window.blur(cx);
             }
             if from == Screen::Unrecognized {
                 self.unrecognized.update(cx, |screen, _| screen.leave());
             }
             self.enter(screen, from, window, cx);
+            if let Screen::Tab(tab) = screen
+                && from_sheet
+                && window.focused(cx).is_none()
+            {
+                window.focus(&self.tab_focus[tab.index()], cx);
+            }
             cx.notify();
         }
     }

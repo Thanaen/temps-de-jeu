@@ -2,6 +2,8 @@
 //! passe par l'agent de `screens::testing`, qui écrit dans la base comme
 //! le vrai, et la fiche dit ce qui a eu lieu.
 
+use std::time::Duration;
+
 use gpui::{
     FocusHandle, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext,
     VisualTestContext,
@@ -13,7 +15,7 @@ use tdj_store::Store;
 
 use super::Popup;
 use crate::screens::game::GameSheet;
-use crate::screens::testing::{Answer, Fixture, played, press, redraw};
+use crate::screens::testing::{Answer, Fixture, played, press, redraw, wait};
 use crate::tab::{Screen, Tab};
 
 const ASTERIE: &str = "Astérie";
@@ -247,8 +249,8 @@ fn the_menu_hangs_under_its_button(cx: &mut TestAppContext) {
 }
 
 /// Au clavier : Entrée sur « … » ouvre le menu, le focus sur sa première
-/// entrée ; les flèches et Tab passent d'une entrée à l'autre sans sortir ;
-/// Échap le ferme et rend le focus au « … ».
+/// entrée ; les flèches, Début et Fin passent d'une entrée à l'autre sans
+/// sortir ; Échap, Tab et Maj+Tab le ferment et rendent le focus au « … ».
 #[gpui::test]
 fn the_menu_opens_from_the_keyboard_and_escape_returns_to_its_button(cx: &mut TestAppContext) {
     let (fixture, cx, _) = open(cx);
@@ -261,17 +263,30 @@ fn the_menu_opens_from_the_keyboard_and_escape_returns_to_its_button(cx: &mut Te
     assert_eq!(focused_entry(&fixture, cx), Some(1));
     key(cx, "end");
     assert_eq!(focused_entry(&fixture, cx), Some(3));
-    key(cx, "tab");
-    assert_eq!(
-        focused_entry(&fixture, cx),
-        Some(0),
-        "Tab reste dans le menu"
-    );
+    key(cx, "down");
+    assert_eq!(focused_entry(&fixture, cx), Some(0), "les flèches tournent");
     key(cx, "up");
     assert_eq!(focused_entry(&fixture, cx), Some(3));
     key(cx, "escape");
     assert!(!menu_open(cx));
     assert!(fixture.focused(cx, &more));
+    for tab in ["tab", "shift-tab"] {
+        key(cx, "enter");
+        assert!(menu_open(cx));
+        key(cx, tab);
+        assert!(!menu_open(cx), "{tab} ferme le menu");
+        assert!(fixture.focused(cx, &more), "{tab} rend le focus au « … »");
+    }
+    // « Fusionner avec… » aussi.
+    key(cx, "enter");
+    key(cx, "down");
+    key(cx, "enter");
+    assert!(cx.debug_bounds("merge-dialog").is_some());
+    assert!(cx.debug_bounds("merge-caption").is_some());
+    key(cx, "tab");
+    assert!(cx.debug_bounds("merge-dialog").is_none());
+    assert!(fixture.focused(cx, &more));
+    assert!(fixture.asked().is_empty());
 }
 
 #[gpui::test]
@@ -407,7 +422,47 @@ fn merging_picks_a_game_with_the_arrows_and_opens_its_sheet(cx: &mut TestAppCont
         fixture.message(cx).as_deref(),
         Some("Astérie fusionné avec Cœur de pierre.")
     );
-    // La fusion ne se défait que par « Séparer » : pas de bouton.
+    // Astérie n'avait rien absorbé : « Annuler » le sépare de nouveau.
+    assert_eq!(fixture.message_button(cx).as_deref(), Some("Annuler"));
+    fixture.ctrl_z(cx);
+    assert!(matches!(
+        fixture.asked().last(),
+        Some(UiMessage::SplitGame { game_id, .. }) if *game_id == games.asterie
+    ));
+    assert_eq!(fixture.message(cx), None, "l'annulation a abouti");
+    let absorbed = read(&fixture, cx, |sheet| {
+        sheet.detail_for_test().unwrap().absorbed.len()
+    });
+    assert_eq!(absorbed, 0);
+    let list = fixture.games(cx);
+    assert!(
+        list.read_with(cx, |list, _| list.names_for_test())
+            .contains(&ASTERIE.to_owned())
+    );
+}
+
+/// Un jeu qui en avait déjà absorbé d'autres : « Séparer » le rendrait
+/// seul, sans eux. Pas d'« Annuler », le message dit ce qui défait la
+/// fusion.
+#[gpui::test]
+fn merging_a_game_that_absorbed_others_says_how_to_undo_it(cx: &mut TestAppContext) {
+    let (fixture, cx, games) = open_with(cx, |store, games| {
+        store.merge_games(games.orbite, games.asterie).unwrap();
+    });
+    click(cx, "game-more");
+    click(cx, "menu-merge");
+    key(cx, "enter");
+    assert_eq!(
+        fixture.screen_shown(cx),
+        Screen::Game(games.coeur, Tab::Games)
+    );
+    assert_eq!(
+        fixture.message(cx).as_deref(),
+        Some(
+            "Astérie fusionné avec Cœur de pierre. «\u{a0}Séparer\u{a0}», dans Corriger, le \
+             défait."
+        )
+    );
     assert_eq!(fixture.message_button(cx), None);
 }
 
@@ -484,6 +539,20 @@ fn splitting_gives_an_absorbed_game_back(cx: &mut TestAppContext) {
     assert!(fixture.focused(cx, &more));
     click(cx, "game-more");
     assert!(cx.debug_bounds(split).is_none());
+    key(cx, "escape");
+    // « Annuler » le fusionne de nouveau.
+    assert_eq!(fixture.message_button(cx).as_deref(), Some("Annuler"));
+    fixture.ctrl_z(cx);
+    assert!(matches!(
+        fixture.asked().last(),
+        Some(UiMessage::MergeGames { source_id, target_id, .. })
+            if *source_id == games.coeur && *target_id == games.asterie
+    ));
+    assert_eq!(fixture.message(cx), None, "l'annulation a abouti");
+    let absorbed = read(&fixture, cx, |sheet| {
+        sheet.detail_for_test().unwrap().absorbed.len()
+    });
+    assert_eq!(absorbed, 1);
 }
 
 /// Plus de trois jeux absorbés : « Séparer… » ouvre leur liste, dans le
@@ -775,4 +844,225 @@ fn a_menu_on_a_session_gone_elsewhere_closes(cx: &mut TestAppContext) {
     assert_eq!(rows(&fixture, cx), [all[1], all[2]]);
     let more = more(&fixture, cx);
     assert!(fixture.focused(cx, &more));
+}
+
+/// « Ce n'est pas un jeu » : Jeux ne le montre plus dès l'écart, et le
+/// focus va à la ligne qui prend sa place.
+#[gpui::test]
+fn a_game_marked_not_a_game_leaves_games_at_once(cx: &mut TestAppContext) {
+    let (fixture, cx, _) = open(cx);
+    let list = fixture.games(cx);
+    let before = list.read_with(cx, |list, _| list.names_for_test());
+    let at = before.iter().position(|name| name == ASTERIE).unwrap();
+    click(cx, "game-more");
+    click(cx, "menu-not-game");
+    let after = list.read_with(cx, |list, _| list.names_for_test());
+    assert!(!after.contains(&ASTERIE.to_owned()), "{after:?}");
+    let in_place = &after[at.min(after.len() - 1)];
+    let row = list
+        .read_with(cx, |list, _| list.row_focus_for_test(in_place))
+        .unwrap();
+    assert!(fixture.focused(cx, &row), "{in_place} prend sa place");
+}
+
+/// La réponse à « Supprimer le jeu » arrive quand une autre fiche est
+/// ouverte : elle parle du jeu supprimé, propose de l'annuler, et laisse
+/// l'autre fiche à l'écran.
+#[gpui::test]
+fn a_late_answer_speaks_of_its_own_game(cx: &mut TestAppContext) {
+    let (fixture, cx, games) = open(cx);
+    fixture.late("delete_game", Duration::from_secs(2));
+    click(cx, "game-more");
+    click(cx, "menu-delete");
+    fixture.open_screen(cx, Screen::Game(games.orbite, Tab::Games));
+    wait(Duration::from_secs(3), cx);
+    assert_eq!(
+        fixture.screen_shown(cx),
+        Screen::Game(games.orbite, Tab::Games)
+    );
+    assert_eq!(
+        fixture.message(cx).as_deref(),
+        Some("Astérie supprimé avec son historique. Il sera de nouveau suivi s’il est relancé.")
+    );
+    assert_eq!(fixture.message_button(cx).as_deref(), Some("Annuler"));
+    assert_eq!(title(&fixture, cx), ORBITE);
+}
+
+/// Un renommage dont la réponse arrive sur une autre fiche n'est pas pris
+/// pour un refus.
+#[gpui::test]
+fn a_late_rename_is_not_a_refusal(cx: &mut TestAppContext) {
+    let (fixture, cx, games) = open(cx);
+    fixture.late("rename_game", Duration::from_secs(2));
+    let pencil = pencil(&fixture, cx);
+    fixture.press_button(cx, &pencil);
+    cx.simulate_input("Astéroïde");
+    key(cx, "enter");
+    fixture.open_screen(cx, Screen::Game(games.orbite, Tab::Games));
+    wait(Duration::from_secs(3), cx);
+    assert_eq!(fixture.message(cx), None);
+    assert_eq!(title(&fixture, cx), ORBITE);
+    fixture.open_screen(cx, Screen::Game(games.asterie, Tab::Games));
+    assert_eq!(title(&fixture, cx), "Astéroïde");
+}
+
+/// `data_changed` arrive avant la réponse : la fiche attend la réponse
+/// pour savoir où aller. Une fusion mène au jeu gardé, une suppression à
+/// Jeux, « Annuler » à l'appui.
+#[gpui::test]
+fn data_changed_before_the_answer_waits_for_it(cx: &mut TestAppContext) {
+    let (fixture, cx, games) = open(cx);
+    fixture.late("merge_games", Duration::from_secs(2));
+    click(cx, "game-more");
+    click(cx, "menu-merge");
+    key(cx, "enter");
+    fixture.data_changed(cx);
+    assert_eq!(
+        fixture.screen_shown(cx),
+        Screen::Game(games.asterie, Tab::Games),
+        "la fiche attend la réponse"
+    );
+    wait(Duration::from_secs(3), cx);
+    assert_eq!(
+        fixture.screen_shown(cx),
+        Screen::Game(games.orbite, Tab::Games)
+    );
+    assert_eq!(
+        fixture.message(cx).as_deref(),
+        Some("Astérie fusionné avec Orbite basse.")
+    );
+
+    fixture.late("delete_game", Duration::from_secs(2));
+    click(cx, "game-more");
+    click(cx, "menu-delete");
+    fixture.data_changed(cx);
+    wait(Duration::from_secs(3), cx);
+    assert_eq!(fixture.screen_shown(cx), Screen::Tab(Tab::Games));
+    assert_eq!(
+        fixture.message(cx).as_deref(),
+        Some("2\u{a0}modifications effectuées.")
+    );
+    assert_eq!(fixture.message_button(cx).as_deref(), Some("Tout annuler"));
+}
+
+/// L'agent supprime, puis la base devient illisible : sa réponse suffit.
+/// Le message propose d'annuler, la ligne ne revient pas.
+#[gpui::test]
+fn an_unreadable_base_does_not_lose_a_success(cx: &mut TestAppContext) {
+    let (fixture, cx, _) = open(cx);
+    let all = rows(&fixture, cx);
+    fixture.answer(Answer::ApplyThenUnreadable);
+    click(cx, selector("game-session-more", all[0]));
+    click(cx, "menu-delete-session");
+    assert_eq!(rows(&fixture, cx), [all[1], all[2]]);
+    assert_eq!(fixture.message(cx).as_deref(), Some("Session supprimée."));
+    assert_eq!(fixture.message_button(cx).as_deref(), Some("Annuler"));
+}
+
+/// Même chose pour « Supprimer le jeu » : retour à Jeux, « Annuler » à
+/// l'appui.
+#[gpui::test]
+fn an_unreadable_base_does_not_lose_a_deleted_game(cx: &mut TestAppContext) {
+    let (fixture, cx, _) = open(cx);
+    fixture.answer(Answer::ApplyThenUnreadable);
+    click(cx, "game-more");
+    click(cx, "menu-delete");
+    assert_eq!(fixture.screen_shown(cx), Screen::Tab(Tab::Games));
+    assert_eq!(fixture.message_button(cx).as_deref(), Some("Annuler"));
+}
+
+/// « Annuler », du bouton du message : le focus va à la session rendue.
+#[gpui::test]
+fn undo_from_the_message_button_focuses_the_restored_session(cx: &mut TestAppContext) {
+    let (fixture, cx, _) = open(cx);
+    let all = rows(&fixture, cx);
+    click(cx, selector("game-session-more", all[1]));
+    click(cx, "menu-delete-session");
+    fixture.press_message_button(cx);
+    redraw(cx);
+    assert_eq!(rows(&fixture, cx), all);
+    let restored = session_more(&fixture, cx, all[1]);
+    assert!(fixture.focused(cx, &restored));
+}
+
+/// Renommer de nouveau avant la réponse : le champ part du nom envoyé.
+#[gpui::test]
+fn renaming_again_starts_from_the_name_sent(cx: &mut TestAppContext) {
+    let (fixture, cx, _) = open(cx);
+    fixture.late("rename_game", Duration::from_secs(2));
+    let pencil = pencil(&fixture, cx);
+    fixture.press_button(cx, &pencil);
+    cx.simulate_input("Astéroïde");
+    key(cx, "enter");
+    fixture.press_button(cx, &pencil);
+    assert_eq!(renaming(&fixture, cx).as_deref(), Some("Astéroïde"));
+}
+
+/// Deux jeux supprimés dans le délai, dont celui qui tourne : le message
+/// ne lui promet pas d'être de nouveau suivi.
+#[gpui::test]
+fn deleting_the_running_game_among_others_says_it_restarts(cx: &mut TestAppContext) {
+    let (fixture, cx, games) = open(cx);
+    fixture.playing(cx, games.asterie, ASTERIE);
+    click(cx, "game-more");
+    click(cx, "menu-delete");
+    fixture.open_screen(cx, Screen::Game(games.orbite, Tab::Games));
+    click(cx, "game-more");
+    click(cx, "menu-delete");
+    assert_eq!(
+        fixture.message(cx).as_deref(),
+        Some(
+            "2\u{a0}jeux supprimés avec leur historique. Celui qui tourne repart de zéro\u{a0}; \
+             les autres seront de nouveau suivis s’ils sont relancés."
+        )
+    );
+}
+
+/// Deux sessions supprimées, l'annulation refusée : le message les compte.
+#[gpui::test]
+fn sessions_that_stay_deleted_are_counted(cx: &mut TestAppContext) {
+    let (fixture, cx, _) = open(cx);
+    let all = rows(&fixture, cx);
+    for id in [all[0], all[1]] {
+        click(cx, selector("game-session-more", id));
+        click(cx, "menu-delete-session");
+    }
+    fixture.answer(Answer::Refuse);
+    fixture.ctrl_z(cx);
+    assert_eq!(
+        fixture.message(cx).as_deref(),
+        Some("2\u{a0}sessions sont restées supprimées\u{a0}: l’annulation n’a pas abouti.")
+    );
+}
+
+/// Le seul jeu supprimé, Jeux n'a plus de ligne où mettre le focus : il va
+/// à l'onglet, visible, et non dans la fiche cachée. De même au retour à
+/// l'Accueil, qui n'a pas de ligne du jeu.
+#[gpui::test]
+fn without_a_row_to_land_on_the_focus_goes_to_the_tab(cx: &mut TestAppContext) {
+    let mut only = None;
+    let (fixture, cx) = Fixture::open(cx, Screen::Tab(Tab::Games), |store| {
+        only = Some(game(store, ASTERIE, &[("2026-12-01", 60)]));
+    });
+    fixture.open_screen(cx, Screen::Game(only.unwrap(), Tab::Games));
+    click(cx, "game-more");
+    click(cx, "menu-delete");
+    assert_eq!(fixture.screen_shown(cx), Screen::Tab(Tab::Games));
+    let tab = fixture
+        .shell
+        .read_with(cx, |shell, _| shell.tab_focus(Tab::Games).clone());
+    assert!(fixture.focused(cx, &tab));
+}
+
+#[gpui::test]
+fn back_at_home_the_focus_goes_to_the_tab(cx: &mut TestAppContext) {
+    let (fixture, cx, games) = open(cx);
+    fixture.open_screen(cx, Screen::Game(games.orbite, Tab::Home));
+    click(cx, "game-more");
+    click(cx, "menu-delete");
+    assert_eq!(fixture.screen_shown(cx), Screen::Tab(Tab::Home));
+    let tab = fixture
+        .shell
+        .read_with(cx, |shell, _| shell.tab_focus(Tab::Home).clone());
+    assert!(fixture.focused(cx, &tab));
 }

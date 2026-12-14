@@ -133,6 +133,7 @@ message_ids! {
         GameDelete => "game-delete",
         GameDeleteTip => "game-delete-tip",
         GameNameLabel => "game-name-label",
+        GameMergeCaption => "game-merge-caption",
         SessionActions => "session-actions",
         SessionDelete => "session-delete",
         SessionDeleted => "session-deleted",
@@ -187,7 +188,15 @@ message_ids! {
         SessionsDeleted => "sessions-deleted",
         GamesDeleted => "games-deleted",
         GamesDismissed => "games-dismissed",
+        GamesDeletedPlaying => "games-deleted-playing",
+        GamesMerged => "games-merged",
+        GamesSplit => "games-split-done",
         ChangesDone => "changes-done",
+        SessionsStillDeleted => "sessions-still-deleted",
+        GamesStillDeleted => "games-still-deleted",
+        GamesStillDismissed => "games-still-dismissed",
+        GamesStillMerged => "games-still-merged",
+        GamesStillSplit => "games-still-split",
         ChangesNotUndone => "changes-not-undone",
     }
 }
@@ -251,7 +260,15 @@ impl Counted {
             | Counted::SessionsDeleted
             | Counted::GamesDeleted
             | Counted::GamesDismissed
+            | Counted::GamesDeletedPlaying
+            | Counted::GamesMerged
+            | Counted::GamesSplit
             | Counted::ChangesDone
+            | Counted::SessionsStillDeleted
+            | Counted::GamesStillDeleted
+            | Counted::GamesStillDismissed
+            | Counted::GamesStillMerged
+            | Counted::GamesStillSplit
             | Counted::ChangesNotUndone => "count",
             Counted::SpokenHours => "hours",
             Counted::SpokenMinutes => "minutes",
@@ -521,6 +538,20 @@ pub enum Template<'a> {
     GameStillDismissed {
         name: &'a str,
     },
+    /// Une fusion qu'« Annuler » ne défait pas exactement : « Séparer » le
+    /// fait.
+    GameMergedForGood {
+        source: &'a str,
+        target: &'a str,
+    },
+    GameStillMerged {
+        name: &'a str,
+        target: &'a str,
+    },
+    GameStillSplit {
+        name: &'a str,
+        target: &'a str,
+    },
 }
 
 impl<'a> Template<'a> {
@@ -592,6 +623,9 @@ impl<'a> Template<'a> {
         "game-dismiss-refused",
         "game-still-deleted",
         "game-still-dismissed",
+        "game-merged-for-good",
+        "game-still-merged",
+        "game-still-split",
     ];
 
     const fn id(self) -> &'static str {
@@ -660,6 +694,9 @@ impl<'a> Template<'a> {
             Template::GameDismissRefused { .. } => "game-dismiss-refused",
             Template::GameStillDeleted { .. } => "game-still-deleted",
             Template::GameStillDismissed { .. } => "game-still-dismissed",
+            Template::GameMergedForGood { .. } => "game-merged-for-good",
+            Template::GameStillMerged { .. } => "game-still-merged",
+            Template::GameStillSplit { .. } => "game-still-split",
         }
     }
 
@@ -723,12 +760,15 @@ impl<'a> Template<'a> {
             | Template::GameStillDismissed { name } => set("name", name),
             Template::SessionActionsAria { session } => set("session", session),
             Template::GameMerged { source, target }
+            | Template::GameMergedForGood { source, target }
             | Template::GameMergeRefused { source, target } => {
                 set("source", source);
                 set("target", target);
             }
             Template::GameSplitDone { name, target }
-            | Template::GameSplitRefused { name, target } => {
+            | Template::GameSplitRefused { name, target }
+            | Template::GameStillMerged { name, target }
+            | Template::GameStillSplit { name, target } => {
                 set("name", name);
                 set("target", target);
             }

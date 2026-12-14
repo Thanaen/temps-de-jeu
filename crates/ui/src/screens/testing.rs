@@ -16,9 +16,11 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use tdj_core::format::Lang;
-use tdj_core::model::{Detection, Precision, ProgramId};
+use tdj_core::model::{Detection, GameId, Precision, ProgramId};
 use tdj_core::platform::{AutostartState, HourCycle, Weekday};
-use tdj_core::protocol::{ErrorCode, Live, NotGameTarget, Outcome, UiMessage, Undo};
+use tdj_core::protocol::{
+    CurrentSession, ErrorCode, Live, NotGameTarget, Outcome, UiMessage, Undo,
+};
 use tdj_store::{Erasure, NewSession, Refused, Store};
 
 use super::game::GameSheet;
@@ -268,6 +270,28 @@ impl Fixture {
                 current: None,
                 today_active_ms: 0,
                 unrecognized_pending: waiting,
+                precision: Precision::Full,
+                autostart: AutostartState::Enabled,
+                update_available: None,
+            }))
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    /// L'agent mesure une session de `game` en ce moment.
+    pub(crate) fn playing(&self, cx: &mut VisualTestContext, game: GameId, name: &str) {
+        let at: Timestamp = SATURDAY_EVENING.parse().unwrap();
+        self.events
+            .try_send(FeedEvent::Live(Live {
+                now: at.as_millisecond(),
+                current: Some(CurrentSession {
+                    game_id: game,
+                    name: name.to_owned(),
+                    session_started_at: at.as_millisecond() - 600_000,
+                    active_ms: 600_000,
+                }),
+                today_active_ms: 600_000,
+                unrecognized_pending: 0,
                 precision: Precision::Full,
                 autostart: AutostartState::Enabled,
                 update_available: None,

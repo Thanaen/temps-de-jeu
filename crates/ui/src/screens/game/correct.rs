@@ -4,18 +4,21 @@
 //! en dit.
 //!
 //! Chaque correction passe par l'agent ([`Commands`]) et la fiche relit la
-//! base à sa réponse : c'est la base qui dit ce qui a eu lieu. Une demande
-//! refusée ou sans réponse le dit dans un message, jamais en silence
-//! ([`Teller`]). Seules les suppressions et « Ce n'est pas un jeu » se
-//! défont (contracts/ipc.md) : leur message propose « Annuler », ou « Tout
-//! annuler » quand plusieurs sont dans le délai, et ce que la fiche a
-//! d'autre à dire attend qu'il s'en aille.
+//! base à sa réponse : c'est la base qui dit ce qui a eu lieu, pour le jeu
+//! que visait la demande, même si une autre fiche est ouverte entre-temps
+//! ([`Verdict`]). Une demande refusée ou sans réponse le dit dans un
+//! message, jamais en silence ([`Teller`]). Les suppressions, « Ce n'est
+//! pas un jeu », les fusions et les séparations se défont : leur message
+//! propose « Annuler », ou « Tout annuler » quand plusieurs sont dans le
+//! délai, et ce que la fiche a d'autre à dire attend qu'il s'en aille.
 
+use std::mem::discriminant;
 use std::time::Duration;
 
 use gpui::{App, Context, Window};
 use tdj_core::model::{GameId, SessionId};
-use tdj_core::protocol::{NotGameTarget, Outcome, UiMessage};
+use tdj_core::protocol::{NotGameTarget, Outcome, UiMessage, Undo};
+use tdj_core::undo::UNDO_DELAY;
 use tdj_store::{AbsorbedGame, GameDetail, LibraryGame, LibraryOrder};
 
 use super::GameSheet;
@@ -45,101 +48,184 @@ pub(super) enum Popup {
     Session(SessionId),
 }
 
-/// Ce qu'une suppression ou un écart a retiré, que l'agent sait rendre.
+/// Un jeu tel que les messages le nomment.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Erased {
-    Session {
+pub(super) struct Named {
+    pub(super) id: GameId,
+    pub(super) name: String,
+}
+
+impl From<AbsorbedGame> for Named {
+    fn from(game: AbsorbedGame) -> Named {
+        Named {
+            id: game.id,
+            name: game.name,
+        }
+    }
+}
+
+/// Une action que l'agent sait défaire : ce qu'elle a changé.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Change {
+    SessionDeleted {
         id: SessionId,
         /// Le jeu de la fiche d'où elle a été supprimée.
         game: GameId,
     },
-    Game {
-        id: GameId,
-        name: String,
+    GameDeleted {
+        game: Named,
         /// Il tournait : sa session en cours repart de zéro.
         playing: bool,
     },
     /// « Ce n'est pas un jeu ».
-    NotGame { id: GameId, name: String },
+    NotGame(Named),
+    /// `source` a rejoint `target`.
+    Merged { source: Named, target: Named },
+    /// `game` est séparé de `target`, qui l'avait absorbé.
+    Split { game: Named, target: Named },
 }
 
-impl Erased {
-    /// La base le montre de nouveau : l'annulation a abouti.
+impl Change {
+    /// La base le montre de nouveau comme avant : l'annulation a abouti.
+    /// `None` : base illisible.
     fn is_back(&self, cx: &App) -> Option<bool> {
-        let database = cx.global::<Database>();
+        let detail = |id: GameId| cx.global::<Database>().read(|store| store.game_detail(id));
         match self {
-            Erased::Session { id, game } => database
-                .read(|store| store.game_detail(*game))
-                .map(|detail| detail.is_some_and(|d| d.sessions.iter().any(|s| s.id == *id))),
-            Erased::Game { id, .. } => database
-                .read(|store| store.game_detail(*id))
-                .map(|detail| detail.is_some()),
-            // Le jeu reste, avec son temps d'avant le suivi : ce sont ses
-            // programmes qui reviennent.
-            Erased::NotGame { id, .. } => database
-                .read(|store| store.game_detail(*id))
-                .map(|detail| detail.is_some_and(|d| d.has_programs)),
+            Change::SessionDeleted { id, game } => {
+                detail(*game).map(|d| d.is_some_and(|d| d.sessions.iter().any(|s| s.id == *id)))
+            }
+            Change::GameDeleted { game, .. }
+            | Change::NotGame(game)
+            | Change::Merged { source: game, .. } => detail(game.id).map(|d| d.is_some()),
+            Change::Split { game, target } => detail(target.id)
+                .map(|d| d.is_some_and(|d| d.absorbed.iter().any(|a| a.id == game.id))),
         }
     }
 
     /// Ce que dit le message d'une seule action, avec ou sans bouton.
     fn done_text(&self, i18n: &I18n) -> String {
+        let cut = |name: &str| message_cut(name);
         match self {
-            Erased::Session { .. } => i18n.text(Text::SessionDeleted),
-            Erased::Game {
-                name,
+            Change::SessionDeleted { .. } => i18n.text(Text::SessionDeleted),
+            Change::GameDeleted {
+                game,
                 playing: false,
-                ..
             } => i18n.template(Template::GameDeleted {
-                name: &message_cut(name),
+                name: &cut(&game.name),
             }),
-            Erased::Game {
-                name,
+            Change::GameDeleted {
+                game,
                 playing: true,
-                ..
             } => i18n.template(Template::GameDeletedPlaying {
-                name: &message_cut(name),
+                name: &cut(&game.name),
             }),
-            Erased::NotGame { name, .. } => i18n.template(Template::GameDismissed {
-                name: &message_cut(name),
+            Change::NotGame(game) => i18n.template(Template::GameDismissed {
+                name: &cut(&game.name),
+            }),
+            Change::Merged { source, target } => i18n.template(Template::GameMerged {
+                source: &cut(&source.name),
+                target: &cut(&target.name),
+            }),
+            Change::Split { game, target } => i18n.template(Template::GameSplitDone {
+                name: &cut(&game.name),
+                target: &cut(&target.name),
             }),
         }
     }
 
-    fn kind(&self) -> u8 {
+    /// Ce que dit le message d'une action défaite à la demande, restée en
+    /// place.
+    fn not_undone_text(&self, i18n: &I18n) -> String {
+        let cut = |name: &str| message_cut(name);
         match self {
-            Erased::Session { .. } => 0,
-            Erased::Game { .. } => 1,
-            Erased::NotGame { .. } => 2,
+            Change::SessionDeleted { .. } => i18n.text(Text::SessionStillDeleted),
+            Change::GameDeleted { game, .. } => i18n.template(Template::GameStillDeleted {
+                name: &cut(&game.name),
+            }),
+            Change::NotGame(game) => i18n.template(Template::GameStillDismissed {
+                name: &cut(&game.name),
+            }),
+            Change::Merged { source, target } => i18n.template(Template::GameStillMerged {
+                name: &cut(&source.name),
+                target: &cut(&target.name),
+            }),
+            Change::Split { game, target } => i18n.template(Template::GameStillSplit {
+                name: &cut(&game.name),
+                target: &cut(&target.name),
+            }),
         }
+    }
+}
+
+/// Plusieurs actions de même sorte comptées, ou `mixed` pour un mélange.
+fn counted(changes: &[&Change], mixed: Counted, kind: impl Fn(&Change) -> Counted) -> Counted {
+    let first = changes[0];
+    if changes
+        .iter()
+        .any(|change| discriminant(*change) != discriminant(first))
+    {
+        mixed
+    } else {
+        kind(first)
     }
 }
 
 /// Ce que dit le message de plusieurs actions du délai : un compte de leur
 /// sorte, ou « 3 modifications effectuées. » pour un mélange.
-fn offer_text(erased: &[&Erased], i18n: &I18n) -> String {
-    match erased {
-        [one] => one.done_text(i18n),
-        [first, rest @ ..] => {
-            let count = erased.len() as u64;
-            match first {
-                _ if rest.iter().any(|e| e.kind() != first.kind()) => {
-                    i18n.count(Counted::ChangesDone, count)
-                }
-                Erased::Session { .. } => i18n.count(Counted::SessionsDeleted, count),
-                Erased::Game { .. } => i18n.count(Counted::GamesDeleted, count),
-                Erased::NotGame { .. } => i18n.count(Counted::GamesDismissed, count),
-            }
+fn offer_text(changes: &[&Change], i18n: &I18n) -> String {
+    if let [one] = changes {
+        return one.done_text(i18n);
+    }
+    // Un jeu qui tourne ne sera pas « de nouveau suivi s'il est relancé » :
+    // sa session repart de zéro.
+    let playing = changes
+        .iter()
+        .any(|change| matches!(change, Change::GameDeleted { playing: true, .. }));
+    let message = counted(changes, Counted::ChangesDone, |change| match change {
+        Change::SessionDeleted { .. } => Counted::SessionsDeleted,
+        Change::GameDeleted { .. } if playing => Counted::GamesDeletedPlaying,
+        Change::GameDeleted { .. } => Counted::GamesDeleted,
+        Change::NotGame(_) => Counted::GamesDismissed,
+        Change::Merged { .. } => Counted::GamesMerged,
+        Change::Split { .. } => Counted::GamesSplit,
+    });
+    i18n.count(message, changes.len() as u64)
+}
+
+/// Comment l'agent défait une action : son jeton, ou la commande inverse
+/// (une fusion se défait en séparant, une séparation en fusionnant).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Reverse {
+    Token(String),
+    Split(GameId),
+    Merge { source: GameId, target: GameId },
+}
+
+impl Reverse {
+    fn message(&self) -> UiMessage {
+        match self {
+            Reverse::Token(token) => UiMessage::Undo {
+                request_id: 1,
+                undo_token: token.clone(),
+            },
+            Reverse::Split(game) => UiMessage::SplitGame {
+                request_id: 1,
+                game_id: *game,
+            },
+            Reverse::Merge { source, target } => UiMessage::MergeGames {
+                request_id: 1,
+                source_id: *source,
+                target_id: *target,
+            },
         }
-        [] => String::new(),
     }
 }
 
 /// Une action que l'agent peut défaire jusqu'à `until`, en millisecondes
 /// UTC.
 struct Undoable {
-    erased: Erased,
-    token: String,
+    change: Change,
+    reverse: Reverse,
     until: i64,
 }
 
@@ -153,17 +239,14 @@ pub(super) struct Offer {
 /// Un message sans bouton : ce qui a eu lieu, ou non.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Told {
-    Merged {
+    /// Fait, sans rien pour le défaire : la réponse s'est perdue en route.
+    Done(Change),
+    /// Une fusion qu'« Annuler » ne déferait pas exactement : le jeu
+    /// absorbé en avait absorbé d'autres. « Séparer » la défait.
+    MergedForGood {
         source: String,
         target: String,
     },
-    Split {
-        name: String,
-        target: String,
-    },
-    /// Supprimé ou écarté, sans jeton pour le défaire : la réponse s'est
-    /// perdue en route.
-    Erased(Erased),
     RenameRefused(String),
     MergeRefused {
         source: String,
@@ -176,8 +259,8 @@ pub(super) enum Told {
     SessionDeleteRefused,
     DeleteRefused(String),
     DismissRefused(String),
-    /// Défaits à la demande, ils sont restés supprimés ou écartés.
-    NotUndone(Vec<Erased>),
+    /// Défaites à la demande, elles sont restées en place.
+    NotUndone(Vec<Change>),
 }
 
 impl teller::Told for Told {
@@ -190,24 +273,17 @@ impl teller::Told for Told {
     }
 
     fn failure(&self) -> bool {
-        !matches!(
-            self,
-            Told::Merged { .. } | Told::Split { .. } | Told::Erased(_)
-        )
+        !matches!(self, Told::Done(_) | Told::MergedForGood { .. })
     }
 
     fn text(&self, i18n: &I18n) -> String {
         let cut = |name: &str| message_cut(name);
         match self {
-            Told::Merged { source, target } => i18n.template(Template::GameMerged {
+            Told::Done(change) => change.done_text(i18n),
+            Told::MergedForGood { source, target } => i18n.template(Template::GameMergedForGood {
                 source: &cut(source),
                 target: &cut(target),
             }),
-            Told::Split { name, target } => i18n.template(Template::GameSplitDone {
-                name: &cut(name),
-                target: &cut(target),
-            }),
-            Told::Erased(erased) => erased.done_text(i18n),
             Told::RenameRefused(name) => {
                 i18n.template(Template::GameRenameRefused { name: &cut(name) })
             }
@@ -226,26 +302,71 @@ impl teller::Told for Told {
             Told::DismissRefused(name) => {
                 i18n.template(Template::GameDismissRefused { name: &cut(name) })
             }
-            Told::NotUndone(erased) => match erased.as_slice() {
-                [Erased::Session { .. }] => i18n.text(Text::SessionStillDeleted),
-                [Erased::Game { name, .. }] => {
-                    i18n.template(Template::GameStillDeleted { name: &cut(name) })
+            Told::NotUndone(changes) => match changes.as_slice() {
+                [one] => one.not_undone_text(i18n),
+                all => {
+                    let all: Vec<&Change> = all.iter().collect();
+                    let message = counted(&all, Counted::ChangesNotUndone, |change| match change {
+                        Change::SessionDeleted { .. } => Counted::SessionsStillDeleted,
+                        Change::GameDeleted { .. } => Counted::GamesStillDeleted,
+                        Change::NotGame(_) => Counted::GamesStillDismissed,
+                        Change::Merged { .. } => Counted::GamesStillMerged,
+                        Change::Split { .. } => Counted::GamesStillSplit,
+                    });
+                    i18n.count(message, all.len() as u64)
                 }
-                [Erased::NotGame { name, .. }] => {
-                    i18n.template(Template::GameStillDismissed { name: &cut(name) })
-                }
-                all => i18n.count(Counted::ChangesNotUndone, all.len() as u64),
             },
         }
     }
 }
 
-/// Ce que la base dit du jeu de la fiche, relue.
-enum Reread {
-    Shown,
+/// Ce que la base dit d'un jeu, relue.
+pub(super) enum Reread {
+    Shown(Box<GameDetail>),
     Gone,
     /// Base absente ou illisible : rien à en conclure.
     Unreadable,
+}
+
+/// La fiche du jeu `id`, telle que la base la dit.
+pub(super) fn read_game(id: GameId, cx: &App) -> Reread {
+    match cx.global::<Database>().read(|store| store.game_detail(id)) {
+        Some(Some(detail)) => Reread::Shown(Box::new(detail)),
+        Some(None) => Reread::Gone,
+        None => Reread::Unreadable,
+    }
+}
+
+/// Ce qu'une demande a fait. La base le dit quand elle est lisible, quoi
+/// qu'ait répondu l'agent ; sinon, c'est sa réponse qui décide : une
+/// lecture manquée n'efface pas un succès.
+#[derive(Debug, PartialEq, Eq)]
+enum Verdict {
+    /// Écrite, avec le jeton qui la défait s'il est arrivé.
+    Done(Option<Undo>),
+    Refused,
+    /// Ni réponse ni base lisible : rien à dire.
+    Unknown,
+}
+
+/// `written` : ce que dit la base relue, `None` si elle est illisible.
+fn verdict(written: Option<bool>, outcome: Result<Outcome, String>) -> Verdict {
+    match (written, outcome) {
+        (Some(false), _) => Verdict::Refused,
+        (Some(true), Ok(Outcome::Done { undo })) => Verdict::Done(undo),
+        // Refusée ou sans réponse, et pourtant écrite.
+        (Some(true), _) => Verdict::Done(None),
+        (None, Ok(Outcome::Done { undo })) => Verdict::Done(undo),
+        (None, Ok(Outcome::Failed(_))) => Verdict::Refused,
+        (None, Err(_)) => Verdict::Unknown,
+    }
+}
+
+/// Ce que retire « Supprimer le jeu » ou « Ce n'est pas un jeu ».
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum GameErasure {
+    Delete,
+    NotGame,
 }
 
 fn log(what: &str, outcome: &Result<Outcome, String>) {
@@ -280,25 +401,26 @@ impl GameSheet {
         .detach();
     }
 
-    /// Relit la fiche, même sans `data_changed` : l'agent a pu écrire avant
-    /// de le publier.
-    fn reread(&mut self, cx: &mut Context<GameSheet>) -> Reread {
-        let Some(game) = self.game else {
-            return Reread::Unreadable;
-        };
-        let version = self.feed.read(cx).data_version();
-        match cx
-            .global::<Database>()
-            .read(|store| store.game_detail(game))
+    /// La fiche montre `id` : c'est d'elle que parlent ses boutons.
+    fn showing(&self, id: GameId) -> bool {
+        self.game == Some(id)
+    }
+
+    /// Relit le jeu `id`, même sans `data_changed` : l'agent a pu écrire
+    /// avant de le publier. La fiche prend la lecture si elle le montre.
+    fn reread(&mut self, id: GameId, cx: &mut Context<GameSheet>) -> Reread {
+        let read = read_game(id, cx);
+        if let Reread::Shown(detail) = &read
+            && self.showing(id)
         {
-            Some(Some(detail)) => {
-                self.loaded = Some(super::Loaded { version, detail });
-                cx.notify();
-                Reread::Shown
-            }
-            Some(None) => Reread::Gone,
-            None => Reread::Unreadable,
+            let version = self.feed.read(cx).data_version();
+            self.loaded = Some(super::Loaded {
+                version,
+                detail: (**detail).clone(),
+            });
+            cx.notify();
         }
+        read
     }
 
     /// Le focus revient au « … » de l'en-tête s'il n'est plus nulle part :
@@ -391,17 +513,25 @@ impl GameSheet {
 
     // ------------------------------------------------------------ renommer
 
-    /// Le nom devient un champ, le nom entier sélectionné.
+    /// Le nom devient un champ, le nom entier sélectionné : celui qu'on voit,
+    /// même s'il attend encore la réponse de l'agent.
     pub(super) fn start_rename(&mut self, window: &mut Window, cx: &mut Context<GameSheet>) {
         if self.leaving {
             return;
         }
-        let Some(name) = self.detail().map(|d| d.name.clone()) else {
+        let Some(name) = self.shown_name() else {
             return;
         };
         self.popup = None;
         self.renaming = Some(super::rename::Rename::new(&name, window, cx));
         cx.notify();
+    }
+
+    /// Le nom affiché : celui envoyé à l'agent tant qu'il n'a pas répondu.
+    pub(super) fn shown_name(&self) -> Option<String> {
+        self.pending_name
+            .clone()
+            .or_else(|| self.detail().map(|d| d.name.clone()))
     }
 
     /// Entrée, ou le focus parti ailleurs. Un nom vide ou inchangé garde
@@ -420,7 +550,7 @@ impl GameSheet {
         }
         cx.notify();
         let typed = rename.typed(cx);
-        let (Some(game), Some(old)) = (self.game, self.detail().map(|d| d.name.clone())) else {
+        let (Some(game), Some(old)) = (self.game, self.shown_name()) else {
             return;
         };
         if typed.is_empty() || typed == old {
@@ -434,11 +564,17 @@ impl GameSheet {
         };
         self.ask(message, window, cx, move |sheet, outcome, _, cx| {
             log("renommage", &outcome);
-            sheet.pending_name = None;
-            cx.notify();
-            if let Reread::Shown = sheet.reread(cx)
-                && sheet.detail().is_some_and(|d| d.name != typed)
-            {
+            if sheet.showing(game) {
+                sheet.pending_name = None;
+                cx.notify();
+            }
+            let written = match sheet.reread(game, cx) {
+                Reread::Shown(detail) => Some(detail.name == typed),
+                // Parti entre-temps : son nom ne se lit plus nulle part.
+                Reread::Gone => return,
+                Reread::Unreadable => None,
+            };
+            if verdict(written, outcome) == Verdict::Refused {
                 sheet.teller.tell(Told::RenameRefused(old), cx);
             }
         });
@@ -472,15 +608,26 @@ impl GameSheet {
     }
 
     /// Le jeu de la fiche rejoint `target`, qui garde son nom et sa
-    /// jaquette ; la fiche devient celle de `target`.
+    /// jaquette ; la fiche devient celle de `target`. « Annuler » le sépare
+    /// de nouveau, si rien d'autre ne l'avait rejoint avant : la séparation
+    /// rend alors exactement l'état d'avant.
     pub(super) fn merge_into(
         &mut self,
         target: LibraryGame,
         window: &mut Window,
         cx: &mut Context<GameSheet>,
     ) {
-        let (Some(source), Some(name)) = (self.game, self.detail().map(|d| d.name.clone())) else {
+        let Some(detail) = self.detail() else {
             return;
+        };
+        let source = Named {
+            id: detail.id,
+            name: detail.name.clone(),
+        };
+        let exact = detail.absorbed.is_empty();
+        let target = Named {
+            id: target.id,
+            name: target.name,
         };
         self.popup = None;
         window.focus(&self.more_focus, cx);
@@ -488,34 +635,55 @@ impl GameSheet {
         cx.notify();
         let message = UiMessage::MergeGames {
             request_id: 1,
-            source_id: source,
+            source_id: source.id,
             target_id: target.id,
         };
         self.ask(message, window, cx, move |sheet, outcome, window, cx| {
             log("fusion", &outcome);
-            sheet.leaving = false;
-            match sheet.reread(cx) {
-                Reread::Gone => {
-                    sheet.teller.tell(
-                        Told::Merged {
-                            source: name,
-                            target: target.name,
-                        },
-                        cx,
-                    );
-                    cx.emit(Screen::Game(target.id, sheet.back));
+            let here = sheet.showing(source.id);
+            if here {
+                sheet.leaving = false;
+            }
+            let written = match sheet.reread(source.id, cx) {
+                Reread::Shown(_) => Some(false),
+                Reread::Gone => Some(true),
+                Reread::Unreadable => None,
+            };
+            match verdict(written, outcome) {
+                Verdict::Done(_) => {
+                    if exact {
+                        let reverse = Reverse::Split(source.id);
+                        let change = Change::Merged {
+                            source,
+                            target: target.clone(),
+                        };
+                        sheet.offer_for(change, reverse, cx);
+                    } else {
+                        sheet.teller.tell(
+                            Told::MergedForGood {
+                                source: source.name,
+                                target: target.name.clone(),
+                            },
+                            cx,
+                        );
+                    }
+                    if here {
+                        cx.emit(Screen::Game(target.id, sheet.back));
+                    }
                 }
-                Reread::Shown => {
+                Verdict::Refused => {
                     sheet.teller.tell(
                         Told::MergeRefused {
-                            source: name,
+                            source: source.name,
                             target: target.name,
                         },
                         cx,
                     );
-                    sheet.refocus_if_lost(window, cx);
+                    if here {
+                        sheet.refocus_if_lost(window, cx);
+                    }
                 }
-                Reread::Unreadable => {}
+                Verdict::Unknown => {}
             }
         });
     }
@@ -523,40 +691,51 @@ impl GameSheet {
     // ------------------------------------------------------------ séparer
 
     /// « Séparer <jeu> » : il retrouve son nom, sa jaquette et ses sessions.
+    /// « Annuler » le fusionne de nouveau : un jeu absorbé n'en a jamais
+    /// absorbé d'autres (contracts/ipc.md, `merge_games`).
     pub(super) fn split(
         &mut self,
         absorbed: AbsorbedGame,
         window: &mut Window,
         cx: &mut Context<GameSheet>,
     ) {
-        let Some(target) = self.detail().map(|d| d.name.clone()) else {
+        let Some(detail) = self.detail() else {
             return;
         };
+        let target = Named {
+            id: detail.id,
+            name: detail.name.clone(),
+        };
+        let game = Named::from(absorbed);
         self.popup = None;
         window.focus(&self.more_focus, cx);
         cx.notify();
         let message = UiMessage::SplitGame {
             request_id: 1,
-            game_id: absorbed.id,
+            game_id: game.id,
         };
         self.ask(message, window, cx, move |sheet, outcome, _, cx| {
             log("séparation", &outcome);
-            if let Reread::Shown = sheet.reread(cx) {
-                let still = sheet
-                    .detail()
-                    .is_some_and(|d| d.absorbed.iter().any(|a| a.id == absorbed.id));
-                let told = if still {
+            let written = match sheet.reread(target.id, cx) {
+                Reread::Shown(detail) => Some(!detail.absorbed.iter().any(|a| a.id == game.id)),
+                Reread::Gone | Reread::Unreadable => None,
+            };
+            match verdict(written, outcome) {
+                Verdict::Done(_) => {
+                    let reverse = Reverse::Merge {
+                        source: game.id,
+                        target: target.id,
+                    };
+                    sheet.offer_for(Change::Split { game, target }, reverse, cx);
+                }
+                Verdict::Refused => sheet.teller.tell(
                     Told::SplitRefused {
-                        name: absorbed.name,
-                        target,
-                    }
-                } else {
-                    Told::Split {
-                        name: absorbed.name,
-                        target,
-                    }
-                };
-                sheet.teller.tell(told, cx);
+                        name: game.name,
+                        target: target.name,
+                    },
+                    cx,
+                ),
+                Verdict::Unknown => {}
             }
         });
     }
@@ -567,37 +746,36 @@ impl GameSheet {
     /// l'écran revient à la liste d'où la fiche a été ouverte.
     pub(super) fn erase_game(
         &mut self,
-        not_game: bool,
+        erasure: GameErasure,
         window: &mut Window,
         cx: &mut Context<GameSheet>,
     ) {
-        let (Some(id), Some(name)) = (self.game, self.detail().map(|d| d.name.clone())) else {
+        let Some(detail) = self.detail() else {
             return;
         };
-        let playing = self.playing(cx);
-        let (message, erased) = if not_game {
-            (
+        let game = Named {
+            id: detail.id,
+            name: detail.name.clone(),
+        };
+        let id = game.id;
+        let (message, change) = match erasure {
+            GameErasure::NotGame => (
                 UiMessage::MarkNotGame {
                     request_id: 1,
                     target: NotGameTarget::Game { game_id: id },
                 },
-                Erased::NotGame {
-                    id,
-                    name: name.clone(),
-                },
-            )
-        } else {
-            (
+                Change::NotGame(game.clone()),
+            ),
+            GameErasure::Delete => (
                 UiMessage::DeleteGame {
                     request_id: 1,
                     game_id: id,
                 },
-                Erased::Game {
-                    id,
-                    name: name.clone(),
-                    playing,
+                Change::GameDeleted {
+                    game: game.clone(),
+                    playing: self.playing(cx),
                 },
-            )
+            ),
         };
         self.popup = None;
         window.focus(&self.more_focus, cx);
@@ -605,38 +783,34 @@ impl GameSheet {
         cx.notify();
         self.ask(message, window, cx, move |sheet, outcome, window, cx| {
             log("suppression du jeu", &outcome);
-            sheet.leaving = false;
-            // « Ce n'est pas un jeu » laisse le jeu, sans programme ni
-            // session (contracts/ipc.md) : c'est ce qui dit l'écart.
-            let gone = match sheet.reread(cx) {
-                Reread::Gone => true,
-                Reread::Shown => not_game && sheet.detail().is_some_and(|d| !d.has_programs),
-                Reread::Unreadable => return,
+            let here = sheet.showing(id);
+            if here {
+                sheet.leaving = false;
+            }
+            let written = match sheet.reread(id, cx) {
+                Reread::Shown(_) => Some(false),
+                Reread::Gone => Some(true),
+                Reread::Unreadable => None,
             };
-            match outcome {
-                Ok(Outcome::Done { undo: Some(undo) }) if gone => {
-                    sheet.offer(
-                        Undoable {
-                            erased,
-                            token: undo.token,
-                            until: undo.until,
-                        },
-                        cx,
-                    );
+            match verdict(written, outcome) {
+                Verdict::Done(undo) => {
+                    sheet.done(change, undo, cx);
+                    if here {
+                        cx.emit(Screen::Tab(sheet.back));
+                    }
                 }
-                _ if gone => sheet.teller.tell(Told::Erased(erased), cx),
-                _ => {
-                    let told = if not_game {
-                        Told::DismissRefused(name)
-                    } else {
-                        Told::DeleteRefused(name)
+                Verdict::Refused => {
+                    let told = match erasure {
+                        GameErasure::NotGame => Told::DismissRefused(game.name),
+                        GameErasure::Delete => Told::DeleteRefused(game.name),
                     };
                     sheet.teller.tell(told, cx);
-                    sheet.refocus_if_lost(window, cx);
-                    return;
+                    if here {
+                        sheet.refocus_if_lost(window, cx);
+                    }
                 }
+                Verdict::Unknown => {}
             }
-            cx.emit(Screen::Tab(sheet.back));
         });
     }
 
@@ -689,32 +863,71 @@ impl GameSheet {
             log("suppression de la session", &outcome);
             sheet.asked_sessions.retain(|id| *id != session);
             cx.notify();
-            if !matches!(sheet.reread(cx), Reread::Shown) {
-                return;
-            }
-            let still = sheet
-                .detail()
-                .is_some_and(|d| d.sessions.iter().any(|s| s.id == session));
-            let erased = Erased::Session { id: session, game };
-            match outcome {
-                _ if still => {
-                    sheet.teller.tell(Told::SessionDeleteRefused, cx);
-                    sheet.refocus_if_lost(window, cx);
+            let written = match sheet.reread(game, cx) {
+                Reread::Shown(detail) => Some(!detail.sessions.iter().any(|s| s.id == session)),
+                Reread::Gone => Some(true),
+                Reread::Unreadable => None,
+            };
+            let unread = written.is_none();
+            match verdict(written, outcome) {
+                Verdict::Done(undo) => {
+                    // La base illisible garde l'ancienne lecture : la ligne
+                    // n'y revient pas pour autant.
+                    if unread && sheet.showing(game) {
+                        sheet.forget_session(session);
+                    }
+                    sheet.done(Change::SessionDeleted { id: session, game }, undo, cx);
                 }
-                Ok(Outcome::Done { undo: Some(undo) }) => sheet.offer(
-                    Undoable {
-                        erased,
-                        token: undo.token,
-                        until: undo.until,
-                    },
-                    cx,
-                ),
-                _ => sheet.teller.tell(Told::Erased(erased), cx),
+                Verdict::Refused => {
+                    sheet.teller.tell(Told::SessionDeleteRefused, cx);
+                    if sheet.showing(game) {
+                        sheet.refocus_if_lost(window, cx);
+                    }
+                }
+                Verdict::Unknown => {}
             }
         });
     }
 
+    /// Retire `session` de la fiche lue : l'agent l'a supprimée.
+    fn forget_session(&mut self, session: SessionId) {
+        if let Some(loaded) = &mut self.loaded {
+            loaded.detail.sessions.retain(|s| s.id != session);
+        }
+    }
+
     // ------------------------------------------------------------ annuler
+
+    /// Une action écrite : le message propose de la défaire avec son jeton,
+    /// ou dit seulement qu'elle a eu lieu si le jeton s'est perdu.
+    fn done(&mut self, change: Change, undo: Option<Undo>, cx: &mut Context<GameSheet>) {
+        match undo {
+            Some(undo) => self.offer(
+                Undoable {
+                    change,
+                    reverse: Reverse::Token(undo.token),
+                    until: undo.until,
+                },
+                cx,
+            ),
+            None => self.teller.tell(Told::Done(change), cx),
+        }
+    }
+
+    /// Une action que défait la commande `reverse`, dans le même délai que
+    /// celles qui ont un jeton.
+    fn offer_for(&mut self, change: Change, reverse: Reverse, cx: &mut Context<GameSheet>) {
+        let now = cx.global::<Clock>().timestamp().as_millisecond();
+        let until = now + UNDO_DELAY.as_millis() as i64;
+        self.offer(
+            Undoable {
+                change,
+                reverse,
+                until,
+            },
+            cx,
+        );
+    }
 
     fn offer(&mut self, undo: Undoable, cx: &mut Context<GameSheet>) {
         let mut undoable = self.offer.take().map_or_else(Vec::new, |o| o.undoable);
@@ -734,8 +947,8 @@ impl GameSheet {
             self.teller.ended(&|_| Some(true), cx);
             return;
         };
-        let erased: Vec<&Erased> = undoable.iter().map(|undo| &undo.erased).collect();
-        let text = offer_text(&erased, cx.global::<I18n>());
+        let changes: Vec<&Change> = undoable.iter().map(|undo| &undo.change).collect();
+        let text = offer_text(&changes, cx.global::<I18n>());
         let scope = if undoable.len() == 1 {
             UndoScope::One
         } else {
@@ -783,54 +996,91 @@ impl GameSheet {
         let sent: Vec<_> = undoable
             .iter()
             .filter(|undo| now < undo.until)
-            .map(|undo| {
-                commands.send(
-                    UiMessage::Undo {
-                        request_id: 1,
-                        undo_token: undo.token.clone(),
-                    },
-                    cx,
-                )
-            })
+            .map(|undo| commands.send(undo.reverse.message(), cx))
             .collect();
-        let erased: Vec<Erased> = undoable.into_iter().map(|undo| undo.erased).collect();
+        let changes: Vec<Change> = undoable.into_iter().map(|undo| undo.change).collect();
+        // Jusqu'à la réponse, le focus resté sur « Annuler » attend : il ira à
+        // ce qui revient.
+        self.undoing = true;
         cx.spawn_in(window, async move |sheet, cx| {
             for answer in sent {
                 log("annulation", &answer.await);
             }
-            let _ = sheet.update_in(cx, |sheet, window, cx| sheet.undone(erased, window, cx));
+            let _ = sheet.update_in(cx, |sheet, window, cx| sheet.undone(changes, window, cx));
         })
         .detach();
     }
 
-    fn undone(&mut self, erased: Vec<Erased>, window: &mut Window, cx: &mut Context<GameSheet>) {
+    fn undone(&mut self, changes: Vec<Change>, window: &mut Window, cx: &mut Context<GameSheet>) {
+        self.undoing = false;
         let mut back = Vec::new();
         let mut still = Vec::new();
-        for erased in erased {
-            match erased.is_back(cx) {
-                Some(true) => back.push(erased),
-                Some(false) => still.push(erased),
+        for change in changes {
+            match change.is_back(cx) {
+                Some(true) => back.push(change),
+                Some(false) => still.push(change),
                 None => {}
             }
         }
         if !still.is_empty() {
             self.teller.tell(Told::NotUndone(still), cx);
         }
-        if self.game.is_none() {
+        let Some(game) = self.game else {
+            return;
+        };
+        if let Reread::Gone = self.reread(game, cx) {
+            // Une séparation défaite a pu fusionner de nouveau le jeu montré.
+            cx.emit(Screen::Tab(self.back));
             return;
         }
-        let _ = self.reread(cx);
         // Le bouton du message est parti avec lui : le focus va à la
         // première session rendue, sinon au « … » de l'en-tête.
         let lost = window
             .focused(cx)
             .is_none_or(|focus| focus == self.message_button);
         if lost {
-            let session = back.iter().find_map(|erased| match erased {
-                Erased::Session { id, .. } => self.session_focus.get(id),
-                Erased::Game { .. } | Erased::NotGame { .. } => None,
+            let session = back.iter().find_map(|change| match change {
+                Change::SessionDeleted { id, .. } => self.session_focus.get(id),
+                _ => None,
             });
             window.focus(session.unwrap_or(&self.more_focus), cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod verdict_tests {
+    use tdj_core::protocol::ErrorCode;
+
+    use super::*;
+
+    fn done(token: Option<&str>) -> Result<Outcome, String> {
+        Ok(Outcome::Done {
+            undo: token.map(|token| Undo {
+                token: token.into(),
+                until: 9,
+            }),
+        })
+    }
+
+    /// La base lisible décide ; illisible, la réponse de l'agent : un
+    /// succès n'est pas perdu parce que la relecture a échoué.
+    #[test]
+    fn the_base_decides_and_the_answer_when_it_cannot_be_read() {
+        let refused = || Ok(Outcome::Failed(ErrorCode::Internal));
+        let lost = || Err("perdue".to_owned());
+        assert_eq!(verdict(Some(false), done(Some("u"))), Verdict::Refused);
+        assert!(matches!(
+            verdict(Some(true), done(Some("u"))),
+            Verdict::Done(Some(_))
+        ));
+        assert_eq!(verdict(Some(true), lost()), Verdict::Done(None));
+        assert_eq!(verdict(Some(true), refused()), Verdict::Done(None));
+        assert!(matches!(
+            verdict(None, done(Some("u"))),
+            Verdict::Done(Some(_))
+        ));
+        assert_eq!(verdict(None, refused()), Verdict::Refused);
+        assert_eq!(verdict(None, lost()), Verdict::Unknown);
     }
 }

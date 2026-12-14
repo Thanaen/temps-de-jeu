@@ -141,7 +141,9 @@ impl Games {
     /// restent, et le focus revient sur la ligne du jeu. La liste est relue :
     /// l'agent a pu écrire avant que `data_changed` n'arrive. Un jeu supprimé
     /// ou fusionné entre-temps passe le focus à la ligne qui prend sa place,
-    /// ou à la précédente s'il était le dernier.
+    /// ou à la précédente s'il était le dernier. Sans ligne où aller, le
+    /// focus va dans le champ de recherche s'il est affiché ; sinon la
+    /// coquille le donne à l'onglet.
     pub fn come_back(&mut self, game: GameId, window: &mut Window, cx: &mut Context<Games>) {
         let was = self.shown_games().position(|shown| shown.id == game);
         self.reread(cx);
@@ -151,7 +153,9 @@ impl Games {
             .position(|shown| shown.id == game)
             .or_else(|| was.map(|was| was.min(count.saturating_sub(1))))
             .unwrap_or(0);
-        self.focus_row(row, window, cx);
+        if !self.focus_row(row, window, cx) && self.has_search(window, cx) {
+            self.search.focus_and_select(window, cx);
+        }
     }
 
     /// Les jeux que la recherche garde, dans l'ordre du tri.
