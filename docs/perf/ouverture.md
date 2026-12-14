@@ -1,22 +1,24 @@
 # Ouverture de l'app
 
-Passage performance du 2026-12-15. Secteur : le temps entre le lancement de l'interface et l'accueil lisible. Budget : moins de 3 s (SC-005).
+Passage performance du 2026-12-15 (#123). Secteur : le temps entre le lancement de l'interface et l'accueil lisible. Budget : moins de 3 s (SC-005).
 
 ## Banc
 
 `scripts/bench-ouverture.sh <binaire> <base>|vide chaud|froid [exécutions]` lance la vraie interface sous Xvfb, dans un dossier de données neuf à chaque exécution. Il capture la fenêtre en boucle avec `xwd`, environ une image toutes les 15 ms, pendant 6 s. Il rend deux instants, comptés depuis le lancement :
 
-- **première image** : la première capture où la fenêtre est peinte. `xwd` échoue tant que la fenêtre n'est pas affichée, si bien que c'est aussi l'instant où elle apparaît.
+- **première image peinte** : la première capture qui n'est pas d'une seule couleur. Une fenêtre affichée mais pas encore peinte est noire.
 - **image stable** : la première capture à partir de laquelle plus rien ne change.
 
 Pour chacun, le banc donne la médiane, le minimum et le maximum. Il fait varier deux choses :
 
 - **la base** :
-  - historique synthétique de 5 ans (300 jeux, 4 sessions par jour, 7 300 sessions), créé par `bench-stats` avec `TDJ_BENCH_KEEP=1` (voir [agregats.md](agregats.md)) puis copié avec l'accès à Internet coupé ;
+  - historique synthétique de 5 ans (300 jeux, 4 sessions par jour, 7 255 sessions), créé par `bench-stats` avec `TDJ_BENCH_KEEP=1` (voir [agregats.md](agregats.md)), l'accès à Internet coupé. Le banc décale l'historique pour qu'il finisse aujourd'hui, afin que l'accueil montre une semaine remplie : graphique, « Les plus joués » ;
   - ou base vide, créée par l'agent.
 - **l'agent** :
   - **chaud** : déjà lancé, comme après l'ouverture de session ;
   - **froid** : c'est l'interface qui le lance.
+
+Le banc ne touche ni aux données ni aux réglages de l'utilisateur. Il ne vise que l'agent dont le dossier de données est le sien.
 
 Conditions : conteneur Linux, 4 cœurs Xeon à 2,1 GHz, build release, sans autre charge, cache disque chaud. Sous Xvfb, le rendu est logiciel (llvmpipe).
 
@@ -24,24 +26,42 @@ Conditions : conteneur Linux, 4 cœurs Xeon à 2,1 GHz, build release, sans autr
 
 10 exécutions par cas :
 
-| Base | Agent | Première image (médiane, min – max) | Image stable (médiane, min – max) |
+| Base | Agent | Première image peinte (médiane, min – max) | Image stable (médiane, min – max) |
 | --- | --- | --- | --- |
-| 5 ans | chaud | 179 ms (166 – 187) | 471 ms (435 – 493) |
-| 5 ans | froid | 194 ms (181 – 215) | 491 ms (424 – 523) |
-| vide | chaud | 175 ms (160 – 183) | 468 ms (447 – 507) |
-| vide | froid | 193 ms (175 – 199) | 466 ms (457 – 532) |
+| 5 ans | chaud | 456 ms (428 – 473) | 466 ms (433 – 483) |
+| 5 ans | froid | 480 ms (435 – 512) | 488 ms (449 – 515) |
+| vide | chaud | 446 ms (425 – 459) | 459 ms (425 – 474) |
+| vide | froid | 467 ms (430 – 486) | 475 ms (443 – 499) |
 
-La première image est déjà l'accueil lisible : les onglets, le total du jour, la semaine et son graphique. L'image suivante, environ 0,3 s plus tard, ajoute seulement la ligne « Suivi actif » du bandeau, dans une place déjà réservée : rien ne bouge. L'accueil est donc lisible en moins de 0,2 s, plus de quinze fois sous le budget.
+Ce que montrent les captures :
+
+- La fenêtre apparaît, noire, vers 0,18 s.
+- La première image peinte est déjà l'accueil complet : onglets, bandeau du suivi, total du jour, semaine, graphique et « Les plus joués ».
+- Quand elle diffère de l'image stable, c'est d'une capture : le bandeau « Suivi actif » arrive dans une place déjà réservée, et rien ne bouge.
+
+L'accueil est donc lisible en moins de 0,5 s, environ 6 fois sous le budget.
+
+Les captures ne faussent pas la mesure. Avec une pause de 100 ms entre deux captures (`TDJ_BENCH_PAUSE_MS=100`, 5 exécutions), la première image peinte arrive à 481 ms (475 – 489).
 
 ## Ce qui limite
 
-- **Pas nos requêtes ni la taille de la base.** Une base de 5 ans et une base vide donnent les mêmes temps. Les agrégats de l'accueil prennent 0,2 ms ([agregats.md](agregats.md)).
-- **Pas l'agent.** Le lancer en plus (cas froid) coûte 15 à 20 ms à la première image. L'interface se connecte au socket de l'agent et reçoit l'état en direct 17 ms après son lancement, avant même l'ouverture de la fenêtre (relevé avec `strace`).
-- **GPUI.** Le reste du temps se passe dans le démarrage de GPUI et le premier rendu : la connexion à X, la lecture de toutes les polices du système, le rendu logiciel. Rien de cela n'est dans notre code.
-- **Le délai d'environ 0,3 s avant que la ligne du bandeau ne se peigne n'est pas expliqué.** L'état en direct est arrivé bien avant. GPUI redessine la fenêtre à la fréquence de l'écran (`randr`), sans attente côté interface. Le plus probable est la durée d'un rendu logiciel sous Xvfb. Il faudra le revoir sur un vrai matériel avant d'y toucher.
+- **Ni la taille de la base ni l'agent.**
+  - Une base de 5 ans et une base vide sont à 10 ms près. Les agrégats de l'accueil prennent 0,2 ms ([agregats.md](agregats.md)).
+  - Lancer l'agent en plus (cas froid) ajoute 15 à 25 ms en médiane, moins que l'écart entre deux exécutions.
+  - L'interface se connecte au socket de l'agent et reçoit l'état en direct 17 ms après son lancement, avant même l'ouverture de la fenêtre (relevé avec `strace`).
+- **Le démarrage de GPUI et le premier rendu.** Entre le lancement et la fenêtre peinte, `strace` montre trois choses, sans profil plus fin.
+  - **La recherche du pilote Vulkan** (llvmpipe ici).
+  - **Le moteur de texte de GPUI sous Linux** (cosmic-text). Il lit l'en-tête de toutes les polices du système au démarrage. Puis, pour chaque combinaison de famille et de graisse demandée, il rouvre chaque fichier de police du système (`cosmic_text::FontMatchKey::new` par `fontdb::Database::with_face_data`, pile relevée avec `strace -k`) : environ 300 ouvertures de fichiers ici, avec une soixantaine de polices installées. Ce coût croît avec le nombre de polices installées. Il est propre à Linux : Windows et macOS passent par les moteurs de texte du système.
+  - **Notre première mise en page et son rendu logiciel.**
 
 ## Décision
 
-Aucun changement de code. Le budget est tenu avec une large marge. Gagner 20 % ne pourrait se faire que dans GPUI.
+Aucun changement de code. Le budget est tenu avec une marge d'environ 6.
 
-Reste à mesurer sur matériel, avec une vraie carte graphique : Windows et macOS, ainsi qu'un premier lancement à froid après redémarrage, cache disque vide. Le conteneur ne permet pas de vider ce cache.
+Le seul levier repéré de notre côté serait de demander moins de combinaisons de famille et de graisse : deux familles en trois graisses, fixées par le design system. Mais nous n'avons pas mesuré ce que chaque combinaison coûte hors `strace`. Le gain resterait sous Linux, dans un temps déjà loin du budget.
+
+Reste à mesurer sur matériel, avec une vraie carte graphique :
+
+- Windows et macOS ;
+- un premier lancement à froid après redémarrage, cache disque vide (le conteneur ne permet pas de le vider) ;
+- un poste Linux avec beaucoup de polices installées.
