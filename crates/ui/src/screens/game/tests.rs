@@ -32,7 +32,6 @@ fn session(id: i64, start: &str, active: u64, is_open: bool) -> GameSession {
         active: minutes(active),
         launched: minutes(active + 5),
         is_open,
-        origin: GameId(1),
     }
 }
 

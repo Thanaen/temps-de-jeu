@@ -58,9 +58,6 @@ pub struct PriorTime {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GameSession {
     pub id: SessionId,
-    /// Son jeu d'origine : celui de la fiche, ou un jeu fusionné dans le
-    /// sien, qu'elle suit s'il en est séparé (FR-025).
-    pub origin: GameId,
     /// L'instant où elle a commencé : l'ordre des sessions, même jouées sous
     /// deux fuseaux.
     pub started_at: Timestamp,
@@ -138,7 +135,7 @@ impl ReadStore {
     fn detail_sessions(&self, id: GameId) -> Result<Vec<GameSession>> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT s.id, s.started_at, s.ended_at, s.utc_offset_min, s.active_ms,
-                    s.launched_ms, s.is_open, g.id
+                    s.launched_ms, s.is_open
              {COUNTED_FROM} {OF_GAME}
              ORDER BY s.started_at DESC, s.id DESC"
         ))?;
@@ -154,7 +151,6 @@ impl ReadStore {
                 active: millis(row.get(4)?),
                 launched: millis(row.get(5)?),
                 is_open: row.get(6)?,
-                origin: GameId(row.get(7)?),
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
