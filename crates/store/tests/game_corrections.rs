@@ -479,8 +479,13 @@ fn a_deleted_game_is_erased_with_its_history_and_detected_again() {
     let late = f.open(f.program("c:/jeux/lumen.exe", lumen));
 
     assert!(f.store.purge_expired(NOW + DELAY - 1).unwrap().is_empty());
-    let report = f.store.purge_expired(NOW + DELAY).unwrap();
-    assert_eq!((report.games, report.programs_deleted), (2, 2));
+    let mut report = f.store.purge_expired(NOW + DELAY).unwrap();
+    report.deleted_identities.sort();
+    assert_eq!(report.games, 2);
+    assert_eq!(
+        report.deleted_identities,
+        ["c:/jeux/asterie.exe", "c:/jeux/lumen.exe"]
+    );
     assert_eq!(report.sessions, 4, "{running:?} et {late:?} compris");
     for table in ["game", "game_source", "prior_time", "game_metadata"] {
         let n = f.count(&format!(

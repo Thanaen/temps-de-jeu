@@ -165,13 +165,13 @@ where
         };
         let outcome = match applied {
             Ok(Applied { forget, undo }) => {
+                // Leur session se clôt ou continue au sondage suivant, qui
+                // les réexamine : leur ligne existe encore. Un jeu dont le
+                // programme de tête est écarté prend la clé d'un autre
+                // (`stats_game`).
                 for identity in &forget {
                     self.recognizer.forget(identity);
                 }
-                // Un jeu dont le programme de tête est écarté prend la clé
-                // d'un autre : la session du programme écarté se clôt. Le
-                // sondage relit aussi le nom et le jeu en cours.
-                self.leads.retain(|_, key| !forget.contains(key));
                 // Une fusion ou une séparation change le jeu pour les stats
                 // des programmes qui tournent : le sondage suivant les
                 // regroupe avant d'écrire.
@@ -230,8 +230,8 @@ where
         match purged {
             Ok((report, next)) => {
                 self.next_purge = next;
-                if report.programs_deleted > 0 {
-                    self.drop_deleted_programs();
+                for identity in &report.deleted_identities {
+                    self.drop_program(identity);
                 }
             }
             Err(e) => {
@@ -241,28 +241,16 @@ where
         }
     }
 
-    /// La purge a effacé des programmes suivis, avec leur jeu (FR-026) :
-    /// l'agent oublie ce qu'il en avait conclu, et leur session ouverte, dont
-    /// la ligne n'existe plus. Un programme qui tourne encore est détecté de
-    /// nouveau au sondage suivant, et sa session repart de zéro.
-    fn drop_deleted_programs(&mut self) {
-        let store = &self.store;
-        let gone = self
-            .recognizer
-            .forget_where(|identity| match store.program(identity) {
-                Ok(program) => program.is_none(),
-                // La décision tient ; la session suivra son cours.
-                Err(e) => {
-                    report(e);
-                    false
-                }
-            });
-        for key in &gone {
-            self.tracker.forget(key);
-            self.open.remove(key);
-            self.unopened.remove(key);
-        }
-        self.leads.retain(|_, key| !gone.contains(key));
+    /// La purge a effacé le programme `key`, avec son jeu (FR-026) : l'agent
+    /// oublie ce qu'il en avait conclu, et sa session ouverte, dont la ligne
+    /// n'existe plus. S'il tourne encore, il est détecté de nouveau au
+    /// sondage suivant, et sa session repart de zéro.
+    fn drop_program(&mut self, key: &str) {
+        self.recognizer.forget(key);
+        self.tracker.forget(key);
+        self.open.remove(key);
+        self.unopened.remove(key);
+        self.leads.retain(|_, lead| lead != key);
     }
 }
 

@@ -133,21 +133,6 @@ impl Recognizer {
         self.stale.remove(identity);
     }
 
-    /// Oublie les programmes suivis dont l'identité vérifie `gone` (la
-    /// purge les a effacés) ; rend ces identités.
-    pub fn forget_where(&mut self, mut gone: impl FnMut(&str) -> bool) -> Vec<String> {
-        let forgotten: Vec<String> = self
-            .cache
-            .iter()
-            .filter(|(identity, decision)| matches!(decision, Decision::Track(_)) && gone(identity))
-            .map(|(identity, _)| identity.clone())
-            .collect();
-        for identity in &forgotten {
-            self.forget(identity);
-        }
-        forgotten
-    }
-
     pub fn tracked(&self, key: &str) -> Option<&Tracked> {
         match self.cache.get(key) {
             Some(Decision::Track(tracked)) => Some(tracked),

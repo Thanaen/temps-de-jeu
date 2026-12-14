@@ -10,11 +10,13 @@ use rusqlite::params;
 use crate::{Result, Store};
 
 /// Ce qu'une purge a retiré.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PurgeReport {
     pub sessions: usize,
     pub games: usize,
-    pub programs_deleted: usize,
+    /// Identités des programmes supprimés : l'agent oublie ce qu'il en
+    /// avait conclu.
+    pub deleted_identities: Vec<String>,
     /// Programmes écartés réduits à leur nom (FR-042).
     pub programs_reduced: usize,
 }
@@ -87,14 +89,15 @@ impl Store {
             ),
             params![now_ms],
         )?;
-        let programs_deleted = tx.execute(
-            &format!(
+        let deleted_identities = tx
+            .prepare(&format!(
                 "DELETE FROM program
                  WHERE state <> 'dismissed'
-                   AND (purge_after <= ?1 OR game_id IN ({EXPIRED_GAMES}))"
-            ),
-            params![now_ms],
-        )?;
+                   AND (purge_after <= ?1 OR game_id IN ({EXPIRED_GAMES}))
+                 RETURNING identity"
+            ))?
+            .query_map(params![now_ms], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
         let mut games = tx.execute("DELETE FROM game WHERE purge_after <= ?1", params![now_ms])?;
         for game in emptied {
             games += tx.execute(
@@ -108,7 +111,7 @@ impl Store {
         Ok(PurgeReport {
             sessions,
             games,
-            programs_deleted,
+            deleted_identities,
             programs_reduced,
         })
     }
@@ -238,7 +241,7 @@ mod tests {
             PurgeReport {
                 sessions: 2,
                 games: 1,
-                programs_deleted: 1,
+                deleted_identities: vec!["hades.exe".into()],
                 programs_reduced: 0
             }
         );
@@ -282,7 +285,7 @@ mod tests {
             PurgeReport {
                 sessions: 1,
                 games: 1,
-                programs_deleted: 0,
+                deleted_identities: Vec::new(),
                 programs_reduced: 1
             }
         );

@@ -275,6 +275,33 @@ fn a_deleted_running_game_restarts_from_zero_after_the_deadline() {
     );
 }
 
+/// La base ne sait plus lire les programmes au moment de la purge : l'agent
+/// oublie quand même ceux qu'elle a supprimés, et le jeu repart de zéro dès
+/// qu'elle les relit.
+#[test]
+fn a_deleted_running_game_restarts_even_if_programs_cannot_be_read_at_the_purge() {
+    let (_dir, mut world, mut agent) = setup();
+    let game = hades(&mut world, &mut agent);
+    undo_of(outcome(&mut agent, delete_game(game)));
+    agent.tick();
+    let sql = agent.store.connection();
+    sql.execute_batch("ALTER TABLE program DROP COLUMN decided_by_user")
+        .unwrap();
+    tick_until(&mut agent, &mut world, |agent| !exists(agent, game));
+    let sql = agent.store.connection();
+    sql.execute_batch(
+        "ALTER TABLE program ADD COLUMN decided_by_user INTEGER NOT NULL DEFAULT 0
+             CHECK (decided_by_user IN (0, 1))",
+    )
+    .unwrap();
+
+    let restarted_at = world.clock().now().0;
+    play(&mut agent, &mut world, 20, |_| {});
+    let current = agent.live().current.unwrap();
+    assert_eq!(current.name, "Hades");
+    assert!(current.session_started_at >= restarted_at, "{current:?}");
+}
+
 #[test]
 fn deleting_a_merged_or_missing_game_is_refused() {
     let (_dir, mut world, mut agent) = setup();
