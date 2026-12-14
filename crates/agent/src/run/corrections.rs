@@ -240,6 +240,4 @@ where
 }
 
 #[cfg(test)]
-mod game_tests;
-#[cfg(test)]
 mod tests;

@@ -3,56 +3,15 @@
 //! purge, et un jeu supprimé qui tourne encore repart de zéro.
 
 use tdj_core::clock::Clock;
-
 use tdj_core::model::{GameId, SessionId};
 use tdj_core::protocol::{ErrorCode, Outcome, UiMessage};
 use tdj_core::undo::UNDO_DELAY;
 
-use super::super::tests::{START, TestAgent, name, play, rows, setup};
-use super::tests::{games, hades, outcome, stop, tick_until, undo, undo_of};
-
-fn game_named(agent: &TestAgent, name: &str) -> GameId {
-    let sql = "SELECT id FROM game WHERE detected_name = ?1";
-    GameId(
-        agent
-            .store
-            .connection()
-            .query_row(sql, [name], |r| r.get(0))
-            .unwrap(),
-    )
-}
-
-fn exists(agent: &TestAgent, game: GameId) -> bool {
-    let sql = "SELECT COUNT(*) FROM game WHERE id = ?1";
-    let n: i64 = agent
-        .store
-        .connection()
-        .query_row(sql, [game.0], |r| r.get(0))
-        .unwrap();
-    n == 1
-}
-
-fn closed_session(agent: &TestAgent) -> SessionId {
-    let sql = "SELECT id FROM session WHERE is_open = 0";
-    SessionId(
-        agent
-            .store
-            .connection()
-            .query_row(sql, [], |r| r.get(0))
-            .unwrap(),
-    )
-}
-
-fn open_session(agent: &TestAgent) -> SessionId {
-    let sql = "SELECT id FROM session WHERE is_open = 1 ORDER BY id LIMIT 1";
-    SessionId(
-        agent
-            .store
-            .connection()
-            .query_row(sql, [], |r| r.get(0))
-            .unwrap(),
-    )
-}
+use super::{
+    closed_session, exists, game_named, games, hades, open_session, outcome, stop, tick_until,
+    undo, undo_of,
+};
+use crate::run::tests::{START, TestAgent, name, play, rows, setup};
 
 fn rename(game: GameId, name: &str) -> UiMessage {
     UiMessage::RenameGame {
