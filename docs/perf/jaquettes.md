@@ -4,46 +4,48 @@ Passage performance du 2026-12-14 (#117). Secteur : ce que coûtent les jaquette
 
 ## Ce qui limitait
 
-Le relais sert les jaquettes des boutiques en 600 × 900. L'agent les enregistrait telles quelles. Or la plus grande jaquette affichée fait 96 px de large (fiche d'un jeu) ; les autres 28 à 48 px.
+Le relais sert les jaquettes des boutiques en 600 × 900. L'agent les enregistrait telles quelles. Or la plus grande jaquette affichée fait 96 px de large (fiche d'un jeu) ; les autres 28 à 40 px.
 
-L'interface (GPUI) décode chaque image entière en BGRA (`decode_static_image`, 4 octets par pixel, soit 2,2 Mo pour 600 × 900) et la garde tant qu'elle tourne, sans jamais l'évincer. Mesurée, une jaquette d'origine coûte même environ 9 Mo à l'interface (voir plus bas) : le rendu en garde d'autres copies. La réduction au dessin, sans mipmaps, rend en plus les petites vignettes granuleuses.
+L'interface (GPUI) décode chaque image entière en BGRA (`decode_static_image`, 4 octets par pixel, soit 2,2 Mo pour 600 × 900) et la garde tant qu'elle tourne, sans jamais l'évincer. Elle la copie aussi dans l'atlas de textures du rendu, dont une page fait au moins 1024 × 1024 (4 Mio) : une jaquette de 600 × 900 occupe une page à elle seule, alors qu'une quinzaine de jaquettes de 192 × 288 tiennent dans une page. La réduction au dessin, sans mipmaps, rend en plus les petites vignettes granuleuses.
 
 ## Bancs
 
-Deux bancs, sur 16 images photographiques recadrées en 600 × 900 (13 JPEG de qualité 90, 2 PNG, 1 WebP, 2,6 Mo en tout), comme les jaquettes des boutiques. Les images ne sont pas dans le dépôt : n'importe quel dossier d'images convient. Celles-ci viennent des données d'exemple de scikit-image.
+Deux bancs, sur 16 images photographiques recadrées en 600 × 900 (13 JPEG de qualité 90, 2 PNG, 1 WebP avec perte ; 2,6 Mo en tout), comme les jaquettes des boutiques. Les images ne sont pas dans le dépôt : n'importe quel dossier d'images convient. Celles-ci viennent des données d'exemple de scikit-image.
 
-- `TDJ_BENCH_COVERS=<dossier> cargo test --release -p tdj-agent --lib bench_covers -- --ignored --nocapture` (`crates/agent/src/covers/shrink/tests.rs`) : taille sur le disque, octets décodés comme le fait l'interface, temps de décodage et de réduction ; médiane de 5 exécutions par image.
-- `scripts/bench-covers-ui.sh <binaire> <dossier> orig|small|none` : mémoire résidente de la vraie interface sous Xvfb, onglet Jeux ouvert, une jaquette par image ; `none` donne le plancher sans jaquette.
+- `TDJ_BENCH_COVERS=<dossier> cargo test --release -p tdj-agent --lib covers::shrink::tests::bench -- --ignored --nocapture` (`crates/agent/src/covers/shrink/tests/bench.rs`) : taille sur le disque, octets décodés comme le fait l'interface, temps de décodage et de réduction ; médiane de 5 exécutions par image (`TDJ_BENCH_RUNS`).
+- `scripts/bench-covers-ui.sh <binaire> <dossier> orig|small|none [exécutions]` : mémoire résidente de la vraie interface sous Xvfb, onglet Jeux ouvert, une jaquette par image ; `none` donne le plancher sans jaquette. Le script vérifie que les jaquettes sont bien réduites (`small`) ou intactes (`orig`) avant de mesurer.
 
-Conditions : conteneur Linux 6.18, 4 cœurs Xeon à 2,3 GHz, build release, rendu logiciel (llvmpipe) sous Xvfb, sans autre charge.
+Conditions : conteneur Linux 6.18, 4 cœurs Xeon à 2,3 GHz, build release, sans autre charge. Sous Xvfb, le rendu est logiciel (llvmpipe) : les pages de l'atlas sont dans la mémoire du processus et comptent dans sa mémoire résidente. Avec une vraie carte graphique, elles sont en mémoire vidéo : la mémoire résidente ne garde alors que les images décodées (34,6 → 3,5 Mo pour ces 16 jaquettes), dans le même rapport.
 
 ## Changement
 
-L'agent réduit chaque jaquette à 192 px de large (deux fois la plus grande affichée, pour les écrans à haute densité), filtre Lanczos 3, dans son format d'origine : JPEG de qualité 85, PNG, ou WebP sans perte (le seul encodeur WebP disponible). La transparence est gardée. Une image plus étroite, ou qui ne se décode pas, est gardée telle quelle.
+L'agent réduit chaque jaquette à 192 px de large (`tdj_store::COVER_SAVED_WIDTH` : deux fois la plus grande affichée, pour les écrans à haute densité ; l'interface vérifie à la compilation qu'elle n'en affiche pas de plus grande), filtre Lanczos 3. JPEG de qualité 85 et PNG gardent leur format. Un WebP opaque devient un JPEG : le seul encodeur WebP disponible est sans perte et ferait grossir le fichier ; un WebP transparent reste en WebP sans perte. La transparence est gardée. Restent telles quelles : une image plus étroite, animée (elle serait figée), de plus de 8 192 px de côté ou illisible ; l'agent ne décode jamais plus de 64 Mio pour une jaquette.
 
-- Une jaquette qui arrive est réduite sur le fil de la requête, pas sur celui du suivi : 12 ms par jaquette en médiane, une seule fois.
-- Les jaquettes déjà enregistrées par une version d'avant sont réduites au démarrage de l'agent, sur un fil à part, sous le même nom. Seul l'en-tête d'une jaquette déjà réduite est lu : ce passage ne coûte presque rien aux démarrages suivants.
+- Une jaquette qui arrive est réduite sur le fil de la requête, pas sur celui du suivi : environ 15 ms par jaquette, une seule fois.
+- Les jaquettes déjà enregistrées par une version d'avant sont réduites au démarrage de l'agent, sur un fil à part, sous le même nom (le format se lit dans les octets, pas dans l'extension). La décision se prend sur l'en-tête : une jaquette déjà réduite n'est pas décodée. Une interface ouverte pendant ce passage garde l'image d'avant jusqu'à sa fermeture. Le ménage du dossier laisse les fichiers temporaires de moins d'une minute, ceux d'une écriture en cours.
 
 ## Résultats
 
-Interface, mémoire résidente, 3 exécutions (les écarts restent sous 3 Mo) :
+Interface, mémoire résidente sous Xvfb (llvmpipe), 3 exécutions :
 
 | | Mémoire résidente | Due aux jaquettes |
 | --- | --- | --- |
-| sans jaquette (plancher) | 204,6 – 205,0 Mo | — |
-| jaquettes d'origine | 349,4 – 352,1 Mo | 145 Mo |
-| jaquettes réduites | 216,7 – 217,9 Mo | 12 Mo (÷12) |
+| sans jaquette (plancher) | 205,1 – 205,8 Mo | — |
+| jaquettes d'origine | 346,0 – 348,3 Mo | 142 Mo |
+| jaquettes réduites | 215,9 – 217,9 Mo | 11 Mo (÷13) |
 
-Banc des 16 images, 3 exécutions identiques au dixième près :
+Banc des 16 images, 3 exécutions (tailles identiques, temps en somme des médianes) :
 
 | | Avant | Après |
 | --- | --- | --- |
-| disque | 2 567 488 o | 451 763 o (÷5,7) |
+| disque | 2 567 488 o | 422 571 o (÷6,1) |
 | octets décodés par l'interface | 34 560 000 o | 3 538 944 o (÷9,8) |
-| temps de décodage (somme des médianes) | 49,3 – 53,9 ms | 5,6 – 5,9 ms (÷9) |
+| temps de décodage | 56,5 – 68,6 ms | 6,0 – 7,3 ms (÷9,4) |
 
-Garde-fou par comptage (`a_shop_cover_is_shrunk_to_the_kept_width_in_its_format`) : une jaquette de 600 × 900 sort en 192 × 288, l'interface en décode au moins neuf fois moins d'octets, et le fichier fait moins d'un tiers de l'original.
+Garde-fou par comptage (`a_shop_cover_is_shrunk_to_the_saved_width_in_its_format`) : une jaquette de 600 × 900 sort en 192 × 288, l'interface en décode au moins neuf fois moins d'octets, et le fichier fait moins d'un tiers de l'original.
 
 ## Ce qui reste
 
-Le popover, qui est un nouveau processus à chaque ouverture, redécode ses jaquettes à chaque fois. Elles sont maintenant dix fois plus petites ; le mesurer n'aurait de sens qu'avec le popover sur un vrai bureau.
+- Un PNG à palette sort en couleurs pleines : son fichier peut grossir un peu, sa mémoire décodée baisse quand même dix fois.
+- Seule la largeur est bornée : une image très haute et étroite resterait grande. Les jaquettes sont au format 2:3.
+- Le popover, nouveau processus à chaque ouverture, redécode ses jaquettes à chaque fois ; elles sont maintenant dix fois plus petites.

@@ -55,8 +55,10 @@ enum Grouping {
     Weeks,
 }
 
-/// Côté du visuel du jeu.
+/// Côté du visuel du jeu : la plus grande jaquette affichée.
 const COVER: f32 = 96.;
+// L'agent enregistre les jaquettes au double de cette largeur, pas plus.
+const _: () = assert!(COVER as u32 * 2 <= tdj_store::COVER_SAVED_WIDTH);
 
 /// Place du bouton « … » d'une session, réservée (DESIGN.md, règle 1).
 const MORE_WIDTH: gpui::Pixels = px(32.);
