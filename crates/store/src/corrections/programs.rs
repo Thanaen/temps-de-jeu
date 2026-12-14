@@ -9,16 +9,15 @@ use tdj_core::protocol::NotGameTarget;
 use tdj_core::undo::purge_deadline;
 
 use super::{Before, Erasure, GameRow, Refused, Sessions, game, mark_sessions};
-use crate::counted::under_game;
+use crate::counted::game_programs;
 use crate::write::game_for_title;
 use crate::{Result, Store};
 
 /// Programmes écartables d'un jeu : les siens et ceux des jeux fusionnés
 /// dans celui-ci, qui s'affichent sous lui.
 const GAME_PROGRAMS: &str = concat!(
-    "SELECT id, identity, state, game_id, decided_by_user FROM program
-     WHERE state <> 'dismissed' AND purge_after IS NULL AND game_id IN ",
-    under_game!()
+    "SELECT id, identity, state, game_id, decided_by_user ",
+    game_programs!()
 );
 
 fn before(row: &rusqlite::Row<'_>) -> rusqlite::Result<Before> {

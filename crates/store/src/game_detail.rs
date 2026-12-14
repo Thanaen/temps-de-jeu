@@ -14,7 +14,7 @@ use jiff::civil::DateTime;
 use rusqlite::OptionalExtension;
 use tdj_core::model::{GameId, Launcher, SessionId};
 
-use crate::counted::{COUNTED_FROM, GAME_NAME, OF_GAME};
+use crate::counted::{COUNTED_FROM, GAME_NAME, OF_GAME, game_programs};
 use crate::library::AbsorbedGame;
 use crate::stats::{DayTotal, date_column, millis, timestamp, wall_time};
 use crate::{ReadStore, Result};
@@ -41,6 +41,10 @@ pub struct GameDetail {
     pub sessions: Vec<GameSession>,
     /// Les jeux fusionnés dans le sien, qu'on peut en séparer (FR-025).
     pub absorbed: Vec<AbsorbedGame>,
+    /// Il a au moins un programme suivi : « Ce n'est pas un jeu » a de quoi
+    /// écarter. Un jeu connu de son seul launcher n'en a pas ; c'est
+    /// « Supprimer le jeu » qui s'applique.
+    pub has_programs: bool,
 }
 
 /// Temps compté par un launcher avant le début du suivi.
@@ -105,6 +109,11 @@ impl ReadStore {
                 .absorbed_games(Some(id))?
                 .remove(&id)
                 .unwrap_or_default(),
+            has_programs: self.conn.query_row(
+                concat!("SELECT EXISTS (SELECT 1 ", game_programs!(), ")"),
+                [id.0],
+                |row| row.get(0),
+            )?,
         };
         snapshot.commit()?;
         Ok(Some(detail))

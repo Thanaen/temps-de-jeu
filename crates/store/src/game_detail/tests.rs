@@ -206,6 +206,37 @@ fn a_game_known_only_from_its_launcher_has_no_session() {
     );
 }
 
+/// « Ce n'est pas un jeu » n'est proposé qu'à un jeu qui a un programme à
+/// écarter : un jeu connu de son seul launcher n'en a pas.
+#[test]
+fn a_game_has_programs_until_they_are_all_dismissed() {
+    let mut history = history();
+    assert!(detail(&history, history.asterie).has_programs);
+    let imported = history
+        .store
+        .game_for_title(
+            &tdj_core::identity::Title {
+                name: "Potager".into(),
+                source: tdj_core::model::SourceKind::Launcher(Launcher::Gog),
+                external_id: "potager".into(),
+            },
+            0,
+        )
+        .unwrap();
+    assert!(!detail(&history, imported).has_programs);
+    // Les programmes d'un jeu fusionné dans le sien comptent.
+    history.sql(
+        "UPDATE program SET state = 'dismissed' WHERE game_id = ?1",
+        [history.asterie.0],
+    );
+    assert!(!detail(&history, history.asterie).has_programs);
+    history.sql(
+        "UPDATE game SET merged_into = ?2 WHERE id = ?1",
+        params![history.prototype.0, history.asterie.0],
+    );
+    assert!(detail(&history, history.asterie).has_programs);
+}
+
 #[test]
 fn an_open_session_is_marked_with_its_last_checkpoint() {
     let history = history();

@@ -31,6 +31,19 @@ macro_rules! under_game {
 }
 pub(crate) use under_game;
 
+/// Les programmes suivis du jeu `?1` et des jeux fusionnés dans le sien,
+/// que « Ce n'est pas un jeu » écarte : ni déjà écartés, ni en cours
+/// d'effacement. Une macro, comme [`under_game`].
+macro_rules! game_programs {
+    () => {
+        concat!(
+            "FROM program WHERE state <> 'dismissed' AND purge_after IS NULL AND game_id IN ",
+            crate::counted::under_game!()
+        )
+    };
+}
+pub(crate) use game_programs;
+
 /// Condition à ajouter à [`COUNTED_FROM`] pour les sessions comptées du jeu
 /// `?1`. `t.id = ?1` les définit : le jeu pour les stats est `?1`. La
 /// condition sur `s.origin_game_id` (le jeu ou un jeu fusionné dans le sien)

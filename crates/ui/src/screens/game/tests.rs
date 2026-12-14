@@ -59,6 +59,7 @@ fn detail(sessions: Vec<GameSession>) -> GameDetail {
         days,
         sessions,
         absorbed: Vec::new(),
+        has_programs: true,
     }
 }
 
