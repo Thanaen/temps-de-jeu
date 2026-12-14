@@ -7,8 +7,8 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext as _, Context, Div, Entity, Focusable as _, InteractiveElement as _,
-    MouseButton, ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Window, div, px,
+    MouseButton, ParentElement as _, Rgba, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 /// Les gestes du champ qu'un écran peut prendre avant lui, pour le relier à
 /// sa liste (`capture_action` sur [`SearchField::element`]).
@@ -87,12 +87,14 @@ impl SearchField {
         self.state.update(cx, |state, cx| state.focus(window, cx));
     }
 
-    /// Le champ, posé sur `bg_app` ; la largeur est à l'appelant. `label`
-    /// sert de texte indicatif et de nom accessible.
+    /// Le champ, posé sur `background` (la marge de l'anneau de focus) ; la
+    /// largeur est à l'appelant. `label` sert de texte indicatif et de nom
+    /// accessible.
     pub fn element(
         &self,
         id: &'static str,
         label: String,
+        background: Rgba,
         colors: &Colors,
         window: &mut Window,
         cx: &mut App,
@@ -121,10 +123,11 @@ impl SearchField {
         });
         let clear = (!self.is_empty(cx))
             .then(|| self.clear_button(id, cx.global::<I18n>().text(Text::SearchClear), colors));
-        let ring = focus_ring(colors, colors.bg_app);
+        let ring = focus_ring(colors, background);
         let state = self.state.clone();
         div()
             .id(id)
+            .debug_selector(move || id.to_owned())
             .flex_none()
             .h(size::CONTROL_HEIGHT)
             .flex()

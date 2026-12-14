@@ -53,6 +53,10 @@ pub struct Anchor {
     /// Elle passe sous cet élément plutôt que sous celui qu'elle décrit : le
     /// nom du bandeau a son infobulle sous le bandeau.
     pub below: Option<BoundsCell>,
+    /// Elle se pose à côté de cet élément, à la hauteur de celui qu'elle
+    /// décrit : l'entrée d'un menu a son infobulle à côté du menu, qui ne
+    /// cache pas les entrées suivantes.
+    pub beside: Option<BoundsCell>,
 }
 
 impl Anchor {
@@ -60,6 +64,7 @@ impl Anchor {
         Anchor {
             align: Align::Start,
             below: None,
+            beside: None,
         }
     }
 
@@ -67,11 +72,22 @@ impl Anchor {
         Anchor {
             align: Align::End,
             below: None,
+            beside: None,
+        }
+    }
+
+    /// À côté de `menu`, à la hauteur de l'entrée décrite.
+    pub fn beside(menu: &BoundsCell) -> Anchor {
+        Anchor {
+            beside: Some(Rc::clone(menu)),
+            ..Anchor::start()
         }
     }
 }
 
 const GAP: Pixels = px(4.);
+/// Écart entre un menu et l'infobulle posée à côté.
+const BESIDE_GAP: Pixels = px(8.);
 const WINDOW_MARGIN: Pixels = px(8.);
 const MAX_WIDTH: Pixels = px(360.);
 
@@ -147,14 +163,14 @@ pub fn with_tooltip(
                     .as_ref()
                     .and_then(|b| b.get())
                     .unwrap_or(bounds);
-                Some(Tooltip::placed(
-                    text,
-                    bounds,
-                    floor,
-                    anchor.align,
-                    window,
-                    cx,
-                ))
+                let place = match anchor.beside.as_ref().and_then(|b| b.get()) {
+                    Some(menu) => Place::Beside(menu),
+                    None => Place::Below {
+                        floor,
+                        align: anchor.align,
+                    },
+                };
+                Some(Tooltip::placed(text, bounds, place, window, cx))
             });
             match placed {
                 Some(tooltip) => cx.new(|_| tooltip).into(),
@@ -180,6 +196,27 @@ pub struct Tooltip {
     dy: Pixels,
 }
 
+/// Où se pose le cadre.
+#[derive(Clone, Copy)]
+enum Place {
+    /// Sous `floor`, un bord sur celui de l'élément.
+    Below { floor: Bounds<Pixels>, align: Align },
+    /// À gauche du menu, à 8 px, à la hauteur de l'élément ; à droite s'il
+    /// manque de place.
+    Beside(Bounds<Pixels>),
+}
+
+/// Le bord gauche d'un cadre de `width` posé à côté d'un menu : à gauche,
+/// son bord droit à 8 px du menu ; à droite si la fenêtre n'a pas la place.
+fn beside_left(menu: Bounds<Pixels>, width: Pixels, viewport: Pixels) -> Pixels {
+    let left = menu.left() - BESIDE_GAP - width;
+    if left >= WINDOW_MARGIN {
+        left
+    } else {
+        (menu.right() + BESIDE_GAP).min(viewport - WINDOW_MARGIN - width)
+    }
+}
+
 /// Le haut du cadre : sous `floor_bottom`, ou, si le bas dépasserait la
 /// fenêtre moins sa marge, au-dessus de l'élément (bas = `element_top` - 4 px).
 fn top_of(floor_bottom: Pixels, element_top: Pixels, height: Pixels, window: Pixels) -> Pixels {
@@ -195,8 +232,7 @@ impl Tooltip {
     fn placed(
         text: SharedString,
         element: Bounds<Pixels>,
-        floor: Bounds<Pixels>,
-        align: Align,
+        place: Place,
         window: &Window,
         cx: &App,
     ) -> Tooltip {
@@ -205,25 +241,32 @@ impl Tooltip {
         let width =
             (text_width(window, &text, type_size::SMALL, FontWeight::NORMAL) + frame + px(1.))
                 .min(MAX_WIDTH);
-        let viewport = window.viewport_size().width;
-        let left = match align {
-            Align::Start => element.left(),
-            Align::End => element.right() - width,
-        };
-        let left = left
-            .min(viewport - WINDOW_MARGIN - width)
-            .max(WINDOW_MARGIN);
-        // Elle reste dans la fenêtre : si le bas ne tient pas, elle se pose au
-        // -dessus de l'élément, à 4 px.
+        let viewport = window.viewport_size();
         let lines = wrapped_lines(window, &text, type_size::SMALL, width - frame - px(1.));
         let height =
             type_size::SMALL * type_size::LINE_HEIGHT_TEXT * lines as f32 + space::S1 * 2. + px(2.);
-        let top = top_of(
-            floor.bottom(),
-            element.top(),
-            height,
-            window.viewport_size().height,
-        );
+        let (left, top) = match place {
+            Place::Below { floor, align } => {
+                let left = match align {
+                    Align::Start => element.left(),
+                    Align::End => element.right() - width,
+                };
+                let left = left
+                    .min(viewport.width - WINDOW_MARGIN - width)
+                    .max(WINDOW_MARGIN);
+                // Elle reste dans la fenêtre : si le bas ne tient pas, elle se
+                // pose au-dessus de l'élément, à 4 px.
+                let top = top_of(floor.bottom(), element.top(), height, viewport.height);
+                (left, top)
+            }
+            Place::Beside(menu) => {
+                let top = element
+                    .top()
+                    .min(viewport.height - WINDOW_MARGIN - height)
+                    .max(WINDOW_MARGIN);
+                (beside_left(menu, width, viewport.width), top)
+            }
+        };
         // GPUI pose le point à 1 px du curseur.
         let origin = window.mouse_position() + point(px(1.), px(1.));
         Tooltip {
@@ -279,5 +322,18 @@ mod tests {
         assert_eq!(top_of(px(548.), px(520.), height, window), px(552.));
         // Un pixel de plus : au-dessus de l'élément, son bas à 4 px du haut.
         assert_eq!(top_of(px(549.), px(520.), height, window), px(476.));
+    }
+
+    /// Une entrée de menu a son infobulle à côté du menu, à gauche, son
+    /// bord droit à 8 px du menu ; à droite si la place manque à gauche.
+    #[test]
+    fn a_menu_tooltip_sits_beside_the_menu() {
+        let menu =
+            |left: f32| Bounds::new(point(px(left), px(100.)), gpui::size(px(240.), px(200.)));
+        assert_eq!(beside_left(menu(600.), px(180.), px(1200.)), px(412.));
+        // 8 px de marge à gauche : encore à gauche.
+        assert_eq!(beside_left(menu(196.), px(180.), px(1200.)), px(8.));
+        // Un pixel de moins : à droite du menu.
+        assert_eq!(beside_left(menu(195.), px(180.), px(1200.)), px(443.));
     }
 }

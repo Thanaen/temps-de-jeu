@@ -64,7 +64,8 @@ pub enum Look {
 /// Un bouton carré qui ne montre qu'une icône : « Mois précédent ». `label`
 /// est son infobulle et son nom lu, sauf si `aria` en donne un plus précis
 /// (« Corriger Astérie », DESIGN.md, règle 21). `open` : le menu qu'il ouvre
-/// est affiché, et l'infobulle ne vient pas le couvrir. `on_click` est
+/// est affiché ; le bouton se montre enfoncé, et l'infobulle ne vient pas
+/// couvrir le menu. `on_click` est
 /// `None` quand il est désactivé.
 #[allow(clippy::too_many_arguments)]
 pub fn icon_button(
@@ -114,6 +115,15 @@ pub fn icon_button(
             .border_color(colors.border_strong)
             .bg(colors.bg_raised),
         Look::Ghost => button,
+    };
+    // Son menu ouvert, le bouton reste enfoncé (design-system.md, section 4).
+    let button = if open {
+        button
+            .border_1()
+            .border_color(colors.border_strong)
+            .bg(colors.bg_hover)
+    } else {
+        button
     };
     let button = match on_click {
         Some(on_click) => button

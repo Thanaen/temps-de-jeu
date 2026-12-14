@@ -21,6 +21,7 @@ pub enum Icon {
     More,
     Merge,
     Split,
+    Ban,
     Trash,
 }
 
@@ -43,6 +44,7 @@ impl Icon {
             Icon::More => include_bytes!("../assets/icons/more.svg"),
             Icon::Merge => include_bytes!("../assets/icons/merge.svg"),
             Icon::Split => include_bytes!("../assets/icons/split.svg"),
+            Icon::Ban => include_bytes!("../assets/icons/ban.svg"),
             Icon::Trash => include_bytes!("../assets/icons/trash.svg"),
         }
     }

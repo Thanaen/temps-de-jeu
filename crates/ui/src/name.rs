@@ -80,15 +80,34 @@ pub fn program_label(id: impl Into<ElementId>, name: &str, style: NameStyle) -> 
     )
 }
 
-fn label(
+/// Une entrée de menu, coupée par la fin si la place manque : l'infobulle,
+/// posée à côté du menu `menu`, dit alors `full`, le nom seul sans le verbe
+/// de l'entrée (« Prototype Lumen », pas « Séparer Prototype Lumen » :
+/// DESIGN.md, règle 13).
+pub fn menu_label(
     id: impl Into<ElementId>,
-    shown: SharedString,
-    full: SharedString,
+    shown: &str,
+    full: &str,
     style: NameStyle,
-    below: Option<BoundsCell>,
+    menu: &BoundsCell,
 ) -> Stateful<Div> {
+    let shown = SharedString::from(shown.to_owned());
+    let full = SharedString::from(full.to_owned());
     let written = shown.clone();
-    let label = div()
+    with_tooltip(
+        line(id, shown, style),
+        Anchor::beside(menu),
+        move |window, bounds| {
+            let cut = text_width(window, &written, style.size, style.weight)
+                > bounds.size.width + gpui::px(0.5);
+            cut.then(|| full.clone())
+        },
+    )
+}
+
+/// Le texte sur une ligne, coupé par la fin.
+fn line(id: impl Into<ElementId>, shown: SharedString, style: NameStyle) -> Stateful<Div> {
+    div()
         .id(id)
         .flex_1()
         .min_w_0()
@@ -100,7 +119,18 @@ fn label(
         .font_weight(style.weight)
         .line_height(relative(style.line_height))
         .text_color(style.color)
-        .child(shown);
+        .child(shown)
+}
+
+fn label(
+    id: impl Into<ElementId>,
+    shown: SharedString,
+    full: SharedString,
+    style: NameStyle,
+    below: Option<BoundsCell>,
+) -> Stateful<Div> {
+    let written = shown.clone();
+    let label = line(id, shown, style);
     let anchor = Anchor {
         below,
         ..Anchor::start()

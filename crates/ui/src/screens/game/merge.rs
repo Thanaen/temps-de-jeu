@@ -137,7 +137,14 @@ impl Merge {
         };
         let field = self
             .field
-            .element("merge-search", search_label, colors, window, cx)
+            .element(
+                "merge-search",
+                search_label,
+                colors.bg_raised,
+                colors,
+                window,
+                cx,
+            )
             .w_full()
             .capture_action(cx.listener(|sheet, _: &MoveDown, _, cx| {
                 if let Some(Popup::Merge(merge)) = &mut sheet.popup {

@@ -19,10 +19,10 @@ use gpui::{
 };
 
 use crate::icon::Icon;
-use crate::name::{NameStyle, name_label};
+use crate::name::{NameStyle, menu_label};
 use crate::shell::{FocusNext, FocusPrevious};
 use crate::theme::{Colors, radius, space, type_size};
-use crate::tooltip::{Anchor, with_tooltip};
+use crate::tooltip::{Anchor, BoundsCell, measure, with_tooltip};
 
 /// Largeur d'un menu ; il s'élargit pour un nom long, jusqu'à
 /// [`MAX_WIDTH`].
@@ -42,9 +42,12 @@ pub struct Item {
     /// En `danger` : ce qui supprime.
     pub danger: bool,
     /// Ce que l'entrée explique en infobulle (« Ce n'est pas un jeu »,
-    /// « Supprimer le jeu ») ; sans elle, l'infobulle donne le libellé
-    /// entier quand il est coupé, et seulement alors.
+    /// « Supprimer le jeu ») ; sans elle, l'infobulle donne le nom entier
+    /// quand le libellé est coupé, et seulement alors.
     pub tip: Option<String>,
+    /// Le nom que l'infobulle donne quand le libellé est coupé : le jeu seul
+    /// de « Séparer Prototype Lumen ». Le libellé entier, sans lui.
+    pub name: Option<String>,
     pub focus: FocusHandle,
     pub on_click: OnClick,
 }
@@ -63,6 +66,7 @@ impl Item {
             label,
             danger: false,
             tip: None,
+            name: None,
             focus: focus.clone(),
             on_click: Box::new(on_click),
         }
@@ -75,6 +79,11 @@ impl Item {
 
     pub fn tip(mut self, tip: String) -> Item {
         self.tip = Some(tip);
+        self
+    }
+
+    pub fn name(mut self, name: String) -> Item {
+        self.name = Some(name);
         self
     }
 }
@@ -104,10 +113,12 @@ pub fn menu(
         })
         .collect();
     let on_close = std::rc::Rc::new(on_close);
+    // Les infobulles des entrées se posent à côté du menu.
+    let bounds = BoundsCell::default();
     let children: Vec<AnyElement> = entries
         .into_iter()
         .map(|entry| match entry {
-            Entry::Item(item) => item_element(item, colors).into_any_element(),
+            Entry::Item(item) => item_element(item, colors, &bounds).into_any_element(),
             Entry::Separator => div()
                 .my(space::S1)
                 .h(px(1.))
@@ -136,6 +147,8 @@ pub fn menu(
         .p(space::S1)
         .flex()
         .flex_col()
+        .relative()
+        .child(measure(&bounds))
         // Tab ne se promène pas dans un menu : il le quitte, le focus rendu
         // au bouton qui l'a ouvert.
         .capture_action(move |_: &FocusNext, window, cx| {
@@ -224,7 +237,7 @@ fn go(focus: &[FocusHandle], at: usize, window: &mut Window, cx: &mut App) {
     }
 }
 
-fn item_element(item: Item, colors: &Colors) -> Stateful<Div> {
+fn item_element(item: Item, colors: &Colors, menu: &BoundsCell) -> Stateful<Div> {
     let color = if item.danger {
         colors.danger
     } else {
@@ -234,16 +247,17 @@ fn item_element(item: Item, colors: &Colors) -> Stateful<Div> {
     let on_click = item.on_click;
     let selector = item.id.to_string();
     let label = SharedString::from(item.label.clone());
-    let text = name_label(
+    let text = menu_label(
         (item.id.clone(), "label"),
         &item.label,
+        item.name.as_deref().unwrap_or(&item.label),
         NameStyle {
             size: type_size::SMALL,
             weight: FontWeight::MEDIUM,
             color,
             line_height: 1.,
         },
-        None,
+        menu,
     );
     let row = div()
         .id(item.id)
@@ -272,7 +286,7 @@ fn item_element(item: Item, colors: &Colors) -> Stateful<Div> {
     match item.tip {
         Some(tip) => {
             let tip = SharedString::from(tip);
-            with_tooltip(row, Anchor::start(), move |_, _| Some(tip.clone()))
+            with_tooltip(row, Anchor::beside(menu), move |_, _| Some(tip.clone()))
         }
         None => row,
     }

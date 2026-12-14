@@ -288,7 +288,10 @@ impl GameSheet {
             .flex_col()
             .gap(space::S1)
             .child(name)
-            .child(dots("game-meta", meta(view, self.today, i18n), colors));
+            .child(
+                dots("game-meta", meta(view, self.today, i18n), colors)
+                    .debug_selector(|| "game-meta".to_owned()),
+            );
         let shown_name = self.pending_name.as_deref().unwrap_or(&detail.name);
         let pencil = icon_button(
             "game-rename",
@@ -450,24 +453,27 @@ impl GameSheet {
                 } else {
                     for absorbed in &detail.absorbed {
                         let target = absorbed.clone();
-                        entries.push(Entry::Item(Item::new(
-                            ("menu-split", absorbed.id.0 as u64),
-                            Icon::Split,
-                            i18n.template(Template::GameSplit {
-                                name: &absorbed.name,
-                            }),
-                            &next(),
-                            cx.listener(move |sheet, _: &ClickEvent, window, cx| {
-                                sheet.split(target.clone(), window, cx);
-                            }),
-                        )));
+                        entries.push(Entry::Item(
+                            Item::new(
+                                ("menu-split", absorbed.id.0 as u64),
+                                Icon::Split,
+                                i18n.template(Template::GameSplit {
+                                    name: &absorbed.name,
+                                }),
+                                &next(),
+                                cx.listener(move |sheet, _: &ClickEvent, window, cx| {
+                                    sheet.split(target.clone(), window, cx);
+                                }),
+                            )
+                            .name(absorbed.name.clone()),
+                        ));
                     }
                 }
                 if detail.has_programs {
                     entries.push(Entry::Item(
                         Item::new(
                             "menu-not-game",
-                            Icon::Close,
+                            Icon::Ban,
                             i18n.text(Text::ProgramNotGame),
                             &next(),
                             cx.listener(|sheet, _: &ClickEvent, window, cx| {

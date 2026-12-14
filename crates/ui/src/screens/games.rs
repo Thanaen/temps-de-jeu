@@ -331,7 +331,7 @@ impl Games {
         let search = self.has_search(window, cx).then(|| {
             let label = cx.global::<I18n>().text(Text::GamesSearchLabel);
             self.search
-                .element("games-search", label, colors, window, cx)
+                .element("games-search", label, colors.bg_app, colors, window, cx)
                 .w(size::SEARCH_FIELD_WIDTH)
                 // Avant le champ : un geste qui sert ici ne lui parvient pas.
                 .capture_action(cx.listener(|games, _: &MoveDown, window, cx| {

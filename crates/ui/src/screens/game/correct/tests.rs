@@ -1066,3 +1066,21 @@ fn back_at_home_the_focus_goes_to_the_tab(cx: &mut TestAppContext) {
         .read_with(cx, |shell, _| shell.tab_focus(Tab::Home).clone());
     assert!(fixture.focused(cx, &tab));
 }
+
+/// Renommer ne fait rien bouger : le champ prend la place du nom, le
+/// libellé se pose 4 px au-dessus du champ, hors du flux.
+#[gpui::test]
+fn renaming_moves_nothing_below(cx: &mut TestAppContext) {
+    let (fixture, cx, _) = open(cx);
+    redraw(cx);
+    let before = cx.debug_bounds("game-meta").unwrap();
+    let pencil = pencil(&fixture, cx);
+    fixture.press_button(cx, &pencil);
+    redraw(cx);
+    let during = cx.debug_bounds("game-meta").unwrap();
+    assert_eq!(during.origin, before.origin);
+    let label = cx.debug_bounds("game-rename-label").unwrap();
+    let field = cx.debug_bounds("game-rename-field").unwrap();
+    assert_eq!(field.size.height, gpui::px(36.));
+    assert_eq!(label.bottom() + gpui::px(4.), field.top());
+}

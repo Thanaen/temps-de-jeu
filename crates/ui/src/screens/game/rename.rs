@@ -17,9 +17,13 @@ use crate::theme::{Colors, radius, space, type_size};
 
 /// Hauteur du champ (maquettes).
 const HEIGHT: gpui::Pixels = px(36.);
-/// Hauteur de ligne de la saisie : gpui-base dessine un curseur de 0,85
-/// fois cette hauteur, soit les 16 px des maquettes (search.rs).
-const LINE_HEIGHT: gpui::Pixels = px(19.);
+/// Hauteur de ligne de la saisie, au corps `title` : gpui-base dessine un
+/// curseur de 0,85 fois cette hauteur (search.rs).
+const LINE_HEIGHT: gpui::Pixels = px(24.);
+/// La ligne du nom qu'il remplace : `h1` à l'interligne 1,3.
+const NAME_LINE: f32 = 24. * 1.3;
+/// Le libellé « Nom du jeu », au-dessus du champ, hors du flux.
+const LABEL_LINE: gpui::Pixels = px(16.);
 /// Le champ ne s'étire pas au-delà : un nom plus long y défile.
 const MAX_WIDTH: gpui::Pixels = px(420.);
 
@@ -58,7 +62,10 @@ impl Rename {
         &self.state
     }
 
-    /// Le libellé « Nom du jeu », puis le champ.
+    /// Le champ, à la place exacte de la ligne du nom : ses 36 px débordent
+    /// à parts égales de la ligne de 31,2 px, et le libellé « Nom du jeu »
+    /// se pose 4 px au-dessus, hors du flux. Rien en dessous ne bouge
+    /// (DESIGN.md, règle 1).
     pub(super) fn element(
         &self,
         label: String,
@@ -83,21 +90,29 @@ impl Rename {
         });
         let focused = self.state.focus_handle(cx).is_focused(window);
         let ring = focus_ring(colors, colors.bg_app);
+        let overflow = (HEIGHT - px(NAME_LINE)) / 2.;
         div()
+            .relative()
             .w_full()
             .max_w(MAX_WIDTH)
-            .flex()
-            .flex_col()
-            .gap(space::S1)
+            .mt(-overflow)
+            .mb(-overflow)
             .child(
                 div()
+                    .debug_selector(|| "game-rename-label".to_owned())
+                    .absolute()
+                    .left_0()
+                    .top(-(LABEL_LINE + space::S1))
                     .text_size(type_size::CAPTION)
+                    .line_height(LABEL_LINE)
+                    .whitespace_nowrap()
                     .text_color(colors.text_secondary)
                     .child(label),
             )
             .child(
                 div()
                     .id("game-rename-field")
+                    .debug_selector(|| "game-rename-field".to_owned())
                     .h(HEIGHT)
                     .px(space::S3)
                     .flex()
@@ -107,7 +122,7 @@ impl Rename {
                     .border_color(colors.border_strong)
                     .bg(colors.bg_surface)
                     .when(focused, |field| field.shadow(ring))
-                    .text_size(type_size::LEAD)
+                    .text_size(type_size::TITLE)
                     .font_weight(FontWeight::SEMIBOLD)
                     .line_height(LINE_HEIGHT)
                     .text_color(colors.text_primary)
