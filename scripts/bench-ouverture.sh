@@ -31,6 +31,8 @@ import tempfile, time
 
 BIN, BASE, MODE, RUNS = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
 PAUSE = int(sys.argv[5]) / 1000  # entre deux captures, pour juger de leur effet
+os.environ["TZ"] = "Europe/Paris"  # le jour de l'app, pour décaler l'historique
+time.tzset()
 WATCH = 6.0  # secondes de captures après le lancement
 
 
@@ -146,7 +148,9 @@ def run():
                 proc.wait(3)
             except subprocess.TimeoutExpired:
                 proc.kill()
-        wait_for(lambda: not agents(data), 5)
+        deadline = time.monotonic() + 5
+        while agents(data) and time.monotonic() < deadline:
+            time.sleep(0.05)
         shutil.rmtree(tmp, ignore_errors=True)
 
 
