@@ -285,8 +285,9 @@ impl Fixture {
         told
     }
 
+    /// Ctrl+Z, ou Cmd+Z sous macOS : la touche que la coquille lie.
     fn ctrl_z(&self, cx: &mut VisualTestContext) {
-        cx.simulate_keystrokes("ctrl-z");
+        cx.simulate_keystrokes(crate::shell::UNDO_KEY);
         cx.run_until_parked();
     }
 

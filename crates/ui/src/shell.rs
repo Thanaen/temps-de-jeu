@@ -44,9 +44,9 @@ const SEARCH_KEY: &str = "ctrl-f";
 
 /// Ctrl+Z, ou Cmd+Z sous macOS : défait ce que dit le message affiché.
 #[cfg(target_os = "macos")]
-const UNDO_KEY: &str = "cmd-z";
+pub(crate) const UNDO_KEY: &str = "cmd-z";
 #[cfg(not(target_os = "macos"))]
-const UNDO_KEY: &str = "ctrl-z";
+pub(crate) const UNDO_KEY: &str = "ctrl-z";
 
 const SETTINGS_ICON: &[u8] = include_bytes!("../assets/icons/settings.svg");
 
