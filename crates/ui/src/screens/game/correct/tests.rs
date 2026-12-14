@@ -1182,6 +1182,24 @@ fn deleting_the_running_game_among_others_says_it_restarts(cx: &mut TestAppConte
     );
 }
 
+/// « Tout annuler » à la fin du délai de la plus ancienne, l'agent lent à
+/// répondre : chaque jeton part au clic, et la plus ancienne revient aussi.
+#[gpui::test]
+fn undo_all_does_not_let_the_oldest_expire_behind_the_others(cx: &mut TestAppContext) {
+    let (fixture, cx, _) = open(cx);
+    let all = rows(&fixture, cx);
+    click(cx, selector("game-session-more", all[0]));
+    click(cx, "menu-delete-session");
+    wait(Duration::from_secs(5), cx);
+    click(cx, selector("game-session-more", all[1]));
+    click(cx, "menu-delete-session");
+    wait(Duration::from_millis(500), cx);
+    fixture.late("undo", Duration::from_millis(1_500));
+    fixture.ctrl_z(cx);
+    wait(Duration::from_secs(4), cx);
+    assert_eq!(rows(&fixture, cx), all, "{:?}", fixture.message(cx));
+}
+
 /// Deux sessions supprimées, l'annulation refusée : le message les compte.
 #[gpui::test]
 fn sessions_that_stay_deleted_are_counted(cx: &mut TestAppContext) {

@@ -118,13 +118,17 @@ pub(crate) trait UndoScreen: EventEmitter<Notice> + Sized + 'static {
         cx.emit(Notice::with_undo(Self::SUBJECT, text, scope));
     }
 
-    /// « Annuler » : défait les actions du message, la plus récente
-    /// d'abord, une commande après l'autre : chacune trouve la base telle
-    /// que l'action suivante l'avait laissée (une fusion ne se sépare pas
-    /// d'un jeu encore supprimé). La commande d'une action échue ne part pas
-    /// (l'agent refuserait son jeton). Chaque action se règle ([`settle`])
-    /// dès la réponse à la sienne, avant que la suivante ne change la base ;
-    /// `then` les reçoit toutes, de la plus ancienne à la plus récente.
+    /// « Annuler » : défait les actions du message.
+    ///
+    /// Les jetons (suppressions, écarts) partent tous au clic : chacun court
+    /// contre sa propre échéance, et aucun n'attend l'autre. Les fusions et
+    /// séparations, que l'agent défait sans jeton, partent ensuite, la plus
+    /// récente d'abord, une commande après l'autre : chacune trouve la base
+    /// telle que l'action suivante l'avait laissée (une fusion ne se sépare
+    /// pas d'un jeu encore supprimé). La commande d'une action échue au clic
+    /// ne part pas (l'agent refuserait son jeton). Chaque action se règle
+    /// ([`settle`]) avant que la suivante ne change la base ; `then` les
+    /// reçoit toutes, de la plus ancienne à la plus récente.
     ///
     /// [`settle`]: UndoScreen::settle
     fn undo_offered(
@@ -140,9 +144,29 @@ pub(crate) trait UndoScreen: EventEmitter<Notice> + Sized + 'static {
             return;
         }
         let now = cx.global::<Clock>().timestamp().as_millisecond();
+        let count = undoable.len();
+        let (tokens, others): (Vec<_>, Vec<_>) = undoable
+            .into_iter()
+            .enumerate()
+            .partition(|(_, undo)| matches!(undo.reverse(), UiMessage::Undo { .. }));
+        let commands = cx.global::<Commands>();
+        let sent: Vec<_> = tokens
+            .iter()
+            .filter(|(_, undo)| now < undo.until())
+            .map(|(_, undo)| commands.send(undo.reverse(), cx))
+            .collect();
         cx.spawn_in(window, async move |screen, cx| {
-            let mut settled = Vec::with_capacity(undoable.len());
-            for undo in undoable.into_iter().rev() {
+            let mut settled: Vec<Option<Self::Settled>> = (0..count).map(|_| None).collect();
+            for answer in sent {
+                log("annulation", &answer.await);
+            }
+            for (at, undo) in tokens {
+                let Ok(one) = screen.update(cx, |screen, cx| screen.settle(undo, cx)) else {
+                    return;
+                };
+                settled[at] = Some(one);
+            }
+            for (at, undo) in others.into_iter().rev() {
                 if now < undo.until() {
                     let reverse = undo.reverse();
                     let Ok(answer) = cx.update(|_, cx| cx.global::<Commands>().send(reverse, cx))
@@ -154,9 +178,9 @@ pub(crate) trait UndoScreen: EventEmitter<Notice> + Sized + 'static {
                 let Ok(one) = screen.update(cx, |screen, cx| screen.settle(undo, cx)) else {
                     return;
                 };
-                settled.push(one);
+                settled[at] = Some(one);
             }
-            settled.reverse();
+            let settled = settled.into_iter().flatten().collect();
             let _ = screen.update_in(cx, |screen, window, cx| then(screen, settled, window, cx));
         })
         .detach();
