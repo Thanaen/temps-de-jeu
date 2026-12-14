@@ -200,13 +200,13 @@ impl Shell {
         &self.unrecognized
     }
 
-    /// Le lien « N programmes non reconnus » de la barre d'onglets.
     /// Le bouton de l'onglet `tab`, dans la barre de navigation.
     #[cfg(test)]
     pub fn tab_focus(&self, tab: Tab) -> &FocusHandle {
         &self.tab_focus[tab.index()]
     }
 
+    /// Le lien « N programmes non reconnus » de la barre d'onglets.
     #[cfg(test)]
     pub fn unrecognized_link(&self) -> &FocusHandle {
         &self.unrecognized_focus

@@ -80,7 +80,9 @@ pub fn log(what: &str, outcome: &Result<Outcome, String>) {
     match outcome {
         Ok(Outcome::Done { .. }) => {}
         Ok(Outcome::Failed(code)) => {
-            eprintln!("temps-de-jeu : {what} refusé par l'agent : {code:?}");
+            // Sans accord : `what` est tantôt féminin (« fusion »), tantôt
+            // masculin (« renommage »).
+            eprintln!("temps-de-jeu : {what} : refus de l'agent ({code:?})");
         }
         Err(e) => eprintln!("temps-de-jeu : {what} : {e}"),
     }
