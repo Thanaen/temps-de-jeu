@@ -10,8 +10,8 @@ use gpui::{
 };
 use gpui_base::input::{InputAccessibility, InputEditorStyle, InputEvent, InputState};
 
-use super::GameSheet;
 use super::correct::RenameEnd;
+use super::{GameSheet, NAME_LINE};
 use crate::focus::focus_ring;
 use crate::search::Escape;
 use crate::theme::{Colors, radius, space, type_size};
@@ -21,8 +21,6 @@ const HEIGHT: gpui::Pixels = px(36.);
 /// Hauteur de ligne de la saisie, au corps `title` : gpui-base dessine un
 /// curseur de 0,85 fois cette hauteur (search.rs).
 const LINE_HEIGHT: gpui::Pixels = px(24.);
-/// La ligne du nom qu'il remplace : `h1` à l'interligne 1,3.
-const NAME_LINE: f32 = 24. * 1.3;
 /// Le libellé « Nom du jeu », au-dessus du champ, hors du flux.
 const LABEL_LINE: gpui::Pixels = px(16.);
 /// Le champ ne s'étire pas au-delà : un nom plus long y défile.
@@ -63,9 +61,10 @@ impl Rename {
         &self.state
     }
 
-    /// Le champ, à la place exacte de la ligne du nom : ses 36 px débordent
-    /// à parts égales de la ligne de 31,2 px, et le libellé « Nom du jeu »
-    /// se pose 4 px au-dessus, hors du flux. Rien en dessous ne bouge
+    /// Le champ, à la place exacte de la ligne du nom : ses 36 px en
+    /// débordent de 2 px au-dessus et de 3 px en dessous, des pixels
+    /// entiers, et le libellé « Nom du jeu » se pose 4 px au-dessus, hors du
+    /// flux. Rien en dessous ne bouge, pas même d'un pixel d'arrondi
     /// (DESIGN.md, règle 1).
     pub(super) fn element(
         &self,
@@ -91,13 +90,14 @@ impl Rename {
         });
         let focused = self.state.focus_handle(cx).is_focused(window);
         let ring = focus_ring(colors, colors.bg_app);
-        let overflow = (HEIGHT - px(NAME_LINE)) / 2.;
+        let above = px(2.);
         div()
+            .debug_selector(|| "game-rename-slot".to_owned())
             .relative()
             .w_full()
             .max_w(MAX_WIDTH)
-            .mt(-overflow)
-            .mb(-overflow)
+            .mt(-above)
+            .mb(-(HEIGHT - NAME_LINE - above))
             .child(
                 div()
                     .debug_selector(|| "game-rename-label".to_owned())

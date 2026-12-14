@@ -79,6 +79,10 @@ const _: () = assert!(COVER as u32 * 2 <= tdj_store::COVER_SAVED_WIDTH);
 
 /// Place du bouton « … » d'une session, réservée (DESIGN.md, règle 1).
 const MORE_WIDTH: gpui::Pixels = px(32.);
+/// Interligne du nom (`h1`, 24 px), en pixels entiers : le champ qui le
+/// renomme en déborde d'autant de pixels entiers, et rien en dessous ne
+/// change d'arrondi quand il prend sa place (rename.rs).
+const NAME_LINE: gpui::Pixels = px(31.);
 
 struct Loaded {
     version: u64,
@@ -391,7 +395,7 @@ impl GameSheet {
             .role(Role::Heading)
             .text_size(type_size::H1)
             .font_weight(FontWeight::SEMIBOLD)
-            .line_height(relative(1.3))
+            .line_height(NAME_LINE)
             .text_color(colors.text_primary)
             .into_any_element()
     }

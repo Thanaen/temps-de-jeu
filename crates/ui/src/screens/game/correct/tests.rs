@@ -597,6 +597,31 @@ fn an_entry_label_spans_its_entry(cx: &mut TestAppContext) {
     assert_eq!(label.bottom(), entry.bottom());
 }
 
+/// L'infobulle d'un nom coupé dans le menu se pose à sa gauche, son bord
+/// droit à 8 px de la bordure du menu, à la hauteur de l'entrée.
+#[gpui::test]
+fn a_menu_tooltip_sits_8_px_left_of_the_menu_border(cx: &mut TestAppContext) {
+    let mut long = None;
+    let (_fixture, cx, _) = open_with(cx, |store, games| {
+        let id = game(
+            store,
+            "Chroniques d'Alderia : L'Héritage des Sept Couronnes, Édition Définitive",
+            &[("2026-11-02", 10)],
+        );
+        store.merge_games(id, games.asterie).unwrap();
+        long = Some(id);
+    });
+    click(cx, "game-more");
+    let entry = cx.debug_bounds(split_entry(long.unwrap())).unwrap();
+    cx.simulate_mouse_move(entry.center(), None, Modifiers::none());
+    wait(crate::theme::motion::TOOLTIP_DELAY * 2, cx);
+    redraw(cx);
+    let menu = cx.debug_bounds("game-menu").unwrap();
+    let tooltip = cx.debug_bounds("tooltip").expect("infobulle affichée");
+    assert_eq!(tooltip.right() + gpui::px(8.), menu.left());
+    assert_eq!(tooltip.top(), entry.top());
+}
+
 /// Plus de trois jeux absorbés : « Séparer… » ouvre leur liste, dans le
 /// même menu ; Échap ferme tout et rend le focus au « … ».
 #[gpui::test]
@@ -1152,19 +1177,26 @@ fn back_at_home_the_focus_goes_to_the_tab(cx: &mut TestAppContext) {
 }
 
 /// Renommer ne fait rien bouger : le champ prend la place du nom, le
-/// libellé se pose 4 px au-dessus du champ, hors du flux.
+/// libellé se pose 4 px au-dessus du champ, hors du flux. Le champ déborde
+/// du nom de pixels entiers : d'une fraction, ce qui suit s'arrondirait
+/// autrement selon la hauteur de la fiche et descendrait d'un pixel.
 #[gpui::test]
 fn renaming_moves_nothing_below(cx: &mut TestAppContext) {
     let (fixture, cx, _) = open(cx);
     redraw(cx);
     let before = cx.debug_bounds("game-meta").unwrap();
+    let name = cx.debug_bounds("game-name").unwrap();
     let pencil = pencil(&fixture, cx);
     fixture.press_button(cx, &pencil);
     redraw(cx);
     let during = cx.debug_bounds("game-meta").unwrap();
     assert_eq!(during.origin, before.origin);
+    let slot = cx.debug_bounds("game-rename-slot").unwrap();
     let label = cx.debug_bounds("game-rename-label").unwrap();
     let field = cx.debug_bounds("game-rename-field").unwrap();
     assert_eq!(field.size.height, gpui::px(36.));
     assert_eq!(label.bottom() + gpui::px(4.), field.top());
+    let whole = |length: gpui::Pixels| f32::from(length).fract() == 0.;
+    assert!(whole(name.top() - slot.top()), "{name:?} {slot:?}");
+    assert!(whole(slot.bottom() - name.bottom()), "{name:?} {slot:?}");
 }

@@ -22,7 +22,7 @@ use crate::icon::Icon;
 use crate::name::{NameStyle, menu_label};
 use crate::shell::{FocusNext, FocusPrevious};
 use crate::theme::{Colors, radius, space, type_size};
-use crate::tooltip::{Anchor, BoundsCell, measure, with_tooltip};
+use crate::tooltip::{Anchor, BoundsCell, measure_bordered, with_tooltip};
 
 /// Largeur d'un menu ; il s'élargit pour un nom long, jusqu'à
 /// [`MAX_WIDTH`].
@@ -33,6 +33,8 @@ pub const MAX_WIDTH: Pixels = px(320.);
 const GAP: Pixels = px(4.);
 /// Hauteur d'une entrée.
 const ITEM_HEIGHT: Pixels = px(32.);
+/// Le contour de ce qui flotte ([`panel`]).
+const PANEL_BORDER: Pixels = px(1.);
 
 type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -209,7 +211,7 @@ pub fn menu(
         .flex()
         .flex_col()
         .relative()
-        .child(measure(&bounds))
+        .child(measure_bordered(&bounds, PANEL_BORDER))
         // Tab ne se promène pas dans un menu : il le quitte, le focus rendu
         // au bouton qui l'a ouvert.
         .capture_action(move |_: &FocusNext, window, cx| {
@@ -245,7 +247,7 @@ pub fn panel(colors: &Colors) -> Div {
     div()
         .occlude()
         .bg(colors.bg_raised)
-        .border_1()
+        .border(PANEL_BORDER)
         .border_color(colors.border_strong)
         .rounded(radius::LG)
         .shadow(vec![BoxShadow {

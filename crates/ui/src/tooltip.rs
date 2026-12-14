@@ -15,9 +15,9 @@ use std::rc::Rc;
 
 use gpui::{
     AnyView, App, AppContext as _, Bounds, BoxShadow, Context, Div, Font, FontFeatures, FontStyle,
-    FontWeight, IntoElement, ParentElement as _, Pixels, Render, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, TextRun, Window, canvas, div, point, px,
-    relative,
+    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, TextRun, Window, canvas,
+    div, point, px, relative,
 };
 
 use crate::appearance::Appearance;
@@ -29,12 +29,20 @@ pub type BoundsCell = Rc<Cell<Option<Bounds<Pixels>>>>;
 /// Une zone invisible de la taille de son parent, qui doit être `relative`,
 /// et qui note ses bornes dans `cell`.
 pub fn measure(cell: &BoundsCell) -> impl IntoElement + use<> {
+    measure_bordered(cell, px(0.))
+}
+
+/// Comme [`measure`], pour un parent bordé de `border` : une zone absolue
+/// se pose à l'intérieur de la bordure, elle en déborde donc d'autant pour
+/// noter les bornes du parent bordure comprise.
+pub fn measure_bordered(cell: &BoundsCell, border: Pixels) -> impl IntoElement + use<> {
     let cell = Rc::clone(cell);
     canvas(move |bounds, _, _| cell.set(Some(bounds)), |_, _, _, _| {})
         .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
+        .top(-border)
+        .bottom(-border)
+        .left(-border)
+        .right(-border)
 }
 
 /// Quel bord de l'infobulle suit quel bord de l'élément.
@@ -283,6 +291,7 @@ impl Render for Tooltip {
         let colors = Appearance::colors(cx);
         div().relative().size_0().child(
             div()
+                .debug_selector(|| "tooltip".to_owned())
                 .absolute()
                 .left(self.dx)
                 .top(self.dy)
