@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use jiff::civil::Date;
 use rusqlite::OptionalExtension as _;
+use tdj_core::format::sort_key;
 use tdj_core::model::{ProgramId, ProgramState};
 
 use crate::stats::{date_column, millis};
@@ -50,53 +51,6 @@ pub(crate) const PROPOSED_FROM: &str = "FROM program p
 /// `restore_dismissed` (`corrections.rs`). La purge les ajoute à l'échéance.
 const DISMISSED: &str = "FROM program WHERE state = 'dismissed' AND purge_after IS NULL";
 
-/// Un morceau de nom pour le tri : un caractère, sans majuscule, ou un
-/// nombre, rangé par sa longueur puis ses chiffres, sans les zéros de tête.
-/// Un nombre se range où se rangerait son premier chiffre.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Piece {
-    Char(char),
-    Number(usize, String),
-}
-
-impl Ord for Piece {
-    fn cmp(&self, other: &Piece) -> std::cmp::Ordering {
-        match (self, other) {
-            (Piece::Char(a), Piece::Char(b)) => a.cmp(b),
-            (Piece::Number(a, x), Piece::Number(b, y)) => (a, x).cmp(&(b, y)),
-            (Piece::Char(a), Piece::Number(..)) => a.cmp(&'0'),
-            (Piece::Number(..), Piece::Char(b)) => '0'.cmp(b),
-        }
-    }
-}
-
-impl PartialOrd for Piece {
-    fn partial_cmp(&self, other: &Piece) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-/// La clé de tri d'un nom : sans tenir compte des majuscules, et ses
-/// nombres dans l'ordre des nombres (« outil-9.exe » avant
-/// « outil-10.exe »).
-fn name_order(name: &str) -> Vec<Piece> {
-    let mut pieces = Vec::new();
-    let mut chars = name.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c.is_ascii_digit() {
-            let mut digits = String::from(c);
-            while let Some(d) = chars.next_if(char::is_ascii_digit) {
-                digits.push(d);
-            }
-            let digits = digits.trim_start_matches('0').to_owned();
-            pieces.push(Piece::Number(digits.len(), digits));
-        } else {
-            pieces.extend(c.to_lowercase().map(Piece::Char));
-        }
-    }
-    pieces
-}
-
 impl ReadStore {
     /// Les programmes qui attendent une décision ([`PROPOSED_FROM`]), comme
     /// les compte l'état en direct (`unrecognized_pending`), du premier vu
@@ -122,7 +76,7 @@ impl ReadStore {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
-    /// Les programmes écartés, par nom ([`name_order`]) : une ligne ne
+    /// Les programmes écartés, par nom ([`sort_key`]) : une ligne ne
     /// change pas de place quand une autre part.
     pub fn dismissed_programs(&self) -> Result<Vec<DismissedProgram>> {
         let mut statement = self
@@ -135,7 +89,7 @@ impl ReadStore {
             })
         })?;
         let mut programs: Vec<DismissedProgram> = rows.collect::<std::result::Result<_, _>>()?;
-        programs.sort_by_cached_key(|program| (name_order(&program.name), program.id.0));
+        programs.sort_by_cached_key(|program| (sort_key(&program.name), program.id.0));
         Ok(programs)
     }
 
@@ -353,10 +307,11 @@ mod tests {
     }
 
     #[test]
-    fn dismissed_programs_are_listed_by_name_whatever_the_case_and_numbers() {
+    fn dismissed_programs_are_listed_by_name_whatever_the_case_accents_and_numbers() {
         let mut history = history();
         for exe in [
             "zeta.exe",
+            "Écho.exe",
             "outil-10.exe",
             "Obs64.exe",
             "outil-9.exe",
@@ -373,13 +328,14 @@ mod tests {
             [
                 "Alpha.exe",
                 "alpha2.exe",
+                "Écho.exe",
                 "Obs64.exe",
                 "outil-9.exe",
                 "outil-10.exe",
                 "zeta.exe",
             ]
         );
-        assert_eq!(history.read.dismissed_count().unwrap(), 6);
+        assert_eq!(history.read.dismissed_count().unwrap(), 7);
     }
 
     /// Pendant le délai d'annulation, l'écart se défait encore : il n'est
