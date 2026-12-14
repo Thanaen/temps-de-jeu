@@ -13,6 +13,13 @@ enum Source {
     System,
     #[cfg(test)]
     Fixed(Timestamp),
+    /// Part de `at` et avance avec l'horloge simulée des tests.
+    #[cfg(test)]
+    Following {
+        at: Timestamp,
+        since: std::time::Instant,
+        executor: gpui::BackgroundExecutor,
+    },
 }
 
 /// Le temps jusqu'à la prochaine minute pleine de l'horloge locale, au moins
@@ -48,14 +55,41 @@ impl Clock {
         }
     }
 
-    /// L'heure murale locale.
-    pub fn now(&self) -> DateTime {
-        let at = match self.source {
+    /// Un instant qui part de `at` et avance avec l'horloge de l'exécuteur
+    /// des tests, comme celle des minuteurs.
+    #[cfg(test)]
+    pub fn following(at: Timestamp, tz: TimeZone, executor: gpui::BackgroundExecutor) -> Clock {
+        Clock {
+            source: Source::Following {
+                at,
+                since: executor.now(),
+                executor,
+            },
+            tz,
+        }
+    }
+
+    /// L'instant présent.
+    pub fn timestamp(&self) -> Timestamp {
+        match &self.source {
             Source::System => Timestamp::now(),
             #[cfg(test)]
-            Source::Fixed(at) => at,
-        };
-        self.tz.to_datetime(at)
+            Source::Fixed(at) => *at,
+            #[cfg(test)]
+            Source::Following {
+                at,
+                since,
+                executor,
+            } => {
+                let elapsed = executor.now().duration_since(*since);
+                *at + jiff::SignedDuration::try_from(elapsed).expect("durée de test")
+            }
+        }
+    }
+
+    /// L'heure murale locale.
+    pub fn now(&self) -> DateTime {
+        self.tz.to_datetime(self.timestamp())
     }
 
     /// L'heure murale locale d'un instant en millisecondes UTC, `None` hors de

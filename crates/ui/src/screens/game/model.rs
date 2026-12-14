@@ -258,20 +258,10 @@ pub fn day_columns(
 pub fn session_day(day: Date, today: Date, i18n: &I18n) -> String {
     let text = match (today - day).get_days() {
         0 | 1 => i18n.day_from(day, today),
-        _ => {
-            let date = if day.year() == today.year() {
-                i18n.date_short(day)
-            } else {
-                i18n.template(Template::DateWithYear {
-                    date: &i18n.date_short(day),
-                    year: &day.year().to_string(),
-                })
-            };
-            i18n.template(Template::SessionDay {
-                weekday: &i18n.weekday_short(day),
-                date: &date,
-            })
-        }
+        _ => i18n.template(Template::SessionDay {
+            weekday: &i18n.weekday_short(day),
+            date: &i18n.date_short_from(day, today),
+        }),
     };
     capitalized(&text)
 }

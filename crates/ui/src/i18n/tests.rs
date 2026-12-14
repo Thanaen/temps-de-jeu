@@ -25,12 +25,14 @@ fn declared_ids() -> BTreeSet<String> {
     let counted = Counted::ALL.iter().map(|m| m.id());
     let calendar = Calendar::ALL.iter().map(|m| m.id());
     let counted_year = CountedYear::ALL.iter().map(|m| m.id());
+    let counted_date = CountedDate::ALL.iter().map(|m| m.id());
     let comparison = CompareMessage::ALL.iter().map(|m| m.id());
     let templates = Template::IDS.iter().copied();
     texts
         .chain(counted)
         .chain(calendar)
         .chain(counted_year)
+        .chain(counted_date)
         .chain(comparison)
         .chain(templates)
         .map(str::to_owned)
@@ -151,6 +153,27 @@ fn templates() -> Vec<Template<'static>> {
         Template::HistoryTrackingSince {
             date: "12 octobre 2026",
         },
+        Template::ProgramObserved {
+            duration: "2\u{a0}h\u{a0}05",
+        },
+        Template::ProgramIsGameAria {
+            name: "blender.exe",
+        },
+        Template::ProgramNotGameAria {
+            name: "blender.exe",
+        },
+        Template::ProgramDismissed {
+            name: "blender.exe",
+        },
+        Template::ProgramMarkedGame {
+            name: "blender.exe",
+        },
+        Template::ProgramRefused {
+            name: "blender.exe",
+        },
+        Template::ProgramStillDismissed {
+            name: "blender.exe",
+        },
     ]
 }
 
@@ -189,6 +212,7 @@ fn every_message_formats_without_error_in_both_languages() {
             assert!(!text.is_empty(), "{message:?} en {lang:?}");
         }
         assert!(!i18n.count_in_year(2, 2026).is_empty());
+        assert!(!i18n.program_seen(2, day, day).is_empty());
     }
 }
 
@@ -365,6 +389,31 @@ fn the_games_beyond_the_top_of_a_year_are_counted_with_the_year() {
     assert_eq!(fr.count_in_year(12, 2025), "et 12 autres jeux en 2025");
     let en = I18n::new(Lang::En);
     assert_eq!(en.count_in_year(3, 2026), "and 3 other games in 2026");
+}
+
+#[test]
+fn the_first_sighting_of_a_program_is_dated_with_its_year_when_it_is_another() {
+    let fr = I18n::new(Lang::Fr);
+    let en = I18n::new(Lang::En);
+    let today = jiff::civil::date(2026, 12, 5);
+    let first = jiff::civil::date(2026, 11, 28);
+    assert_eq!(
+        fr.program_seen(4, first, today),
+        "vu 4\u{a0}fois depuis le 28\u{a0}nov."
+    );
+    assert_eq!(
+        fr.program_seen(1, first, today),
+        "vu une fois, le 28\u{a0}nov."
+    );
+    assert_eq!(
+        fr.program_seen(2, jiff::civil::date(2025, 12, 1), today),
+        "vu 2\u{a0}fois depuis le 1er\u{a0}déc.\u{a0}2025"
+    );
+    assert_eq!(
+        en.program_seen(4, first, today),
+        "seen 4\u{a0}times since Nov 28"
+    );
+    assert_eq!(en.program_seen(1, first, today), "seen once, on Nov 28");
 }
 
 #[test]

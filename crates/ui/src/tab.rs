@@ -35,9 +35,9 @@ impl Tab {
 }
 
 /// L'écran montré : un onglet, l'écran des programmes non reconnus, atteint
-/// par un lien et non par un onglet (aucun onglet n'est alors actif), ou la
-/// fiche d'un jeu, sous l'onglet d'où elle a été ouverte : il reste actif et
-/// le lien de retour y ramène.
+/// par un lien et non par un onglet (il appartient à l'onglet Jeux, alors
+/// actif, où son lien de retour ramène), ou la fiche d'un jeu, sous l'onglet
+/// d'où elle a été ouverte : il reste actif et le lien de retour y ramène.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
     Tab(Tab),
@@ -47,11 +47,11 @@ pub enum Screen {
 
 impl Screen {
     /// L'onglet marqué actif dans la barre.
-    pub fn tab(self) -> Option<Tab> {
+    pub fn tab(self) -> Tab {
         match self {
-            Screen::Tab(tab) => Some(tab),
-            Screen::Unrecognized => None,
-            Screen::Game(_, from) => Some(from),
+            Screen::Tab(tab) => tab,
+            Screen::Unrecognized => Tab::Games,
+            Screen::Game(_, from) => from,
         }
     }
 }

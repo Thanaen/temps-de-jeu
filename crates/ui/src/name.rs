@@ -1,5 +1,6 @@
 //! Un nom de jeu : une ligne, coupé par la fin quand la place manque, avec son
 //! nom complet en infobulle, et seulement alors (DESIGN.md, règles 13 et 20).
+//! Un nom d'exécutable est coupé au milieu, pour garder sa fin.
 //!
 //! GPUI ne dit pas si un texte est coupé. L'élément mesure sa largeur à la mise
 //! en page ; l'infobulle compare cette largeur à celle du texte écrit en
@@ -22,6 +23,25 @@ pub struct NameStyle {
     pub line_height: f32,
 }
 
+/// Au-delà de ces caractères, un nom d'exécutable est coupé au milieu.
+const MIDDLE_CUT_MAX: usize = 44;
+/// Ce qui reste de sa fin, qui distingue souvent deux programmes.
+const MIDDLE_CUT_TAIL: usize = 14;
+
+/// Un nom d'exécutable de 44 caractères au plus : au-delà, le milieu laisse
+/// place à « … » et ses 14 derniers caractères restent (maquettes,
+/// `midTrunc`).
+pub fn middle_cut(name: &str) -> String {
+    let count = name.chars().count();
+    if count <= MIDDLE_CUT_MAX {
+        return name.to_owned();
+    }
+    let head = MIDDLE_CUT_MAX - MIDDLE_CUT_TAIL - 1;
+    let start: String = name.chars().take(head).collect();
+    let end: String = name.chars().skip(count - MIDDLE_CUT_TAIL).collect();
+    format!("{start}…{end}")
+}
+
 /// Le nom, dans la place que son parent lui laisse. `below` : l'élément sous
 /// lequel passe l'infobulle, s'il n'est pas le nom lui-même.
 pub fn name_label(
@@ -31,7 +51,29 @@ pub fn name_label(
     below: Option<BoundsCell>,
 ) -> Stateful<Div> {
     let name = SharedString::from(name.to_owned());
-    let full = name.clone();
+    label(id, name.clone(), name, style, below)
+}
+
+/// Un nom d'exécutable, coupé au milieu ([`middle_cut`]), puis par la fin si
+/// la place manque encore ; son nom complet en infobulle s'il est coupé.
+pub fn program_label(id: impl Into<ElementId>, name: &str, style: NameStyle) -> Stateful<Div> {
+    label(
+        id,
+        SharedString::from(middle_cut(name)),
+        SharedString::from(name.to_owned()),
+        style,
+        None,
+    )
+}
+
+fn label(
+    id: impl Into<ElementId>,
+    shown: SharedString,
+    full: SharedString,
+    style: NameStyle,
+    below: Option<BoundsCell>,
+) -> Stateful<Div> {
+    let written = shown.clone();
     let label = div()
         .id(id)
         .flex_1()
@@ -44,14 +86,32 @@ pub fn name_label(
         .font_weight(style.weight)
         .line_height(relative(style.line_height))
         .text_color(style.color)
-        .child(name);
+        .child(shown);
     let anchor = Anchor {
         below,
         ..Anchor::start()
     };
     with_tooltip(label, anchor, move |window, bounds| {
-        let cut =
-            text_width(window, &full, style.size, style.weight) > bounds.size.width + gpui::px(0.5);
+        let cut = written != full
+            || text_width(window, &written, style.size, style.weight)
+                > bounds.size.width + gpui::px(0.5);
         cut.then(|| full.clone())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_executable_name_keeps_its_start_and_its_end() {
+        let short = "TerraNova.x86_64";
+        assert_eq!(middle_cut(short), short);
+        let exact = "a".repeat(44);
+        assert_eq!(middle_cut(&exact), exact);
+        let long = "Chroniques-d-Alderia-L-Heritage-des-Sept-Couronnes-Win64-Shipping.exe";
+        let cut = middle_cut(long);
+        assert_eq!(cut, "Chroniques-d-Alderia-L-Herita…4-Shipping.exe");
+        assert_eq!(cut.chars().count(), 44);
+    }
 }

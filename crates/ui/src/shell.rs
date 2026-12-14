@@ -22,25 +22,31 @@ use crate::env::Env;
 use crate::feed::{Feed, FeedHandle, FeedNow};
 use crate::focus::focus_ring;
 use crate::i18n::{I18n, Text};
-use crate::message::{MessageArea, Notice};
-use crate::placeholder::Placeholder;
+use crate::message::{MessageArea, MessageEvent, Notice, Subject};
 use crate::screens::game::GameSheet;
 use crate::screens::games::Games;
 use crate::screens::history::History;
 use crate::screens::home::Home;
+use crate::screens::programs::unrecognized::Unrecognized;
 use crate::screens::settings::Settings;
 use crate::strip::live_strip;
 use crate::tab::{Screen, Tab};
 use crate::theme::{Colors, font, radius, size, space, type_size};
 use crate::tooltip::{Anchor, with_tooltip};
 
-actions!(shell, [FocusNext, FocusPrevious, FocusSearch]);
+actions!(shell, [FocusNext, FocusPrevious, FocusSearch, Undo]);
 
 /// Ctrl+F, ou Cmd+F sous macOS : la recherche de l'onglet Jeux.
 #[cfg(target_os = "macos")]
 const SEARCH_KEY: &str = "cmd-f";
 #[cfg(not(target_os = "macos"))]
 const SEARCH_KEY: &str = "ctrl-f";
+
+/// Ctrl+Z, ou Cmd+Z sous macOS : défait ce que dit le message affiché.
+#[cfg(target_os = "macos")]
+pub(crate) const UNDO_KEY: &str = "cmd-z";
+#[cfg(not(target_os = "macos"))]
+pub(crate) const UNDO_KEY: &str = "ctrl-z";
 
 const SETTINGS_ICON: &[u8] = include_bytes!("../assets/icons/settings.svg");
 
@@ -61,11 +67,9 @@ pub struct Shell {
     games: Entity<Games>,
     game: Entity<GameSheet>,
     settings: Entity<Settings>,
+    unrecognized: Entity<Unrecognized>,
     /// Le message en bas à gauche du contenu, que les écrans demandent.
     message: Entity<MessageArea>,
-    /// L'écran d'un lot suivant : il remplacera son écran provisoire par une
-    /// entité, comme l'accueil.
-    unrecognized: Placeholder,
 }
 
 impl Shell {
@@ -87,11 +91,39 @@ impl Shell {
         let game = cx.new(|cx| GameSheet::new(feed.clone(), cx));
         let settings = cx.new(|cx| Settings::new(feed.clone(), cx));
         let message = cx.new(|cx| MessageArea::new(window, cx));
+        let message_button = message.read(cx).button_focus().clone();
+        let unrecognized = cx.new(|cx| Unrecognized::new(feed.clone(), message_button, cx));
         cx.subscribe(&settings, |shell, _, notice: &Notice, cx| {
             shell
                 .message
                 .update(cx, |message, cx| message.notice(notice, cx));
         })
+        .detach();
+        cx.subscribe(&unrecognized, |shell, _, notice: &Notice, cx| {
+            shell
+                .message
+                .update(cx, |message, cx| message.notice(notice, cx));
+        })
+        .detach();
+        // Chaque message revient à l'écran de son sujet.
+        cx.subscribe_in(
+            &message,
+            window,
+            |shell, _, event: &MessageEvent, window, cx| match event.subject() {
+                Subject::Programs => shell.unrecognized.update(cx, |screen, cx| {
+                    screen.message_event(*event, window, cx);
+                }),
+                Subject::InternetAccess => {}
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &unrecognized,
+            window,
+            |shell, _, to: &Screen, window, cx| {
+                shell.open(*to, window, cx);
+            },
+        )
         .detach();
         cx.subscribe_in(&home, window, |shell, _, to: &Screen, window, cx| {
             shell.open(*to, window, cx);
@@ -123,8 +155,8 @@ impl Shell {
             games,
             game,
             settings,
+            unrecognized,
             message,
-            unrecognized: Placeholder::new("screen-unrecognized", Text::UnrecognizedTitle),
         }
     }
 
@@ -135,12 +167,30 @@ impl Shell {
             gpui::KeyBinding::new("tab", FocusNext, None),
             gpui::KeyBinding::new("shift-tab", FocusPrevious, None),
             gpui::KeyBinding::new(SEARCH_KEY, FocusSearch, None),
+            gpui::KeyBinding::new(UNDO_KEY, Undo, None),
         ]);
     }
 
     #[cfg(test)]
     pub fn message(&self, cx: &App) -> Option<String> {
         self.message.read(cx).text().map(ToString::to_string)
+    }
+
+    /// Le bouton du message affiché.
+    #[cfg(test)]
+    pub fn message_button(&self, cx: &App) -> Option<(String, FocusHandle)> {
+        let message = self.message.read(cx);
+        message.undo_scope().map(|scope| {
+            (
+                scope.label(cx.global::<I18n>()),
+                message.button_focus().clone(),
+            )
+        })
+    }
+
+    #[cfg(test)]
+    pub fn unrecognized(&self) -> &Entity<Unrecognized> {
+        &self.unrecognized
     }
 
     pub fn screen(&self) -> Screen {
@@ -160,6 +210,9 @@ impl Shell {
             let from = std::mem::replace(&mut self.screen, screen);
             if matches!(from, Screen::Game(..)) {
                 self.game.update(cx, |game, _| game.close());
+            }
+            if from == Screen::Unrecognized {
+                self.unrecognized.update(cx, |screen, _| screen.leave());
             }
             self.enter(screen, from, window, cx);
             cx.notify();
@@ -197,7 +250,7 @@ impl Shell {
                 });
             }
             Screen::Tab(Tab::Settings) => self.settings.update(cx, Settings::enter),
-            Screen::Unrecognized => self.unrecognized.scroll_to_top(),
+            Screen::Unrecognized => self.unrecognized.update(cx, Unrecognized::enter),
         }
     }
 
@@ -236,7 +289,7 @@ impl Shell {
         colors: &Colors,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let on = self.screen.tab() == Some(tab);
+        let on = self.screen.tab() == tab;
         let group = SharedString::from(format!("tab-{}", tab.index()));
         let text = if on {
             colors.text_primary
@@ -417,7 +470,7 @@ impl Render for Shell {
             Screen::Tab(Tab::History) => self.history.clone().into_any_element(),
             Screen::Tab(Tab::Games) => self.games.clone().into_any_element(),
             Screen::Tab(Tab::Settings) => self.settings.clone().into_any_element(),
-            Screen::Unrecognized => self.unrecognized.render(cx).into_any_element(),
+            Screen::Unrecognized => self.unrecognized.clone().into_any_element(),
             Screen::Game(..) => self.game.clone().into_any_element(),
         };
         div()
@@ -434,6 +487,9 @@ impl Render for Shell {
             .text_color(colors.text_primary)
             .on_action(cx.listener(|_, _: &FocusNext, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPrevious, window, cx| window.focus_prev(cx)))
+            .on_action(cx.listener(|shell, _: &Undo, _, cx| {
+                shell.message.update(cx, |message, cx| message.undo(cx));
+            }))
             .on_action(cx.listener(|shell, _: &FocusSearch, window, cx| {
                 if shell.screen == Screen::Tab(Tab::Games) {
                     shell

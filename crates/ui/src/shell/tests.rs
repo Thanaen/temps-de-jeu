@@ -291,7 +291,8 @@ fn the_unrecognized_link_opens_its_screen_from_the_keyboard(cx: &mut TestAppCont
     assert!(tab_to(&fixture, cx, 6, |s| s.unrecognized_focus.clone()));
     press(cx, "enter");
     assert_eq!(screen(&fixture, cx), Screen::Unrecognized);
-    // Aucun onglet n'est actif sur cet écran ; un onglet en revient.
+    // L'écran appartient à l'onglet Jeux ; un onglet en revient.
+    assert_eq!(screen(&fixture, cx).tab(), Tab::Games);
     fixture
         .shell
         .update_in(cx, |shell, window, cx| shell.select(Tab::Home, window, cx));
@@ -660,7 +661,7 @@ fn enter_on_a_game_opens_its_sheet_under_the_games_tab(cx: &mut TestAppContext) 
     assert!(tab_to(&fixture, cx, 12, |_| coeur.clone()));
     press(cx, "enter");
     assert!(matches!(screen(&fixture, cx), Screen::Game(..)));
-    assert_eq!(screen(&fixture, cx).tab(), Some(Tab::Games));
+    assert_eq!(screen(&fixture, cx).tab(), Tab::Games);
     assert_eq!(sheet_name(&fixture, cx).as_deref(), Some("Cœur de pierre"));
     // Le focus passe au lien « Jeux », qui ramène à la liste et à la ligne.
     let back = fixture
@@ -691,7 +692,7 @@ fn a_sheet_opened_from_history_returns_to_history(cx: &mut TestAppContext) {
         Screen::Game(_, Tab::History)
     ));
     // L'onglet Historique reste actif, et le lien de retour y ramène.
-    assert_eq!(screen(&fixture, cx).tab(), Some(Tab::History));
+    assert_eq!(screen(&fixture, cx).tab(), Tab::History);
     assert_eq!(sheet_name(&fixture, cx).as_deref(), Some("Orbite basse"));
     press(cx, "enter");
     assert_eq!(screen(&fixture, cx), Screen::Tab(Tab::History));

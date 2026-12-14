@@ -11,8 +11,7 @@
 
 use gpui::{
     Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, IntoElement, ParentElement as _,
-    Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
-    relative,
+    Render, SharedString, Styled as _, Window, div, px, relative,
 };
 use tdj_core::protocol::{Outcome, Setting};
 
@@ -24,7 +23,7 @@ use crate::feed::Feed;
 use crate::i18n::{I18n, Text};
 use crate::message::{Notice, Subject};
 use crate::scroll::ScrollArea;
-use crate::text::exposed;
+use crate::text::{exposed, page_title};
 use crate::theme::{Colors, size, space, type_size};
 use crate::toggle::{Toggle, ToggleState};
 
@@ -132,7 +131,7 @@ impl Settings {
             } else {
                 Text::SettingsInternetStillOff
             });
-            cx.emit(Notice::Show(Subject::InternetAccess, text.into()));
+            cx.emit(Notice::show(Subject::InternetAccess, text));
         }
     }
 
@@ -223,14 +222,7 @@ fn title(text: String, colors: &Colors) -> Div {
         .min_h(size::CONTROL_HEIGHT)
         .flex()
         .items_center()
-        .child(
-            exposed("settings-title", text)
-                .role(Role::Heading)
-                .text_size(type_size::TITLE)
-                .font_weight(FontWeight::SEMIBOLD)
-                .line_height(relative(1.2))
-                .text_color(colors.text_primary),
-        )
+        .child(page_title("settings-title", text, colors))
 }
 
 /// Un réglage : son titre et sa description à gauche, son contrôle à droite,
