@@ -81,9 +81,11 @@ fn merge(group: &[Row]) -> Row {
 }
 
 impl Store {
-    /// Fusionne les sessions closes d'un même jeu qui se chevauchent. Les
-    /// sessions en attente de suppression et celles des programmes non
-    /// reconnus (sans jeu) ne sont pas touchées.
+    /// Fusionne les sessions closes d'un même jeu d'origine qui se
+    /// chevauchent. Celles de deux jeux fusionnés restent à part :
+    /// « Séparer » rend à chacun les siennes (FR-025). Les sessions en
+    /// attente de suppression et celles des programmes non reconnus (sans
+    /// jeu) ne sont pas touchées.
     pub fn merge_overlapping_sessions(&mut self) -> Result<()> {
         // Écriture réservée dès le début : la lecture qui précède ne peut
         // pas être périmée par un commit de l'interface entre-temps.

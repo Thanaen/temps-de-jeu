@@ -142,6 +142,39 @@ fn a_running_game_merged_then_split_is_shown_under_each_in_turn() {
     );
 }
 
+/// FR-003 : deux jeux qui tournent, fusionnés, n'ont plus qu'une session,
+/// celle du jeu qui absorbe ; séparés, chacun reprend la sienne.
+#[test]
+fn two_running_games_merged_share_one_session_until_split() {
+    let (_dir, mut world, mut agent) = setup();
+    let hades = hades(&mut world, &mut agent);
+    let stardew = game_named(&agent, "Stardew Valley");
+    let open = |agent: &TestAgent| rows(agent).iter().filter(|row| row.2).count();
+    assert_eq!(open(&agent), 2);
+
+    assert_eq!(outcome(&mut agent, merge(hades, stardew)), DONE);
+    agent.tick();
+    assert_eq!(open(&agent), 1, "{:?}", rows(&agent));
+    play(&mut agent, &mut world, 30, |agent| {
+        assert_eq!(open(agent), 1, "{:?}", rows(agent));
+    });
+    // Le temps de Hades va désormais à la session de Stardew Valley.
+    let current = agent.live().current.unwrap();
+    assert_eq!(
+        (current.game_id, current.session_started_at),
+        (stardew, START.0)
+    );
+    assert!(current.active_ms >= 25_000, "{current:?}");
+
+    let split_at = world.clock().now().0;
+    assert_eq!(outcome(&mut agent, split(hades)), DONE);
+    agent.tick();
+    assert_eq!(open(&agent), 2, "{:?}", rows(&agent));
+    let current = agent.live().current.unwrap();
+    assert_eq!(current.game_id, hades);
+    assert!(current.session_started_at >= split_at, "{current:?}");
+}
+
 #[test]
 fn a_deleted_session_leaves_the_total_and_comes_back_on_undo() {
     let (_dir, mut world, mut agent) = setup();

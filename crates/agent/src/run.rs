@@ -73,10 +73,11 @@ pub struct Agent<C, P, F, A, W, S> {
     recognizer: Recognizer,
     open: BTreeMap<ProgramKey, OpenSession>,
     unopened: BTreeMap<ProgramKey, PendingOpen>,
-    /// Clé de suivi de chaque jeu qui tourne : l'identité du premier de ses
-    /// programmes vu. Ses autres programmes la prennent aussi, pour qu'un jeu
-    /// n'ait qu'une session quand plusieurs de ses exécutables tournent
-    /// (FR-003).
+    /// Clé de suivi de chaque jeu qui tourne, par jeu pour les stats :
+    /// l'identité du premier de ses programmes vu. Ses autres programmes la
+    /// prennent aussi, ceux des jeux fusionnés dans le sien compris, pour
+    /// qu'un jeu n'ait qu'une session quand plusieurs de ses exécutables
+    /// tournent (FR-003, FR-025).
     leads: HashMap<GameId, ProgramKey>,
     /// Processus au premier plan en plein écran, et depuis quand (R8, règle 6).
     fullscreen: Option<(u32, Monotonic)>,
@@ -167,16 +168,32 @@ where
         self.purge_due(wall.0);
         self.recognizer.refresh_if_due(mono);
         let fullscreen = self.fullscreen;
-        let (recognizer, store, leads) = (&mut self.recognizer, &mut self.store, &mut self.leads);
+        let (recognizer, store, leads, names) = (
+            &mut self.recognizer,
+            &mut self.store,
+            &mut self.leads,
+            &mut self.names,
+        );
         let (observation, events) = self.probe.step(&mut self.tracker, |info| {
             let fullscreen_for = match fullscreen {
                 Some((pid, since)) if pid == info.pid => mono.since(since),
                 _ => Duration::ZERO,
             };
             let identity = recognizer.key_for(store, info, fullscreen_for, wall, mono)?;
-            Some(match recognizer.tracked(&identity).and_then(|t| t.game) {
-                Some(game) => leads.entry(game).or_insert(identity).clone(),
-                None => identity,
+            let Some(game) = stats_game(recognizer, store, names, &identity) else {
+                return Some(identity);
+            };
+            // La clé du jeu ne sert que tant que son programme compte encore
+            // pour ce jeu : une fusion, une séparation ou une correction a pu
+            // l'en sortir depuis.
+            Some(match leads.get(&game) {
+                Some(lead) if stats_game(recognizer, store, names, lead) == Some(game) => {
+                    lead.clone()
+                }
+                _ => {
+                    leads.insert(game, identity.clone());
+                    identity
+                }
             })
         });
         // Un jeu qui ne tourne plus rend sa clé : au prochain lancement, la
@@ -421,6 +438,31 @@ where
             .close_all(self.probe.clock.now(), self.probe.clock.monotonic());
         self.probe.activity.set_gamepads_enabled(false);
         self.write(events);
+    }
+}
+
+/// Jeu pour les stats du programme suivi `key` : la cible de la fusion de
+/// son jeu d'origine, s'il a été fusionné (FR-025). Lu en base au besoin et
+/// retenu dans `names`. Un jeu qui attend sa suppression, ou que la base n'a
+/// pas pu lire, reste à part sous son jeu d'origine. `None` pour un
+/// programme non reconnu ou qui n'est plus suivi.
+fn stats_game(
+    recognizer: &Recognizer,
+    store: &Store,
+    names: &mut HashMap<GameId, GameName>,
+    key: &str,
+) -> Option<GameId> {
+    let origin = recognizer.tracked(key)?.game?;
+    if let Some(name) = names.get(&origin) {
+        return Some(name.id);
+    }
+    match store.game_name(origin) {
+        Ok(Some(name)) => Some(names.entry(origin).or_insert(name).id),
+        Ok(None) => Some(origin),
+        Err(e) => {
+            report(e);
+            Some(origin)
+        }
     }
 }
 

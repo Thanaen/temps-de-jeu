@@ -172,6 +172,10 @@ where
                 // d'un autre : la session du programme écarté se clôt. Le
                 // sondage relit aussi le nom et le jeu en cours.
                 self.leads.retain(|_, key| !forget.contains(key));
+                // Une fusion ou une séparation change le jeu pour les stats
+                // des programmes qui tournent : le sondage suivant les
+                // regroupe avant d'écrire.
+                self.names.clear();
                 self.corrected = true;
                 Outcome::Done { undo }
             }
