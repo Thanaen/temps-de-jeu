@@ -489,6 +489,24 @@ fn an_expired_undo_is_withdrawn_even_while_the_message_is_paused(cx: &mut TestAp
     assert_eq!(fixture.shown(cx), [BLENDER]);
 }
 
+/// Le délai échu sur « Annuler » qui a le focus : le focus revient à la
+/// liste, pas sur un bouton disparu d'où Tab repartirait du haut.
+#[gpui::test]
+fn an_expired_undo_gives_the_focus_back_to_the_list(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx);
+    fixture.decide(cx, TERRA, Decision::NotGame);
+    let (_, undo) = fixture
+        .shell
+        .read_with(cx, |shell, cx| shell.message_button(cx))
+        .unwrap();
+    cx.update(|window, cx| window.focus(&undo, cx));
+    cx.run_until_parked();
+    wait(Duration::from_secs(9), cx);
+    assert_eq!(fixture.message_button(cx), None);
+    let first = fixture.button(cx, BLENDER, Decision::NotGame);
+    assert!(fixture.focused(cx, &first), "le focus est sur la liste");
+}
+
 #[gpui::test]
 fn it_is_a_game_applies_at_once_without_undo(cx: &mut TestAppContext) {
     let (fixture, cx) = open(cx);

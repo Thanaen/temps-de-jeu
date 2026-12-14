@@ -728,7 +728,18 @@ fn settled(program: Named, cx: &Context<Unrecognized>) -> Option<Told> {
 }
 
 impl Render for Unrecognized {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Unrecognized>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Unrecognized>) -> impl IntoElement {
+        // « Annuler » avait le focus et le message est parti sans réponse
+        // à attendre (délai échu, ou remplacé) : GPUI laisserait le focus
+        // sur un bouton qui n'est plus dessiné, et Tab repartirait du haut
+        // de la fenêtre. Il revient à la première ligne.
+        if self.on_screen
+            && self.message_button.is_focused(window)
+            && matches!(self.said, Said::Nothing | Said::Told(_))
+        {
+            let first = self.visible().next().map(|program| program.id);
+            self.focus_row_or_back(first, Decision::NotGame, window, cx);
+        }
         let colors = Appearance::colors(cx);
         let today = cx.global::<Clock>().now().date();
         let rows: Vec<Div> = self
