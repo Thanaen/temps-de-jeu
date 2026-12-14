@@ -1,6 +1,6 @@
-//! Ce que partagent les tests des écrans de programmes : un agent qui écrit
-//! les corrections dans la base comme le vrai, la fenêtre ouverte sur un
-//! écran, et les gestes de l'utilisateur.
+//! Ce que partagent les tests des écrans de corrections (programmes, fiche
+//! d'un jeu) : un agent qui écrit les corrections dans la base comme le
+//! vrai, la fenêtre ouverte sur un écran, et les gestes de l'utilisateur.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -16,13 +16,17 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use tdj_core::format::Lang;
-use tdj_core::model::{Detection, Precision, ProgramId};
+use tdj_core::model::{Detection, GameId, Precision, ProgramId};
 use tdj_core::platform::{AutostartState, HourCycle, Weekday};
-use tdj_core::protocol::{ErrorCode, Live, NotGameTarget, Outcome, UiMessage, Undo};
+use tdj_core::protocol::{
+    CurrentSession, ErrorCode, Live, NotGameTarget, Outcome, UiMessage, Undo,
+};
 use tdj_store::{Erasure, NewSession, Refused, Store};
 
-use super::dismissed::Dismissed;
-use super::unrecognized::Unrecognized;
+use super::game::GameSheet;
+use super::games::Games;
+use super::programs::dismissed::Dismissed;
+use super::programs::unrecognized::Unrecognized;
 use crate::Env;
 use crate::clock::Clock;
 use crate::commands::Commands;
@@ -41,7 +45,7 @@ const SATURDAY_EVENING: &str = "2026-12-05T21:36:00Z";
 
 /// Ce que fait l'agent des commandes qu'il reçoit.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Answer {
+pub(crate) enum Answer {
     /// Il les écrit et le dit, comme `run/corrections.rs`.
     Apply,
     /// Il les écrit, mais sa réponse se perd.
@@ -74,6 +78,11 @@ fn kind(message: &UiMessage) -> &'static str {
         UiMessage::MarkNotGame { .. } => "mark_not_game",
         UiMessage::Undo { .. } => "undo",
         UiMessage::RestoreDismissed { .. } => "restore_dismissed",
+        UiMessage::RenameGame { .. } => "rename_game",
+        UiMessage::MergeGames { .. } => "merge_games",
+        UiMessage::SplitGame { .. } => "split_game",
+        UiMessage::DeleteSession { .. } => "delete_session",
+        UiMessage::DeleteGame { .. } => "delete_game",
         other => panic!("commande inattendue : {other:?}"),
     }
 }
@@ -97,17 +106,35 @@ impl Agent {
             Answer::Silent => return Err("pas de réponse de l'agent".to_owned()),
         }
         let now = self.clock.timestamp().as_millisecond();
+        let undos = &mut self.undos;
+        let mut undoable = |erasure: Erasure| {
+            let token = format!("u-{}", undos.len() + 1);
+            let until = erasure.until;
+            undos.insert(token.clone(), erasure);
+            Outcome::Done {
+                undo: Some(Undo { token, until }),
+            }
+        };
+        let done = |_| Outcome::Done { undo: None };
         let outcome = match message {
             UiMessage::MarkNotGame { target, .. } => {
-                outcome(self.store.dismiss(target, now), |erasure| {
-                    let token = format!("u-{}", self.undos.len() + 1);
-                    let until = erasure.until;
-                    self.undos.insert(token.clone(), erasure);
-                    Outcome::Done {
-                        undo: Some(Undo { token, until }),
-                    }
-                })
+                outcome(self.store.dismiss(target, now), &mut undoable)
             }
+            UiMessage::DeleteSession { session_id, .. } => {
+                outcome(self.store.delete_session(session_id, now), &mut undoable)
+            }
+            UiMessage::DeleteGame { game_id, .. } => {
+                outcome(self.store.delete_game(game_id, now), &mut undoable)
+            }
+            UiMessage::RenameGame { game_id, name, .. } => {
+                outcome(self.store.rename_game(game_id, &name), done)
+            }
+            UiMessage::MergeGames {
+                source_id,
+                target_id,
+                ..
+            } => outcome(self.store.merge_games(source_id, target_id), done),
+            UiMessage::SplitGame { game_id, .. } => outcome(self.store.split_game(game_id), done),
             UiMessage::MarkGame {
                 program_id,
                 game_id,
@@ -146,17 +173,17 @@ impl Agent {
 }
 
 /// La fenêtre, active, son agent et la base, que le test écrit aussi.
-pub(super) struct Fixture {
-    pub(super) shell: Entity<Shell>,
-    pub(super) events: Sender<FeedEvent>,
+pub(crate) struct Fixture {
+    pub(crate) shell: Entity<Shell>,
+    pub(crate) events: Sender<FeedEvent>,
     _dir: tempfile::TempDir,
-    pub(super) store: Store,
+    pub(crate) store: Store,
     agent: Arc<Mutex<Agent>>,
 }
 
 impl Fixture {
     /// La fenêtre ouverte sur `screen`, la base remplie par `fill`.
-    pub(super) fn open(
+    pub(crate) fn open(
         cx: &mut TestAppContext,
         screen: Screen,
         fill: impl FnOnce(&mut Store),
@@ -205,21 +232,29 @@ impl Fixture {
         (fixture, cx)
     }
 
-    pub(super) fn unrecognized(&self, cx: &mut VisualTestContext) -> Entity<Unrecognized> {
+    pub(crate) fn unrecognized(&self, cx: &mut VisualTestContext) -> Entity<Unrecognized> {
         self.shell
             .read_with(cx, |shell, _| shell.unrecognized().clone())
     }
 
-    pub(super) fn dismissed(&self, cx: &mut VisualTestContext) -> Entity<Dismissed> {
+    pub(crate) fn game(&self, cx: &mut VisualTestContext) -> Entity<GameSheet> {
+        self.shell.read_with(cx, |shell, _| shell.game().clone())
+    }
+
+    pub(crate) fn games(&self, cx: &mut VisualTestContext) -> Entity<Games> {
+        self.shell.read_with(cx, |shell, _| shell.games().clone())
+    }
+
+    pub(crate) fn dismissed(&self, cx: &mut VisualTestContext) -> Entity<Dismissed> {
         self.shell
             .read_with(cx, |shell, _| shell.dismissed().clone())
     }
 
-    pub(super) fn screen_shown(&self, cx: &mut VisualTestContext) -> Screen {
+    pub(crate) fn screen_shown(&self, cx: &mut VisualTestContext) -> Screen {
         self.shell.read_with(cx, |shell, _| shell.screen())
     }
 
-    pub(super) fn open_screen(&self, cx: &mut VisualTestContext, screen: Screen) {
+    pub(crate) fn open_screen(&self, cx: &mut VisualTestContext, screen: Screen) {
         self.shell
             .update_in(cx, |shell, window, cx| shell.open(screen, window, cx));
         cx.run_until_parked();
@@ -227,7 +262,7 @@ impl Fixture {
 
     /// L'agent publie son état : `waiting` programmes attendent une
     /// décision, et la barre d'onglets le dit.
-    pub(super) fn live(&self, cx: &mut VisualTestContext, waiting: u32) {
+    pub(crate) fn live(&self, cx: &mut VisualTestContext, waiting: u32) {
         let at: Timestamp = SATURDAY_EVENING.parse().unwrap();
         self.events
             .try_send(FeedEvent::Live(Live {
@@ -243,22 +278,44 @@ impl Fixture {
         cx.run_until_parked();
     }
 
+    /// L'agent mesure une session de `game` en ce moment.
+    pub(crate) fn playing(&self, cx: &mut VisualTestContext, game: GameId, name: &str) {
+        let at: Timestamp = SATURDAY_EVENING.parse().unwrap();
+        self.events
+            .try_send(FeedEvent::Live(Live {
+                now: at.as_millisecond(),
+                current: Some(CurrentSession {
+                    game_id: game,
+                    name: name.to_owned(),
+                    session_started_at: at.as_millisecond() - 600_000,
+                    active_ms: 600_000,
+                }),
+                today_active_ms: 600_000,
+                unrecognized_pending: 0,
+                precision: Precision::Full,
+                autostart: AutostartState::Enabled,
+                update_available: None,
+            }))
+            .unwrap();
+        cx.run_until_parked();
+    }
+
     /// La base a changé : l'agent le publie.
-    pub(super) fn data_changed(&self, cx: &mut VisualTestContext) {
+    pub(crate) fn data_changed(&self, cx: &mut VisualTestContext) {
         self.events.try_send(FeedEvent::DataChanged).unwrap();
         cx.run_until_parked();
     }
 
-    pub(super) fn message(&self, cx: &mut VisualTestContext) -> Option<String> {
+    pub(crate) fn message(&self, cx: &mut VisualTestContext) -> Option<String> {
         self.shell.read_with(cx, |shell, cx| shell.message(cx))
     }
 
     /// Le libellé du bouton du message, s'il en a un.
-    pub(super) fn message_button(&self, cx: &mut VisualTestContext) -> Option<String> {
+    pub(crate) fn message_button(&self, cx: &mut VisualTestContext) -> Option<String> {
         self.message_button_focus(cx).map(|(label, _)| label)
     }
 
-    pub(super) fn message_button_focus(
+    pub(crate) fn message_button_focus(
         &self,
         cx: &mut VisualTestContext,
     ) -> Option<(String, FocusHandle)> {
@@ -267,7 +324,7 @@ impl Fixture {
     }
 
     /// Amène le focus sur le bouton du message, puis Entrée.
-    pub(super) fn press_message_button(&self, cx: &mut VisualTestContext) {
+    pub(crate) fn press_message_button(&self, cx: &mut VisualTestContext) {
         let (_, button) = self
             .message_button_focus(cx)
             .expect("le message propose d'annuler");
@@ -277,20 +334,20 @@ impl Fixture {
     }
 
     /// Ctrl+Z, ou Cmd+Z sous macOS : la touche que la coquille lie.
-    pub(super) fn ctrl_z(&self, cx: &mut VisualTestContext) {
+    pub(crate) fn ctrl_z(&self, cx: &mut VisualTestContext) {
         cx.simulate_keystrokes(crate::shell::UNDO_KEY);
         cx.run_until_parked();
     }
 
     /// Amène le focus sur `button`, puis Espace.
-    pub(super) fn press_button(&self, cx: &mut VisualTestContext, button: &FocusHandle) {
+    pub(crate) fn press_button(&self, cx: &mut VisualTestContext, button: &FocusHandle) {
         cx.update(|window, cx| window.focus(button, cx));
         press(cx, "space");
         cx.run_until_parked();
     }
 
     /// Les messages affichés pendant `by`, chacun une fois, dans l'ordre.
-    pub(super) fn told_during(&self, by: Duration, cx: &mut VisualTestContext) -> Vec<String> {
+    pub(crate) fn told_during(&self, by: Duration, cx: &mut VisualTestContext) -> Vec<String> {
         let mut told: Vec<String> = Vec::new();
         let step = Duration::from_millis(250);
         let mut waited = Duration::ZERO;
@@ -306,26 +363,26 @@ impl Fixture {
         told
     }
 
-    pub(super) fn focused(&self, cx: &mut VisualTestContext, handle: &FocusHandle) -> bool {
+    pub(crate) fn focused(&self, cx: &mut VisualTestContext, handle: &FocusHandle) -> bool {
         cx.update(|window, _| handle.is_focused(window))
     }
 
-    pub(super) fn answer(&self, answer: Answer) {
+    pub(crate) fn answer(&self, answer: Answer) {
         self.agent.lock().unwrap().answer = answer;
     }
 
     /// Les réponses à `kind` arrivent après `by`.
-    pub(super) fn late(&self, kind: &'static str, by: Duration) {
+    pub(crate) fn late(&self, kind: &'static str, by: Duration) {
         self.agent.lock().unwrap().late.insert(kind, by);
     }
 
-    pub(super) fn asked(&self) -> Vec<UiMessage> {
+    pub(crate) fn asked(&self) -> Vec<UiMessage> {
         self.agent.lock().unwrap().asked.clone()
     }
 
     /// Le sélecteur du bouton `button` de la ligne de `name` : celui que
     /// lui donne `row_button`.
-    pub(super) fn selector(&self, button: &str, name: &str) -> &'static str {
+    pub(crate) fn selector(&self, button: &str, name: &str) -> &'static str {
         let key = self.id(name).0;
         Box::leak(format!("{button}-{key}").into_boxed_str())
     }
@@ -333,37 +390,17 @@ impl Fixture {
     /// Un double clic au milieu du bouton `button` de la ligne de `name`,
     /// comme le fait une souris : le second clic arrive après que l'écran
     /// s'est redessiné. Rend le point cliqué.
-    pub(super) fn double_click(
+    /// Un double clic sur le bouton `button` de la ligne `name`.
+    pub(crate) fn double_click(
         &self,
         cx: &mut VisualTestContext,
         button: &str,
         name: &str,
     ) -> gpui::Point<gpui::Pixels> {
-        let selector = self.selector(button, name);
-        let at = cx
-            .debug_bounds(selector)
-            .unwrap_or_else(|| panic!("{selector} n'est pas dessiné"))
-            .center();
-        for click_count in [1, 2] {
-            cx.simulate_event(MouseDownEvent {
-                button: MouseButton::Left,
-                position: at,
-                modifiers: Modifiers::none(),
-                click_count,
-                first_mouse: false,
-            });
-            cx.simulate_event(MouseUpEvent {
-                button: MouseButton::Left,
-                position: at,
-                modifiers: Modifiers::none(),
-                click_count,
-            });
-            redraw(cx);
-        }
-        at
+        double_click(cx, self.selector(button, name))
     }
 
-    pub(super) fn id(&self, name: &str) -> ProgramId {
+    pub(crate) fn id(&self, name: &str) -> ProgramId {
         self.store
             .connection()
             .query_row(
@@ -378,7 +415,7 @@ impl Fixture {
 
 /// Un programme non reconnu et ses sessions closes : (jour, minutes
 /// actives), chacune commencée à 20 h.
-pub(super) fn played(store: &Store, exe: &str, sessions: &[(&str, i64)]) -> ProgramId {
+pub(crate) fn played(store: &Store, exe: &str, sessions: &[(&str, i64)]) -> ProgramId {
     let program = store
         .find_or_create_program(&format!("/jeux/{exe}"), exe, None)
         .unwrap()
@@ -412,7 +449,7 @@ pub(super) fn played(store: &Store, exe: &str, sessions: &[(&str, i64)]) -> Prog
 
 /// Des programmes vus tourner une fois, écartés pour de bon : le délai
 /// d'annulation passé, la purge les a réduits à leur nom.
-pub(super) fn dismissed_for_good(store: &mut Store, names: &[&str]) {
+pub(crate) fn dismissed_for_good(store: &mut Store, names: &[&str]) {
     for exe in names {
         let program = played(store, exe, &[("2026-12-04", 10)]);
         store
@@ -429,7 +466,7 @@ pub(super) fn dismissed_for_good(store: &mut Store, names: &[&str]) {
 
 /// Une vraie frappe : touche enfoncée, puis relâchée ; Entrée et Espace
 /// agissent au relâchement.
-pub(super) fn press(cx: &mut VisualTestContext, key: &'static str) {
+pub(crate) fn press(cx: &mut VisualTestContext, key: &'static str) {
     let keystroke = Keystroke::parse(key).expect("touche valide");
     cx.simulate_event(KeyDownEvent {
         keystroke: keystroke.clone(),
@@ -439,12 +476,42 @@ pub(super) fn press(cx: &mut VisualTestContext, key: &'static str) {
     cx.simulate_event(KeyUpEvent { keystroke });
 }
 
-pub(super) fn wait(by: Duration, cx: &mut VisualTestContext) {
+pub(crate) fn wait(by: Duration, cx: &mut VisualTestContext) {
     cx.executor().advance_clock(by);
     cx.run_until_parked();
 }
 
-pub(super) fn redraw(cx: &mut VisualTestContext) {
+/// Un double clic de souris au centre de `selector` : le second clic
+/// arrive après que l'écran s'est redessiné. Rend le point cliqué.
+pub(crate) fn double_click(
+    cx: &mut VisualTestContext,
+    selector: &'static str,
+) -> gpui::Point<gpui::Pixels> {
+    redraw(cx);
+    let at = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} n'est pas dessiné"))
+        .center();
+    for click_count in [1, 2] {
+        cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::none(),
+            click_count,
+            first_mouse: false,
+        });
+        cx.simulate_event(MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::none(),
+            click_count,
+        });
+        redraw(cx);
+    }
+    at
+}
+
+pub(crate) fn redraw(cx: &mut VisualTestContext) {
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
 }

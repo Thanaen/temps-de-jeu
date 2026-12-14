@@ -338,6 +338,115 @@ game-more-sessions =
         [one] { $number } more session
        *[other] { $number } more sessions
     }
+
+# Fix menu of a game's page (FR-022, FR-023, FR-025, FR-026).
+game-rename = Rename
+game-rename-aria = Rename { $name }
+game-correct = Fix
+game-correct-aria = Fix { $name }
+game-merge = Merge into…
+game-split = Split { $name }
+# More than three merged games: one entry opens their list.
+game-split-many = Split…
+game-split-title = Games merged into { $name }
+game-not-game-tip = Detected by mistake: erases its sessions; it won’t be tracked anymore.
+game-delete = Delete game
+game-delete-tip = Erases its history; it will be tracked again the next time it runs.
+game-name-label = Game name
+game-merge-title = Merge { $name } into
+game-merge-caption = The chosen game keeps its name and cover.
+game-merge-aria = Merge { $name } into another game
+merge-list = Games
+session-actions = Session actions
+session-actions-aria = Session actions: { $session }
+session-delete = Delete session
+# Messages after a fix; a game name is cut at 32 characters.
+session-deleted = Session deleted.
+sessions-deleted =
+    { $count ->
+        [one] { $number } session deleted.
+       *[other] { $number } sessions deleted.
+    }
+game-deleted = { $name } deleted with its history. It will be tracked again the next time it runs.
+game-deleted-playing = { $name } deleted with its history. Its current session restarts from zero.
+games-deleted =
+    { $count ->
+        [one] { $number } game deleted with its history. It will be tracked again the next time it runs.
+       *[other] { $number } games deleted with their history. They will be tracked again the next time they run.
+    }
+# Several games deleted within the window, the running one among them.
+games-deleted-playing =
+    { $count ->
+        [one] { $number } game deleted with its history. Its current session restarts from zero.
+       *[other] { $number } games deleted with their history. The running one restarts from zero; the others will be tracked again the next time they run.
+    }
+game-dismissed = { $name } is no longer tracked. Sessions erased.
+games-dismissed =
+    { $count ->
+        [one] { $number } game is no longer tracked. Sessions erased.
+       *[other] { $number } games are no longer tracked. Sessions erased.
+    }
+changes-done =
+    { $count ->
+        [one] { $number } change made.
+       *[other] { $number } changes made.
+    }
+game-merged = { $source } merged into { $target }.
+# Merging a game that had already absorbed others: “Undo” wouldn’t undo it exactly.
+game-merged-for-good = { $source } merged into { $target }. “Split”, in Fix, undoes it.
+games-merged =
+    { $count ->
+        [one] { $number } game merged.
+       *[other] { $number } games merged.
+    }
+game-split-done = { $name } and { $target } are separate again.
+games-split-done =
+    { $count ->
+        [one] { $number } game split off.
+       *[other] { $number } games split off.
+    }
+# What didn’t happen.
+game-rename-refused = { $name } keeps its name: the change couldn’t be saved.
+game-merge-refused = { $source } wasn’t merged into { $target }: the request couldn’t be saved.
+game-split-refused = { $name } is still merged into { $target }: the request couldn’t be saved.
+session-delete-refused = The session wasn’t deleted: the request couldn’t be saved.
+game-delete-refused = { $name } wasn’t deleted: the request couldn’t be saved.
+game-dismiss-refused = { $name } is still tracked: the request couldn’t be saved.
+session-still-deleted = The session is still deleted: the undo didn’t go through.
+game-still-deleted = { $name } is still deleted: the undo didn’t go through.
+game-still-dismissed = { $name } is still dismissed: the undo didn’t go through.
+game-still-merged = { $name } is still merged into { $target }: the undo didn’t go through.
+game-still-split = { $name } is still separate from { $target }: the undo didn’t go through.
+sessions-still-deleted =
+    { $count ->
+        [one] { $number } session is still deleted: the undo didn’t go through.
+       *[other] { $number } sessions are still deleted: the undo didn’t go through.
+    }
+games-still-deleted =
+    { $count ->
+        [one] { $number } game is still deleted: the undo didn’t go through.
+       *[other] { $number } games are still deleted: the undo didn’t go through.
+    }
+games-still-dismissed =
+    { $count ->
+        [one] { $number } game is still dismissed: the undo didn’t go through.
+       *[other] { $number } games are still dismissed: the undo didn’t go through.
+    }
+games-still-merged =
+    { $count ->
+        [one] { $number } game is still merged: the undo didn’t go through.
+       *[other] { $number } games are still merged: the undo didn’t go through.
+    }
+games-still-split =
+    { $count ->
+        [one] { $number } game is still separate: the undo didn’t go through.
+       *[other] { $number } games are still separate: the undo didn’t go through.
+    }
+changes-not-undone =
+    { $count ->
+        [one] { $number } change is still in place: the undo didn’t go through.
+       *[other] { $number } changes are still in place: the undo didn’t go through.
+    }
 week-of = week of { $date }
 chart-week-current = { $date }: { $duration } (this week)
 chart-weeks-hours-caption = In hours

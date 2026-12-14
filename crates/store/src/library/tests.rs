@@ -149,7 +149,19 @@ fn a_merged_game_lends_its_time_and_its_name_to_the_game_it_joined() {
             ("Orbite basse", 3, Some("2026-12-04T18:00:00".into()), 210),
         ]
     );
-    assert_eq!(games[1].absorbed, ["Prototype Lumen", "Potager"]);
+    assert_eq!(
+        games[1].absorbed,
+        [
+            AbsorbedGame {
+                id: history.prototype,
+                name: "Prototype Lumen".into()
+            },
+            AbsorbedGame {
+                id: potager,
+                name: "Potager".into()
+            },
+        ]
+    );
     assert!(games[0].absorbed.is_empty());
 }
 
@@ -183,4 +195,38 @@ fn an_empty_base_has_an_empty_library() {
             .unwrap()
             .is_empty()
     );
+}
+
+/// « Ce n'est pas un jeu » sur un jeu : il quitte Jeux dès l'écart, pas à
+/// l'échéance, et y revient si l'écart est annulé.
+#[test]
+fn a_game_marked_not_a_game_leaves_the_library_at_once() {
+    let mut history = history();
+    let erasure = history
+        .store
+        .dismiss(
+            tdj_core::protocol::NotGameTarget::Game {
+                game_id: history.prototype,
+            },
+            0,
+        )
+        .unwrap();
+    let ids: Vec<GameId> = history
+        .read
+        .library()
+        .unwrap()
+        .iter()
+        .map(|g| g.id)
+        .collect();
+    assert!(!ids.contains(&history.prototype), "{ids:?}");
+    assert_eq!(ids.len(), 2);
+    assert!(history.store.undo_erasure(&erasure).unwrap());
+    let ids: Vec<GameId> = history
+        .read
+        .library()
+        .unwrap()
+        .iter()
+        .map(|g| g.id)
+        .collect();
+    assert!(ids.contains(&history.prototype));
 }

@@ -16,7 +16,7 @@ use jiff::civil::DateTime;
 use tdj_core::format::search_key;
 use tdj_core::model::GameId;
 
-use crate::counted::{COUNTED_FROM, GAME_NAME};
+use crate::counted::{COUNTED_FROM, GAME_NAME, awaits_erasure};
 use crate::stats::{millis, timestamp, wall_time};
 use crate::{ReadStore, Result};
 
@@ -31,9 +31,18 @@ pub struct LibraryGame {
     pub last_session: Option<LastSession>,
     /// Temps importé des launchers, à part (FR-032).
     pub before_tracking: Duration,
-    /// Noms des jeux fusionnés dans celui-ci : la recherche les trouve aussi
-    /// (design-system.md, « Défaire une fusion »).
-    pub absorbed: Vec<String>,
+    /// Les jeux fusionnés dans celui-ci : la recherche les trouve aussi par
+    /// leur nom (design-system.md, « Défaire une fusion »).
+    pub absorbed: Vec<AbsorbedGame>,
+}
+
+/// Un jeu fusionné dans un autre : « Séparer » le vise par son identifiant
+/// et le nomme.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AbsorbedGame {
+    pub id: GameId,
+    /// Son nom à lui, pas celui du jeu qui l'a absorbé.
+    pub name: String,
 }
 
 /// Début d'une dernière session.
@@ -81,9 +90,9 @@ impl ReadStore {
     pub fn library(&self) -> Result<Vec<LibraryGame>> {
         let snapshot = self.conn.unchecked_transaction()?;
         let mut games = self.library_games()?;
-        let mut absorbed = self.absorbed_names()?;
+        let mut absorbed = self.absorbed_games(None)?;
         for game in &mut games {
-            game.absorbed = absorbed.remove(&game.id.0).unwrap_or_default();
+            game.absorbed = absorbed.remove(&game.id).unwrap_or_default();
         }
         snapshot.commit()?;
         Ok(games)
@@ -109,7 +118,8 @@ impl ReadStore {
              LEFT JOIN game_metadata md ON md.game_id = t.id
              LEFT JOIN played ON played.game_id = t.id
              LEFT JOIN before ON before.game_id = t.id
-             WHERE t.merged_into IS NULL AND t.purge_after IS NULL"
+             WHERE t.merged_into IS NULL AND NOT {ERASING}",
+            ERASING = awaits_erasure!("t")
         ))?;
         let rows = statement.query_map([], |row| {
             let last: Option<(i64, i64)> = match (row.get(4)?, row.get(5)?) {
@@ -135,22 +145,36 @@ impl ReadStore {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
-    /// Les noms des jeux fusionnés, par jeu où ils l'ont été.
-    fn absorbed_names(&self) -> Result<HashMap<i64, Vec<String>>> {
+    /// Les jeux fusionnés, par jeu où ils l'ont été, dans l'ordre de leur
+    /// création ; ceux du seul jeu `into` s'il est donné (la fiche).
+    pub(crate) fn absorbed_games(
+        &self,
+        into: Option<GameId>,
+    ) -> Result<HashMap<GameId, Vec<AbsorbedGame>>> {
         let mut statement = self.conn.prepare(&format!(
-            "SELECT t.merged_into, {GAME_NAME}
+            "SELECT t.merged_into, t.id, {GAME_NAME}
              FROM game t
              LEFT JOIN game_metadata md ON md.game_id = t.id
-             WHERE t.merged_into IS NOT NULL AND t.purge_after IS NULL
-             ORDER BY t.id"
+             WHERE t.merged_into IS NOT NULL AND NOT {ERASING}
+               AND (?1 IS NULL OR t.merged_into = ?1)
+             ORDER BY t.id",
+            ERASING = awaits_erasure!("t")
         ))?;
-        let mut names: HashMap<i64, Vec<String>> = HashMap::new();
-        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let mut games: HashMap<GameId, Vec<AbsorbedGame>> = HashMap::new();
+        let rows = statement.query_map([into.map(|id| id.0)], |row| {
+            Ok((
+                GameId(row.get(0)?),
+                AbsorbedGame {
+                    id: GameId(row.get(1)?),
+                    name: row.get(2)?,
+                },
+            ))
+        })?;
         for row in rows {
-            let (target, name): (i64, String) = row?;
-            names.entry(target).or_default().push(name);
+            let (target, game) = row?;
+            games.entry(target).or_default().push(game);
         }
-        Ok(names)
+        Ok(games)
     }
 }
 

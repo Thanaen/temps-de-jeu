@@ -43,6 +43,9 @@ pub enum Subject {
     Programs,
     /// Un programme écarté proposé de nouveau, ou resté écarté.
     Dismissed,
+    /// Ce qui vient d'être corrigé d'un jeu ou de ses sessions, et qui se
+    /// défait peut-être (menu Corriger de la fiche).
+    Game,
 }
 
 /// Ce que défait le bouton d'un message.
@@ -286,6 +289,11 @@ impl MessageArea {
     #[cfg(test)]
     pub fn undo_scope(&self) -> Option<UndoScope> {
         self.visible().and_then(|shown| shown.undo)
+    }
+
+    /// Le message affiché a un bouton : le focus peut y rester.
+    pub fn shows_button(&self) -> bool {
+        self.visible().is_some_and(|shown| shown.undo.is_some())
     }
 
     /// Le bouton du message : un écran sait ainsi si le focus y est resté.

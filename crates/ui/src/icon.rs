@@ -17,6 +17,12 @@ pub enum Icon {
     Gamepad,
     Search,
     Close,
+    Pencil,
+    More,
+    Merge,
+    Split,
+    Ban,
+    Trash,
 }
 
 impl Icon {
@@ -34,6 +40,12 @@ impl Icon {
             Icon::Gamepad => include_bytes!("../assets/icons/gamepad.svg"),
             Icon::Search => include_bytes!("../assets/icons/search.svg"),
             Icon::Close => include_bytes!("../assets/icons/x.svg"),
+            Icon::Pencil => include_bytes!("../assets/icons/pencil.svg"),
+            Icon::More => include_bytes!("../assets/icons/more.svg"),
+            Icon::Merge => include_bytes!("../assets/icons/merge.svg"),
+            Icon::Split => include_bytes!("../assets/icons/split.svg"),
+            Icon::Ban => include_bytes!("../assets/icons/ban.svg"),
+            Icon::Trash => include_bytes!("../assets/icons/trash.svg"),
         }
     }
 

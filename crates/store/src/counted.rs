@@ -31,6 +31,49 @@ macro_rules! under_game {
 }
 pub(crate) use under_game;
 
+/// Les programmes suivis du jeu `?1` et des jeux fusionnés dans le sien,
+/// que « Ce n'est pas un jeu » écarte : ni déjà écartés, ni en cours
+/// d'effacement. Une macro, comme [`under_game`].
+macro_rules! game_programs {
+    () => {
+        concat!(
+            "FROM program WHERE state <> 'dismissed' AND purge_after IS NULL AND game_id IN ",
+            crate::counted::under_game!()
+        )
+    };
+}
+pub(crate) use game_programs;
+
+/// Le jeu d'alias `$g` attend d'être effacé : il porte une échéance, ou
+/// tous ses programmes sont écartés pendant leur délai d'annulation et il
+/// n'a plus de session (la purge l'efface avec eux, `purge.rs`). Il
+/// n'existe plus pour l'utilisateur : ni dans Jeux, ni en fiche, ni pour
+/// une correction (contracts/ipc.md, `not_found`). Une macro, comme
+/// [`under_game`].
+macro_rules! awaits_erasure {
+    ($g:literal) => {
+        concat!(
+            "(",
+            $g,
+            ".purge_after IS NOT NULL
+              OR (EXISTS (SELECT 1 FROM program
+                          WHERE game_id = ",
+            $g,
+            ".id AND state = 'dismissed'
+                            AND purge_after IS NOT NULL)
+                  AND NOT EXISTS (SELECT 1 FROM program
+                                  WHERE game_id = ",
+            $g,
+            ".id AND state <> 'dismissed')
+                  AND NOT EXISTS (SELECT 1 FROM session
+                                  WHERE origin_game_id = ",
+            $g,
+            ".id AND purge_after IS NULL)))"
+        )
+    };
+}
+pub(crate) use awaits_erasure;
+
 /// Condition à ajouter à [`COUNTED_FROM`] pour les sessions comptées du jeu
 /// `?1`. `t.id = ?1` les définit : le jeu pour les stats est `?1`. La
 /// condition sur `s.origin_game_id` (le jeu ou un jeu fusionné dans le sien)

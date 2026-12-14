@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use common::{DAY, DELAY, Fixture, NOW, minutes, refused};
 use jiff::civil::{Date, DateTime, date};
-use tdj_core::model::{GameId, SessionId};
+use tdj_core::identity::Title;
+use tdj_core::model::{GameId, Launcher, ProgramId, SessionId, SourceKind};
 use tdj_core::platform::Weekday;
 use tdj_core::protocol::NotGameTarget;
 use tdj_core::stats::{Period, PeriodKind};
@@ -120,7 +121,12 @@ fn a_merge_adds_up_the_sessions_and_a_split_gives_each_back() {
     // son nom.
     assert_eq!(library(&f), [("Astérie".to_owned(), minutes(100))]);
     let games = f.read().library().unwrap();
-    assert_eq!(games[0].absorbed, ["Lumen"]);
+    let absorbed: Vec<_> = games[0]
+        .absorbed
+        .iter()
+        .map(|g| (g.id, g.name.as_str()))
+        .collect();
+    assert_eq!(absorbed, [(lumen, "Lumen")]);
     let detail = f.read().game_detail(asterie).unwrap().unwrap();
     assert_eq!((detail.sessions.len(), detail.active), (3, minutes(100)));
     assert_eq!(f.counted(lumen), None);
@@ -176,9 +182,16 @@ fn merging_a_game_that_absorbed_another_takes_it_along() {
 
     f.store.merge_games(lumen, asterie).unwrap();
     assert_eq!(library(&f), [("Astérie".to_owned(), minutes(70))]);
-    let mut absorbed = f.read().library().unwrap()[0].absorbed.clone();
+    let mut absorbed: Vec<_> = f.read().library().unwrap()[0]
+        .absorbed
+        .iter()
+        .map(|g| (g.id, g.name.clone()))
+        .collect();
     absorbed.sort();
-    assert_eq!(absorbed, ["Lumen", "Lumen Demo"]);
+    assert_eq!(
+        absorbed,
+        [(lumen, "Lumen".into()), (demo, "Lumen Demo".into())]
+    );
 
     // Séparer Lumen ne rend que Lumen : la démo reste dans Astérie.
     f.store.split_game(lumen).unwrap();
@@ -522,4 +535,103 @@ fn a_game_with_only_prior_time_can_be_deleted() {
     assert!(library(&f).is_empty());
     f.store.purge_expired(NOW + DELAY).unwrap();
     assert_eq!(f.count("SELECT COUNT(*) FROM game"), 0);
+}
+
+/// Potager, importé d'un launcher avec son temps antérieur et sans
+/// programme à lui, où Cœur de pierre, détecté, a été fusionné ; Celeste à
+/// côté.
+struct Garden {
+    potager: GameId,
+    coeur: GameId,
+}
+
+fn garden(f: &mut Fixture) -> Garden {
+    let potager = f
+        .store
+        .game_for_title(
+            &Title {
+                name: "Potager".into(),
+                source: SourceKind::Launcher(Launcher::Gog),
+                external_id: "potager".into(),
+            },
+            NOW - 86_400_000,
+        )
+        .unwrap();
+    f.store
+        .connection()
+        .execute(
+            "INSERT INTO prior_time VALUES (?1, 'gog', 3600000, 0)",
+            [potager.0],
+        )
+        .unwrap();
+    let coeur = f.game("Cœur de pierre");
+    let program = f.program("c:/jeux/coeur.exe", Some(coeur));
+    f.played(program, 20);
+    let celeste = f.game("Celeste");
+    let program = f.program("c:/jeux/celeste.exe", Some(celeste));
+    f.played(program, 5);
+    f.store.merge_games(coeur, potager).unwrap();
+    Garden { potager, coeur }
+}
+
+/// « Ce n'est pas un jeu » sur un jeu qui n'a de programmes que ceux des
+/// jeux fusionnés dans le sien : il part aussitôt avec eux, comme un jeu
+/// supprimé, l'annulation le rend tel quel, et la purge l'efface.
+#[test]
+fn not_a_game_on_a_merge_target_without_programs_of_its_own_takes_it_away() {
+    let mut f = Fixture::new();
+    let Garden { potager, coeur } = garden(&mut f);
+    let before = library(&f);
+
+    let erasure = f
+        .store
+        .dismiss(NotGameTarget::Game { game_id: potager }, NOW)
+        .unwrap();
+    assert_eq!(library(&f), [("Celeste".to_owned(), minutes(5))]);
+    assert_eq!(f.counted(potager), None);
+    assert_eq!(
+        refused(f.store.rename_game(potager, "X")),
+        Refused::NotFound
+    );
+
+    assert!(f.store.undo_erasure(&erasure).unwrap());
+    assert_eq!(library(&f), before);
+    let detail = f.read().game_detail(potager).unwrap().unwrap();
+    assert_eq!(
+        (detail.active, detail.absorbed.len(), detail.has_programs),
+        (minutes(20), 1, true)
+    );
+
+    f.store
+        .dismiss(NotGameTarget::Game { game_id: potager }, NOW)
+        .unwrap();
+    f.store.purge_expired(NOW + DELAY).unwrap();
+    let left = f.count(&format!(
+        "SELECT COUNT(*) FROM game WHERE id IN ({}, {})",
+        potager.0, coeur.0
+    ));
+    assert_eq!(left, 0);
+    assert_eq!(library(&f), [("Celeste".to_owned(), minutes(5))]);
+}
+
+/// Un jeu fusionné dont le programme est écarté attend d'être effacé : la
+/// fiche du jeu qui l'a absorbé et Jeux ne proposent plus de le séparer.
+#[test]
+fn a_merged_game_awaiting_erasure_is_no_longer_absorbed() {
+    let mut f = Fixture::new();
+    let Merged { asterie, .. } = merged(&mut f);
+    let lumen_program = f.count("SELECT id FROM program WHERE identity = 'c:/jeux/lumen.exe'");
+    f.store
+        .dismiss(
+            NotGameTarget::Program {
+                program_id: ProgramId(lumen_program),
+            },
+            NOW,
+        )
+        .unwrap();
+    let read = f.read();
+    assert_eq!(read.game_detail(asterie).unwrap().unwrap().absorbed, []);
+    let listed = read.library().unwrap();
+    let game = listed.iter().find(|g| g.id == asterie).unwrap();
+    assert_eq!(game.absorbed, []);
 }

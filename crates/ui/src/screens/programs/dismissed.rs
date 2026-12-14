@@ -27,16 +27,17 @@ use tdj_core::model::ProgramId;
 use tdj_core::protocol::{Outcome, UiMessage};
 use tdj_store::DismissedProgram;
 
-use super::rows::{Named, Rows, Taken};
-use super::teller::Teller;
+use super::rows::Named;
 use super::{bottom, column, content_width, header, program_row, row_button};
 use crate::appearance::Appearance;
-use crate::commands::Commands;
+use crate::commands::{Commands, log};
 use crate::data::Database;
 use crate::feed::Feed;
 use crate::i18n::{I18n, Template, Text};
 use crate::link::back_link;
 use crate::message::{MessageEvent, Notice, Subject};
+use crate::screens::rows::Rows;
+use crate::screens::teller::Teller;
 use crate::scroll::ScrollArea;
 use crate::tab::{Screen, Tab};
 use crate::text::notice;
@@ -51,7 +52,9 @@ enum Told {
     Refused(Named),
 }
 
-impl super::teller::Told for Told {
+impl crate::screens::teller::Told for Told {
+    type Key = ProgramId;
+
     fn still_true(&self, listed: &dyn Fn(ProgramId) -> Option<bool>) -> Option<Told> {
         let wanted = match self {
             Told::Restored(_) => false,
@@ -176,10 +179,10 @@ impl Dismissed {
     }
 
     fn restore(&mut self, program: ProgramId, window: &mut Window, cx: &mut Context<Dismissed>) {
-        let Some(Taken {
-            program: named,
-            next,
-        }) = self.rows.take(program)
+        let Some((named, next)) = self
+            .rows
+            .take(program)
+            .map(|taken| (Named::of(taken.row), taken.next))
         else {
             return;
         };
@@ -208,14 +211,7 @@ impl Dismissed {
     ) {
         self.rows.answered(program.id);
         let listed = self.reload(cx).then(|| self.rows.listed(program.id));
-        match &outcome {
-            Ok(Outcome::Done { .. }) => {}
-            Ok(Outcome::Failed(code)) => eprintln!(
-                "temps-de-jeu : {} non reproposé, refusé par l'agent : {code:?}",
-                program.name
-            ),
-            Err(e) => eprintln!("temps-de-jeu : {} non reproposé : {e}", program.name),
-        }
+        log(&format!("{} non reproposé", program.name), &outcome);
         match (outcome, listed) {
             // Toujours dans la liste : la demande n'a pas été écrite, quoi
             // qu'ait répondu l'agent.

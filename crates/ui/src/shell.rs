@@ -90,15 +90,16 @@ impl Shell {
         let home = cx.new(|cx| Home::new(feed.clone(), cx));
         let history = cx.new(|cx| History::new(feed.clone(), cx));
         let games = cx.new(|cx| Games::new(feed.clone(), window, cx));
-        let game = cx.new(|cx| GameSheet::new(feed.clone(), cx));
-        let settings = cx.new(|cx| Settings::new(feed.clone(), cx));
         let message = cx.new(|cx| MessageArea::new(window, cx));
         let message_button = message.read(cx).button_focus().clone();
+        let game = cx.new(|cx| GameSheet::new(feed.clone(), &message, cx));
+        let settings = cx.new(|cx| Settings::new(feed.clone(), cx));
         let unrecognized = cx.new(|cx| Unrecognized::new(feed.clone(), message_button, cx));
         let dismissed = cx.new(|cx| Dismissed::new(feed.clone(), cx));
         Shell::route_notices(&settings, cx);
         Shell::route_notices(&unrecognized, cx);
         Shell::route_notices(&dismissed, cx);
+        Shell::route_notices(&game, cx);
         // Chaque message revient à l'écran de son sujet.
         cx.subscribe_in(
             &message,
@@ -109,6 +110,9 @@ impl Shell {
                 }),
                 Subject::Dismissed => shell.dismissed.update(cx, |screen, cx| {
                     screen.message_event(*event, cx);
+                }),
+                Subject::Game => shell.game.update(cx, |sheet, cx| {
+                    sheet.message_event(*event, window, cx);
                 }),
                 Subject::InternetAccess => {}
             },
@@ -196,6 +200,12 @@ impl Shell {
         &self.unrecognized
     }
 
+    /// Le bouton de l'onglet `tab`, dans la barre de navigation.
+    #[cfg(test)]
+    pub fn tab_focus(&self, tab: Tab) -> &FocusHandle {
+        &self.tab_focus[tab.index()]
+    }
+
     /// Le lien « N programmes non reconnus » de la barre d'onglets.
     #[cfg(test)]
     pub fn unrecognized_link(&self) -> &FocusHandle {
@@ -205,6 +215,16 @@ impl Shell {
     #[cfg(test)]
     pub fn dismissed(&self) -> &Entity<Dismissed> {
         &self.dismissed
+    }
+
+    #[cfg(test)]
+    pub fn game(&self) -> &Entity<GameSheet> {
+        &self.game
+    }
+
+    #[cfg(test)]
+    pub fn games(&self) -> &Entity<Games> {
+        &self.games
     }
 
     #[cfg(test)]
@@ -227,13 +247,23 @@ impl Shell {
         }
         if screen != self.screen {
             let from = std::mem::replace(&mut self.screen, screen);
-            if matches!(from, Screen::Game(..)) {
+            let from_sheet = matches!(from, Screen::Game(..));
+            if from_sheet {
                 self.game.update(cx, |game, _| game.close());
+                // Le focus de la fiche ne reste pas dans une vue cachée :
+                // l'écran d'arrivée le place, ou l'onglet le prend.
+                window.blur(cx);
             }
             if from == Screen::Unrecognized {
                 self.unrecognized.update(cx, |screen, _| screen.leave());
             }
             self.enter(screen, from, window, cx);
+            if let Screen::Tab(tab) = screen
+                && from_sheet
+                && window.focused(cx).is_none()
+            {
+                window.focus(&self.tab_focus[tab.index()], cx);
+            }
             cx.notify();
         }
     }

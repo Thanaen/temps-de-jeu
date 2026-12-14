@@ -14,7 +14,8 @@ use jiff::civil::DateTime;
 use rusqlite::OptionalExtension;
 use tdj_core::model::{GameId, Launcher, SessionId};
 
-use crate::counted::{COUNTED_FROM, GAME_NAME, OF_GAME};
+use crate::counted::{COUNTED_FROM, GAME_NAME, OF_GAME, awaits_erasure, game_programs};
+use crate::library::AbsorbedGame;
 use crate::stats::{DayTotal, date_column, millis, timestamp, wall_time};
 use crate::{ReadStore, Result};
 
@@ -38,6 +39,12 @@ pub struct GameDetail {
     pub days: Vec<DayTotal>,
     /// Ses sessions, de la plus récente à la plus ancienne.
     pub sessions: Vec<GameSession>,
+    /// Les jeux fusionnés dans le sien, qu'on peut en séparer (FR-025).
+    pub absorbed: Vec<AbsorbedGame>,
+    /// Il a au moins un programme suivi : « Ce n'est pas un jeu » a de quoi
+    /// écarter. Un jeu connu de son seul launcher n'en a pas ; c'est
+    /// « Supprimer le jeu » qui s'applique.
+    pub has_programs: bool,
 }
 
 /// Temps compté par un launcher avant le début du suivi.
@@ -95,6 +102,15 @@ impl ReadStore {
             before_tracking: self.detail_prior_time(id)?,
             days: self.detail_days(id)?,
             sessions,
+            absorbed: self
+                .absorbed_games(Some(id))?
+                .remove(&id)
+                .unwrap_or_default(),
+            has_programs: self.conn.query_row(
+                concat!("SELECT EXISTS (SELECT 1 ", game_programs!(), ")"),
+                [id.0],
+                |row| row.get(0),
+            )?,
         };
         snapshot.commit()?;
         Ok(Some(detail))
@@ -107,7 +123,8 @@ impl ReadStore {
                 &format!(
                     "SELECT {GAME_NAME} FROM game t
                      LEFT JOIN game_metadata md ON md.game_id = t.id
-                     WHERE t.id = ?1 AND t.merged_into IS NULL AND t.purge_after IS NULL"
+                     WHERE t.id = ?1 AND t.merged_into IS NULL AND NOT {ERASING}",
+                    ERASING = awaits_erasure!("t")
                 ),
                 [id.0],
                 |row| row.get(0),

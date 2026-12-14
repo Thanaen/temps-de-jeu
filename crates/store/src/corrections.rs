@@ -10,6 +10,7 @@
 use rusqlite::{OptionalExtension, Transaction, params};
 use tdj_core::model::{GameId, ProgramId, ProgramState, SessionId};
 
+use crate::counted::{awaits_erasure, under_game};
 use crate::{Result, Store};
 
 mod games;
@@ -96,16 +97,11 @@ enum GameRow {
 fn game(tx: &Transaction<'_>, id: GameId) -> Result<GameRow> {
     let found: Option<(bool, bool)> = tx
         .query_row(
-            "SELECT merged_into IS NOT NULL,
-                    purge_after IS NOT NULL
-                    OR (EXISTS (SELECT 1 FROM program
-                                WHERE game_id = ?1 AND state = 'dismissed'
-                                  AND purge_after IS NOT NULL)
-                        AND NOT EXISTS (SELECT 1 FROM program
-                                        WHERE game_id = ?1 AND state <> 'dismissed')
-                        AND NOT EXISTS (SELECT 1 FROM session
-                                        WHERE origin_game_id = ?1 AND purge_after IS NULL))
-             FROM game WHERE id = ?1",
+            concat!(
+                "SELECT g.merged_into IS NOT NULL, ",
+                awaits_erasure!("g"),
+                " FROM game g WHERE g.id = ?1"
+            ),
             [id.0],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -142,6 +138,21 @@ fn mark_sessions(tx: &Transaction<'_>, sessions: Sessions, until: i64) -> Result
     let ids = tx
         .prepare(sql)?
         .query_map(params![id, until], |row| row.get(0).map(SessionId))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(ids)
+}
+
+/// Pose l'échéance `until` sur le jeu `id` et sur les jeux fusionnés dans
+/// le sien, qui s'affichent sous lui ; rend leurs identifiants, pour
+/// l'annulation.
+fn mark_games(tx: &Transaction<'_>, id: GameId, until: i64) -> Result<Vec<GameId>> {
+    let ids = tx
+        .prepare(concat!(
+            "UPDATE game SET purge_after = ?2 WHERE purge_after IS NULL AND id IN ",
+            under_game!(),
+            " RETURNING id"
+        ))?
+        .query_map(params![id.0, until], |row| row.get(0).map(GameId))?
         .collect::<rusqlite::Result<_>>()?;
     Ok(ids)
 }

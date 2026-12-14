@@ -9,33 +9,48 @@
 //! direct, sans requête ([`SheetView`]). « Aujourd'hui » et la semaine en
 //! cours changent à minuit : l'écran se réveille chaque minute et se
 //! redessine quand le jour a changé.
+//!
+//! Le crayon et le « … » de l'en-tête, à place fixe à droite du nom qui
+//! passe à la ligne sans les recouvrir, renomment le jeu et ouvrent son
+//! menu Corriger ; chaque session close a son « … », qui la supprime
+//! ([`correct`]).
 
+mod correct;
+mod menus;
+mod merge;
 mod model;
+mod rename;
 #[cfg(test)]
 mod tests;
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Task, Window, div, px, relative,
+    StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window, div, px, relative,
 };
 use jiff::civil::Date;
-use tdj_core::model::GameId;
+use tdj_core::model::{GameId, SessionId};
 use tdj_store::{GameDetail, GameSession};
 
 use crate::appearance::Appearance;
+use crate::button::{Look, icon_button};
 use crate::chart::{Chart, Period, bar_chart};
 use crate::clock::{Clock, until_next_minute};
 use crate::cover::Covers;
-use crate::data::Database;
 use crate::duration::{DurationStyle, approximate, baseline_offset, duration, numeral};
 use crate::env::Env;
 use crate::feed::Feed;
 use crate::i18n::{Counted, I18n, Template, Text};
+use crate::icon::Icon;
 use crate::link::{back_link, expander};
+use crate::menu::{MenuFocus, under_button};
+use crate::message::{MessageArea, Notice, Subject};
+use crate::screens::rows::{Row, Rows};
+use crate::screens::teller::Teller;
+use crate::screens::undo_offer::UndoOffer;
 use crate::scroll::ScrollArea;
 use crate::segmented::{Segment, segmented};
 use crate::tab::{Screen, Tab};
@@ -43,6 +58,8 @@ use crate::text::{dots, exposed, label, notice};
 use crate::theme::{Colors, size, space, type_size};
 use crate::tooltip::{Anchor, with_tooltip};
 
+use correct::{Reread, Reversible, Told};
+use menus::{Floating, MenuAnchor};
 use model::{
     Expand, SESSION_PAGE, SHOWN_SESSIONS, SheetView, day_columns, expand, meta, session_day,
     session_day_spoken, week_columns,
@@ -62,10 +79,25 @@ const _: () = assert!(COVER as u32 * 2 <= tdj_store::COVER_SAVED_WIDTH);
 
 /// Place du bouton « … » d'une session, réservée (DESIGN.md, règle 1).
 const MORE_WIDTH: gpui::Pixels = px(32.);
+/// Interligne du nom (`h1`, 24 px), en pixels entiers : le champ qui le
+/// renomme en déborde d'autant de pixels entiers, et rien en dessous ne
+/// change d'arrondi quand il prend sa place (rename.rs).
+const NAME_LINE: gpui::Pixels = px(31.);
 
 struct Loaded {
     version: u64,
     detail: GameDetail,
+}
+
+/// Ce que la fiche attend de l'agent pour le jeu montré ; une autre fiche
+/// repart de rien.
+#[derive(Default)]
+struct Pending {
+    /// Le nom envoyé, montré en attendant la réponse.
+    name: Option<String>,
+    /// Une suppression, un écart ou une fusion du jeu : le menu ne s'ouvre
+    /// plus.
+    leaving: bool,
 }
 
 pub struct GameSheet {
@@ -88,13 +120,40 @@ pub struct GameSheet {
     /// Le jour du dernier dessin.
     today: Date,
     _minute: Task<()>,
+    /// Le crayon et le « … » de l'en-tête.
+    rename_focus: FocusHandle,
+    more_focus: FocusHandle,
+    /// Les sessions closes montrées, chacune avec son « … » ; une session
+    /// dont la suppression attend sa réponse est déjà partie.
+    sessions: Rows<GameSession, FocusHandle>,
+    /// Les entrées du menu ouvert, et le bouton qui l'a ouvert.
+    menu_focus: MenuFocus,
+    /// Le message, que la coquille affiche, et son bouton.
+    message: WeakEntity<MessageArea>,
+    message_button: FocusHandle,
+    floating: Floating,
+    pending: Pending,
+    /// Le message qui défait, tant qu'il est affiché.
+    offer: UndoOffer<Reversible>,
+    /// « Annuler » attend ses réponses : le focus resté sur le bouton du
+    /// message ira à ce qui revient.
+    undoing: bool,
+    teller: Teller<Told>,
 }
 
 /// Le lien « Jeux », ou un jeu disparu : la coquille ouvre l'écran dit.
 impl EventEmitter<Screen> for GameSheet {}
 
+/// Les messages des corrections, que la coquille affiche.
+impl EventEmitter<Notice> for GameSheet {}
+
 impl GameSheet {
-    pub fn new(feed: Entity<Feed>, cx: &mut Context<GameSheet>) -> GameSheet {
+    pub fn new(
+        feed: Entity<Feed>,
+        message: &Entity<MessageArea>,
+        cx: &mut Context<GameSheet>,
+    ) -> GameSheet {
+        let message_button = message.read(cx).button_focus().clone();
         cx.observe(&feed, |sheet, _, cx| {
             if sheet.game.is_some() {
                 sheet.refresh(cx);
@@ -132,12 +191,26 @@ impl GameSheet {
                     }
                 }
             }),
+            rename_focus: cx.focus_handle().tab_stop(true),
+            more_focus: cx.focus_handle().tab_stop(true),
+            sessions: Rows::new(),
+            menu_focus: MenuFocus::new(),
+            message: message.downgrade(),
+            message_button,
+            floating: Floating::None,
+            pending: Pending::default(),
+            offer: UndoOffer::new(),
+            undoing: false,
+            teller: Teller::new(Subject::Game),
         }
     }
 
     /// Ouvre la fiche de `game`, en haut, par semaine, la liste repliée.
     pub fn show(&mut self, game: GameId, back: Tab, cx: &mut Context<GameSheet>) {
         self.loaded = None;
+        self.floating = Floating::None;
+        self.pending = Pending::default();
+        self.sync_sessions(cx);
         self.back = back;
         self.period = Grouping::Weeks;
         self.shown = SHOWN_SESSIONS;
@@ -146,9 +219,11 @@ impl GameSheet {
         self.refresh(cx);
     }
 
-    /// La fiche n'est plus à l'écran : elle cesse de suivre la base.
+    /// La fiche n'est plus à l'écran : elle cesse de suivre la base, et ce
+    /// qui flottait se ferme.
     pub fn close(&mut self) {
         self.game = None;
+        self.floating = Floating::None;
     }
 
     /// Le lien de retour : le premier arrêt de tabulation de la fiche.
@@ -156,14 +231,9 @@ impl GameSheet {
         &self.back_focus
     }
 
-    #[cfg(test)]
-    pub(crate) fn detail_for_test(&self) -> Option<&GameDetail> {
-        self.loaded.as_ref().map(|l| &l.detail)
-    }
-
     /// Relit la fiche si les données ont changé. Un jeu effacé ou fusionné
-    /// pendant qu'on le regarde renvoie à l'onglet Jeux ; une base absente
-    /// ou illisible laisse ce qu'on avait.
+    /// pendant qu'on le regarde renvoie à l'onglet d'où la fiche a été
+    /// ouverte ; une base absente ou illisible laisse ce qu'on avait.
     fn refresh(&mut self, cx: &mut Context<GameSheet>) {
         let Some(game) = self.game else {
             return;
@@ -176,50 +246,125 @@ impl GameSheet {
         {
             return;
         }
-        match cx
-            .global::<Database>()
-            .read(|store| store.game_detail(game))
-        {
-            Some(Some(detail)) => {
-                self.loaded = Some(Loaded { version, detail });
-                cx.notify();
-            }
-            Some(None) => {
+        match self.reread(game, cx) {
+            // Une suppression ou une fusion demandée d'ici : sa réponse dit
+            // où aller, et quoi en dire.
+            Reread::Gone if !self.pending.leaving => {
                 self.loaded = None;
+                self.sync_sessions(cx);
                 cx.emit(Screen::Tab(self.back));
             }
-            None => {}
+            Reread::Shown(_) | Reread::Gone | Reread::Unreadable => {}
         }
     }
 
+    /// La fiche lue devient `detail`.
+    fn adopt(&mut self, detail: GameDetail, cx: &mut Context<GameSheet>) {
+        let version = self.feed.read(cx).data_version();
+        self.loaded = Some(Loaded { version, detail });
+        self.sync_sessions(cx);
+        cx.notify();
+    }
+
+    /// Les sessions à « … » suivent la fiche lue et ce qu'elle montre : les
+    /// sessions closes parmi les `shown` premières.
+    fn sync_sessions(&mut self, cx: &mut Context<GameSheet>) {
+        let closed = self
+            .detail()
+            .map(|detail| {
+                let shown = self.shown.min(detail.sessions.len());
+                detail.sessions[..shown]
+                    .iter()
+                    .filter(|session| !session.is_open)
+                    .copied()
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.sessions
+            .set(closed, || cx.focus_handle().tab_stop(true));
+        self.close_gone_popup();
+    }
+
+    /// Le visuel, le nom (ou son champ), ses boutons et le menu ouvert de
+    /// l'en-tête, puis les valeurs.
     fn header(
         &self,
         view: &SheetView<'_>,
-        i18n: &I18n,
-        colors: &Colors,
-        covers: &Covers,
+        name: AnyElement,
+        popup: Option<AnyElement>,
         degraded: bool,
+        colors: &Colors,
+        cx: &Context<GameSheet>,
     ) -> Div {
+        let i18n = cx.global::<I18n>();
         let detail = view.detail;
-        let name = exposed("game-name", detail.name.clone())
-            .role(Role::Heading)
-            .text_size(type_size::H1)
-            .font_weight(FontWeight::SEMIBOLD)
-            .line_height(relative(1.3))
-            .text_color(colors.text_primary);
         let title = div()
+            .flex_1()
             .min_w_0()
             .flex()
             .flex_col()
             .gap(space::S1)
             .child(name)
-            .child(dots("game-meta", meta(view, self.today, i18n), colors));
+            .child(
+                dots("game-meta", meta(view, self.today, i18n), colors)
+                    .debug_selector(|| "game-meta".to_owned()),
+            );
+        let shown_name = self.pending.name.as_deref().unwrap_or(&detail.name);
+        let pencil = icon_button(
+            "game-rename",
+            Look::Ghost,
+            Icon::Pencil,
+            i18n.text(Text::GameRename),
+            &self.rename_focus,
+        )
+        .aria(i18n.template(Template::GameRenameAria { name: shown_name }))
+        .on_click(cx.listener(|sheet, event: &ClickEvent, window, cx| {
+            if event.click_count() == 1 {
+                sheet.start_rename(window, cx);
+            }
+        }))
+        .element(colors);
+        let more = icon_button(
+            "game-more",
+            Look::Secondary,
+            Icon::More,
+            i18n.text(Text::GameCorrect),
+            &self.more_focus,
+        )
+        .aria(i18n.template(Template::GameCorrectAria { name: shown_name }))
+        .open(
+            self.floating
+                .popup()
+                .is_some_and(|popup| popup.anchor() == MenuAnchor::Header),
+        )
+        .on_click(cx.listener(|sheet, event: &ClickEvent, window, cx| {
+            if event.click_count() == 1 {
+                sheet.toggle_game_menu(window, cx);
+            }
+        }))
+        .element(colors);
+        // À place fixe, en haut à droite : le nom peut passer sur deux
+        // lignes sans les déplacer ni passer dessous.
+        let buttons = div().flex_none().flex().gap(space::S1).child(pencil).child(
+            div()
+                .relative()
+                .flex_none()
+                .child(more)
+                .children(popup.map(|popup| under_button(size::CONTROL_HEIGHT, popup))),
+        );
         let mut column = div()
             .min_w_0()
             .flex()
             .flex_col()
             .gap(space::S5)
-            .child(title)
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(space::S4)
+                    .child(title)
+                    .child(buttons),
+            )
             .child(stats(view, i18n, colors, degraded));
         // La colonne passe sous le visuel quand elle n'a plus 420 px.
         let style = column.style();
@@ -231,8 +376,28 @@ impl GameSheet {
             .flex_wrap()
             .items_start()
             .gap(space::S6)
-            .child(covers.visual(detail.id, &detail.name, COVER, colors))
+            .child(
+                cx.global::<Covers>()
+                    .visual(detail.id, &detail.name, COVER, colors),
+            )
             .child(column)
+    }
+
+    /// Le nom, ou le champ qui le renomme.
+    fn title(&self, detail: &GameDetail, colors: &Colors) -> AnyElement {
+        let name = self
+            .pending
+            .name
+            .clone()
+            .unwrap_or_else(|| detail.name.clone());
+        exposed("game-name", name)
+            .debug_selector(|| "game-name".to_owned())
+            .role(Role::Heading)
+            .text_size(type_size::H1)
+            .font_weight(FontWeight::SEMIBOLD)
+            .line_height(NAME_LINE)
+            .text_color(colors.text_primary)
+            .into_any_element()
     }
 
     fn chart_block(
@@ -318,6 +483,7 @@ impl GameSheet {
     fn sessions_block(
         &self,
         view: &SheetView<'_>,
+        mut popup: Option<(SessionId, AnyElement)>,
         i18n: &I18n,
         colors: &Colors,
         cx: &Context<GameSheet>,
@@ -325,20 +491,27 @@ impl GameSheet {
         let sessions = &view.detail.sessions;
         let shown = self.shown.min(sessions.len());
         let button = expand(sessions.len(), shown);
-        let rows = sessions[..shown]
+        let rows: Vec<Stateful<Div>> = sessions[..shown]
             .iter()
             .enumerate()
-            .map(|(index, session)| {
-                session_row(
-                    index,
+            .filter(|(_, session)| !self.sessions.waiting(session.id))
+            .enumerate()
+            .map(|(position, (index, session))| {
+                let ongoing = view.is_ongoing(index);
+                let row = SessionRow {
+                    position,
                     session,
-                    view.session_active(index),
-                    view.is_ongoing(index),
-                    self.today,
-                    i18n,
-                    colors,
-                )
-            });
+                    active: view.session_active(index),
+                    ongoing,
+                };
+                let (aria, row) = session_row(&row, self.today, i18n, colors);
+                let menu = popup
+                    .take_if(|(open, _)| *open == session.id)
+                    .map(|(_, menu)| menu);
+                let more = self.session_more(session, &aria, menu, colors, cx);
+                row.child(div().flex_none().w(MORE_WIDTH).children(more))
+            })
+            .collect();
         let list = div()
             .id("game-sessions")
             .role(Role::List)
@@ -382,6 +555,7 @@ impl GameSheet {
                                     Expand::Collapse => SHOWN_SESSIONS,
                                     _ => sheet.shown + SESSION_PAGE,
                                 };
+                                sheet.sync_sessions(cx);
                                 cx.notify();
                             }),
                         )
@@ -525,17 +699,25 @@ fn stats(view: &SheetView<'_>, i18n: &I18n, colors: &Colors, degraded: bool) -> 
     )
 }
 
-/// Une session : le jour au-dessus, les heures en dessous (la ligne tient à
-/// toutes les largeurs), la durée à droite et la place du « … ».
-fn session_row(
-    index: usize,
-    session: &GameSession,
-    active: std::time::Duration,
+/// Une session telle que la liste la montre.
+struct SessionRow<'a> {
+    /// Son rang parmi les lignes affichées : la première n'a pas de filet.
+    position: usize,
+    session: &'a GameSession,
+    active: Duration,
     ongoing: bool,
+}
+
+/// Une session : le jour au-dessus, les heures en dessous (la ligne tient à
+/// toutes les largeurs), puis la durée ; l'appelant ajoute la place du
+/// « … ». Rend aussi la ligne telle qu'elle se lit.
+fn session_row(
+    row: &SessionRow<'_>,
     today: Date,
     i18n: &I18n,
     colors: &Colors,
-) -> Stateful<Div> {
+) -> (String, Stateful<Div>) {
+    let (session, ongoing) = (row.session, row.ongoing);
     let day = session_day(session.started.date(), today, i18n);
     let from = i18n.clock_time(session.started);
     let times = if ongoing {
@@ -544,7 +726,7 @@ fn session_row(
         format!("{from} – {}", i18n.clock_time(session.ended))
     };
     let spoken_day = session_day_spoken(session.started.date(), today, i18n);
-    let spoken = i18n.duration_spoken(active);
+    let spoken = i18n.duration_spoken(row.active);
     let aria = if ongoing {
         i18n.template(Template::SessionAriaOngoing {
             day: &spoken_day,
@@ -572,15 +754,15 @@ fn session_row(
             }
         })
         .child(SharedString::from(times));
-    div()
-        .id(("game-session", index))
+    let element = div()
+        .id(("game-session", session.id.0 as u64))
         .role(Role::ListItem)
-        .aria_label(SharedString::from(aria))
+        .aria_label(SharedString::from(aria.clone()))
         .h(size::ROW_SESSION_SHEET)
         .flex()
         .items_center()
         .gap(space::S4)
-        .when(index > 0, |row| {
+        .when(row.position > 0, |row| {
             row.border_t_1().border_color(colors.border_subtle)
         })
         .child(
@@ -600,20 +782,38 @@ fn session_row(
                 .child(hours),
         )
         .child(duration(
-            ("game-session-time", index),
-            active,
+            ("game-session-time", session.id.0 as u64),
+            row.active,
             &DurationStyle {
                 size: type_size::BODY,
                 ..DurationStyle::lead(colors, FontWeight::NORMAL)
             },
             i18n,
-        ))
-        .child(div().flex_none().w(MORE_WIDTH))
+        ));
+    (aria, element)
 }
 
 impl Render for GameSheet {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<GameSheet>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<GameSheet>) -> impl IntoElement {
         let colors = Appearance::colors(cx);
+        self.prepare_focus(window, cx);
+        // Avant les textes : le champ et le menu écrivent dans leur état.
+        let title = match self.floating.rename() {
+            Some(rename) => {
+                let label = cx.global::<I18n>().text(Text::GameNameLabel);
+                Some(
+                    rename
+                        .element(label, &colors, window, cx)
+                        .into_any_element(),
+                )
+            }
+            None => None,
+        };
+        let (header_popup, session_popup) = match self.popup_element(&colors, cx) {
+            Some((MenuAnchor::Session(session), popup)) => (None, Some((session, popup))),
+            Some((MenuAnchor::Header, popup)) => (Some(popup), None),
+            None => (None, None),
+        };
         let clock = cx.global::<Clock>();
         self.today = clock.now().date();
         let now = self.feed.read(cx).now(Instant::now(), clock);
@@ -640,9 +840,15 @@ impl Render for GameSheet {
             let live = now.live();
             let view = SheetView::new(&loaded.detail, live);
             let degraded = live.is_some_and(|live| live.degraded);
-            content =
-                content.child(self.header(&view, i18n, &colors, cx.global::<Covers>(), degraded));
-            content = if view.detail.sessions.is_empty() {
+            let title = title.unwrap_or_else(|| self.title(&loaded.detail, &colors));
+            content = content.child(self.header(&view, title, header_popup, degraded, &colors, cx));
+            // Sans session, ou la dernière en train de partir.
+            let none = view
+                .detail
+                .sessions
+                .iter()
+                .all(|s| self.sessions.waiting(s.id));
+            content = if none {
                 content.child(notice(
                     "game-no-session",
                     i18n.text(Text::GameNoSession),
@@ -656,10 +862,18 @@ impl Render for GameSheet {
                         .gap_x(space::S12)
                         .gap_y(space::S8)
                         .child(self.chart_block(&view, i18n, &colors, cx))
-                        .child(self.sessions_block(&view, i18n, &colors, cx)),
+                        .child(self.sessions_block(&view, session_popup, i18n, &colors, cx)),
                 )
             };
         }
         self.scroll.render(&colors, content)
+    }
+}
+
+impl Row for GameSession {
+    type Key = SessionId;
+
+    fn key(&self) -> SessionId {
+        self.id
     }
 }

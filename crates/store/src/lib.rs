@@ -30,7 +30,7 @@ mod write;
 pub use corrections::{Erasure, Refused};
 pub use game_detail::{GameDetail, GameSession, PriorTime};
 pub use history::{DaySession, HistoryDetail, HistoryPeriod};
-pub use library::{LastSession, LibraryGame, LibraryOrder};
+pub use library::{AbsorbedGame, LastSession, LibraryGame, LibraryOrder};
 pub use live::GameName;
 pub use metadata::{MetadataOutcome, MetadataRequest, RETRY_AFTER_MS};
 pub use programs::{DismissedProgram, UnrecognizedProgram};

@@ -2,19 +2,20 @@
 //! loupe, saisie, puis la croix « Vider la recherche » tant que le champ
 //! contient du texte. La saisie, le curseur et la sélection viennent de
 //! gpui-base (research.md R1) ; le cadre, les couleurs et la croix sont ceux
-//! des maquettes. Le même champ servira à « Fusionner avec… ».
+//! des maquettes. Le même champ sert à « Fusionner avec… ».
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext as _, Context, Div, Entity, Focusable as _, InteractiveElement as _,
-    MouseButton, ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Window, div, px,
+    MouseButton, ParentElement as _, Rgba, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 /// Les gestes du champ qu'un écran peut prendre avant lui, pour le relier à
 /// sa liste (`capture_action` sur [`SearchField::element`]).
-pub use gpui_base::input::{Enter, Escape, MoveDown};
+pub use gpui_base::input::{Enter, Escape, MoveDown, MoveUp};
 use gpui_base::input::{InputAccessibility, InputEditorStyle, InputEvent, InputState};
 use tdj_core::format::search_key;
+use tdj_store::LibraryGame;
 
 use crate::focus::focus_ring;
 use crate::i18n::{I18n, Text};
@@ -26,6 +27,30 @@ use crate::tooltip::{Anchor, with_tooltip};
 /// cette hauteur, centré dans la ligne, et GPUI arrondit chacun de ses bords
 /// au pixel : 18 px donnent les 16 px des maquettes (mesuré).
 const LINE_HEIGHT: gpui::Pixels = px(18.);
+/// Écart entre le contour du champ et la loupe.
+pub const ICON_INSET: gpui::Pixels = px(10.);
+
+/// Longueur de la saisie redite dans « Aucun jeu ne correspond à … ».
+const QUERY_ECHO_CHARS: usize = 24;
+
+/// La saisie redite dans « Aucun jeu ne correspond à … » : coupée à
+/// [`QUERY_ECHO_CHARS`] caractères, sans espace avant les points de
+/// suspension.
+pub fn echo(typed: &str) -> String {
+    match typed.char_indices().nth(QUERY_ECHO_CHARS) {
+        Some((cut, _)) => format!("{}…", typed[..cut].trim_end()),
+        None => typed.to_owned(),
+    }
+}
+
+/// Le jeu répond à la recherche par son nom ou par celui d'un jeu qu'il a
+/// absorbé, sans tenir compte des majuscules, des accents ni des ligatures.
+pub fn matches(game: &LibraryGame, query: &str) -> bool {
+    query.is_empty()
+        || std::iter::once(&game.name)
+            .chain(game.absorbed.iter().map(|absorbed| &absorbed.name))
+            .any(|name| search_key(name).contains(query))
+}
 
 #[derive(Clone)]
 pub struct SearchField {
@@ -87,12 +112,14 @@ impl SearchField {
         self.state.update(cx, |state, cx| state.focus(window, cx));
     }
 
-    /// Le champ, posé sur `bg_app` ; la largeur est à l'appelant. `label`
-    /// sert de texte indicatif et de nom accessible.
+    /// Le champ, posé sur `background` (la marge de l'anneau de focus) ; la
+    /// largeur est à l'appelant. `label` sert de texte indicatif et de nom
+    /// accessible.
     pub fn element(
         &self,
         id: &'static str,
         label: String,
+        background: Rgba,
         colors: &Colors,
         window: &mut Window,
         cx: &mut App,
@@ -121,16 +148,17 @@ impl SearchField {
         });
         let clear = (!self.is_empty(cx))
             .then(|| self.clear_button(id, cx.global::<I18n>().text(Text::SearchClear), colors));
-        let ring = focus_ring(colors, colors.bg_app);
+        let ring = focus_ring(colors, background);
         let state = self.state.clone();
         div()
             .id(id)
+            .debug_selector(move || id.to_owned())
             .flex_none()
             .h(size::CONTROL_HEIGHT)
             .flex()
             .items_center()
             .gap(space::S2)
-            .pl(px(10.))
+            .pl(ICON_INSET)
             .rounded(radius::MD)
             .border_1()
             .border_color(colors.border_strong)

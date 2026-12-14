@@ -34,7 +34,7 @@ use tdj_core::platform::Weekday;
 use tdj_store::{GameTotal, HistoryDetail, HistoryPeriod};
 
 use crate::appearance::Appearance;
-use crate::button::icon_button;
+use crate::button::{Look, icon_button};
 use crate::chart::{Chart, ChartColumn, Period, Select, bar_chart};
 use crate::clock::{Clock, until_next_minute};
 use crate::cover::Covers;
@@ -300,16 +300,14 @@ impl History {
         };
         let arrow = |id, icon, text, focus, by: i64| {
             let target = self.neighbor(by, cx);
-            icon_button(
-                id,
-                icon,
-                i18n.text(text),
-                focus,
-                colors,
-                target.map(|day| {
-                    cx.listener(move |history, _: &ClickEvent, _, cx| history.select(day, cx))
-                }),
-            )
+            let button = icon_button(id, Look::Secondary, icon, i18n.text(text), focus);
+            match target {
+                Some(day) => button.on_click(
+                    cx.listener(move |history, _: &ClickEvent, _, cx| history.select(day, cx)),
+                ),
+                None => button,
+            }
+            .element(colors)
         };
         let title = SharedString::from(self.title(first, i18n));
         let segments = View::ALL

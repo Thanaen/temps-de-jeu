@@ -42,6 +42,20 @@ pub fn middle_cut(name: &str) -> String {
     format!("{start}…{end}")
 }
 
+/// Au-delà de ces caractères, un nom de jeu est coupé par la fin dans un
+/// message (maquettes, `cut`).
+const MESSAGE_CUT_MAX: usize = 32;
+
+/// Un nom de jeu tel qu'un message l'écrit : 32 caractères au plus, la fin
+/// laissant place à « … », sans espace avant lui.
+pub fn message_cut(name: &str) -> String {
+    if name.chars().count() <= MESSAGE_CUT_MAX {
+        return name.to_owned();
+    }
+    let head: String = name.chars().take(MESSAGE_CUT_MAX - 1).collect();
+    format!("{}…", head.trim_end())
+}
+
 /// Le nom, dans la place que son parent lui laisse. `below` : l'élément sous
 /// lequel passe l'infobulle, s'il n'est pas le nom lui-même.
 pub fn name_label(
@@ -66,15 +80,34 @@ pub fn program_label(id: impl Into<ElementId>, name: &str, style: NameStyle) -> 
     )
 }
 
-fn label(
+/// Une entrée de menu, coupée par la fin si la place manque : l'infobulle,
+/// posée à côté du menu `menu`, dit alors `full`, le nom seul sans le verbe
+/// de l'entrée (« Prototype Lumen », pas « Séparer Prototype Lumen » :
+/// DESIGN.md, règle 13).
+pub fn menu_label(
     id: impl Into<ElementId>,
-    shown: SharedString,
-    full: SharedString,
+    shown: &str,
+    full: &str,
     style: NameStyle,
-    below: Option<BoundsCell>,
+    menu: &BoundsCell,
 ) -> Stateful<Div> {
+    let shown = SharedString::from(shown.to_owned());
+    let full = SharedString::from(full.to_owned());
     let written = shown.clone();
-    let label = div()
+    with_tooltip(
+        line(id, shown, style),
+        Anchor::beside(menu),
+        move |window, bounds| {
+            let cut = text_width(window, &written, style.size, style.weight)
+                > bounds.size.width + gpui::px(0.5);
+            cut.then(|| full.clone())
+        },
+    )
+}
+
+/// Le texte sur une ligne, coupé par la fin.
+fn line(id: impl Into<ElementId>, shown: SharedString, style: NameStyle) -> Stateful<Div> {
+    div()
         .id(id)
         .flex_1()
         .min_w_0()
@@ -86,7 +119,18 @@ fn label(
         .font_weight(style.weight)
         .line_height(relative(style.line_height))
         .text_color(style.color)
-        .child(shown);
+        .child(shown)
+}
+
+fn label(
+    id: impl Into<ElementId>,
+    shown: SharedString,
+    full: SharedString,
+    style: NameStyle,
+    below: Option<BoundsCell>,
+) -> Stateful<Div> {
+    let written = shown.clone();
+    let label = line(id, shown, style);
     let anchor = Anchor {
         below,
         ..Anchor::start()
@@ -113,5 +157,18 @@ mod tests {
         let cut = middle_cut(long);
         assert_eq!(cut, "Chroniques-d-Alderia-L-Herita…4-Shipping.exe");
         assert_eq!(cut.chars().count(), 44);
+    }
+
+    #[test]
+    fn a_long_game_name_is_cut_at_32_characters_in_a_message() {
+        let exact = "a".repeat(32);
+        assert_eq!(message_cut(&exact), exact);
+        let long = "Chroniques d’Aldéria : L’Héritage des Sept Couronnes";
+        assert_eq!(message_cut(long), "Chroniques d’Aldéria : L’Hérita…");
+        // L'espace d'avant la coupure ne reste pas devant « … ».
+        assert_eq!(
+            message_cut(&format!("{} bcd", "a".repeat(30))),
+            format!("{}…", "a".repeat(30))
+        );
     }
 }

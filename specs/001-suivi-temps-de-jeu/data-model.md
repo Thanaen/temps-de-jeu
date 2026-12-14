@@ -139,7 +139,7 @@ Réglages de l'utilisateur (clé, valeur) : accès à Internet (`internet_access
 
 | Opération | Effet immédiat | À l'échéance | Annulation |
 | --- | --- | --- | --- |
-| « Ce n'est pas un jeu » sur un jeu (FR-020) | programmes du jeu `dismissed`, `purge_after` sur eux et sur leurs sessions ; le jeu disparaît des stats | sessions supprimées ; programmes réduits au nom ; le jeu, resté sans programme ni session, supprimé | remettre l'état précédent, effacer `purge_after` |
+| « Ce n'est pas un jeu » sur un jeu (FR-020) | programmes du jeu et des jeux fusionnés dans le sien `dismissed`, `purge_after` sur eux, sur leurs sessions, sur le jeu et sur les jeux fusionnés dans le sien ; le jeu disparaît des stats | sessions supprimées ; programmes réduits au nom ; le jeu et les jeux fusionnés dans le sien supprimés avec leurs sources, leur temps antérieur et leurs métadonnées | remettre l'état précédent, effacer `purge_after` |
 | « C'est un jeu » (FR-021) | création ou rattachement d'un jeu ; les sessions du programme prennent ce jeu comme `origin_game_id` | | non concernée |
 | « Pas un jeu » sur un non reconnu (FR-021) | `dismissed` + `purge_after` | sessions supprimées | comme ci-dessus |
 | « Proposer de nouveau » sur un programme écarté (FR-024) | `unrecognized`, `game_id` et `purge_after` vides, `decided_by_user = 1` ; refusé pendant le délai d'annulation | | non concernée |

@@ -649,7 +649,7 @@ fn sheet_name(fixture: &Fixture, cx: &mut VisualTestContext) -> Option<String> {
         shell
             .game
             .read(cx)
-            .detail_for_test()
+            .detail()
             .map(|detail| detail.name.clone())
     })
 }

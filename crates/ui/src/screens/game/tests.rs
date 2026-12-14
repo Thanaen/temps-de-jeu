@@ -57,6 +57,8 @@ fn detail(sessions: Vec<GameSession>) -> GameDetail {
         before_tracking: Vec::new(),
         days,
         sessions,
+        absorbed: Vec::new(),
+        has_programs: true,
     }
 }
 

@@ -120,6 +120,33 @@ fn a_merged_game_brings_its_sessions_and_its_time_before_tracking() {
     assert_eq!(history.read.game_detail(history.prototype).unwrap(), None);
 }
 
+/// « Séparer Prototype Lumen » vise le jeu absorbé par son identifiant.
+#[test]
+fn a_merged_game_is_named_with_its_id() {
+    let history = history();
+    history.sql(
+        "UPDATE game SET merged_into = ?2, custom_name = 'Lumen' WHERE id = ?1",
+        params![history.prototype.0, history.asterie.0],
+    );
+    let asterie = detail(&history, history.asterie);
+    assert_eq!(
+        asterie.absorbed,
+        [AbsorbedGame {
+            id: history.prototype,
+            name: "Lumen".into()
+        }]
+    );
+    // Un autre jeu n'a rien absorbé.
+    let orbite = detail(&history, history.orbite);
+    assert!(orbite.absorbed.is_empty());
+    // Un jeu absorbé qui attend sa suppression n'est plus à séparer.
+    history.sql(
+        "UPDATE game SET purge_after = 9 WHERE id = ?1",
+        [history.prototype.0],
+    );
+    assert!(detail(&history, history.asterie).absorbed.is_empty());
+}
+
 #[test]
 fn nothing_being_deleted_is_shown() {
     let history = history();
@@ -165,6 +192,37 @@ fn a_game_known_only_from_its_launcher_has_no_session() {
     );
 }
 
+/// « Ce n'est pas un jeu » n'est proposé qu'à un jeu qui a un programme à
+/// écarter : un jeu connu de son seul launcher n'en a pas.
+#[test]
+fn a_game_has_programs_until_they_are_all_dismissed() {
+    let mut history = history();
+    assert!(detail(&history, history.asterie).has_programs);
+    let imported = history
+        .store
+        .game_for_title(
+            &tdj_core::identity::Title {
+                name: "Potager".into(),
+                source: tdj_core::model::SourceKind::Launcher(Launcher::Gog),
+                external_id: "potager".into(),
+            },
+            0,
+        )
+        .unwrap();
+    assert!(!detail(&history, imported).has_programs);
+    // Les programmes d'un jeu fusionné dans le sien comptent.
+    history.sql(
+        "UPDATE program SET state = 'dismissed' WHERE game_id = ?1",
+        [history.asterie.0],
+    );
+    assert!(!detail(&history, history.asterie).has_programs);
+    history.sql(
+        "UPDATE game SET merged_into = ?2 WHERE id = ?1",
+        params![history.prototype.0, history.asterie.0],
+    );
+    assert!(detail(&history, history.asterie).has_programs);
+}
+
 #[test]
 fn an_open_session_is_marked_with_its_last_checkpoint() {
     let history = history();
@@ -193,4 +251,22 @@ fn a_game_page_reads_only_its_own_sessions() {
         long < short * 2,
         "{short} pas sur 200 jours, {long} sur 2 000"
     );
+}
+
+/// Un jeu dont tous les programmes attendent « Ce n'est pas un jeu » n'a
+/// plus de fiche, comme un jeu supprimé : toute correction le refuserait.
+#[test]
+fn a_game_marked_not_a_game_has_no_sheet() {
+    let mut history = history();
+    history
+        .store
+        .dismiss(
+            tdj_core::protocol::NotGameTarget::Game {
+                game_id: history.asterie,
+            },
+            0,
+        )
+        .unwrap();
+    assert_eq!(history.read.game_detail(history.asterie).unwrap(), None);
+    assert!(history.read.game_detail(history.orbite).unwrap().is_some());
 }

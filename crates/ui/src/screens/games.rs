@@ -29,7 +29,7 @@ use gpui::{
     div, px, relative, uniform_list,
 };
 use jiff::civil::Date;
-use tdj_core::format::{NBSP, number, search_key};
+use tdj_core::format::{NBSP, number};
 use tdj_store::{GameId, LibraryGame, LibraryOrder};
 
 use crate::appearance::Appearance;
@@ -43,7 +43,7 @@ use crate::focus::inset_focus_ring;
 use crate::i18n::{Counted, I18n, Template, Text};
 use crate::name::{NameStyle, name_label};
 use crate::scroll::ListArea;
-use crate::search::{Enter, Escape, MoveDown, SearchField};
+use crate::search::{Enter, Escape, MoveDown, SearchField, echo, matches};
 use crate::segmented::{Segment, segmented};
 use crate::tab::{Screen, Tab};
 use crate::text::{exposed, notice, page_title};
@@ -60,8 +60,6 @@ const MORE_WIDTH: gpui::Pixels = px(32.);
 /// Le fond du survol d'une ligne déborde d'autant de chaque côté ; le
 /// contenu ne bouge pas (design-system.md, « Ligne de jeu »).
 const ROW_BLEED: gpui::Pixels = px(12.);
-/// Longueur de la saisie redite dans « Aucun jeu ne correspond à … ».
-const QUERY_ECHO_CHARS: usize = 24;
 
 struct Loaded {
     version: u64,
@@ -138,14 +136,24 @@ impl Games {
     }
 
     /// Retour de la fiche de `game` : la recherche et la place dans la liste
-    /// restent, et le focus revient sur la ligne du jeu. Un jeu effacé ou
-    /// fusionné entre-temps la laisse à la première ligne.
-    pub fn come_back(&self, game: GameId, window: &mut Window, cx: &mut App) {
+    /// restent, et le focus revient sur la ligne du jeu. La liste est relue :
+    /// l'agent a pu écrire avant que `data_changed` n'arrive. Un jeu supprimé
+    /// ou fusionné entre-temps passe le focus à la ligne qui prend sa place,
+    /// ou à la précédente s'il était le dernier. Sans ligne où aller, le
+    /// focus va dans le champ de recherche s'il est affiché ; sinon la
+    /// coquille le donne à l'onglet.
+    pub fn come_back(&mut self, game: GameId, window: &mut Window, cx: &mut Context<Games>) {
+        let was = self.shown_games().position(|shown| shown.id == game);
+        self.reread(cx);
+        let count = self.shown.len();
         let row = self
             .shown_games()
             .position(|shown| shown.id == game)
+            .or_else(|| was.map(|was| was.min(count.saturating_sub(1))))
             .unwrap_or(0);
-        self.focus_row(row, window, cx);
+        if !self.focus_row(row, window, cx) && self.has_search(window, cx) {
+            self.search.focus_and_select(window, cx);
+        }
     }
 
     /// Les jeux que la recherche garde, dans l'ordre du tri.
@@ -229,6 +237,13 @@ impl Games {
         if self.loaded.as_ref().is_some_and(|l| l.version == version) {
             return;
         }
+        self.reread(cx);
+    }
+
+    /// Relit la bibliothèque, même sans `data_changed` ; une base absente
+    /// ou illisible laisse ce qu'on avait.
+    fn reread(&mut self, cx: &mut Context<Games>) {
+        let version = self.feed.read(cx).data_version();
         if let Some(mut games) = cx.global::<Database>().read(|store| store.library()) {
             self.order.sort(&mut games);
             let previous = Rc::clone(&self.row_focus);
@@ -314,7 +329,7 @@ impl Games {
         let search = self.has_search(window, cx).then(|| {
             let label = cx.global::<I18n>().text(Text::GamesSearchLabel);
             self.search
-                .element("games-search", label, colors, window, cx)
+                .element("games-search", label, colors.bg_app, colors, window, cx)
                 .w(size::SEARCH_FIELD_WIDTH)
                 // Avant le champ : un geste qui sert ici ne lui parvient pas.
                 .capture_action(cx.listener(|games, _: &MoveDown, window, cx| {
@@ -431,25 +446,6 @@ impl Games {
                 move |_, window, cx| search.clear_and_focus(window, cx),
             ))
     }
-}
-
-/// La saisie redite dans « Aucun jeu ne correspond à … » : coupée à
-/// [`QUERY_ECHO_CHARS`] caractères, sans espace avant les points de
-/// suspension.
-fn echo(typed: &str) -> String {
-    match typed.char_indices().nth(QUERY_ECHO_CHARS) {
-        Some((cut, _)) => format!("{}…", typed[..cut].trim_end()),
-        None => typed.to_owned(),
-    }
-}
-
-/// Le jeu répond à la recherche par son nom ou par celui d'un jeu qu'il a
-/// absorbé, sans tenir compte des majuscules, des accents ni des ligatures.
-fn matches(game: &LibraryGame, query: &str) -> bool {
-    query.is_empty()
-        || std::iter::once(&game.name)
-            .chain(&game.absorbed)
-            .any(|name| search_key(name).contains(query))
 }
 
 /// Les quatre colonnes d'une ligne et des en-têtes : alignées par
