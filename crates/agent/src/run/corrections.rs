@@ -208,22 +208,26 @@ where
         if self.next_purge.is_none_or(|at| now < at) {
             return;
         }
-        let purged = self
-            .store
-            .purge_expired(now)
-            .and_then(|report| Ok((report, self.store.next_purge_at()?)));
-        match purged {
-            Ok((report, next)) => {
-                self.next_purge = next;
-                for identity in &report.deleted_identities {
-                    self.drop_program(identity);
-                }
-            }
+        let purged = match self.store.purge_expired(now) {
+            Ok(purged) => purged,
             Err(e) => {
                 report(e);
                 self.next_purge = Some(now + PURGE_RETRY_MS);
+                return;
             }
+        };
+        // La purge est écrite : ce qu'elle a effacé s'oublie, même si la
+        // lecture de l'échéance suivante échoue ensuite.
+        for identity in &purged.deleted_identities {
+            self.drop_program(identity);
         }
+        self.next_purge = match self.store.next_purge_at() {
+            Ok(next) => next,
+            Err(e) => {
+                report(e);
+                Some(now + PURGE_RETRY_MS)
+            }
+        };
     }
 
     /// La purge a effacé le programme `key`, avec son jeu (FR-026) : l'agent
