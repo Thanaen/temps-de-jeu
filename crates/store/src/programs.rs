@@ -1,6 +1,7 @@
 //! Les programmes non reconnus, pour leur écran (T064, FR-021) : ce que
 //! l'agent a vu tourner sans savoir si c'est un jeu, et qui attend la
-//! décision de l'utilisateur.
+//! décision de l'utilisateur. Puis les programmes écartés (FR-024), dont
+//! seul le nom est gardé.
 
 use std::time::Duration;
 
@@ -24,6 +25,67 @@ pub struct UnrecognizedProgram {
     pub sightings: u32,
     /// Le jour local de sa première session ; `None` s'il n'en a aucune.
     pub first_seen: Option<Date>,
+}
+
+/// Un programme écarté : seul son nom est gardé, pour ne plus le proposer
+/// et pour le lister (FR-024).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DismissedProgram {
+    pub id: ProgramId,
+    /// Le nom de l'exécutable, tel que l'agent l'affiche.
+    pub name: String,
+}
+
+/// Les programmes écartés que « Proposer de nouveau » peut rendre : pendant
+/// le délai d'annulation, c'est l'annulation qui sert, et l'agent refuse
+/// `restore_dismissed` (`corrections.rs`). La purge les ajoute à l'échéance.
+const DISMISSED: &str = "FROM program WHERE state = 'dismissed' AND purge_after IS NULL";
+
+/// Un morceau de nom pour le tri : un caractère, sans majuscule, ou un
+/// nombre, rangé par sa longueur puis ses chiffres, sans les zéros de tête.
+/// Un nombre se range où se rangerait son premier chiffre.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Piece {
+    Char(char),
+    Number(usize, String),
+}
+
+impl Ord for Piece {
+    fn cmp(&self, other: &Piece) -> std::cmp::Ordering {
+        match (self, other) {
+            (Piece::Char(a), Piece::Char(b)) => a.cmp(b),
+            (Piece::Number(a, x), Piece::Number(b, y)) => (a, x).cmp(&(b, y)),
+            (Piece::Char(a), Piece::Number(..)) => a.cmp(&'0'),
+            (Piece::Number(..), Piece::Char(b)) => '0'.cmp(b),
+        }
+    }
+}
+
+impl PartialOrd for Piece {
+    fn partial_cmp(&self, other: &Piece) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// La clé de tri d'un nom : sans tenir compte des majuscules, et ses
+/// nombres dans l'ordre des nombres (« outil-9.exe » avant
+/// « outil-10.exe »).
+fn name_order(name: &str) -> Vec<Piece> {
+    let mut pieces = Vec::new();
+    let mut chars = name.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c.is_ascii_digit() {
+            let mut digits = String::from(c);
+            while let Some(d) = chars.next_if(char::is_ascii_digit) {
+                digits.push(d);
+            }
+            let digits = digits.trim_start_matches('0').to_owned();
+            pieces.push(Piece::Number(digits.len(), digits));
+        } else {
+            pieces.extend(c.to_lowercase().map(Piece::Char));
+        }
+    }
+    pieces
 }
 
 impl ReadStore {
@@ -52,6 +114,32 @@ impl ReadStore {
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Les programmes écartés, par nom ([`name_order`]) : une ligne ne
+    /// change pas de place quand une autre part.
+    pub fn dismissed_programs(&self) -> Result<Vec<DismissedProgram>> {
+        let mut statement = self
+            .conn
+            .prepare(&format!("SELECT id, display_name {DISMISSED}"))?;
+        let rows = statement.query_map([], |row| {
+            Ok(DismissedProgram {
+                id: ProgramId(row.get(0)?),
+                name: row.get(1)?,
+            })
+        })?;
+        let mut programs: Vec<DismissedProgram> = rows.collect::<std::result::Result<_, _>>()?;
+        programs.sort_by_cached_key(|program| (name_order(&program.name), program.id.0));
+        Ok(programs)
+    }
+
+    /// Le nombre de [`ReadStore::dismissed_programs`], pour les Réglages.
+    pub fn dismissed_count(&self) -> Result<u32> {
+        Ok(self
+            .conn
+            .query_row(&format!("SELECT COUNT(*) {DISMISSED}"), [], |row| {
+                row.get(0)
+            })?)
     }
 
     /// Ce que la base retient d'un programme : jeu, non reconnu ou écarté ;
@@ -216,5 +304,95 @@ mod tests {
             rows(&history),
             [("blender.exe".into(), 60, 1, Some(date(2026, 12, 4)))]
         );
+    }
+    fn dismissed(history: &History) -> Vec<String> {
+        history
+            .read
+            .dismissed_programs()
+            .unwrap()
+            .into_iter()
+            .map(|p| p.name)
+            .collect()
+    }
+
+    /// Écarte `program` et laisse passer le délai d'annulation : la purge
+    /// le réduit à son nom.
+    fn dismiss_for_good(history: &mut History, program: ProgramId) {
+        history
+            .store
+            .dismiss(
+                NotGameTarget::Program {
+                    program_id: program,
+                },
+                0,
+            )
+            .unwrap();
+        history.store.purge_expired(i64::MAX).unwrap();
+    }
+
+    #[test]
+    fn dismissed_programs_are_listed_by_name_whatever_the_case_and_numbers() {
+        let mut history = history();
+        for exe in [
+            "zeta.exe",
+            "outil-10.exe",
+            "Obs64.exe",
+            "outil-9.exe",
+            "Alpha.exe",
+            "alpha2.exe",
+        ] {
+            let program = unrecognized(&history, exe);
+            history.session(program, "2026-12-04", SATURDAY - 24 * HOUR, 0, HOUR);
+            dismiss_for_good(&mut history, program);
+        }
+        unrecognized(&history, "waiting.exe");
+        assert_eq!(
+            dismissed(&history),
+            [
+                "Alpha.exe",
+                "alpha2.exe",
+                "Obs64.exe",
+                "outil-9.exe",
+                "outil-10.exe",
+                "zeta.exe",
+            ]
+        );
+        assert_eq!(history.read.dismissed_count().unwrap(), 6);
+    }
+
+    /// Pendant le délai d'annulation, l'écart se défait encore : il n'est
+    /// pas dans la liste, ni dans le compte.
+    #[test]
+    fn a_dismissal_still_in_its_delay_is_left_out() {
+        let mut history = history();
+        let program = unrecognized(&history, "blender.exe");
+        history
+            .store
+            .dismiss(
+                NotGameTarget::Program {
+                    program_id: program,
+                },
+                0,
+            )
+            .unwrap();
+        assert_eq!(dismissed(&history), Vec::<String>::new());
+        assert_eq!(history.read.dismissed_count().unwrap(), 0);
+        history.store.purge_expired(i64::MAX).unwrap();
+        assert_eq!(dismissed(&history), ["blender.exe"]);
+        assert_eq!(history.read.dismissed_count().unwrap(), 1);
+    }
+
+    /// « Proposer de nouveau » retire le programme de la liste.
+    #[test]
+    fn a_restored_program_leaves_the_list() {
+        let mut history = history();
+        let kept = unrecognized(&history, "kept.exe");
+        let restored = unrecognized(&history, "restored.exe");
+        dismiss_for_good(&mut history, kept);
+        dismiss_for_good(&mut history, restored);
+        history.store.restore_dismissed(restored).unwrap();
+        assert_eq!(dismissed(&history), ["kept.exe"]);
+        assert_eq!(history.read.dismissed_programs().unwrap()[0].id, kept);
+        assert_eq!(history.read.dismissed_count().unwrap(), 1);
     }
 }
