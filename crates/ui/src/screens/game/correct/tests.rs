@@ -1200,6 +1200,51 @@ fn undo_all_does_not_let_the_oldest_expire_behind_the_others(cx: &mut TestAppCon
     assert_eq!(rows(&fixture, cx), all, "{:?}", fixture.message(cx));
 }
 
+/// Une session supprimée, puis sa fiche fusionnée : « Tout annuler » relit
+/// la session une fois la fusion défaite, et ne la dit pas restée supprimée.
+#[gpui::test]
+fn undo_all_reads_a_deleted_session_after_undoing_the_later_merge(cx: &mut TestAppContext) {
+    let (fixture, cx, games) = open(cx);
+    let all = rows(&fixture, cx);
+    click(cx, selector("game-session-more", all[0]));
+    click(cx, "menu-delete-session");
+    click(cx, "game-more");
+    click(cx, "menu-merge");
+    cx.simulate_input("orb");
+    redraw(cx);
+    key(cx, "enter");
+    assert!(matches!(
+        fixture.asked().last(),
+        Some(UiMessage::MergeGames { source_id, target_id, .. })
+            if *source_id == games.asterie && *target_id == games.orbite
+    ));
+    fixture.ctrl_z(cx);
+    fixture.data_changed(cx);
+    assert_eq!(fixture.message(cx), None, "tout a été défait");
+    fixture.open_screen(cx, Screen::Game(games.asterie, Tab::Games));
+    assert_eq!(rows(&fixture, cx), all);
+}
+
+/// La session d'un jeu absorbé supprimée, puis ce jeu séparé : « Tout
+/// annuler » ne dit pas la session restée supprimée.
+#[gpui::test]
+fn undo_all_reads_a_deleted_session_after_undoing_the_later_split(cx: &mut TestAppContext) {
+    let (fixture, cx, games) = open_with(cx, |store, games| {
+        store.merge_games(games.coeur, games.asterie).unwrap();
+    });
+    let all = rows(&fixture, cx);
+    let coeur = *all.last().unwrap();
+    click(cx, selector("game-session-more", coeur));
+    click(cx, "menu-delete-session");
+    click(cx, "game-more");
+    click(cx, split_entry(games.coeur));
+    assert_eq!(fixture.message_button(cx).as_deref(), Some("Tout annuler"));
+    fixture.ctrl_z(cx);
+    fixture.data_changed(cx);
+    assert_eq!(fixture.message(cx), None, "tout a été défait");
+    assert_eq!(rows(&fixture, cx), all);
+}
+
 /// Deux sessions supprimées, l'annulation refusée : le message les compte.
 #[gpui::test]
 fn sessions_that_stay_deleted_are_counted(cx: &mut TestAppContext) {
