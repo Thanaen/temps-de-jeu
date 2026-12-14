@@ -26,6 +26,8 @@ use tdj_store::{MetadataOutcome, MetadataRequest, Store};
 
 use crate::report;
 
+mod shrink;
+
 /// Tout est à jour : la base n'est relue qu'au bout de ce délai.
 const IDLE_MS: i64 = 10 * 60 * 1000;
 
@@ -66,6 +68,12 @@ impl Covers {
             online: Arc::new(AtomicBool::new(false)),
         };
         covers.sweep(store);
+        // Jaquettes d'une version d'avant, encore à leur taille d'origine :
+        // réduites une fois, à côté du suivi.
+        if let Ok(files) = store.cover_files() {
+            let dir = covers.dir.clone();
+            std::thread::spawn(move || shrink::shrink_saved(&dir, &files));
+        }
         covers
     }
 
@@ -147,7 +155,8 @@ impl Covers {
         let (fetch, online) = (Arc::clone(&self.fetch), Arc::clone(&self.online));
         let asked = request.clone();
         std::thread::spawn(move || {
-            let _ = answer.send(fetch(&asked, &|| online.load(Ordering::SeqCst)));
+            let fetched = fetch(&asked, &|| online.load(Ordering::SeqCst));
+            let _ = answer.send(fetched.map(shrunk));
         });
         self.pending = Some((request, pending));
     }
@@ -223,6 +232,27 @@ impl Covers {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
+    }
+}
+
+/// La jaquette arrivée, réduite à sa taille d'affichage : sur le fil de la
+/// requête, pas sur celui du suivi.
+fn shrunk(fetched: Fetched) -> Fetched {
+    match fetched {
+        Fetched::Found(Metadata {
+            official_name,
+            cover: Some(cover),
+        }) => {
+            let cover = match shrink::shrink(&cover) {
+                Some(bytes) => Cover { bytes, ..cover },
+                None => cover,
+            };
+            Fetched::Found(Metadata {
+                official_name,
+                cover: Some(cover),
+            })
+        }
+        other => other,
     }
 }
 

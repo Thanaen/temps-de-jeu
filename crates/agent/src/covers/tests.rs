@@ -360,3 +360,59 @@ fn the_local_cover_is_read_from_the_launcher_cache() {
     assert!(ask(Launcher::Lutris, "absent").is_err());
     assert!(ask(Launcher::Heroic, "Brume").is_err());
 }
+
+/// Une jaquette de boutique : 600 × 900, en JPEG.
+fn shop_jpeg() -> Vec<u8> {
+    let image = image::RgbImage::from_fn(600, 900, |x, y| image::Rgb([x as u8, y as u8, 90]));
+    let mut bytes = Vec::new();
+    image
+        .write_with_encoder(image::codecs::jpeg::JpegEncoder::new(&mut bytes))
+        .unwrap();
+    bytes
+}
+
+fn width(path: &Path) -> u32 {
+    image::image_dimensions(path).unwrap().0
+}
+
+#[test]
+fn a_cover_is_saved_at_the_size_it_is_shown() {
+    let mut setup = Setup::new();
+    let game = setup.game("Brume", Launcher::Steam, "10");
+    let fake = fake(Ok(Fetched::Found(Metadata {
+        official_name: None,
+        cover: Some(Cover {
+            bytes: shop_jpeg(),
+            format: ImageFormat::Jpeg,
+        }),
+    })));
+    let mut covers = setup.covers(&fake);
+    assert!(settle(&mut covers, &setup.store, DAY_MS));
+    let files = setup.files();
+    assert_eq!(files, [format!("{}-{DAY_MS}.jpg", game.0)]);
+    assert_eq!(width(&setup.covers_dir().join(&files[0])), shrink::WIDTH);
+}
+
+#[test]
+fn covers_saved_by_an_older_version_are_shrunk_at_start() {
+    let mut setup = Setup::new();
+    let game = setup.game("Brume", Launcher::Steam, "10");
+    let name = format!("{}-5.jpg", game.0);
+    std::fs::create_dir_all(setup.covers_dir()).unwrap();
+    std::fs::write(setup.covers_dir().join(&name), shop_jpeg()).unwrap();
+    let outcome = MetadataOutcome::Fetched {
+        official_name: None,
+        cover_file: Some(name.clone()),
+    };
+    setup.store.set_metadata(game, &outcome, 5).unwrap();
+    let _covers = setup.covers(&fake(Ok(Fetched::Unknown)));
+    let path = setup.covers_dir().join(&name);
+    let start = Instant::now();
+    while width(&path) != shrink::WIDTH {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "jaquette non réduite"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
