@@ -265,7 +265,7 @@ mod tests {
         let mut history = history();
         let program = unrecognized(&history, "blender.exe");
         history.session(program, "2026-12-04", SATURDAY - 24 * HOUR, 0, HOUR);
-        let dismissal = history
+        let erasure = history
             .store
             .dismiss(
                 NotGameTarget::Program {
@@ -275,7 +275,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(rows(&history), []);
-        assert!(history.store.undo_erasure(&dismissal).unwrap());
+        assert!(history.store.undo_erasure(&erasure).unwrap());
         assert_eq!(
             rows(&history),
             [("blender.exe".into(), 60, 1, date(2026, 12, 4))]

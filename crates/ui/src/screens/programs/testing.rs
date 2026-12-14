@@ -99,10 +99,10 @@ impl Agent {
         let now = self.clock.timestamp().as_millisecond();
         let outcome = match message {
             UiMessage::MarkNotGame { target, .. } => {
-                outcome(self.store.dismiss(target, now), |dismissal| {
+                outcome(self.store.dismiss(target, now), |erasure| {
                     let token = format!("u-{}", self.undos.len() + 1);
-                    let until = dismissal.until;
-                    self.undos.insert(token.clone(), dismissal);
+                    let until = erasure.until;
+                    self.undos.insert(token.clone(), erasure);
                     Outcome::Done {
                         undo: Some(Undo { token, until }),
                     }
@@ -121,8 +121,8 @@ impl Agent {
                 })
             }
             UiMessage::Undo { undo_token, .. } => match self.undos.get(&undo_token) {
-                Some(dismissal)
-                    if now < dismissal.until && self.store.undo_erasure(dismissal).unwrap() =>
+                Some(erasure)
+                    if now < erasure.until && self.store.undo_erasure(erasure).unwrap() =>
                 {
                     self.undos.remove(&undo_token);
                     Outcome::Done { undo: None }

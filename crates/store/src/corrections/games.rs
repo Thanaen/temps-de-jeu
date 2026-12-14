@@ -5,13 +5,14 @@
 //! Un jeu fusionné ne s'affiche que sous le jeu qui l'a absorbé : seul
 //! « Séparer » le vise. Les autres corrections le refusent (`Invalid`).
 //! Un jeu absent ou qui attend sa suppression est refusé (`NotFound`) :
-//! c'est [`game`] qui le décide.
+//! c'est `super::game` qui le décide.
 
 use rusqlite::{OptionalExtension, params};
 use tdj_core::model::{GameId, SessionId};
 use tdj_core::undo::purge_deadline;
 
-use super::{Erasure, GameRow, Refused, game, mark};
+use super::{Erasure, GameRow, Refused, Sessions, game, mark_sessions};
+use crate::counted::under_game;
 use crate::{Result, Store};
 
 impl Store {
@@ -47,7 +48,10 @@ impl Store {
             _ => return Err(Refused::Invalid.into()),
         }
         tx.execute(
-            "UPDATE game SET merged_into = ?2 WHERE id = ?1 OR merged_into = ?1",
+            concat!(
+                "UPDATE game SET merged_into = ?2 WHERE id IN ",
+                under_game!()
+            ),
             params![source.0, target.0],
         )?;
         tx.commit()?;
@@ -87,15 +91,10 @@ impl Store {
             Some((false, true)) => return Err(Refused::Invalid.into()),
             Some((false, false)) => {}
         }
-        let until = purge_deadline(now_ms);
-        let sessions = mark(&tx, "session", "id = ?1", session.0, until, SessionId)?;
+        let mut erasure = Erasure::new(purge_deadline(now_ms));
+        erasure.marked.sessions = mark_sessions(&tx, Sessions::One(session), erasure.until)?;
         tx.commit()?;
-        Ok(Erasure {
-            dismissed: Vec::new(),
-            games: Vec::new(),
-            sessions,
-            until,
-        })
+        Ok(erasure)
     }
 
     /// Supprime un jeu avec tout son historique (FR-026) : lui et les jeux
@@ -110,21 +109,16 @@ impl Store {
             GameRow::Shown => {}
             GameRow::Merged => return Err(Refused::Invalid.into()),
         }
-        let until = purge_deadline(now_ms);
-        let games = mark(
-            &tx,
-            "game",
-            "id = ?1 OR merged_into = ?1",
-            id.0,
-            until,
-            GameId,
-        )?;
+        let mut erasure = Erasure::new(purge_deadline(now_ms));
+        erasure.marked.games = tx
+            .prepare(concat!(
+                "UPDATE game SET purge_after = ?2 WHERE purge_after IS NULL AND id IN ",
+                under_game!(),
+                " RETURNING id"
+            ))?
+            .query_map(params![id.0, erasure.until], |row| row.get(0).map(GameId))?
+            .collect::<rusqlite::Result<_>>()?;
         tx.commit()?;
-        Ok(Erasure {
-            dismissed: Vec::new(),
-            games,
-            sessions: Vec::new(),
-            until,
-        })
+        Ok(erasure)
     }
 }

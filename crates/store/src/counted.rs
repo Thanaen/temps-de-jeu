@@ -21,11 +21,24 @@ pub(crate) const COUNTED_FROM: &str = "FROM session s
 pub(crate) const GAME_NAME: &str =
     "COALESCE(NULLIF(t.custom_name, ''), NULLIF(md.official_name, ''), t.detected_name)";
 
+/// Les jeux qui s'affichent sous le jeu `?1` : lui et ceux qui y sont
+/// fusionnés, en sous-requête. Une macro, pour entrer dans le `concat!` des
+/// requêtes constantes.
+macro_rules! under_game {
+    () => {
+        "(SELECT id FROM game WHERE id = ?1 OR merged_into = ?1)"
+    };
+}
+pub(crate) use under_game;
+
 /// Condition à ajouter à [`COUNTED_FROM`] pour les sessions comptées du jeu
 /// `?1`. `t.id = ?1` les définit : le jeu pour les stats est `?1`. La
 /// condition sur `s.origin_game_id` (le jeu ou un jeu fusionné dans le sien)
 /// en découle et ne retire aucune ligne ; elle fait passer SQLite par l'index
 /// du jeu d'origine, que `t.id` seul ne permet pas, au lieu de lire toutes les
 /// sessions (docs/perf/agregats.md).
-pub(crate) const OF_GAME: &str = "AND t.id = ?1
-     AND s.origin_game_id IN (SELECT id FROM game WHERE id = ?1 OR merged_into = ?1)";
+pub(crate) const OF_GAME: &str = concat!(
+    "AND t.id = ?1
+     AND s.origin_game_id IN ",
+    under_game!()
+);

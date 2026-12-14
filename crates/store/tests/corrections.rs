@@ -143,19 +143,19 @@ fn not_a_game_leaves_the_stats_at_once_and_is_undone_exactly() {
     let lumen = f.game("Lumen");
     f.played("c:/jeux/lumen/lumen.exe", Some(lumen));
 
-    let dismissal = f
+    let erasure = f
         .store
         .dismiss(NotGameTarget::Game { game_id: lumen }, NOW)
         .unwrap();
     // Huit secondes pour annuler (FR-020).
-    assert_eq!(dismissal.until, NOW + 8_000);
+    assert_eq!(erasure.until, NOW + 8_000);
     assert_eq!(
         f.state("c:/jeux/lumen/lumen.exe"),
         Some((ProgramState::Dismissed, Some(lumen), true))
     );
     assert_eq!(f.counted(lumen).unwrap_or_default(), Duration::ZERO);
 
-    assert!(f.store.undo_erasure(&dismissal).unwrap());
+    assert!(f.store.undo_erasure(&erasure).unwrap());
     // L'état exact d'avant : un jeu détecté, que l'utilisateur n'a pas tranché.
     assert_eq!(
         f.state("c:/jeux/lumen/lumen.exe"),
@@ -181,12 +181,12 @@ fn a_dismissed_game_is_erased_once_the_delay_is_over() {
         )
         .unwrap();
 
-    let dismissal = f
+    let erasure = f
         .store
         .dismiss(NotGameTarget::Game { game_id: lumen }, NOW)
         .unwrap();
     // Le programme du jeu fusionné dans celui-ci part avec lui.
-    assert_eq!(dismissal.identities().count(), 2);
+    assert_eq!(erasure.identities().count(), 2);
 
     assert!(f.store.purge_expired(NOW + DELAY - 1).unwrap().is_empty());
     let report = f.store.purge_expired(NOW + DELAY).unwrap();
@@ -200,7 +200,7 @@ fn a_dismissed_game_is_erased_once_the_delay_is_over() {
     assert_eq!(f.counted(lumen), None);
     assert_eq!(f.counted(epic), None);
     // Trop tard pour annuler.
-    assert!(!f.store.undo_erasure(&dismissal).unwrap());
+    assert!(!f.store.undo_erasure(&erasure).unwrap());
 }
 
 /// Les programmes que l'écran des non reconnus montre, avec leur temps.
