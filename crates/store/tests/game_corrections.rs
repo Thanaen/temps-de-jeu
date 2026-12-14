@@ -8,6 +8,7 @@ use jiff::civil::{Date, DateTime, date};
 use tdj_core::identity::Title;
 use tdj_core::model::{Detection, GameId, Precision, ProgramId, SessionId, SourceKind};
 use tdj_core::platform::Weekday;
+use tdj_core::protocol::NotGameTarget;
 use tdj_core::stats::{Period, PeriodKind};
 use tdj_core::undo::UNDO_DELAY;
 use tdj_store::{
@@ -391,11 +392,88 @@ fn deleting_a_missing_open_or_already_deleted_session_is_refused() {
         Refused::NotFound
     );
     assert_eq!(refused(f.store.delete_session(open, NOW)), Refused::Invalid);
+    // Une session qui attend d'être effacée n'existe plus pour
+    // l'utilisateur.
     f.store.delete_session(closed, NOW).unwrap();
     assert_eq!(
         refused(f.store.delete_session(closed, NOW)),
+        Refused::NotFound
+    );
+}
+
+/// Les sessions et les programmes d'un jeu supprimé partent avec lui à
+/// l'échéance : ils n'existent plus pour les corrections.
+#[test]
+fn the_sessions_and_programs_of_a_deleted_game_are_not_found() {
+    let mut f = Fixture::new();
+    let game = f.game("Hades");
+    let program = f.program("c:/jeux/hades.exe", game);
+    let session = f.played(program, 20);
+    f.store.delete_game(game, NOW).unwrap();
+    assert_eq!(
+        refused(f.store.delete_session(session, NOW)),
+        Refused::NotFound
+    );
+    assert_eq!(
+        refused(f.store.dismiss(
+            NotGameTarget::Program {
+                program_id: program
+            },
+            NOW
+        )),
+        Refused::NotFound
+    );
+}
+
+/// Seul « Séparer » vise un jeu fusionné.
+#[test]
+fn corrections_aimed_at_a_merged_game_are_refused() {
+    let mut f = Fixture::new();
+    let Merged { asterie, lumen, .. } = merged(&mut f);
+    let unrecognized = f
+        .store
+        .find_or_create_program("c:/jeux/trap.exe", "trap", None)
+        .unwrap()
+        .id;
+    assert_eq!(
+        refused(f.store.dismiss(NotGameTarget::Game { game_id: lumen }, NOW)),
         Refused::Invalid
     );
+    assert_eq!(
+        refused(f.store.mark_game(unrecognized, Some(lumen), NOW)),
+        Refused::Invalid
+    );
+    f.store.mark_game(unrecognized, Some(asterie), NOW).unwrap();
+}
+
+/// Un jeu dont tous les programmes sont écartés disparaît avec eux à
+/// l'échéance : le renommer ou y fusionner un jeu serait perdu.
+#[test]
+fn a_game_whose_programs_all_await_not_a_game_is_not_found() {
+    let mut f = Fixture::new();
+    let discord = f.game("Discord");
+    let hades = f.game("Hades");
+    let program = f.program("c:/discord.exe", discord);
+    f.played(program, 5);
+    let target = NotGameTarget::Program {
+        program_id: program,
+    };
+    let erasure = f.store.dismiss(target, NOW).unwrap();
+    assert_eq!(
+        refused(f.store.rename_game(discord, "X")),
+        Refused::NotFound
+    );
+    assert_eq!(
+        refused(f.store.merge_games(hades, discord)),
+        Refused::NotFound
+    );
+    assert_eq!(
+        refused(f.store.merge_games(discord, hades)),
+        Refused::NotFound
+    );
+    // Annulé, il redevient un jeu comme un autre.
+    assert!(f.store.undo_erasure(&erasure).unwrap());
+    f.store.rename_game(discord, "X").unwrap();
 }
 
 /// Astérie, qui a absorbé Lumen, avec temps antérieur et nom officiel ;

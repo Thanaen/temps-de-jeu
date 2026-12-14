@@ -4,47 +4,30 @@
 //!
 //! Un jeu fusionné ne s'affiche que sous le jeu qui l'a absorbé : seul
 //! « Séparer » le vise. Les autres corrections le refusent (`Invalid`).
+//! Un jeu absent ou qui attend sa suppression est refusé (`NotFound`) :
+//! c'est [`game`] qui le décide.
 
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{OptionalExtension, params};
 use tdj_core::model::{GameId, SessionId};
 use tdj_core::undo::purge_deadline;
 
-use super::{Erasure, Refused, mark};
+use super::{Erasure, GameRow, Refused, game, mark};
 use crate::{Result, Store};
-
-/// Le jeu `game` existe et n'attend pas sa suppression (sinon `NotFound`) ;
-/// rend le jeu où il a été fusionné, s'il l'a été.
-fn merged_into(tx: &Transaction<'_>, game: GameId) -> Result<Option<GameId>> {
-    tx.query_row(
-        "SELECT merged_into FROM game WHERE id = ?1 AND purge_after IS NULL",
-        [game.0],
-        |row| row.get::<_, Option<i64>>(0),
-    )
-    .optional()?
-    .map(|merged| merged.map(GameId))
-    .ok_or(Refused::NotFound.into())
-}
-
-/// Le jeu `game` existe, n'attend pas sa suppression (`NotFound`) et
-/// s'affiche à son nom : il n'est pas fusionné (`Invalid`).
-fn shown_game(tx: &Transaction<'_>, game: GameId) -> Result<()> {
-    match merged_into(tx, game)? {
-        None => Ok(()),
-        Some(_) => Err(Refused::Invalid.into()),
-    }
-}
 
 impl Store {
     /// Renomme un jeu (FR-022). Le nom est pris sans les espaces qui
     /// l'entourent ; vide, le jeu reprend le nom officiel ou détecté
     /// (contracts/ipc.md). Non annulable : on renomme de nouveau.
-    pub fn rename_game(&mut self, game: GameId, name: &str) -> Result<()> {
+    pub fn rename_game(&mut self, id: GameId, name: &str) -> Result<()> {
         let tx = self.conn.transaction()?;
-        shown_game(&tx, game)?;
+        match game(&tx, id)? {
+            GameRow::Shown => {}
+            GameRow::Merged => return Err(Refused::Invalid.into()),
+        }
         let name = Some(name.trim()).filter(|name| !name.is_empty());
         tx.execute(
             "UPDATE game SET custom_name = ?2 WHERE id = ?1",
-            params![game.0, name],
+            params![id.0, name],
         )?;
         tx.commit()?;
         Ok(())
@@ -59,10 +42,9 @@ impl Store {
     /// suppression (`NotFound`).
     pub fn merge_games(&mut self, source: GameId, target: GameId) -> Result<()> {
         let tx = self.conn.transaction()?;
-        shown_game(&tx, source)?;
-        shown_game(&tx, target)?;
-        if source == target {
-            return Err(Refused::Invalid.into());
+        match (game(&tx, source)?, game(&tx, target)?) {
+            (GameRow::Shown, GameRow::Shown) if source != target => {}
+            _ => return Err(Refused::Invalid.into()),
         }
         tx.execute(
             "UPDATE game SET merged_into = ?2 WHERE id = ?1 OR merged_into = ?1",
@@ -74,32 +56,36 @@ impl Store {
 
     /// Défait la fusion de `game` (FR-025) : il retrouve ses sessions, son
     /// nom et sa jaquette. Refusé s'il n'est pas fusionné (`Invalid`).
-    pub fn split_game(&mut self, game: GameId) -> Result<()> {
+    pub fn split_game(&mut self, id: GameId) -> Result<()> {
         let tx = self.conn.transaction()?;
-        if merged_into(&tx, game)?.is_none() {
-            return Err(Refused::Invalid.into());
+        match game(&tx, id)? {
+            GameRow::Merged => {}
+            GameRow::Shown => return Err(Refused::Invalid.into()),
         }
-        tx.execute("UPDATE game SET merged_into = NULL WHERE id = ?1", [game.0])?;
+        tx.execute("UPDATE game SET merged_into = NULL WHERE id = ?1", [id.0])?;
         tx.commit()?;
         Ok(())
     }
 
     /// Supprime une session close (FR-023) : elle sort aussitôt des stats,
-    /// et la purge l'efface à l'échéance. Une session ouverte est refusée
-    /// (`Invalid`) : le suivi la mesure encore.
+    /// et la purge l'efface à l'échéance. Une session absente, ou qui attend
+    /// déjà d'être effacée, avec son jeu ou seule, est refusée (`NotFound`) ;
+    /// une session ouverte aussi (`Invalid`) : le suivi la mesure encore.
     pub fn delete_session(&mut self, session: SessionId, now_ms: i64) -> Result<Erasure> {
         let tx = self.conn.transaction()?;
-        let pending: Option<bool> = tx
+        let found: Option<(bool, bool)> = tx
             .query_row(
-                "SELECT purge_after IS NOT NULL OR is_open FROM session WHERE id = ?1",
+                "SELECT s.purge_after IS NOT NULL OR g.purge_after IS NOT NULL, s.is_open
+                 FROM session s LEFT JOIN game g ON g.id = s.origin_game_id
+                 WHERE s.id = ?1",
                 [session.0],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        match pending {
-            None => return Err(Refused::NotFound.into()),
-            Some(true) => return Err(Refused::Invalid.into()),
-            Some(false) => {}
+        match found {
+            None | Some((true, _)) => return Err(Refused::NotFound.into()),
+            Some((false, true)) => return Err(Refused::Invalid.into()),
+            Some((false, false)) => {}
         }
         let until = purge_deadline(now_ms);
         let sessions = mark(&tx, "session", "id = ?1", session.0, until, SessionId)?;
@@ -118,15 +104,18 @@ impl Store {
     /// compris celles qui s'ouvrent pendant le délai ; à l'échéance, la purge
     /// efface le tout, programmes compris : ils seront de nouveau détectés
     /// s'ils tournent, et une session ouverte repart de zéro.
-    pub fn delete_game(&mut self, game: GameId, now_ms: i64) -> Result<Erasure> {
+    pub fn delete_game(&mut self, id: GameId, now_ms: i64) -> Result<Erasure> {
         let tx = self.conn.transaction()?;
-        shown_game(&tx, game)?;
+        match game(&tx, id)? {
+            GameRow::Shown => {}
+            GameRow::Merged => return Err(Refused::Invalid.into()),
+        }
         let until = purge_deadline(now_ms);
         let games = mark(
             &tx,
             "game",
             "id = ?1 OR merged_into = ?1",
-            game.0,
+            id.0,
             until,
             GameId,
         )?;

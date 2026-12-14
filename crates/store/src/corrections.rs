@@ -84,8 +84,10 @@ fn before(row: &rusqlite::Row<'_>) -> rusqlite::Result<Before> {
     })
 }
 
-/// Le programme `id` et son nom affiché, s'il existe (`NotFound`), n'attend
-/// pas déjà sa suppression et que son état est dans `allowed` (`Invalid`).
+/// Le programme `id` et son nom affiché. Absent, ou suivi dans un jeu qui
+/// attend sa suppression (la purge l'efface avec lui) : `NotFound`. Écarté
+/// pendant son délai d'annulation (il sera gardé, réduit à son nom), ou dans
+/// un état hors de `allowed` : `Invalid`.
 fn program(
     tx: &Transaction<'_>,
     id: ProgramId,
@@ -93,31 +95,68 @@ fn program(
 ) -> Result<(Before, String)> {
     let found = tx
         .query_row(
-            "SELECT id, identity, state, game_id, decided_by_user, display_name,
-                    purge_after IS NOT NULL
-             FROM program WHERE id = ?1",
+            "SELECT p.id, p.identity, p.state, p.game_id, p.decided_by_user, p.display_name,
+                    p.purge_after IS NOT NULL,
+                    p.state <> 'dismissed' AND g.purge_after IS NOT NULL
+             FROM program p LEFT JOIN game g ON g.id = p.game_id
+             WHERE p.id = ?1",
             [id.0],
-            |row| Ok((before(row)?, row.get(5)?, row.get::<_, bool>(6)?)),
+            |row| {
+                Ok((
+                    before(row)?,
+                    row.get(5)?,
+                    row.get::<_, bool>(6)?,
+                    row.get::<_, bool>(7)?,
+                ))
+            },
         )
         .optional()?;
     match found {
-        None => Err(Refused::NotFound.into()),
-        Some((program, _, pending)) if pending || !allowed.contains(&program.state) => {
+        None | Some((_, _, _, true)) => Err(Refused::NotFound.into()),
+        Some((program, _, pending, _)) if pending || !allowed.contains(&program.state) => {
             Err(Refused::Invalid.into())
         }
-        Some((program, name, _)) => Ok((program, name)),
+        Some((program, name, _, _)) => Ok((program, name)),
     }
 }
 
-/// Le jeu existe et n'attend pas sa suppression, sinon `NotFound`.
-fn live_game(tx: &Transaction<'_>, game: GameId) -> Result<()> {
-    tx.query_row(
-        "SELECT 1 FROM game WHERE id = ?1 AND purge_after IS NULL",
-        [game.0],
-        |_| Ok(()),
-    )
-    .optional()?
-    .ok_or(Refused::NotFound.into())
+/// Un jeu que vise une correction, tel que l'utilisateur le voit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GameRow {
+    /// Affiché à son nom.
+    Shown,
+    /// Fusionné : il ne s'affiche que sous le jeu qui l'a absorbé, et seul
+    /// « Séparer » le vise.
+    Merged,
+}
+
+/// Le jeu `id`. Absent ou en attente de suppression : `NotFound`, décidé ici
+/// pour toutes les corrections. Attend sa suppression un jeu qui porte une
+/// échéance, ou dont tous les programmes sont écartés pendant leur délai
+/// d'annulation : la purge l'efface avec eux (`purge.rs`), et ce qu'on lui
+/// ferait d'ici là serait perdu.
+fn game(tx: &Transaction<'_>, id: GameId) -> Result<GameRow> {
+    let found: Option<(bool, bool)> = tx
+        .query_row(
+            "SELECT merged_into IS NOT NULL,
+                    purge_after IS NOT NULL
+                    OR (EXISTS (SELECT 1 FROM program
+                                WHERE game_id = ?1 AND state = 'dismissed'
+                                  AND purge_after IS NOT NULL)
+                        AND NOT EXISTS (SELECT 1 FROM program
+                                        WHERE game_id = ?1 AND state <> 'dismissed')
+                        AND NOT EXISTS (SELECT 1 FROM session
+                                        WHERE origin_game_id = ?1 AND purge_after IS NULL))
+             FROM game WHERE id = ?1",
+            [id.0],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    match found {
+        None | Some((_, true)) => Err(Refused::NotFound.into()),
+        Some((false, false)) => Ok(GameRow::Shown),
+        Some((true, false)) => Ok(GameRow::Merged),
+    }
 }
 
 /// Pose l'échéance `until` sur les lignes de `table` que `filter` choisit
@@ -151,7 +190,10 @@ impl Store {
         let tx = self.conn.transaction()?;
         let programs: Vec<Before> = match target {
             NotGameTarget::Game { game_id } => {
-                live_game(&tx, game_id)?;
+                match game(&tx, game_id)? {
+                    GameRow::Shown => {}
+                    GameRow::Merged => return Err(Refused::Invalid.into()),
+                }
                 tx.prepare(GAME_PROGRAMS)?
                     .query_map([game_id.0], before)?
                     .collect::<rusqlite::Result<_>>()?
@@ -238,17 +280,17 @@ impl Store {
     pub fn mark_game(
         &mut self,
         program_id: ProgramId,
-        game: Option<GameId>,
+        game_id: Option<GameId>,
         now_ms: i64,
     ) -> Result<String> {
         let tx = self.conn.transaction()?;
         let (found, name) = program(&tx, program_id, &[ProgramState::Unrecognized])?;
         let identity = found.identity;
-        let game = match game {
-            Some(game) => {
-                live_game(&tx, game)?;
-                game
-            }
+        let game = match game_id {
+            Some(id) => match game(&tx, id)? {
+                GameRow::Shown => id,
+                GameRow::Merged => return Err(Refused::Invalid.into()),
+            },
             None => game_for_title(
                 &tx,
                 &Title {

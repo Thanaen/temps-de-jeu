@@ -34,7 +34,10 @@ Après toute écriture qui touche les stats : l'interface relit ce qu'elle affic
 {"type":"result","request_id":7,"ok":false,"error":"not_found"}
 ```
 
-Codes d'erreur : `not_found` (l'objet n'existe pas ou plus, ou attend sa suppression), `invalid` (commande mal formée ou contraire à l'état, par exemple un jeton d'annulation expiré), `internal` (échec de l'agent : base, disque). Un résultat dont `ok` ne s'accorde pas avec les autres champs est refusé.
+Codes d'erreur : `not_found`, `invalid`, `internal` (échec de l'agent : base, disque). Un résultat dont `ok` ne s'accorde pas avec les autres champs est refusé. Pour toutes les commandes, une seule règle sépare les deux premiers :
+
+- `not_found` : l'objet n'existe pas, ou attend d'être effacé, et n'existe donc plus pour l'utilisateur. Attendent d'être effacés : un jeu ou une session pendant le délai d'annulation de leur suppression, un jeu dont tous les programmes sont écartés pendant leur délai (la purge l'efface avec eux), une session ou un programme suivi d'un jeu supprimé (ils partent avec lui).
+- `invalid` : la commande est mal formée, ou contraire à l'état de l'objet, qui existe. Par exemple un jeton d'annulation expiré, un jeu fusionné visé par une autre commande que `split_game`, une session ouverte, ou un programme écarté pendant son délai d'annulation : il n'est pas effacé à l'échéance mais réduit à son nom, et c'est `undo` qui sert.
 
 ## Interface → agent
 
@@ -42,12 +45,12 @@ Chaque commande porte un `request_id`. Les commandes annulables renvoient un `un
 
 | Commande | Champs | Exigence | Annulable |
 | --- | --- | --- | --- |
-| `mark_not_game` | `game_id` ou `program_id` | FR-020, FR-021 | oui |
-| `mark_game` | `program_id`, `game_id` facultatif (rattacher à un jeu existant) | FR-021 | non |
+| `mark_not_game` | `game_id` ou `program_id` ; un jeu fusionné est refusé (`invalid`) | FR-020, FR-021 | oui |
+| `mark_game` | `program_id`, `game_id` facultatif (rattacher à un jeu existant, qui ne soit pas fusionné : `invalid` sinon) | FR-021 | non |
 | `rename_game` | `game_id`, `name`, pris sans les espaces qui l'entourent (vide = revenir au nom officiel ou détecté) ; un jeu fusionné est refusé (`invalid`) | FR-022 | non |
 | `merge_games` | `source_id`, `target_id` ; les jeux déjà fusionnés dans `source_id` passent dans `target_id`. Refusé vers soi-même, depuis ou vers un jeu fusionné (`invalid`) | FR-025 | non (on sépare) |
 | `split_game` | `game_id` d'un jeu fusionné (`invalid` sinon) : il retrouve ses sessions, et lui seul | FR-025 | non |
-| `delete_session` | `session_id` d'une session close : une session ouverte est refusée (`invalid`) | FR-023 | oui |
+| `delete_session` | `session_id` d'une session close : une session ouverte est refusée (`invalid`), une session déjà supprimée aussi (`not_found`) | FR-023 | oui |
 | `delete_game` | `game_id`, avec les jeux fusionnés dans le sien ; un jeu fusionné est refusé (`invalid`). S'il tourne, sa session repart de zéro à l'échéance | FR-026 | oui |
 | `undo` | `undo_token` | | |
 | `restore_dismissed` | `program_id` d'un programme écarté dont le délai d'annulation est passé (`not_found` s'il n'existe pas, `invalid` sinon) : il redevient non reconnu, et sera proposé la prochaine fois qu'il tourne | FR-024 | non |
