@@ -29,7 +29,7 @@ use gpui::{
     div, px, relative, uniform_list,
 };
 use jiff::civil::Date;
-use tdj_core::format::{NBSP, number, search_key};
+use tdj_core::format::{NBSP, number};
 use tdj_store::{GameId, LibraryGame, LibraryOrder};
 
 use crate::appearance::Appearance;
@@ -43,7 +43,7 @@ use crate::focus::inset_focus_ring;
 use crate::i18n::{Counted, I18n, Template, Text};
 use crate::name::{NameStyle, name_label};
 use crate::scroll::ListArea;
-use crate::search::{Enter, Escape, MoveDown, SearchField};
+use crate::search::{Enter, Escape, MoveDown, SearchField, echo, matches};
 use crate::segmented::{Segment, segmented};
 use crate::tab::{Screen, Tab};
 use crate::text::{exposed, notice, page_title};
@@ -60,8 +60,6 @@ const MORE_WIDTH: gpui::Pixels = px(32.);
 /// Le fond du survol d'une ligne déborde d'autant de chaque côté ; le
 /// contenu ne bouge pas (design-system.md, « Ligne de jeu »).
 const ROW_BLEED: gpui::Pixels = px(12.);
-/// Longueur de la saisie redite dans « Aucun jeu ne correspond à … ».
-const QUERY_ECHO_CHARS: usize = 24;
 
 struct Loaded {
     version: u64,
@@ -448,25 +446,6 @@ impl Games {
                 move |_, window, cx| search.clear_and_focus(window, cx),
             ))
     }
-}
-
-/// La saisie redite dans « Aucun jeu ne correspond à … » : coupée à
-/// [`QUERY_ECHO_CHARS`] caractères, sans espace avant les points de
-/// suspension.
-pub(crate) fn echo(typed: &str) -> String {
-    match typed.char_indices().nth(QUERY_ECHO_CHARS) {
-        Some((cut, _)) => format!("{}…", typed[..cut].trim_end()),
-        None => typed.to_owned(),
-    }
-}
-
-/// Le jeu répond à la recherche par son nom ou par celui d'un jeu qu'il a
-/// absorbé, sans tenir compte des majuscules, des accents ni des ligatures.
-pub(crate) fn matches(game: &LibraryGame, query: &str) -> bool {
-    query.is_empty()
-        || std::iter::once(&game.name)
-            .chain(game.absorbed.iter().map(|absorbed| &absorbed.name))
-            .any(|name| search_key(name).contains(query))
 }
 
 /// Les quatre colonnes d'une ligne et des en-têtes : alignées par

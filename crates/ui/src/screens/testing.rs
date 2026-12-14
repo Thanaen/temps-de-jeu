@@ -390,34 +390,14 @@ impl Fixture {
     /// Un double clic au milieu du bouton `button` de la ligne de `name`,
     /// comme le fait une souris : le second clic arrive après que l'écran
     /// s'est redessiné. Rend le point cliqué.
+    /// Un double clic sur le bouton `button` de la ligne `name`.
     pub(crate) fn double_click(
         &self,
         cx: &mut VisualTestContext,
         button: &str,
         name: &str,
     ) -> gpui::Point<gpui::Pixels> {
-        let selector = self.selector(button, name);
-        let at = cx
-            .debug_bounds(selector)
-            .unwrap_or_else(|| panic!("{selector} n'est pas dessiné"))
-            .center();
-        for click_count in [1, 2] {
-            cx.simulate_event(MouseDownEvent {
-                button: MouseButton::Left,
-                position: at,
-                modifiers: Modifiers::none(),
-                click_count,
-                first_mouse: false,
-            });
-            cx.simulate_event(MouseUpEvent {
-                button: MouseButton::Left,
-                position: at,
-                modifiers: Modifiers::none(),
-                click_count,
-            });
-            redraw(cx);
-        }
-        at
+        double_click(cx, self.selector(button, name))
     }
 
     pub(crate) fn id(&self, name: &str) -> ProgramId {
@@ -499,6 +479,36 @@ pub(crate) fn press(cx: &mut VisualTestContext, key: &'static str) {
 pub(crate) fn wait(by: Duration, cx: &mut VisualTestContext) {
     cx.executor().advance_clock(by);
     cx.run_until_parked();
+}
+
+/// Un double clic de souris au centre de `selector` : le second clic
+/// arrive après que l'écran s'est redessiné. Rend le point cliqué.
+pub(crate) fn double_click(
+    cx: &mut VisualTestContext,
+    selector: &'static str,
+) -> gpui::Point<gpui::Pixels> {
+    redraw(cx);
+    let at = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} n'est pas dessiné"))
+        .center();
+    for click_count in [1, 2] {
+        cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::none(),
+            click_count,
+            first_mouse: false,
+        });
+        cx.simulate_event(MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::none(),
+            click_count,
+        });
+        redraw(cx);
+    }
+    at
 }
 
 pub(crate) fn redraw(cx: &mut VisualTestContext) {

@@ -5,12 +5,13 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AppContext as _, Context, Div, Entity, Focusable as _, FontWeight, InteractiveElement as _,
-    ParentElement as _, Role, SharedString, Styled as _, Window, div, px,
+    App, AppContext as _, Context, Div, Entity, Focusable as _, FontWeight,
+    InteractiveElement as _, ParentElement as _, Role, SharedString, Styled as _, Window, div, px,
 };
 use gpui_base::input::{InputAccessibility, InputEditorStyle, InputEvent, InputState};
 
 use super::GameSheet;
+use super::correct::RenameEnd;
 use crate::focus::focus_ring;
 use crate::search::Escape;
 use crate::theme::{Colors, radius, space, type_size};
@@ -39,8 +40,8 @@ impl Rename {
             &state,
             window,
             |sheet, _, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { .. } => sheet.commit_rename(true, window, cx),
-                InputEvent::Blur => sheet.commit_rename(false, window, cx),
+                InputEvent::PressEnter { .. } => sheet.commit_rename(RenameEnd::Enter, window, cx),
+                InputEvent::Blur => sheet.commit_rename(RenameEnd::Blur, window, cx),
                 InputEvent::Change | InputEvent::Focus => {}
             },
         )
@@ -53,7 +54,7 @@ impl Rename {
     }
 
     /// La saisie, sans les espaces qui l'entourent (contracts/ipc.md).
-    pub(super) fn typed(&self, cx: &gpui::App) -> String {
+    pub(super) fn typed(&self, cx: &App) -> String {
         self.state.read(cx).value().trim().to_owned()
     }
 

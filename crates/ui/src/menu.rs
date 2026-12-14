@@ -48,7 +48,6 @@ pub struct Item {
     /// Le nom que l'infobulle donne quand le libellé est coupé : le jeu seul
     /// de « Séparer Prototype Lumen ». Le libellé entier, sans lui.
     pub name: Option<String>,
-    pub focus: FocusHandle,
     pub on_click: OnClick,
 }
 
@@ -57,7 +56,6 @@ impl Item {
         id: impl Into<ElementId>,
         icon: Icon,
         label: String,
-        focus: &FocusHandle,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Item {
         Item {
@@ -67,7 +65,6 @@ impl Item {
             danger: false,
             tip: None,
             name: None,
-            focus: focus.clone(),
             on_click: Box::new(on_click),
         }
     }
@@ -97,41 +94,103 @@ pub enum Entry {
     Title(String),
 }
 
-/// Le menu, lu `label`. `on_close` le ferme : Échap, ou un clic ailleurs.
+/// Le focus d'un menu : celui de ses entrées, gardé d'une ouverture à
+/// l'autre et ajouté à mesure qu'il en faut, et le bouton qui l'a ouvert,
+/// où il revient à la fermeture.
+pub struct MenuFocus {
+    items: Vec<FocusHandle>,
+    trigger: Option<FocusHandle>,
+}
+
+impl MenuFocus {
+    pub fn new() -> MenuFocus {
+        MenuFocus {
+            items: Vec::new(),
+            trigger: None,
+        }
+    }
+
+    /// Le menu s'ouvre depuis `trigger` : le focus va à sa première entrée.
+    pub fn open(&mut self, trigger: &FocusHandle, window: &mut Window, cx: &mut App) {
+        self.trigger = Some(trigger.clone());
+        self.focus_first(window, cx);
+    }
+
+    /// Le menu change d'entrées (« Séparer… ») : le focus va à la première,
+    /// et reviendra au même bouton.
+    pub fn focus_first(&mut self, window: &mut Window, cx: &mut App) {
+        let first = self.items(1, cx).remove(0);
+        window.focus(&first, cx);
+    }
+
+    /// Le bouton qui a ouvert le menu.
+    pub fn trigger(&self) -> Option<&FocusHandle> {
+        self.trigger.as_ref()
+    }
+
+    /// Le focus est sur une entrée, d'un menu affiché ou non.
+    pub fn holds(&self, focus: &FocusHandle) -> bool {
+        self.items.contains(focus)
+    }
+
+    /// Le rang de l'entrée qui a le focus.
+    #[cfg(test)]
+    pub fn focused(&self, window: &Window) -> Option<usize> {
+        self.items.iter().position(|item| item.is_focused(window))
+    }
+
+    /// Les `count` premières entrées.
+    fn items(&mut self, count: usize, cx: &mut App) -> Vec<FocusHandle> {
+        while self.items.len() < count {
+            self.items.push(cx.focus_handle().tab_stop(true));
+        }
+        self.items[..count].to_vec()
+    }
+}
+
+/// Le menu, lu `label`. `on_close` le ferme : Échap, Tab, ou un clic
+/// ailleurs.
 pub fn menu(
     id: &'static str,
     label: String,
     entries: Vec<Entry>,
+    focus: &mut MenuFocus,
     colors: &Colors,
     on_close: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &mut App,
 ) -> Stateful<Div> {
-    let focus: Vec<FocusHandle> = entries
+    let count = entries
         .iter()
-        .filter_map(|entry| match entry {
-            Entry::Item(item) => Some(item.focus.clone()),
-            Entry::Separator | Entry::Title(_) => None,
-        })
-        .collect();
+        .filter(|entry| matches!(entry, Entry::Item(_)))
+        .count();
+    let focus = focus.items(count, cx);
+    let mut handles = focus.iter();
     let on_close = std::rc::Rc::new(on_close);
     // Les infobulles des entrées se posent à côté du menu.
     let bounds = BoundsCell::default();
     let children: Vec<AnyElement> = entries
         .into_iter()
-        .map(|entry| match entry {
-            Entry::Item(item) => item_element(item, colors, &bounds).into_any_element(),
-            Entry::Separator => div()
-                .my(space::S1)
-                .h(px(1.))
-                .bg(colors.border_subtle)
-                .into_any_element(),
-            Entry::Title(title) => div()
-                .px(space::S2)
-                .pt(space::S1)
-                .pb(space::S1)
-                .text_size(type_size::CAPTION)
-                .text_color(colors.text_secondary)
-                .child(SharedString::from(title))
-                .into_any_element(),
+        .filter_map(|entry| match entry {
+            Entry::Item(item) => handles
+                .next()
+                .map(|handle| item_element(item, handle, colors, &bounds).into_any_element()),
+            Entry::Separator => Some(
+                div()
+                    .my(space::S1)
+                    .h(px(1.))
+                    .bg(colors.border_subtle)
+                    .into_any_element(),
+            ),
+            Entry::Title(title) => Some(
+                div()
+                    .px(space::S2)
+                    .pt(space::S1)
+                    .pb(space::S1)
+                    .text_size(type_size::CAPTION)
+                    .text_color(colors.text_secondary)
+                    .child(SharedString::from(title))
+                    .into_any_element(),
+            ),
         })
         .collect();
     let keys = focus.clone();
@@ -237,7 +296,12 @@ fn go(focus: &[FocusHandle], at: usize, window: &mut Window, cx: &mut App) {
     }
 }
 
-fn item_element(item: Item, colors: &Colors, menu: &BoundsCell) -> Stateful<Div> {
+fn item_element(
+    item: Item,
+    focus: &FocusHandle,
+    colors: &Colors,
+    menu: &BoundsCell,
+) -> Stateful<Div> {
     let color = if item.danger {
         colors.danger
     } else {
@@ -262,7 +326,7 @@ fn item_element(item: Item, colors: &Colors, menu: &BoundsCell) -> Stateful<Div>
     let row = div()
         .id(item.id)
         .debug_selector(move || selector.clone())
-        .track_focus(&item.focus)
+        .track_focus(focus)
         .role(Role::MenuItem)
         .aria_label(label)
         .h(px(32.))

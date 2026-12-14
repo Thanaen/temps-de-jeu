@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use tdj_core::format::Lang;
+use tdj_core::format::{Lang, search_key};
 use tdj_store::AbsorbedGame;
 
 use super::*;

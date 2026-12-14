@@ -16,13 +16,14 @@
 //! ([`correct`]).
 
 mod correct;
+mod menus;
 mod merge;
 mod model;
 mod rename;
 #[cfg(test)]
 mod tests;
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -45,9 +46,10 @@ use crate::feed::Feed;
 use crate::i18n::{Counted, I18n, Template, Text};
 use crate::icon::Icon;
 use crate::link::{back_link, expander};
-use crate::menu::{Entry, Item, menu, under_button};
-use crate::message::MessageArea;
+use crate::menu::{MenuFocus, under_button};
+use crate::message::{MessageArea, Notice, Subject};
 use crate::screens::rows::{Row, Rows};
+use crate::screens::teller::Teller;
 use crate::screens::undo_offer::UndoOffer;
 use crate::scroll::ScrollArea;
 use crate::segmented::{Segment, segmented};
@@ -56,7 +58,8 @@ use crate::text::{dots, exposed, label, notice};
 use crate::theme::{Colors, size, space, type_size};
 use crate::tooltip::{Anchor, with_tooltip};
 
-use correct::{GameErasure, Popup, Reread, Reversible, Told};
+use correct::{Reread, Reversible, Told};
+use menus::{Floating, MenuAnchor};
 use model::{
     Expand, SESSION_PAGE, SHOWN_SESSIONS, SheetView, day_columns, expand, meta, session_day,
     session_day_spoken, week_columns,
@@ -77,13 +80,20 @@ const _: () = assert!(COVER as u32 * 2 <= tdj_store::COVER_SAVED_WIDTH);
 /// Place du bouton « … » d'une session, réservée (DESIGN.md, règle 1).
 const MORE_WIDTH: gpui::Pixels = px(32.);
 
-/// Jusqu'à trois jeux absorbés, une entrée « Séparer <jeu> » chacun ; au
-/// delà, une seule entrée « Séparer… » ouvre leur liste.
-const MENU_SPLIT_INLINE: usize = 3;
-
 struct Loaded {
     version: u64,
     detail: GameDetail,
+}
+
+/// Ce que la fiche attend de l'agent pour le jeu montré ; une autre fiche
+/// repart de rien.
+#[derive(Default)]
+struct Pending {
+    /// Le nom envoyé, montré en attendant la réponse.
+    name: Option<String>,
+    /// Une suppression, un écart ou une fusion du jeu : le menu ne s'ouvre
+    /// plus.
+    leaving: bool,
 }
 
 pub struct GameSheet {
@@ -112,31 +122,26 @@ pub struct GameSheet {
     /// Les sessions closes montrées, chacune avec son « … » ; une session
     /// dont la suppression attend sa réponse est déjà partie.
     sessions: Rows<GameSession, FocusHandle>,
-    /// Les entrées du menu ouvert, dans l'ordre.
-    item_focus: Vec<FocusHandle>,
+    /// Les entrées du menu ouvert, et le bouton qui l'a ouvert.
+    menu_focus: MenuFocus,
     /// Le message, que la coquille affiche, et son bouton.
     message: WeakEntity<MessageArea>,
     message_button: FocusHandle,
-    popup: Option<Popup>,
-    renaming: Option<rename::Rename>,
-    /// Le nom envoyé à l'agent, montré en attendant sa réponse.
-    pending_name: Option<String>,
-    /// Une suppression, un écart ou une fusion du jeu attend sa réponse :
-    /// le menu ne s'ouvre plus.
-    leaving: bool,
+    floating: Floating,
+    pending: Pending,
     /// Le message qui défait, tant qu'il est affiché.
     offer: UndoOffer<Reversible>,
     /// « Annuler » attend ses réponses : le focus resté sur le bouton du
     /// message ira à ce qui revient.
     undoing: bool,
-    teller: crate::screens::teller::Teller<Told>,
+    teller: Teller<Told>,
 }
 
 /// Le lien « Jeux », ou un jeu disparu : la coquille ouvre l'écran dit.
 impl EventEmitter<Screen> for GameSheet {}
 
 /// Les messages des corrections, que la coquille affiche.
-impl EventEmitter<crate::message::Notice> for GameSheet {}
+impl EventEmitter<Notice> for GameSheet {}
 
 impl GameSheet {
     pub fn new(
@@ -185,27 +190,23 @@ impl GameSheet {
             rename_focus: cx.focus_handle().tab_stop(true),
             more_focus: cx.focus_handle().tab_stop(true),
             sessions: Rows::new(),
-            item_focus: Vec::new(),
+            menu_focus: MenuFocus::new(),
             message: message.downgrade(),
             message_button,
-            popup: None,
-            renaming: None,
-            pending_name: None,
-            leaving: false,
+            floating: Floating::None,
+            pending: Pending::default(),
             offer: UndoOffer::new(),
             undoing: false,
-            teller: crate::screens::teller::Teller::new(crate::message::Subject::Game),
+            teller: Teller::new(Subject::Game),
         }
     }
 
     /// Ouvre la fiche de `game`, en haut, par semaine, la liste repliée.
     pub fn show(&mut self, game: GameId, back: Tab, cx: &mut Context<GameSheet>) {
         self.loaded = None;
+        self.floating = Floating::None;
+        self.pending = Pending::default();
         self.sync_sessions(cx);
-        self.popup = None;
-        self.renaming = None;
-        self.pending_name = None;
-        self.leaving = false;
         self.back = back;
         self.period = Grouping::Weeks;
         self.shown = SHOWN_SESSIONS;
@@ -218,8 +219,7 @@ impl GameSheet {
     /// qui flottait se ferme.
     pub fn close(&mut self) {
         self.game = None;
-        self.popup = None;
-        self.renaming = None;
+        self.floating = Floating::None;
     }
 
     /// Le lien de retour : le premier arrêt de tabulation de la fiche.
@@ -245,7 +245,7 @@ impl GameSheet {
         match self.reread(game, cx) {
             // Une suppression ou une fusion demandée d'ici : sa réponse dit
             // où aller, et quoi en dire.
-            Reread::Gone if !self.leaving => {
+            Reread::Gone if !self.pending.leaving => {
                 self.loaded = None;
                 self.sync_sessions(cx);
                 cx.emit(Screen::Tab(self.back));
@@ -278,6 +278,7 @@ impl GameSheet {
             .unwrap_or_default();
         self.sessions
             .set(closed, || cx.focus_handle().tab_stop(true));
+        self.close_gone_popup();
     }
 
     /// Le visuel, le nom (ou son champ), ses boutons et le menu ouvert de
@@ -304,7 +305,7 @@ impl GameSheet {
                 dots("game-meta", meta(view, self.today, i18n), colors)
                     .debug_selector(|| "game-meta".to_owned()),
             );
-        let shown_name = self.pending_name.as_deref().unwrap_or(&detail.name);
+        let shown_name = self.pending.name.as_deref().unwrap_or(&detail.name);
         let pencil = icon_button(
             "game-rename",
             Look::Ghost,
@@ -328,9 +329,9 @@ impl GameSheet {
         )
         .aria(i18n.template(Template::GameCorrectAria { name: shown_name }))
         .open(
-            self.popup
-                .as_ref()
-                .is_some_and(|popup| !matches!(popup, Popup::Session(_))),
+            self.floating
+                .popup()
+                .is_some_and(|popup| popup.anchor() == MenuAnchor::Header),
         )
         .on_click(cx.listener(|sheet, event: &ClickEvent, window, cx| {
             if event.click_count() == 1 {
@@ -381,7 +382,8 @@ impl GameSheet {
     /// Le nom, ou le champ qui le renomme.
     fn title(&self, detail: &GameDetail, colors: &Colors) -> AnyElement {
         let name = self
-            .pending_name
+            .pending
+            .name
             .clone()
             .unwrap_or_else(|| detail.name.clone());
         exposed("game-name", name)
@@ -392,159 +394,6 @@ impl GameSheet {
             .line_height(relative(1.3))
             .text_color(colors.text_primary)
             .into_any_element()
-    }
-
-    /// Ce qui flotte, et le bouton qui l'a ouvert : celui de l'en-tête, ou le
-    /// « … » d'une session.
-    fn popup_element(
-        &mut self,
-        colors: &Colors,
-        window: &mut Window,
-        cx: &mut Context<GameSheet>,
-    ) -> Option<(Option<SessionId>, AnyElement)> {
-        let detail = self.loaded.as_ref().map(|loaded| loaded.detail.clone())?;
-        // Ce que le menu visait est parti entre-temps : il se ferme.
-        let gone = match &self.popup {
-            Some(Popup::Session(id)) => self.sessions.listing(*id) != Some(true),
-            Some(Popup::Split) => detail.absorbed.is_empty(),
-            _ => false,
-        };
-        if gone {
-            self.popup = None;
-            self.refocus_if_lost(window, cx);
-        }
-        let sheet = cx.entity().downgrade();
-        let close = move |window: &mut Window, cx: &mut gpui::App| {
-            let _ = sheet.update(cx, |sheet, cx| sheet.close_popup(window, cx));
-        };
-        let mut focus = self.item_focus.iter();
-        let mut next = || focus.next().expect("assez d'entrées").clone();
-        let i18n = cx.global::<I18n>();
-        let entries_menu = |entries: Vec<Entry>, label: String| {
-            menu("game-menu", label, entries, colors, close).into_any_element()
-        };
-        match &mut self.popup {
-            None => None,
-            Some(Popup::Game { others }) => {
-                let mut entries = vec![Entry::Item(Item::new(
-                    "menu-rename",
-                    Icon::Pencil,
-                    i18n.text(Text::GameRename),
-                    &next(),
-                    cx.listener(|sheet, _: &ClickEvent, window, cx| sheet.start_rename(window, cx)),
-                ))];
-                if *others {
-                    entries.push(Entry::Item(Item::new(
-                        "menu-merge",
-                        Icon::Merge,
-                        i18n.text(Text::GameMerge),
-                        &next(),
-                        cx.listener(|sheet, _: &ClickEvent, window, cx| {
-                            sheet.open_merge(window, cx)
-                        }),
-                    )));
-                }
-                if detail.absorbed.len() > MENU_SPLIT_INLINE {
-                    entries.push(Entry::Item(Item::new(
-                        "menu-split-many",
-                        Icon::Split,
-                        i18n.text(Text::GameSplitMany),
-                        &next(),
-                        cx.listener(|sheet, _: &ClickEvent, window, cx| {
-                            sheet.open_split_list(window, cx);
-                        }),
-                    )));
-                } else {
-                    for absorbed in &detail.absorbed {
-                        let target = absorbed.clone();
-                        entries.push(Entry::Item(
-                            Item::new(
-                                ("menu-split", absorbed.id.0 as u64),
-                                Icon::Split,
-                                i18n.template(Template::GameSplit {
-                                    name: &absorbed.name,
-                                }),
-                                &next(),
-                                cx.listener(move |sheet, _: &ClickEvent, window, cx| {
-                                    sheet.split(target.clone(), window, cx);
-                                }),
-                            )
-                            .name(absorbed.name.clone()),
-                        ));
-                    }
-                }
-                if detail.has_programs {
-                    entries.push(Entry::Item(
-                        Item::new(
-                            "menu-not-game",
-                            Icon::Ban,
-                            i18n.text(Text::ProgramNotGame),
-                            &next(),
-                            cx.listener(|sheet, _: &ClickEvent, window, cx| {
-                                sheet.erase_game(GameErasure::NotGame, window, cx);
-                            }),
-                        )
-                        .tip(i18n.text(Text::GameNotGameTip)),
-                    ));
-                }
-                entries.push(Entry::Separator);
-                entries.push(Entry::Item(
-                    Item::new(
-                        "menu-delete",
-                        Icon::Trash,
-                        i18n.text(Text::GameDelete),
-                        &next(),
-                        cx.listener(|sheet, _: &ClickEvent, window, cx| {
-                            sheet.erase_game(GameErasure::Delete, window, cx);
-                        }),
-                    )
-                    .danger()
-                    .tip(i18n.text(Text::GameDeleteTip)),
-                ));
-                let label = i18n.template(Template::GameCorrectAria { name: &detail.name });
-                Some((None, entries_menu(entries, label)))
-            }
-            Some(Popup::Split) => {
-                let title = i18n.template(Template::GameSplitTitle { name: &detail.name });
-                let mut entries = vec![Entry::Title(title.clone())];
-                for absorbed in &detail.absorbed {
-                    let target = absorbed.clone();
-                    entries.push(Entry::Item(Item::new(
-                        ("menu-split", absorbed.id.0 as u64),
-                        Icon::Split,
-                        absorbed.name.clone(),
-                        &next(),
-                        cx.listener(move |sheet, _: &ClickEvent, window, cx| {
-                            sheet.split(target.clone(), window, cx);
-                        }),
-                    )));
-                }
-                Some((None, entries_menu(entries, title)))
-            }
-            Some(Popup::Session(id)) => {
-                let session = *id;
-                let entries = vec![Entry::Item(
-                    Item::new(
-                        "menu-delete-session",
-                        Icon::Trash,
-                        i18n.text(Text::SessionDelete),
-                        &next(),
-                        cx.listener(move |sheet, _: &ClickEvent, window, cx| {
-                            sheet.delete_session(session, window, cx);
-                        }),
-                    )
-                    .danger(),
-                )];
-                let label = i18n.text(Text::SessionActions);
-                Some((Some(session), entries_menu(entries, label)))
-            }
-            Some(Popup::Merge(merge)) => Some((
-                None,
-                merge
-                    .element(&detail.name, colors, window, cx)
-                    .into_any_element(),
-            )),
-        }
     }
 
     fn chart_block(
@@ -652,35 +501,10 @@ impl GameSheet {
                     ongoing,
                 };
                 let (aria, row) = session_row(&row, self.today, i18n, colors);
-                // Une session ouverte ne se supprime pas (contracts/ipc.md) :
-                // sa place reste vide.
-                let more = self.sessions.buttons(session.id).map(|focus| {
-                    let id = session.id;
-                    let menu = popup
-                        .take_if(|(open, _)| *open == id)
-                        .map(|(_, menu)| under_button(size::CONTROL_HEIGHT, menu));
-                    let open = menu.is_some();
-                    div()
-                        .relative()
-                        .child(
-                            icon_button(
-                                ("game-session-more", id.0 as u64),
-                                Look::Ghost,
-                                Icon::More,
-                                i18n.text(Text::SessionActions),
-                                focus,
-                            )
-                            .aria(i18n.template(Template::SessionActionsAria { session: &aria }))
-                            .open(open)
-                            .on_click(cx.listener(move |sheet, event: &ClickEvent, window, cx| {
-                                if event.click_count() == 1 {
-                                    sheet.toggle_session_menu(id, window, cx);
-                                }
-                            }))
-                            .element(colors),
-                        )
-                        .children(menu)
-                });
+                let menu = popup
+                    .take_if(|(open, _)| *open == session.id)
+                    .map(|(_, menu)| menu);
+                let more = self.session_more(session, &aria, menu, colors, cx);
                 row.child(div().flex_none().w(MORE_WIDTH).children(more))
             })
             .collect();
@@ -876,7 +700,7 @@ struct SessionRow<'a> {
     /// Son rang parmi les lignes affichées : la première n'a pas de filet.
     position: usize,
     session: &'a GameSession,
-    active: std::time::Duration,
+    active: Duration,
     ongoing: bool,
 }
 
@@ -970,7 +794,7 @@ impl Render for GameSheet {
         let colors = Appearance::colors(cx);
         self.prepare_focus(window, cx);
         // Avant les textes : le champ et le menu écrivent dans leur état.
-        let title = match &self.renaming {
+        let title = match self.floating.rename() {
             Some(rename) => {
                 let label = cx.global::<I18n>().text(Text::GameNameLabel);
                 Some(
@@ -981,9 +805,9 @@ impl Render for GameSheet {
             }
             None => None,
         };
-        let (header_popup, session_popup) = match self.popup_element(&colors, window, cx) {
-            Some((Some(session), popup)) => (None, Some((session, popup))),
-            Some((None, popup)) => (Some(popup), None),
+        let (header_popup, session_popup) = match self.popup_element(&colors, cx) {
+            Some((MenuAnchor::Session(session), popup)) => (None, Some((session, popup))),
+            Some((MenuAnchor::Header, popup)) => (Some(popup), None),
             None => (None, None),
         };
         let clock = cx.global::<Clock>();
@@ -1039,29 +863,6 @@ impl Render for GameSheet {
             };
         }
         self.scroll.render(&colors, content)
-    }
-}
-
-impl GameSheet {
-    /// Les focus du dessin à venir : assez d'entrées pour le menu ; et le
-    /// focus resté sur le bouton d'un
-    /// message parti, sans annulation à attendre, revient au « … » de
-    /// l'en-tête, plutôt que sur un bouton qui n'est plus dessiné. Le
-    /// bouton d'un message encore affiché, de la fiche ou d'un autre écran,
-    /// garde le focus.
-    fn prepare_focus(&mut self, window: &mut Window, cx: &mut Context<GameSheet>) {
-        self.ensure_items(cx);
-        let button_shown = self
-            .message
-            .upgrade()
-            .is_some_and(|message| message.read(cx).shows_button());
-        if self.game.is_some()
-            && !self.undoing
-            && !button_shown
-            && self.message_button.is_focused(window)
-        {
-            window.focus(&self.more_focus, cx);
-        }
     }
 }
 

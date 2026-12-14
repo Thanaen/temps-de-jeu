@@ -4,18 +4,15 @@
 
 use std::time::Duration;
 
-use gpui::{
-    FocusHandle, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext,
-    VisualTestContext,
-};
+use gpui::{FocusHandle, Modifiers, TestAppContext, VisualTestContext};
 use tdj_core::identity::Title;
 use tdj_core::model::{GameId, Launcher, SessionId, SourceKind};
 use tdj_core::protocol::{NotGameTarget, UiMessage};
 use tdj_store::Store;
 
-use super::Popup;
 use crate::screens::game::GameSheet;
-use crate::screens::testing::{Answer, Fixture, played, press, redraw, wait};
+use crate::screens::game::menus::Popup;
+use crate::screens::testing::{Answer, Fixture, double_click, played, press, redraw, wait};
 use crate::tab::{Screen, Tab};
 
 const ASTERIE: &str = "Astérie";
@@ -82,12 +79,7 @@ fn read<R>(fixture: &Fixture, cx: &mut VisualTestContext, f: impl FnOnce(&GameSh
 
 /// Le nom que la fiche montre.
 fn title(fixture: &Fixture, cx: &mut VisualTestContext) -> String {
-    read(fixture, cx, |sheet| {
-        sheet
-            .pending_name
-            .clone()
-            .unwrap_or_else(|| sheet.detail().expect("fiche lue").name.clone())
-    })
+    read(fixture, cx, |sheet| sheet.shown_name().expect("fiche lue"))
 }
 
 /// Les sessions dont la ligne est dessinée, la plus récente en premier.
@@ -135,8 +127,8 @@ fn session_more(fixture: &Fixture, cx: &mut VisualTestContext, id: SessionId) ->
 
 /// Le rang de l'entrée du menu qui a le focus.
 fn focused_entry(fixture: &Fixture, cx: &mut VisualTestContext) -> Option<usize> {
-    let items = read(fixture, cx, |sheet| sheet.item_focus.clone());
-    cx.update(|window, _| items.iter().position(|item| item.is_focused(window)))
+    let sheet = fixture.game(cx);
+    cx.update(|window, cx| sheet.read(cx).menu_focus.focused(window))
 }
 
 fn menu_open(cx: &mut VisualTestContext) -> bool {
@@ -165,32 +157,6 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
     cx.run_until_parked();
 }
 
-/// Un double clic de souris : le second clic arrive après que l'écran
-/// s'est redessiné.
-fn double_click(cx: &mut VisualTestContext, selector: &'static str) {
-    redraw(cx);
-    let at = cx
-        .debug_bounds(selector)
-        .unwrap_or_else(|| panic!("{selector} n'est pas dessiné"))
-        .center();
-    for click_count in [1, 2] {
-        cx.simulate_event(MouseDownEvent {
-            button: MouseButton::Left,
-            position: at,
-            modifiers: Modifiers::none(),
-            click_count,
-            first_mouse: false,
-        });
-        cx.simulate_event(MouseUpEvent {
-            button: MouseButton::Left,
-            position: at,
-            modifiers: Modifiers::none(),
-            click_count,
-        });
-        redraw(cx);
-    }
-}
-
 fn focus(cx: &mut VisualTestContext, handle: &FocusHandle) {
     cx.update(|window, cx| window.focus(handle, cx));
     cx.run_until_parked();
@@ -205,16 +171,17 @@ fn key(cx: &mut VisualTestContext, key: &'static str) {
 
 fn renaming(fixture: &Fixture, cx: &mut VisualTestContext) -> Option<String> {
     let state = read(fixture, cx, |sheet| {
-        sheet.renaming.as_ref().map(|r| r.state().clone())
+        sheet.floating.rename().map(|r| r.state().clone())
     })?;
     Some(state.read_with(cx, |state, _| state.value().to_string()))
 }
 
 fn merge_names(fixture: &Fixture, cx: &mut VisualTestContext) -> Option<Vec<String>> {
-    read(fixture, cx, |sheet| match &sheet.popup {
-        Some(Popup::Merge(merge)) => Some(merge.names_for_test()),
+    let picker = read(fixture, cx, |sheet| match sheet.floating.popup() {
+        Some(Popup::Merge(picker)) => Some(picker.clone()),
         _ => None,
-    })
+    })?;
+    Some(picker.read_with(cx, |picker, _| picker.names_for_test()))
 }
 
 const GAME_ENTRIES: [&str; 6] = [

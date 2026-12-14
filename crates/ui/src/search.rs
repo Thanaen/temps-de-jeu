@@ -15,6 +15,7 @@ use gpui::{
 pub use gpui_base::input::{Enter, Escape, MoveDown, MoveUp};
 use gpui_base::input::{InputAccessibility, InputEditorStyle, InputEvent, InputState};
 use tdj_core::format::search_key;
+use tdj_store::LibraryGame;
 
 use crate::focus::focus_ring;
 use crate::i18n::{I18n, Text};
@@ -28,6 +29,28 @@ use crate::tooltip::{Anchor, with_tooltip};
 const LINE_HEIGHT: gpui::Pixels = px(18.);
 /// Écart entre le contour du champ et la loupe.
 pub const ICON_INSET: gpui::Pixels = px(10.);
+
+/// Longueur de la saisie redite dans « Aucun jeu ne correspond à … ».
+const QUERY_ECHO_CHARS: usize = 24;
+
+/// La saisie redite dans « Aucun jeu ne correspond à … » : coupée à
+/// [`QUERY_ECHO_CHARS`] caractères, sans espace avant les points de
+/// suspension.
+pub fn echo(typed: &str) -> String {
+    match typed.char_indices().nth(QUERY_ECHO_CHARS) {
+        Some((cut, _)) => format!("{}…", typed[..cut].trim_end()),
+        None => typed.to_owned(),
+    }
+}
+
+/// Le jeu répond à la recherche par son nom ou par celui d'un jeu qu'il a
+/// absorbé, sans tenir compte des majuscules, des accents ni des ligatures.
+pub fn matches(game: &LibraryGame, query: &str) -> bool {
+    query.is_empty()
+        || std::iter::once(&game.name)
+            .chain(game.absorbed.iter().map(|absorbed| &absorbed.name))
+            .any(|name| search_key(name).contains(query))
+}
 
 #[derive(Clone)]
 pub struct SearchField {

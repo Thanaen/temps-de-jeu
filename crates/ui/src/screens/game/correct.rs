@@ -1,7 +1,7 @@
 //! Le menu Corriger de la fiche (T067, FR-022, FR-023, FR-025, FR-026 ;
 //! design-system.md, « Corriger en un geste », « Défaire une fusion ») :
-//! ce qui est ouvert, les commandes envoyées à l'agent et ce que la fiche
-//! en dit.
+//! les commandes envoyées à l'agent et ce que la fiche en dit ; ce qui
+//! flotte est dans [`super::menus`].
 //!
 //! Chaque correction passe par l'agent ([`Commands`]) et la fiche relit la
 //! base à sa réponse : c'est la base qui dit ce qui a eu lieu, pour le jeu
@@ -12,16 +12,18 @@
 //! propose « Annuler », ou « Tout annuler » quand plusieurs sont dans le
 //! délai, et ce que la fiche a d'autre à dire attend qu'il s'en aille.
 
-use std::mem::discriminant;
+use std::mem::{discriminant, replace};
+use std::time::Instant;
 
 use gpui::{App, Context, Window};
 use tdj_core::model::{GameId, SessionId};
 use tdj_core::protocol::{NotGameTarget, Outcome, UiMessage, Undo};
 use tdj_core::undo::UNDO_DELAY;
-use tdj_store::{AbsorbedGame, GameDetail, LibraryGame, LibraryOrder};
+use tdj_store::{AbsorbedGame, GameDetail, LibraryGame};
 
 use super::GameSheet;
-use super::merge::Merge;
+use super::menus::Floating;
+use super::rename::Rename;
 use crate::clock::Clock;
 use crate::commands::{Commands, log};
 use crate::data::Database;
@@ -34,19 +36,6 @@ use crate::tab::Screen;
 
 #[cfg(test)]
 mod tests;
-
-/// Ce qui flotte au-dessus de la fiche.
-pub(super) enum Popup {
-    /// Le menu Corriger du jeu. `others` : un autre jeu existe, avec qui
-    /// fusionner.
-    Game { others: bool },
-    /// La liste de « Séparer… », plus de trois jeux absorbés.
-    Split,
-    /// « Fusionner avec… ».
-    Merge(Merge),
-    /// Le menu d'une session.
-    Session(SessionId),
-}
 
 /// Un jeu tel que les messages le nomment.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -366,6 +355,15 @@ fn verdict(written: Option<bool>, outcome: Result<Outcome, String>) -> Verdict {
     }
 }
 
+/// Ce qui valide le nouveau nom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RenameEnd {
+    /// Entrée : le focus revient au crayon.
+    Enter,
+    /// Le focus est parti ailleurs : il y reste.
+    Blur,
+}
+
 /// Ce que retire « Supprimer le jeu » ou « Ce n'est pas un jeu ».
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum GameErasure {
@@ -412,129 +410,44 @@ impl GameSheet {
         read
     }
 
-    /// Le focus revient au « … » de l'en-tête s'il n'est plus nulle part :
-    /// sur une entrée d'un menu fermé, ou sur un bouton parti.
-    pub(super) fn refocus_if_lost(&self, window: &mut Window, cx: &mut App) {
-        let lost = match window.focused(cx) {
-            None => true,
-            Some(focus) => self.item_focus.contains(&focus) || focus == self.message_button,
-        };
-        if lost && self.game.is_some() {
-            window.focus(&self.more_focus, cx);
-        }
-    }
-
-    // ------------------------------------------------------------ menus
-
-    /// Le « … » de l'en-tête : ouvre le menu Corriger, ou le ferme.
-    pub(super) fn toggle_game_menu(&mut self, window: &mut Window, cx: &mut Context<GameSheet>) {
-        if self.popup.is_some() {
-            self.close_popup(window, cx);
-            return;
-        }
-        if self.leaving || self.detail().is_none() {
-            return;
-        }
-        let Some(game) = self.game else {
-            return;
-        };
-        // Fusionner avec soi-même serait refusé : l'entrée attend un autre
-        // jeu.
-        let others = cx
-            .global::<Database>()
-            .read(|store| store.library())
-            .is_some_and(|games| games.iter().any(|g| g.id != game));
-        self.renaming = None;
-        self.popup = Some(Popup::Game { others });
-        self.focus_first_item(window, cx);
-        cx.notify();
-    }
-
-    /// Le « … » d'une session : ouvre son menu, ou le ferme.
-    pub(super) fn toggle_session_menu(
-        &mut self,
-        session: SessionId,
-        window: &mut Window,
-        cx: &mut Context<GameSheet>,
-    ) {
-        if self.popup.is_some() {
-            self.close_popup(window, cx);
-            return;
-        }
-        self.popup = Some(Popup::Session(session));
-        self.focus_first_item(window, cx);
-        cx.notify();
-    }
-
-    /// « Séparer… » : la liste des jeux absorbés, dans le même menu.
-    pub(super) fn open_split_list(&mut self, window: &mut Window, cx: &mut Context<GameSheet>) {
-        self.popup = Some(Popup::Split);
-        self.focus_first_item(window, cx);
-        cx.notify();
-    }
-
-    fn focus_first_item(&mut self, window: &mut Window, cx: &mut Context<GameSheet>) {
-        self.ensure_items(cx);
-        window.focus(&self.item_focus[0], cx);
-    }
-
-    /// Assez d'entrées pour le plus long des menus : les jeux absorbés, plus
-    /// les entrées fixes.
-    pub(super) fn ensure_items(&mut self, cx: &mut Context<GameSheet>) {
-        let absorbed = self.detail().map_or(0, |d| d.absorbed.len());
-        while self.item_focus.len() < absorbed.max(super::MENU_SPLIT_INLINE) + 6 {
-            self.item_focus.push(cx.focus_handle().tab_stop(true));
-        }
-    }
-
-    /// Ferme ce qui flotte ; le focus revient au bouton qui l'avait ouvert.
-    pub(super) fn close_popup(&mut self, window: &mut Window, cx: &mut Context<GameSheet>) {
-        let Some(popup) = self.popup.take() else {
-            return;
-        };
-        let trigger = match popup {
-            Popup::Session(session) => self.sessions.buttons(session).cloned(),
-            Popup::Game { .. } | Popup::Split | Popup::Merge(_) => None,
-        };
-        window.focus(trigger.as_ref().unwrap_or(&self.more_focus), cx);
-        cx.notify();
-    }
-
     // ------------------------------------------------------------ renommer
 
     /// Le nom devient un champ, le nom entier sélectionné : celui qu'on voit,
     /// même s'il attend encore la réponse de l'agent.
     pub(super) fn start_rename(&mut self, window: &mut Window, cx: &mut Context<GameSheet>) {
-        if self.leaving {
+        if self.pending.leaving {
             return;
         }
         let Some(name) = self.shown_name() else {
             return;
         };
-        self.popup = None;
-        self.renaming = Some(super::rename::Rename::new(&name, window, cx));
+        self.floating = Floating::Rename(Rename::new(&name, window, cx));
         cx.notify();
     }
 
     /// Le nom affiché : celui envoyé à l'agent tant qu'il n'a pas répondu.
     pub(super) fn shown_name(&self) -> Option<String> {
-        self.pending_name
+        self.pending
+            .name
             .clone()
             .or_else(|| self.detail().map(|d| d.name.clone()))
     }
 
     /// Entrée, ou le focus parti ailleurs. Un nom vide ou inchangé garde
-    /// l'ancien, sans message ; `refocus` rend le focus au crayon.
+    /// l'ancien, sans message.
     pub(super) fn commit_rename(
         &mut self,
-        refocus: bool,
+        end: RenameEnd,
         window: &mut Window,
         cx: &mut Context<GameSheet>,
     ) {
-        let Some(rename) = self.renaming.take() else {
+        if self.floating.rename().is_none() {
+            return;
+        }
+        let Floating::Rename(rename) = replace(&mut self.floating, Floating::None) else {
             return;
         };
-        if refocus {
+        if end == RenameEnd::Enter {
             window.focus(&self.rename_focus, cx);
         }
         cx.notify();
@@ -545,7 +458,7 @@ impl GameSheet {
         if typed.is_empty() || typed == old {
             return;
         }
-        self.pending_name = Some(typed.clone());
+        self.pending.name = Some(typed.clone());
         let message = UiMessage::RenameGame {
             request_id: 1,
             game_id: game,
@@ -554,7 +467,7 @@ impl GameSheet {
         self.ask(message, window, cx, move |sheet, outcome, _, cx| {
             log("renommage", &outcome);
             if sheet.showing(game) {
-                sheet.pending_name = None;
+                sheet.pending.name = None;
                 cx.notify();
             }
             let written = match sheet.reread(game, cx) {
@@ -571,30 +484,14 @@ impl GameSheet {
 
     /// Échap : le nom reste ce qu'il était.
     pub(super) fn cancel_rename(&mut self, window: &mut Window, cx: &mut Context<GameSheet>) {
-        if self.renaming.take().is_some() {
+        if self.floating.rename().is_some() {
+            self.floating = Floating::None;
             window.focus(&self.rename_focus, cx);
             cx.notify();
         }
     }
 
     // ------------------------------------------------------------ fusionner
-
-    pub(super) fn open_merge(&mut self, window: &mut Window, cx: &mut Context<GameSheet>) {
-        let Some(game) = self.game else {
-            return;
-        };
-        let Some(mut games) = cx.global::<Database>().read(|store| store.library()) else {
-            return;
-        };
-        // Dans l'ordre de l'écran Jeux, par défaut : du plus joué au moins
-        // joué.
-        LibraryOrder::Time.sort(&mut games);
-        games.retain(|g| g.id != game);
-        let merge = Merge::new(games, window, cx);
-        merge.focus(window, cx);
-        self.popup = Some(Popup::Merge(merge));
-        cx.notify();
-    }
 
     /// Le jeu de la fiche rejoint `target`, qui garde son nom et sa
     /// jaquette ; la fiche devient celle de `target`. « Annuler » le sépare
@@ -618,9 +515,9 @@ impl GameSheet {
             id: target.id,
             name: target.name,
         };
-        self.popup = None;
+        self.floating = Floating::None;
         window.focus(&self.more_focus, cx);
-        self.leaving = true;
+        self.pending.leaving = true;
         cx.notify();
         let message = UiMessage::MergeGames {
             request_id: 1,
@@ -631,7 +528,7 @@ impl GameSheet {
             log("fusion", &outcome);
             let here = sheet.showing(source.id);
             if here {
-                sheet.leaving = false;
+                sheet.pending.leaving = false;
             }
             let written = match sheet.reread(source.id, cx) {
                 Reread::Shown(_) => Some(false),
@@ -696,7 +593,7 @@ impl GameSheet {
             name: detail.name.clone(),
         };
         let game = Named::from(absorbed);
-        self.popup = None;
+        self.floating = Floating::None;
         window.focus(&self.more_focus, cx);
         cx.notify();
         let message = UiMessage::SplitGame {
@@ -766,15 +663,15 @@ impl GameSheet {
                 },
             ),
         };
-        self.popup = None;
+        self.floating = Floating::None;
         window.focus(&self.more_focus, cx);
-        self.leaving = true;
+        self.pending.leaving = true;
         cx.notify();
         self.ask(message, window, cx, move |sheet, outcome, window, cx| {
             log("suppression du jeu", &outcome);
             let here = sheet.showing(id);
             if here {
-                sheet.leaving = false;
+                sheet.pending.leaving = false;
             }
             let written = match sheet.reread(id, cx) {
                 Reread::Shown(_) => Some(false),
@@ -805,10 +702,7 @@ impl GameSheet {
 
     /// Le jeu de la fiche est celui que l'agent mesure en ce moment.
     fn playing(&self, cx: &App) -> bool {
-        let now = self
-            .feed
-            .read(cx)
-            .now(std::time::Instant::now(), cx.global::<Clock>());
+        let now = self.feed.read(cx).now(Instant::now(), cx.global::<Clock>());
         now.live()
             .and_then(|live| live.current.as_ref())
             .is_some_and(|current| Some(current.game_id) == self.game)
@@ -833,7 +727,7 @@ impl GameSheet {
             .and_then(|next| self.sessions.buttons(next))
             .unwrap_or(&self.more_focus)
             .clone();
-        self.popup = None;
+        self.floating = Floating::None;
         window.focus(&next, cx);
         cx.notify();
         let message = UiMessage::DeleteSession {
