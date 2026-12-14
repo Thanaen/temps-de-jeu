@@ -247,6 +247,16 @@ programs-still-dismissed =
 message-undo = Undo
 message-undo-all = Undo all
 
+# Dismissed programs screen (FR-024), under Settings.
+dismissed-title = Dismissed programs
+dismissed-intro = These programs are no longer suggested and nothing is measured about them. Only their name is kept. “Suggest again” brings them back to the unrecognized programs the next time they run.
+dismissed-empty = No dismissed programs. A program marked “Not a game” will appear here.
+program-restore = Suggest again
+program-restore-aria = Suggest again: { $name }
+# After “Suggest again”: $name is cut in the middle. Nothing can be undone: the agent hands it back to the unrecognized programs, where it shows up the next time it runs.
+program-restored = { $name } will be suggested again the next time it runs.
+program-restore-refused = { $name } is still dismissed: the request couldn’t be saved.
+
 # Notification area: the icon's menu (also read by the agent) and the popover.
 tray-open = Open Temps de Jeu
 tray-quit = Quit and stop tracking
@@ -356,6 +366,14 @@ settings-internet-use = Used to fetch covers and official names, without asking 
 settings-internet-privacy = No request contains play time or any personal identifier; requests for covers and names contain only what identifies the game. All requests go through the Temps de Jeu relay, so Steam, GOG and GitHub never see this computer’s IP address. The relay sees that address and the requested game but keeps nothing; its host keeps both in its technical logs for at most a day.
 settings-internet-still-on = Internet access is still on: the change couldn’t be saved.
 settings-internet-still-off = Internet access is still off: the change couldn’t be saved.
+settings-dismissed = Programs marked “Not a game”.
+settings-dismissed-none = None
+settings-dismissed-aria = Dismissed programs: { $count }
+dismissed-programs =
+    { $count ->
+        [one] { $number } program
+       *[other] { $number } programs
+    }
 
 # History (FR-012).
 history-period-label = Period

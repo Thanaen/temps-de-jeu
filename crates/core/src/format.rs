@@ -106,6 +106,59 @@ pub fn search_key(name: &str) -> String {
     key
 }
 
+/// Clé de tri d'un nom, pour une liste rangée par nom : [`search_key`], sans
+/// majuscules, accents ni ligatures (« Écho.exe » avec les E), et ses
+/// nombres dans l'ordre des nombres (« outil-9.exe » avant
+/// « outil-10.exe »).
+pub fn sort_key(name: &str) -> SortKey {
+    let key = search_key(name);
+    let mut pieces = Vec::new();
+    let mut chars = key.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c.is_ascii_digit() {
+            let mut digits = String::from(c);
+            while let Some(d) = chars.next_if(char::is_ascii_digit) {
+                digits.push(d);
+            }
+            let digits = digits.trim_start_matches('0').to_owned();
+            pieces.push(Piece::Number(digits.len(), digits));
+        } else {
+            pieces.push(Piece::Char(c));
+        }
+    }
+    SortKey(pieces)
+}
+
+/// Ce que rend [`sort_key`] : se compare dans l'ordre d'une liste par nom.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SortKey(Vec<Piece>);
+
+/// Un morceau de clé : un caractère, ou un nombre, rangé par sa longueur
+/// puis ses chiffres, sans les zéros de tête. Un nombre se range où se
+/// rangerait son premier chiffre.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Piece {
+    Char(char),
+    Number(usize, String),
+}
+
+impl Ord for Piece {
+    fn cmp(&self, other: &Piece) -> std::cmp::Ordering {
+        match (self, other) {
+            (Piece::Char(a), Piece::Char(b)) => a.cmp(b),
+            (Piece::Number(a, x), Piece::Number(b, y)) => (a, x).cmp(&(b, y)),
+            (Piece::Char(a), Piece::Number(..)) => a.cmp(&'0'),
+            (Piece::Number(..), Piece::Char(b)) => '0'.cmp(b),
+        }
+    }
+}
+
+impl PartialOrd for Piece {
+    fn partial_cmp(&self, other: &Piece) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 fn fold(c: char) -> Option<&'static str> {
     Some(match c {
         'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => "a",

@@ -53,6 +53,7 @@ export const boards = [
   { file: 'A-Reglages', title: 'Réglages', T: D, body: A.settings(D), w: 1120, h: 894, row: 3 },
   { file: 'A-Non-reconnus-message', title: 'Après « Ce n’est pas un jeu » : message d’annulation', T: D, body: A.unknownScreen(D, { message: 'blender.exe ne sera plus proposé. Temps observé effacé.', without: 'blender.exe' }), w: 1120, h: 520, row: 3 },
   { file: 'A-Programmes-ecartes', title: 'Programmes écartés', T: D, body: A.dismissedScreen(D), w: 1120, h: 520, row: 3 },
+  { file: 'A-Programmes-ecartes-message', title: 'Après « Proposer de nouveau » : message sans bouton', T: D, body: A.dismissedScreen(D, { message: 'obs64.exe sera de nouveau proposé à son prochain lancement.', without: 'obs64.exe' }), w: 1120, h: 520, row: 3 },
   { file: 'A-Historique-clair', title: 'Historique, thème clair', T: L, body: A.history(L), w: 1120, h: 760, row: 3 },
   { file: 'A-Fiche-jeu-clair', title: 'Fiche d’un jeu, thème clair', T: L, body: A.gameSheet(L), w: 1120, h: 760, row: 3 },
   { file: 'A-Jeux-etroit', title: 'Jeux, largeur minimale de 820 px', T: D, body: A.gamesList(D), w: 820, h: 660, row: 3 },

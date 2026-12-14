@@ -492,19 +492,21 @@ export function unknownScreen(T, { message, without } = {}) {
 }
 
 // Programmes écartés : seul le nom est gardé, pour ne plus proposer le programme.
-export function dismissedScreen(T) {
+// message, without : après « Proposer de nouveau », la ligne partie et un message sans bouton (rien ne se défait).
+export function dismissedScreen(T, { message, without } = {}) {
   const C = T.color;
-  const rows = dismissed.map((exe) => h('li', { display: 'flex', alignItems: 'center', gap: T.space[4], padding: `${T.space[3]}px 0`, borderTop: `1px solid ${C.borderSubtle}` },
+  const rows = dismissed.filter((exe) => exe !== without).map((exe) => h('li', { display: 'flex', alignItems: 'center', gap: T.space[4], padding: `${T.space[3]}px 0`, borderTop: `1px solid ${C.borderSubtle}` },
     programIcon(T),
     h('span', { flex: 1, minWidth: 0, display: 'flex' }, exeName(T, exe)),
     button(T, 'secondary', 'Proposer de nouveau', { aria: `Proposer de nouveau : ${exe}` })));
   return shell(T, 'Réglages', now.playing,
-    h('main', { display: 'flex', flexDirection: 'column', gap: T.space[5], ...container(`${T.space[5]}px ${T.space[8]}px ${T.space[8]}px`) },
+    h('main', { display: 'flex', flexDirection: 'column', gap: T.space[5], ...container(`${T.space[5]}px ${T.space[8]}px ${T.space[16] + T.space[8]}px`) },
       backLink(T, F.settings, 'Réglages'),
       col({ gap: T.space[2], maxWidth: 680 },
         pageTitle(T, 'Programmes écartés'),
         h('p', { margin: 0, ...text(T, 'body', { lineHeight: 1.5, color: C.textSecondary }) }, t('Ces programmes ne sont plus proposés et rien n’est mesuré à leur sujet. Seul leur nom est gardé. « Proposer de nouveau » les fait revenir dans les programmes non reconnus à leur prochain lancement.'))),
-      rows.length ? h('ul', { listStyle: 'none', margin: 0, padding: 0, borderBottom: `1px solid ${C.borderSubtle}` }, ...rows) : emptyNote(T, 'Aucun programme écarté. Un programme marqué « Ce n’est pas un jeu » apparaîtra ici.')));
+      rows.length ? h('ul', { listStyle: 'none', margin: 0, padding: 0, borderBottom: `1px solid ${C.borderSubtle}` }, ...rows) : emptyNote(T, 'Aucun programme écarté. Un programme marqué « Ce n’est pas un jeu » apparaîtra ici.')),
+    message && toast(T, message, { action: null }));
 }
 
 // ── Réglages ──────────────────────────────────────────────────────────────

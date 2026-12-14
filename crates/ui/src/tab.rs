@@ -36,12 +36,14 @@ impl Tab {
 
 /// L'écran montré : un onglet, l'écran des programmes non reconnus, atteint
 /// par un lien et non par un onglet (il appartient à l'onglet Jeux, alors
-/// actif, où son lien de retour ramène), ou la fiche d'un jeu, sous l'onglet
-/// d'où elle a été ouverte : il reste actif et le lien de retour y ramène.
+/// actif, où son lien de retour ramène), celui des programmes écartés, de
+/// même sous Réglages, ou la fiche d'un jeu, sous l'onglet d'où elle a été
+/// ouverte : il reste actif et le lien de retour y ramène.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
     Tab(Tab),
     Unrecognized,
+    Dismissed,
     Game(GameId, Tab),
 }
 
@@ -51,6 +53,7 @@ impl Screen {
         match self {
             Screen::Tab(tab) => tab,
             Screen::Unrecognized => Tab::Games,
+            Screen::Dismissed => Tab::Settings,
             Screen::Game(_, from) => from,
         }
     }

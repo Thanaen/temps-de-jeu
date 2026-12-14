@@ -268,29 +268,88 @@ fn an_unrecognized_program_marked_as_a_game_becomes_the_current_game() {
     assert!(live.today_active_ms >= 30_000);
 }
 
+/// Ce que l'écran des programmes non reconnus liste : nom et secondes
+/// observées.
+fn proposed(dir: &tempfile::TempDir) -> Vec<(String, u64)> {
+    tdj_store::ReadStore::open(&dir.path().join("t.db"))
+        .unwrap()
+        .unrecognized_programs()
+        .unwrap()
+        .into_iter()
+        .map(|p| (p.name, p.observed.as_secs()))
+        .collect()
+}
+
+fn restore(agent: &mut TestAgent, program: ProgramId) -> Outcome {
+    let message = UiMessage::RestoreDismissed {
+        request_id: 4,
+        program_id: program,
+    };
+    outcome(agent, message)
+}
+
+/// Le programme s'arrête : sa session se clôt sur sa mesure.
+fn stop(agent: &mut TestAgent, world: &mut World, pid: u32) {
+    world.at(Duration::ZERO, Event::Stop(pid));
+    world.advance(Duration::ZERO);
+    agent.tick();
+}
+
+/// FR-024 : un jeu que le catalogue connaît, écarté puis proposé de
+/// nouveau, revient parmi les non reconnus quand il tourne, sans redevenir
+/// un jeu suivi d'office.
+#[test]
+fn a_catalog_game_offered_again_is_proposed_not_tracked() {
+    let (dir, mut world, mut agent) = setup();
+    let game = hades(&mut world, &mut agent);
+    undo_of(outcome(&mut agent, not_game(game_target(game))));
+    tick_until(&mut agent, &mut world, |agent| games(agent) == 1);
+    let program = program_id(&agent, "Hades");
+    // Écarté pour de bon : pas suivi, rien à proposer.
+    play(&mut agent, &mut world, 5, |_| {});
+    assert_eq!(name(&agent.live()), Some("Stardew Valley"));
+
+    assert_eq!(restore(&mut agent, program), Outcome::Done { undo: None });
+    play(&mut agent, &mut world, 30, |agent| {
+        assert_eq!(name(&agent.live()), Some("Stardew Valley"));
+    });
+    assert_eq!(agent.live().unrecognized_pending, 1);
+    assert_eq!(games(&agent), 1);
+    stop(&mut agent, &mut world, 1);
+    let listed = proposed(&dir);
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0].0, "Hades");
+    assert!((20..=30).contains(&listed[0].1), "{listed:?}");
+    // Il est proposé : il n'y a plus rien à rétablir.
+    assert_eq!(
+        restore(&mut agent, program),
+        Outcome::Failed(ErrorCode::Invalid)
+    );
+}
+
+/// Un programme que seuls des indices signalaient revient de la même
+/// façon.
 #[test]
 fn a_dismissed_program_offered_again_is_proposed_while_it_runs() {
-    let (_dir, mut world, mut agent) = setup();
+    let (dir, mut world, mut agent) = setup();
     start_unknown(&mut world);
     play(&mut agent, &mut world, 10, |_| {});
     let program = program_id(&agent, "inconnu");
     undo_of(outcome(&mut agent, not_game(program_target(program))));
     play(&mut agent, &mut world, 20, |_| {});
     assert_eq!(agent.live().unrecognized_pending, 0);
+    assert_eq!(proposed(&dir), []);
 
-    let message = UiMessage::RestoreDismissed {
-        request_id: 4,
-        program_id: program,
-    };
-    assert_eq!(
-        outcome(&mut agent, message.clone()),
-        Outcome::Done { undo: None }
-    );
-    play(&mut agent, &mut world, 10, |_| {});
+    assert_eq!(restore(&mut agent, program), Outcome::Done { undo: None });
+    play(&mut agent, &mut world, 30, |_| {});
     assert_eq!(agent.live().unrecognized_pending, 1);
-    // De nouveau proposé : il n'y a plus rien à rétablir.
+    stop(&mut agent, &mut world, 1);
+    let listed = proposed(&dir);
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0].0, "inconnu");
+    assert!((20..=30).contains(&listed[0].1), "{listed:?}");
     assert_eq!(
-        outcome(&mut agent, message),
+        restore(&mut agent, program),
         Outcome::Failed(ErrorCode::Invalid)
     );
 }

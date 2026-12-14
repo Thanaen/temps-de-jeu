@@ -253,6 +253,16 @@ programs-still-dismissed =
 message-undo = Annuler
 message-undo-all = Tout annuler
 
+# Écran des programmes écartés (FR-024), sous Réglages.
+dismissed-title = Programmes écartés
+dismissed-intro = Ces programmes ne sont plus proposés et rien n’est mesuré à leur sujet. Seul leur nom est gardé. « Proposer de nouveau » les fait revenir dans les programmes non reconnus à leur prochain lancement.
+dismissed-empty = Aucun programme écarté. Un programme marqué « Ce n’est pas un jeu » apparaîtra ici.
+program-restore = Proposer de nouveau
+program-restore-aria = Proposer de nouveau : { $name }
+# Après « Proposer de nouveau » : $name est coupé au milieu. Rien ne se défait : l’agent le rend aux programmes non reconnus, où il paraîtra à son prochain lancement.
+program-restored = { $name } sera de nouveau proposé à son prochain lancement.
+program-restore-refused = { $name } est resté écarté : la demande n’a pas pu être enregistrée.
+
 # Zone de notification : menu de l'icône (lu aussi par l'agent) et popover.
 tray-open = Ouvrir Temps de Jeu
 tray-quit = Quitter et arrêter le suivi
@@ -365,6 +375,14 @@ settings-internet-use = Sert à récupérer les jaquettes et les noms officiels,
 settings-internet-privacy = Aucune requête ne contient de temps de jeu ni d’identifiant personnel ; les demandes de jaquettes et de noms ne contiennent que de quoi identifier le jeu. Toutes passent par le relais de Temps de Jeu : Steam, GOG et GitHub ne voient pas l’adresse IP de cet ordinateur. Le relais voit cette adresse et le jeu demandé, sans rien en garder ; son hébergeur garde les deux au plus un jour dans ses journaux techniques.
 settings-internet-still-on = L’accès à Internet est resté actif : le changement n’a pas pu être enregistré.
 settings-internet-still-off = L’accès à Internet est resté coupé : le changement n’a pas pu être enregistré.
+settings-dismissed = Les programmes marqués « Ce n’est pas un jeu ».
+settings-dismissed-none = Aucun
+settings-dismissed-aria = Programmes écartés : { $count }
+dismissed-programs =
+    { $count ->
+        [one] { $number } programme
+       *[other] { $number } programmes
+    }
 
 # Historique (FR-012).
 history-period-label = Période

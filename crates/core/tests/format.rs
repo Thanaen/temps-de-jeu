@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use tdj_core::format::{DurationParts, Lang, NBSP, number, search_key};
+use tdj_core::format::{DurationParts, Lang, NBSP, number, search_key, sort_key};
 
 fn minutes(n: u64) -> Duration {
     Duration::from_secs(n * 60)
@@ -97,4 +97,34 @@ fn a_name_compares_without_case_accents_or_ligatures() {
     assert_eq!(search_key("ゼルダ"), "ゼルダ");
     assert_eq!(search_key("ΑΒΓ"), "αβγ");
     assert!(search_key("Écho") < search_key("Fable"));
+}
+
+/// Une liste par nom : accents, ligatures et majuscules n'y comptent pas,
+/// et les nombres s'y suivent dans l'ordre des nombres.
+#[test]
+fn names_sort_like_a_person_reads_them() {
+    let mut names = [
+        "outil-10.exe",
+        "Zeta.exe",
+        "Écho.exe",
+        "outil-9.exe",
+        "Œuvre.exe",
+        "echo2.exe",
+        "outil-009b.exe",
+        "edge.exe",
+    ];
+    names.sort_by_key(|name| sort_key(name));
+    assert_eq!(
+        names,
+        [
+            "Écho.exe",
+            "echo2.exe",
+            "edge.exe",
+            "Œuvre.exe",
+            "outil-9.exe",
+            "outil-009b.exe",
+            "outil-10.exe",
+            "Zeta.exe",
+        ]
+    );
 }

@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight,
+    App, AppContext as _, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, actions, div, px, relative, svg,
 };
@@ -27,6 +27,7 @@ use crate::screens::game::GameSheet;
 use crate::screens::games::Games;
 use crate::screens::history::History;
 use crate::screens::home::Home;
+use crate::screens::programs::dismissed::Dismissed;
 use crate::screens::programs::unrecognized::Unrecognized;
 use crate::screens::settings::Settings;
 use crate::strip::live_strip;
@@ -68,6 +69,7 @@ pub struct Shell {
     game: Entity<GameSheet>,
     settings: Entity<Settings>,
     unrecognized: Entity<Unrecognized>,
+    dismissed: Entity<Dismissed>,
     /// Le message en bas à gauche du contenu, que les écrans demandent.
     message: Entity<MessageArea>,
 }
@@ -93,18 +95,10 @@ impl Shell {
         let message = cx.new(|cx| MessageArea::new(window, cx));
         let message_button = message.read(cx).button_focus().clone();
         let unrecognized = cx.new(|cx| Unrecognized::new(feed.clone(), message_button, cx));
-        cx.subscribe(&settings, |shell, _, notice: &Notice, cx| {
-            shell
-                .message
-                .update(cx, |message, cx| message.notice(notice, cx));
-        })
-        .detach();
-        cx.subscribe(&unrecognized, |shell, _, notice: &Notice, cx| {
-            shell
-                .message
-                .update(cx, |message, cx| message.notice(notice, cx));
-        })
-        .detach();
+        let dismissed = cx.new(|cx| Dismissed::new(feed.clone(), cx));
+        Shell::route_notices(&settings, cx);
+        Shell::route_notices(&unrecognized, cx);
+        Shell::route_notices(&dismissed, cx);
         // Chaque message revient à l'écran de son sujet.
         cx.subscribe_in(
             &message,
@@ -113,35 +107,21 @@ impl Shell {
                 Subject::Programs => shell.unrecognized.update(cx, |screen, cx| {
                     screen.message_event(*event, window, cx);
                 }),
+                Subject::Dismissed => shell.dismissed.update(cx, |screen, cx| {
+                    screen.message_event(*event, cx);
+                }),
                 Subject::InternetAccess => {}
             },
         )
         .detach();
-        cx.subscribe_in(
-            &unrecognized,
-            window,
-            |shell, _, to: &Screen, window, cx| {
-                shell.open(*to, window, cx);
-            },
-        )
-        .detach();
-        cx.subscribe_in(&home, window, |shell, _, to: &Screen, window, cx| {
-            shell.open(*to, window, cx);
-        })
-        .detach();
-        cx.subscribe_in(&history, window, |shell, _, to: &Screen, window, cx| {
-            shell.open(*to, window, cx);
-        })
-        .detach();
-        cx.subscribe_in(&games, window, |shell, _, to: &Screen, window, cx| {
-            shell.open(*to, window, cx);
-        })
-        .detach();
+        Shell::route_screens(&unrecognized, window, cx);
+        Shell::route_screens(&dismissed, window, cx);
+        Shell::route_screens(&settings, window, cx);
+        Shell::route_screens(&home, window, cx);
+        Shell::route_screens(&history, window, cx);
+        Shell::route_screens(&games, window, cx);
         // La fiche fermée ne relit plus la base : elle n'émet qu'à l'écran.
-        cx.subscribe_in(&game, window, |shell, _, to: &Screen, window, cx| {
-            shell.open(*to, window, cx);
-        })
-        .detach();
+        Shell::route_screens(&game, window, cx);
         Shell {
             screen: Screen::Tab(Tab::Home),
             settings_seen: false,
@@ -156,8 +136,31 @@ impl Shell {
             game,
             settings,
             unrecognized,
+            dismissed,
             message,
         }
+    }
+
+    /// Les messages d'un écran vont à la zone des messages.
+    fn route_notices<S: EventEmitter<Notice>>(screen: &Entity<S>, cx: &mut Context<Shell>) {
+        cx.subscribe(screen, |shell, _, notice: &Notice, cx| {
+            shell
+                .message
+                .update(cx, |message, cx| message.notice(notice, cx));
+        })
+        .detach();
+    }
+
+    /// Les liens d'un écran ouvrent l'écran qu'ils nomment.
+    fn route_screens<S: EventEmitter<Screen>>(
+        screen: &Entity<S>,
+        window: &mut Window,
+        cx: &mut Context<Shell>,
+    ) {
+        cx.subscribe_in(screen, window, |shell, _, to: &Screen, window, cx| {
+            shell.open(*to, window, cx);
+        })
+        .detach();
     }
 
     /// Raccorde Tab et Maj+Tab, que GPUI ne raccorde pas de lui-même, et
@@ -191,6 +194,22 @@ impl Shell {
     #[cfg(test)]
     pub fn unrecognized(&self) -> &Entity<Unrecognized> {
         &self.unrecognized
+    }
+
+    /// Le lien « N programmes non reconnus » de la barre d'onglets.
+    #[cfg(test)]
+    pub fn unrecognized_link(&self) -> &FocusHandle {
+        &self.unrecognized_focus
+    }
+
+    #[cfg(test)]
+    pub fn dismissed(&self) -> &Entity<Dismissed> {
+        &self.dismissed
+    }
+
+    #[cfg(test)]
+    pub fn settings(&self) -> &Entity<Settings> {
+        &self.settings
     }
 
     pub fn screen(&self) -> Screen {
@@ -249,8 +268,23 @@ impl Shell {
                     window.focus(game.back_focus(), cx);
                 });
             }
-            Screen::Tab(Tab::Settings) => self.settings.update(cx, Settings::enter),
-            Screen::Unrecognized => self.unrecognized.update(cx, Unrecognized::enter),
+            Screen::Tab(Tab::Settings) => self.settings.update(cx, |settings, cx| {
+                if from == Screen::Dismissed {
+                    settings.come_back(window, cx);
+                } else {
+                    settings.enter(cx);
+                }
+            }),
+            // Ouverts d'un lien, au clavier : le focus va au lien de retour,
+            // et non sur le lien qui n'est plus dessiné.
+            Screen::Unrecognized => self.unrecognized.update(cx, |screen, cx| {
+                screen.enter(cx);
+                window.focus(screen.back_focus(), cx);
+            }),
+            Screen::Dismissed => self.dismissed.update(cx, |screen, cx| {
+                screen.enter(cx);
+                window.focus(screen.back_focus(), cx);
+            }),
         }
     }
 
@@ -334,7 +368,7 @@ impl Shell {
     }
 
     fn settings_button(&self, label: String, colors: &Colors, cx: &Context<Self>) -> Stateful<Div> {
-        let on = self.screen == Screen::Tab(Tab::Settings);
+        let on = self.screen.tab() == Tab::Settings;
         let icon = if on {
             colors.text_primary
         } else {
@@ -471,6 +505,7 @@ impl Render for Shell {
             Screen::Tab(Tab::Games) => self.games.clone().into_any_element(),
             Screen::Tab(Tab::Settings) => self.settings.clone().into_any_element(),
             Screen::Unrecognized => self.unrecognized.clone().into_any_element(),
+            Screen::Dismissed => self.dismissed.clone().into_any_element(),
             Screen::Game(..) => self.game.clone().into_any_element(),
         };
         div()

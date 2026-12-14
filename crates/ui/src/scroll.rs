@@ -36,6 +36,10 @@ fn track_style(track: ScrollbarTrackStyle) -> ScrollbarTrackStyle {
 pub struct ScrollArea {
     id: ElementId,
     handle: ScrollHandle,
+    /// La clé de la ligne qui avait le focus au dernier dessin de
+    /// [`ScrollArea::render_rows`] : la zone ne la montre qu'à son arrivée,
+    /// la molette reste libre ensuite.
+    followed: Option<u64>,
 }
 
 impl ScrollArea {
@@ -44,6 +48,7 @@ impl ScrollArea {
         ScrollArea {
             id: id.into(),
             handle: ScrollHandle::new(),
+            followed: None,
         }
     }
 
@@ -64,13 +69,44 @@ impl ScrollArea {
     /// La zone prend la place qu'on lui laisse (`flex_1`) ; `content` prend
     /// sa largeur.
     pub fn render(&self, colors: &Colors, content: impl IntoElement) -> Div {
+        self.framed(self.scrolled().child(content), colors)
+    }
+
+    /// Comme [`ScrollArea::render`], chaque ligne en enfant direct de la
+    /// zone ; `bottom` est la marge sous la dernière. La zone suit le
+    /// focus : `focused`, la ligne qui l'a (son rang et une clé qui la
+    /// suit), défile juste assez pour se montrer quand il y arrive. Tab ne
+    /// mène ainsi jamais à un bouton caché sous le bord.
+    pub fn render_rows(
+        &mut self,
+        colors: &Colors,
+        rows: impl IntoIterator<Item = impl IntoElement>,
+        bottom: gpui::Pixels,
+        focused: Option<(usize, u64)>,
+    ) -> Div {
+        if let Some((index, key)) = focused
+            && self.followed != Some(key)
+        {
+            self.handle.scroll_to_item(index);
+        }
+        self.followed = focused.map(|(_, key)| key);
+        self.framed(self.scrolled().pb(bottom).children(rows), colors)
+    }
+
+    /// Ce qui défile, sans son contenu.
+    fn scrolled(&self) -> Stateful<Div> {
+        let selector = self.id.to_string();
+        div()
+            .id(self.id.clone())
+            .debug_selector(move || selector)
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.handle)
+    }
+
+    fn framed(&self, scrolled: Stateful<Div>, colors: &Colors) -> Div {
         framed(
-            div()
-                .id(self.id.clone())
-                .size_full()
-                .overflow_y_scroll()
-                .track_scroll(&self.handle)
-                .child(content),
+            scrolled,
             bar((self.id.clone(), "bar"), &self.handle, colors),
         )
     }

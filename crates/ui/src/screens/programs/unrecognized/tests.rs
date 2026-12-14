@@ -1,130 +1,11 @@
-use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use async_channel::Sender;
-use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
-use jiff::Timestamp;
-use jiff::civil::Date;
-use jiff::tz::TimeZone;
-use tdj_core::format::Lang;
-use tdj_core::model::{Detection, Precision};
-use tdj_core::platform::{HourCycle, Weekday};
-use tdj_core::protocol::{ErrorCode, Undo};
-use tdj_store::{Dismissal, NewSession, Store};
+use gpui::{TestAppContext, VisualTestContext};
+use tdj_core::protocol::NotGameTarget;
 
+use super::super::testing::{Answer, Fixture, played, press, redraw, wait};
 use super::*;
-use crate::Env;
-use crate::feed::FeedEvent;
-use crate::shell::Shell;
 use crate::theme::motion;
-
-const ENV: Env = Env {
-    lang: Lang::Fr,
-    first_weekday: Weekday::Monday,
-    hour_cycle: HourCycle::H24,
-    reduce_motion: false,
-};
-
-const SATURDAY_EVENING: &str = "2026-12-05T21:36:00Z";
-
-/// Ce que fait l'agent des commandes qu'il reçoit.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Answer {
-    /// Il les écrit et le dit, comme `run/corrections.rs`.
-    Apply,
-    /// Il les écrit, mais sa réponse se perd.
-    ApplyUnanswered,
-    /// Il les écrit, puis la base devient illisible pour l'interface.
-    ApplyThenUnreadable,
-    /// Il les refuse.
-    Refuse,
-    /// Il ne répond pas à temps, sans rien écrire.
-    Silent,
-}
-
-/// Un agent qui écrit les corrections dans la base, comme le vrai : un
-/// jeton d'annulation vaut jusqu'à son échéance, à son horloge, qui avance
-/// avec celle des tests.
-struct Agent {
-    store: Store,
-    clock: Clock,
-    answer: Answer,
-    /// Ce que met la réponse à chaque sorte de commande.
-    late: HashMap<&'static str, Duration>,
-    undos: HashMap<String, Dismissal>,
-    asked: Vec<UiMessage>,
-}
-
-fn kind(message: &UiMessage) -> &'static str {
-    match message {
-        UiMessage::MarkGame { .. } => "mark_game",
-        UiMessage::MarkNotGame { .. } => "mark_not_game",
-        UiMessage::Undo { .. } => "undo",
-        other => panic!("commande inattendue : {other:?}"),
-    }
-}
-
-impl Agent {
-    fn handle(&mut self, message: UiMessage) -> Result<Outcome, String> {
-        self.asked.push(message.clone());
-        match self.answer {
-            Answer::Apply | Answer::ApplyUnanswered | Answer::ApplyThenUnreadable => {}
-            Answer::Refuse => return Ok(Outcome::Failed(ErrorCode::Internal)),
-            Answer::Silent => return Err("pas de réponse de l'agent".to_owned()),
-        }
-        let now = self.clock.timestamp().as_millisecond();
-        let outcome = match message {
-            UiMessage::MarkNotGame { target, .. } => {
-                let dismissal = self.store.dismiss(target, now).unwrap();
-                let token = format!("u-{}", self.undos.len() + 1);
-                let until = dismissal.until;
-                self.undos.insert(token.clone(), dismissal);
-                Outcome::Done {
-                    undo: Some(Undo { token, until }),
-                }
-            }
-            UiMessage::MarkGame {
-                program_id,
-                game_id,
-                ..
-            } => {
-                self.store.mark_game(program_id, game_id, now).unwrap();
-                Outcome::Done { undo: None }
-            }
-            UiMessage::Undo { undo_token, .. } => match self.undos.get(&undo_token) {
-                Some(dismissal)
-                    if now < dismissal.until && self.store.undo_dismissal(dismissal).unwrap() =>
-                {
-                    self.undos.remove(&undo_token);
-                    Outcome::Done { undo: None }
-                }
-                _ => Outcome::Failed(ErrorCode::Invalid),
-            },
-            other => panic!("commande inattendue : {other:?}"),
-        };
-        match self.answer {
-            Answer::ApplyUnanswered => Err("réponse perdue".to_owned()),
-            Answer::ApplyThenUnreadable => {
-                self.store
-                    .connection()
-                    .execute_batch("ALTER TABLE session RENAME TO session_away")
-                    .unwrap();
-                Ok(outcome)
-            }
-            _ => Ok(outcome),
-        }
-    }
-}
-
-struct Fixture {
-    shell: Entity<Shell>,
-    events: Sender<FeedEvent>,
-    _dir: tempfile::TempDir,
-    store: Store,
-    agent: Arc<Mutex<Agent>>,
-}
 
 /// La fenêtre, active, ouverte sur l'écran des programmes non reconnus.
 /// Deux programmes attendent, ceux des maquettes : TerraNova.x86_64, vu
@@ -132,210 +13,47 @@ struct Fixture {
 /// depuis le 1er décembre pour 1 h 35. blender.exe entre le premier dans
 /// la base : la liste suit la première session, pas l'ordre d'entrée.
 fn open(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
-    let dir = tempfile::tempdir().unwrap();
-    let path: PathBuf = dir.path().join("t.db");
-    let store = Store::open(&path).unwrap();
-    program(
-        &store,
-        "blender.exe",
-        &[("2026-12-01", 60), ("2026-12-03", 35)],
-    );
-    program(&store, "TerraNova.x86_64", &[("2026-11-28", 50); 4]);
-    let (events, inbox) = async_channel::unbounded();
-    let at: Timestamp = SATURDAY_EVENING.parse().unwrap();
-    let agent = Arc::new(Mutex::new(Agent {
-        store: Store::open(&path).unwrap(),
-        clock: Clock::following(at, TimeZone::UTC, cx.executor()),
-        answer: Answer::Apply,
-        late: HashMap::new(),
-        undos: HashMap::new(),
-        asked: Vec::new(),
-    }));
-    let commands = {
-        let asks = Arc::clone(&agent);
-        let late = Arc::clone(&agent);
-        Commands::with_latency(
-            Arc::new(move |message| asks.lock().unwrap().handle(message)),
-            Arc::new(move |message| {
-                let late = &late.lock().unwrap().late;
-                late.get(kind(message)).copied().unwrap_or_default()
-            }),
-        )
-    };
-    let executor = cx.executor();
-    cx.update(|cx| {
-        crate::install(cx, ENV, inbox, Some(path), commands);
-        cx.set_global(Clock::following(at, TimeZone::UTC, executor));
-    });
-    let (shell, cx) = cx.add_window_view(Shell::new);
-    cx.update(|window, _| window.activate_window());
-    shell.update_in(cx, |shell, window, cx| {
-        shell.open(Screen::Unrecognized, window, cx);
-    });
-    cx.run_until_parked();
-    let fixture = Fixture {
-        shell,
-        events,
-        _dir: dir,
-        store,
-        agent,
-    };
-    (fixture, cx)
+    Fixture::open(cx, Screen::Unrecognized, |store| {
+        played(
+            store,
+            "blender.exe",
+            &[("2026-12-01", 60), ("2026-12-03", 35)],
+        );
+        played(store, "TerraNova.x86_64", &[("2026-11-28", 50); 4]);
+    })
 }
 
-/// Un programme non reconnu et ses sessions : (jour, minutes actives).
-fn program(store: &Store, exe: &str, sessions: &[(&str, i64)]) {
-    let program = store
-        .find_or_create_program(&format!("/jeux/{exe}"), exe, None)
-        .unwrap()
-        .id;
-    for (day, minutes) in sessions {
-        let date: Date = day.parse().unwrap();
-        let started_at_ms = TimeZone::UTC
-            .to_timestamp(date.at(20, 0, 0, 0))
-            .unwrap()
-            .as_millisecond();
-        let id = store
-            .open_session(&NewSession {
-                program_id: program,
-                started_at_ms,
-                local_date: day,
-                utc_offset_min: 0,
-                detection: Detection::Heuristic,
-                precision: Precision::Full,
-            })
-            .unwrap();
-        store
-            .connection()
-            .execute(
-                "UPDATE session SET active_ms = ?2, launched_ms = ?2, is_open = 0 WHERE id = ?1",
-                rusqlite::params![id.0, minutes * 60_000],
-            )
-            .unwrap();
-    }
+/// Ce que les tests lisent et font sur cet écran.
+trait OnScreen {
+    fn shown(&self, cx: &mut VisualTestContext) -> Vec<String>;
+    fn button(&self, cx: &mut VisualTestContext, name: &str, decision: Decision) -> FocusHandle;
+    fn back(&self, cx: &mut VisualTestContext) -> FocusHandle;
+    /// Amène le focus sur un bouton d'une ligne, puis Espace.
+    fn decide(&self, cx: &mut VisualTestContext, name: &str, decision: Decision);
 }
 
-impl Fixture {
-    fn screen(&self, cx: &mut VisualTestContext) -> Entity<Unrecognized> {
-        self.shell
-            .read_with(cx, |shell, _| shell.unrecognized().clone())
-    }
-
+impl OnScreen for Fixture {
     fn shown(&self, cx: &mut VisualTestContext) -> Vec<String> {
-        let screen = self.screen(cx);
+        let screen = self.unrecognized(cx);
         screen.read_with(cx, |screen, _| screen.shown_for_test())
     }
 
-    fn message(&self, cx: &mut VisualTestContext) -> Option<String> {
-        self.shell.read_with(cx, |shell, cx| shell.message(cx))
-    }
-
-    /// Le libellé du bouton du message, s'il en a un.
-    fn message_button(&self, cx: &mut VisualTestContext) -> Option<String> {
-        self.shell
-            .read_with(cx, |shell, cx| shell.message_button(cx))
-            .map(|(label, _)| label)
-    }
-
     fn button(&self, cx: &mut VisualTestContext, name: &str, decision: Decision) -> FocusHandle {
-        let screen = self.screen(cx);
+        let screen = self.unrecognized(cx);
         screen
             .read_with(cx, |screen, _| screen.button_for_test(name, decision))
             .unwrap_or_else(|| panic!("pas de ligne {name}"))
     }
 
     fn back(&self, cx: &mut VisualTestContext) -> FocusHandle {
-        self.screen(cx)
-            .read_with(cx, |screen, _| screen.back_focus().clone())
+        let screen = self.unrecognized(cx);
+        screen.read_with(cx, |screen, _| screen.back_focus().clone())
     }
 
-    /// Amène le focus sur un bouton d'une ligne, puis Espace.
     fn decide(&self, cx: &mut VisualTestContext, name: &str, decision: Decision) {
         let button = self.button(cx, name, decision);
-        cx.update(|window, cx| window.focus(&button, cx));
-        press(cx, "space");
-        cx.run_until_parked();
+        self.press_button(cx, &button);
     }
-
-    /// Amène le focus sur le bouton du message, puis Entrée.
-    fn press_message_button(&self, cx: &mut VisualTestContext) {
-        let (_, button) = self
-            .shell
-            .read_with(cx, |shell, cx| shell.message_button(cx))
-            .expect("le message propose d'annuler");
-        cx.update(|window, cx| window.focus(&button, cx));
-        press(cx, "enter");
-        cx.run_until_parked();
-    }
-
-    /// Les messages affichés pendant `by`, chacun une fois, dans l'ordre.
-    fn told_during(&self, by: Duration, cx: &mut VisualTestContext) -> Vec<String> {
-        let mut told: Vec<String> = Vec::new();
-        let step = Duration::from_millis(250);
-        let mut waited = Duration::ZERO;
-        while waited < by {
-            if let Some(message) = self.message(cx)
-                && told.last() != Some(&message)
-            {
-                told.push(message);
-            }
-            wait(step, cx);
-            waited += step;
-        }
-        told
-    }
-
-    /// Ctrl+Z, ou Cmd+Z sous macOS : la touche que la coquille lie.
-    fn ctrl_z(&self, cx: &mut VisualTestContext) {
-        cx.simulate_keystrokes(crate::shell::UNDO_KEY);
-        cx.run_until_parked();
-    }
-
-    fn focused(&self, cx: &mut VisualTestContext, handle: &FocusHandle) -> bool {
-        cx.update(|window, _| handle.is_focused(window))
-    }
-
-    fn answer(&self, answer: Answer) {
-        self.agent.lock().unwrap().answer = answer;
-    }
-
-    /// Les réponses à `kind` arrivent après `by`.
-    fn late(&self, kind: &'static str, by: Duration) {
-        self.agent.lock().unwrap().late.insert(kind, by);
-    }
-
-    fn asked(&self) -> Vec<UiMessage> {
-        self.agent.lock().unwrap().asked.clone()
-    }
-
-    fn id(&self, name: &str) -> ProgramId {
-        self.store
-            .connection()
-            .query_row(
-                "SELECT id FROM program WHERE display_name = ?1",
-                [name],
-                |row| row.get(0),
-            )
-            .map(ProgramId)
-            .unwrap()
-    }
-}
-
-/// Une vraie frappe : touche enfoncée, puis relâchée ; Entrée et Espace
-/// agissent au relâchement.
-fn press(cx: &mut VisualTestContext, key: &'static str) {
-    let keystroke = Keystroke::parse(key).expect("touche valide");
-    cx.simulate_event(KeyDownEvent {
-        keystroke: keystroke.clone(),
-        is_held: false,
-        prefer_character_input: false,
-    });
-    cx.simulate_event(KeyUpEvent { keystroke });
-}
-
-fn wait(by: Duration, cx: &mut VisualTestContext) {
-    cx.executor().advance_clock(by);
-    cx.run_until_parked();
 }
 
 const BOTH: [&str; 2] = ["TerraNova.x86_64", "blender.exe"];
@@ -495,10 +213,7 @@ fn an_expired_undo_is_withdrawn_even_while_the_message_is_paused(cx: &mut TestAp
 fn an_expired_undo_gives_the_focus_back_to_the_list(cx: &mut TestAppContext) {
     let (fixture, cx) = open(cx);
     fixture.decide(cx, TERRA, Decision::NotGame);
-    let (_, undo) = fixture
-        .shell
-        .read_with(cx, |shell, cx| shell.message_button(cx))
-        .unwrap();
+    let (_, undo) = fixture.message_button_focus(cx).unwrap();
     cx.update(|window, cx| window.focus(&undo, cx));
     cx.run_until_parked();
     wait(Duration::from_secs(9), cx);
@@ -517,6 +232,23 @@ fn it_is_a_game_applies_at_once_without_undo(cx: &mut TestAppContext) {
     let previous = fixture.button(cx, TERRA, Decision::Game);
     assert!(fixture.focused(cx, &previous));
     assert_eq!(fixture.store.unrecognized_pending().unwrap(), 1);
+}
+
+/// Un double clic sur « C'est un jeu » ne décide que le programme visé :
+/// la ligne suivante, venue sous le pointeur, attend toujours.
+#[gpui::test]
+fn a_double_click_decides_only_one_program(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx);
+    redraw(cx);
+    let at = fixture.double_click(cx, "program-game", TERRA);
+    let asked = fixture.asked();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    let under = cx.debug_bounds(fixture.selector("program-game", BLENDER));
+    assert!(
+        under.is_some_and(|bounds| bounds.contains(&at)),
+        "{BLENDER} est venu sous le pointeur"
+    );
+    assert_eq!(fixture.shown(cx), [BLENDER]);
 }
 
 /// Un jeu reconnu pendant qu'un écart attend : le message de l'écart reste
@@ -542,10 +274,7 @@ fn a_refusal_during_an_undo_waits_for_it(cx: &mut TestAppContext) {
     fixture.decide(cx, BLENDER, Decision::Game);
     fixture.decide(cx, TERRA, Decision::NotGame);
     assert_eq!(fixture.message(cx).as_deref(), Some(TERRA_DISMISSED));
-    let (_, undo) = fixture
-        .shell
-        .read_with(cx, |shell, cx| shell.message_button(cx))
-        .unwrap();
+    let (_, undo) = fixture.message_button_focus(cx).unwrap();
     cx.update(|window, cx| window.focus(&undo, cx));
     cx.run_until_parked();
     fixture.answer(Answer::Refuse);
@@ -585,6 +314,22 @@ fn a_failed_undo_does_not_hide_a_newer_offer(cx: &mut TestAppContext) {
     assert_eq!(fixture.message(cx), Some(still_dismissed_text(TERRA)));
 }
 
+/// Un refus affiché n'est pas remplacé par une confirmation : elle attend
+/// qu'il s'en aille.
+#[gpui::test]
+fn a_confirmation_waits_for_a_refusal(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx);
+    fixture.answer(Answer::Refuse);
+    fixture.decide(cx, TERRA, Decision::Game);
+    fixture.answer(Answer::Apply);
+    fixture.decide(cx, BLENDER, Decision::Game);
+    assert_eq!(fixture.shown(cx), [TERRA]);
+    assert_eq!(
+        fixture.told_during(Duration::from_secs(20), cx),
+        [refused_text(TERRA), BLENDER_GAME.to_owned()]
+    );
+}
+
 fn refused(answer: Answer, cx: &mut TestAppContext) {
     let (fixture, cx) = open(cx);
     fixture.answer(answer);
@@ -614,8 +359,7 @@ fn a_late_write_withdraws_the_refusal(cx: &mut TestAppContext) {
     assert!(fixture.message(cx).is_some());
     let terra = fixture.id(TERRA);
     fixture.store.mark_game(terra, None, 0).unwrap();
-    fixture.events.try_send(FeedEvent::DataChanged).unwrap();
-    cx.run_until_parked();
+    fixture.data_changed(cx);
     assert_eq!(fixture.shown(cx), [BLENDER]);
     assert_eq!(fixture.message(cx), None);
 }
@@ -680,10 +424,28 @@ fn the_back_link_returns_to_the_games_tab(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.focus(&back, cx));
     press(cx, "enter");
     cx.run_until_parked();
-    assert_eq!(
-        fixture.shell.read_with(cx, |shell, _| shell.screen()),
-        Screen::Tab(Tab::Games)
-    );
+    assert_eq!(fixture.screen_shown(cx), Screen::Tab(Tab::Games));
+}
+
+/// Ouvert au clavier par le lien de la barre d'onglets, l'écran prend le
+/// focus sur son lien de retour, d'où Tab mène à la première ligne.
+#[gpui::test]
+fn opening_from_the_keyboard_puts_the_focus_on_the_back_link(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx);
+    fixture.open_screen(cx, Screen::Tab(Tab::Games));
+    fixture.live(cx, 2);
+    let link = fixture
+        .shell
+        .read_with(cx, |shell, _| shell.unrecognized_link().clone());
+    cx.update(|window, cx| window.focus(&link, cx));
+    press(cx, "enter");
+    cx.run_until_parked();
+    assert_eq!(fixture.screen_shown(cx), Screen::Unrecognized);
+    let back = fixture.back(cx);
+    assert!(fixture.focused(cx, &back), "le focus est au lien de retour");
+    press(cx, "tab");
+    let first = fixture.button(cx, TERRA, Decision::Game);
+    assert!(fixture.focused(cx, &first), "Tab mène à la première ligne");
 }
 
 /// « Annuler » pressé depuis l'onglet Jeux : le programme revient, mais le
@@ -692,15 +454,9 @@ fn the_back_link_returns_to_the_games_tab(cx: &mut TestAppContext) {
 fn undo_from_another_screen_leaves_the_focus_there(cx: &mut TestAppContext) {
     let (fixture, cx) = open(cx);
     fixture.decide(cx, TERRA, Decision::NotGame);
-    fixture.shell.update_in(cx, |shell, window, cx| {
-        shell.open(Screen::Tab(Tab::Games), window, cx);
-    });
-    cx.run_until_parked();
+    fixture.open_screen(cx, Screen::Tab(Tab::Games));
     fixture.press_message_button(cx);
-    assert_eq!(
-        fixture.shell.read_with(cx, |shell, _| shell.screen()),
-        Screen::Tab(Tab::Games)
-    );
+    assert_eq!(fixture.screen_shown(cx), Screen::Tab(Tab::Games));
     assert_eq!(fixture.store.unrecognized_pending().unwrap(), 2);
     let terra = fixture.button(cx, TERRA, Decision::NotGame);
     assert!(!fixture.focused(cx, &terra), "le focus est resté sur Jeux");
@@ -716,10 +472,7 @@ fn a_late_undo_leaves_the_focus_on_a_newer_undo_button(cx: &mut TestAppContext) 
     fixture.press_message_button(cx);
     fixture.decide(cx, BLENDER, Decision::NotGame);
     assert_eq!(fixture.message(cx).as_deref(), Some(BLENDER_DISMISSED));
-    let (_, undo) = fixture
-        .shell
-        .read_with(cx, |shell, cx| shell.message_button(cx))
-        .unwrap();
+    let (_, undo) = fixture.message_button_focus(cx).unwrap();
     cx.update(|window, cx| window.focus(&undo, cx));
     cx.run_until_parked();
     wait(Duration::from_secs(1), cx);
@@ -733,9 +486,8 @@ fn a_late_undo_leaves_the_focus_on_a_newer_undo_button(cx: &mut TestAppContext) 
 #[gpui::test]
 fn every_failure_waiting_for_the_undo_message_is_told(cx: &mut TestAppContext) {
     let (fixture, cx) = open(cx);
-    program(&fixture.store, "zeta.exe", &[("2026-12-04", 10)]);
-    fixture.events.try_send(FeedEvent::DataChanged).unwrap();
-    cx.run_until_parked();
+    played(&fixture.store, "zeta.exe", &[("2026-12-04", 10)]);
+    fixture.data_changed(cx);
     fixture.decide(cx, TERRA, Decision::NotGame);
     fixture.late("undo", Duration::from_secs(1));
     fixture.ctrl_z(cx);

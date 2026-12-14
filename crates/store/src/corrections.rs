@@ -233,15 +233,26 @@ impl Store {
         Ok(identity)
     }
 
-    /// Retire un programme de la liste des programmes écartés (FR-024) : sa
-    /// ligne disparaît, il sera de nouveau proposé la prochaine fois qu'il
-    /// tourne. Pendant le délai d'annulation, c'est l'annulation qui sert.
-    /// Rend son identité.
+    /// Retire un programme de la liste des programmes écartés (FR-024) : il
+    /// redevient non reconnu, sans jeu, et sera de nouveau proposé la
+    /// prochaine fois qu'il tourne. La liste des non reconnus ne montre que
+    /// les programmes vus tourner (`programs.rs`) : il n'y paraît pas avant.
+    /// Il reste tranché par l'utilisateur : un catalogue qui le connaît ne
+    /// le promeut pas en jeu (`promote_to_game`), c'est à lui de dire.
+    /// Pendant le délai d'annulation, c'est l'annulation qui sert. Rend son
+    /// identité.
     pub fn restore_dismissed(&mut self, program_id: ProgramId) -> Result<String> {
         let tx = self.conn.transaction()?;
         let (found, _) = program(&tx, program_id, &[ProgramState::Dismissed])?;
+        // La purge a déjà effacé ses sessions ; le temps proposé sera celui
+        // de ses prochains lancements.
         tx.execute("DELETE FROM session WHERE program_id = ?1", [program_id.0])?;
-        tx.execute("DELETE FROM program WHERE id = ?1", [program_id.0])?;
+        tx.execute(
+            "UPDATE program SET state = 'unrecognized', game_id = NULL, decided_by_user = 1,
+                 purge_after = NULL
+             WHERE id = ?1",
+            [program_id.0],
+        )?;
         tx.commit()?;
         Ok(found.identity)
     }
