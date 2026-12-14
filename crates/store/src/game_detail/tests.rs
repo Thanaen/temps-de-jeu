@@ -120,6 +120,47 @@ fn a_merged_game_brings_its_sessions_and_its_time_before_tracking() {
     assert_eq!(history.read.game_detail(history.prototype).unwrap(), None);
 }
 
+/// « Séparer Prototype Lumen » vise le jeu absorbé par son identifiant, et
+/// chaque session dit d'où elle vient.
+#[test]
+fn a_merged_game_is_named_with_its_id_and_each_session_keeps_its_origin() {
+    let history = history();
+    history.sql(
+        "UPDATE game SET merged_into = ?2, custom_name = 'Lumen' WHERE id = ?1",
+        params![history.prototype.0, history.asterie.0],
+    );
+    let asterie = detail(&history, history.asterie);
+    assert_eq!(
+        asterie.absorbed,
+        [AbsorbedGame {
+            id: history.prototype,
+            name: "Lumen".into()
+        }]
+    );
+    let mut origins: Vec<GameId> = asterie.sessions.iter().map(|s| s.origin).collect();
+    origins.sort();
+    origins.dedup();
+    assert_eq!(origins, [history.asterie, history.prototype]);
+    assert_eq!(
+        asterie
+            .sessions
+            .iter()
+            .filter(|s| s.origin == history.prototype)
+            .count(),
+        1
+    );
+    // Un autre jeu n'a rien absorbé, et ses sessions sont les siennes.
+    let orbite = detail(&history, history.orbite);
+    assert!(orbite.absorbed.is_empty());
+    assert!(orbite.sessions.iter().all(|s| s.origin == history.orbite));
+    // Un jeu absorbé qui attend sa suppression n'est plus à séparer.
+    history.sql(
+        "UPDATE game SET purge_after = 9 WHERE id = ?1",
+        [history.prototype.0],
+    );
+    assert!(detail(&history, history.asterie).absorbed.is_empty());
+}
+
 #[test]
 fn nothing_being_deleted_is_shown() {
     let history = history();

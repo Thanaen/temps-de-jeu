@@ -15,6 +15,7 @@ use rusqlite::OptionalExtension;
 use tdj_core::model::{GameId, Launcher, SessionId};
 
 use crate::counted::{COUNTED_FROM, GAME_NAME, OF_GAME};
+use crate::library::AbsorbedGame;
 use crate::stats::{DayTotal, date_column, millis, timestamp, wall_time};
 use crate::{ReadStore, Result};
 
@@ -38,6 +39,8 @@ pub struct GameDetail {
     pub days: Vec<DayTotal>,
     /// Ses sessions, de la plus récente à la plus ancienne.
     pub sessions: Vec<GameSession>,
+    /// Les jeux fusionnés dans le sien, qu'on peut en séparer (FR-025).
+    pub absorbed: Vec<AbsorbedGame>,
 }
 
 /// Temps compté par un launcher avant le début du suivi.
@@ -51,6 +54,9 @@ pub struct PriorTime {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GameSession {
     pub id: SessionId,
+    /// Son jeu d'origine : celui de la fiche, ou un jeu fusionné dans le
+    /// sien, qu'elle suit s'il en est séparé (FR-025).
+    pub origin: GameId,
     /// L'instant où elle a commencé : l'ordre des sessions, même jouées sous
     /// deux fuseaux.
     pub started_at: Timestamp,
@@ -95,6 +101,10 @@ impl ReadStore {
             before_tracking: self.detail_prior_time(id)?,
             days: self.detail_days(id)?,
             sessions,
+            absorbed: self
+                .absorbed_games(Some(id))?
+                .remove(&id)
+                .unwrap_or_default(),
         };
         snapshot.commit()?;
         Ok(Some(detail))
@@ -118,7 +128,7 @@ impl ReadStore {
     fn detail_sessions(&self, id: GameId) -> Result<Vec<GameSession>> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT s.id, s.started_at, s.ended_at, s.utc_offset_min, s.active_ms,
-                    s.launched_ms, s.is_open
+                    s.launched_ms, s.is_open, g.id
              {COUNTED_FROM} {OF_GAME}
              ORDER BY s.started_at DESC, s.id DESC"
         ))?;
@@ -134,6 +144,7 @@ impl ReadStore {
                 active: millis(row.get(4)?),
                 launched: millis(row.get(5)?),
                 is_open: row.get(6)?,
+                origin: GameId(row.get(7)?),
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)

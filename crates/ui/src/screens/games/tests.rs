@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use tdj_core::format::Lang;
+use tdj_store::AbsorbedGame;
 
 use super::*;
 
@@ -23,7 +24,14 @@ fn game(name: &str, absorbed: &[&str]) -> LibraryGame {
         active: Duration::ZERO,
         last_session: None,
         before_tracking: Duration::ZERO,
-        absorbed: absorbed.iter().map(|&name| name.into()).collect(),
+        absorbed: absorbed
+            .iter()
+            .enumerate()
+            .map(|(index, &name)| AbsorbedGame {
+                id: tdj_core::model::GameId(index as i64 + 2),
+                name: name.into(),
+            })
+            .collect(),
     }
 }
 

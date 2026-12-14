@@ -149,7 +149,19 @@ fn a_merged_game_lends_its_time_and_its_name_to_the_game_it_joined() {
             ("Orbite basse", 3, Some("2026-12-04T18:00:00".into()), 210),
         ]
     );
-    assert_eq!(games[1].absorbed, ["Prototype Lumen", "Potager"]);
+    assert_eq!(
+        games[1].absorbed,
+        [
+            AbsorbedGame {
+                id: history.prototype,
+                name: "Prototype Lumen".into()
+            },
+            AbsorbedGame {
+                id: potager,
+                name: "Potager".into()
+            },
+        ]
+    );
     assert!(games[0].absorbed.is_empty());
 }
 

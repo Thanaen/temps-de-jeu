@@ -120,7 +120,12 @@ fn a_merge_adds_up_the_sessions_and_a_split_gives_each_back() {
     // son nom.
     assert_eq!(library(&f), [("Astérie".to_owned(), minutes(100))]);
     let games = f.read().library().unwrap();
-    assert_eq!(games[0].absorbed, ["Lumen"]);
+    let absorbed: Vec<_> = games[0]
+        .absorbed
+        .iter()
+        .map(|g| (g.id, g.name.as_str()))
+        .collect();
+    assert_eq!(absorbed, [(lumen, "Lumen")]);
     let detail = f.read().game_detail(asterie).unwrap().unwrap();
     assert_eq!((detail.sessions.len(), detail.active), (3, minutes(100)));
     assert_eq!(f.counted(lumen), None);
@@ -176,9 +181,16 @@ fn merging_a_game_that_absorbed_another_takes_it_along() {
 
     f.store.merge_games(lumen, asterie).unwrap();
     assert_eq!(library(&f), [("Astérie".to_owned(), minutes(70))]);
-    let mut absorbed = f.read().library().unwrap()[0].absorbed.clone();
+    let mut absorbed: Vec<_> = f.read().library().unwrap()[0]
+        .absorbed
+        .iter()
+        .map(|g| (g.id, g.name.clone()))
+        .collect();
     absorbed.sort();
-    assert_eq!(absorbed, ["Lumen", "Lumen Demo"]);
+    assert_eq!(
+        absorbed,
+        [(lumen, "Lumen".into()), (demo, "Lumen Demo".into())]
+    );
 
     // Séparer Lumen ne rend que Lumen : la démo reste dans Astérie.
     f.store.split_game(lumen).unwrap();

@@ -448,7 +448,7 @@ fn echo(typed: &str) -> String {
 fn matches(game: &LibraryGame, query: &str) -> bool {
     query.is_empty()
         || std::iter::once(&game.name)
-            .chain(&game.absorbed)
+            .chain(game.absorbed.iter().map(|absorbed| &absorbed.name))
             .any(|name| search_key(name).contains(query))
 }
 
