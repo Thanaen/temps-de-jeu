@@ -368,6 +368,7 @@ settings-internet-still-on = Internet access is still on: the change couldn’t 
 settings-internet-still-off = Internet access is still off: the change couldn’t be saved.
 settings-dismissed = Programs marked “Not a game”.
 settings-dismissed-none = None
+settings-dismissed-aria = Dismissed programs: { $count }
 dismissed-programs =
     { $count ->
         [one] { $number } program

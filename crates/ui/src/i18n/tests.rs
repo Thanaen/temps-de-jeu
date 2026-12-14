@@ -177,6 +177,9 @@ fn templates() -> Vec<Template<'static>> {
         Template::ProgramRestoreAria { name: "obs64.exe" },
         Template::ProgramRestored { name: "obs64.exe" },
         Template::ProgramRestoreRefused { name: "obs64.exe" },
+        Template::SettingsDismissedAria {
+            count: "3\u{a0}programmes",
+        },
     ]
 }
 

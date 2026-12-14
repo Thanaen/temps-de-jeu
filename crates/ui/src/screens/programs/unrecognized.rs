@@ -298,7 +298,7 @@ impl Unrecognized {
             .map(|buttons| buttons.get(decision).clone())
     }
 
-    #[cfg(test)]
+    /// Le lien de retour, qui prend le focus à l'ouverture.
     pub fn back_focus(&self) -> &FocusHandle {
         &self.back_focus
     }

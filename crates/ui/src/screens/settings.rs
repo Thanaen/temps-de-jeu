@@ -12,7 +12,8 @@
 
 use gpui::{
     AnyElement, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight,
-    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div, px, relative,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px, relative,
 };
 use tdj_core::protocol::{Outcome, Setting};
 
@@ -21,7 +22,7 @@ use crate::commands::Commands;
 use crate::data::Database;
 use crate::env::Env;
 use crate::feed::Feed;
-use crate::i18n::{Counted, I18n, Text};
+use crate::i18n::{Counted, I18n, Template, Text};
 use crate::icon::Icon;
 use crate::link::text_link;
 use crate::message::{Notice, Subject};
@@ -38,6 +39,9 @@ mod feedback;
 const COLUMN_MAX_WIDTH: f32 = 756.;
 /// Environ 90 signes par ligne.
 const DESCRIPTION_MAX_WIDTH: f32 = 560.;
+/// Ce dont la boîte d'un contrôle dépasse la colonne à droite : la bascule
+/// déborde de 2 px.
+const CONTROL_OVERHANG: gpui::Pixels = px(2.);
 const DESCRIPTION_LINE_HEIGHT: f32 = 1.45;
 
 pub struct Settings {
@@ -48,6 +52,10 @@ pub struct Settings {
     /// La dernière valeur demandée.
     wanted: bool,
     data_version: u64,
+    /// Le titre prend le focus, sans anneau, quand le lien qui l'avait
+    /// disparaît ; il n'est pas dans l'ordre de tabulation, Tab repart de
+    /// lui.
+    title_focus: FocusHandle,
     internet_focus: FocusHandle,
     /// Les programmes écartés, à la dernière lecture réussie de la base.
     dismissed: u32,
@@ -81,6 +89,7 @@ impl Settings {
             pending: 0,
             wanted: stored,
             data_version,
+            title_focus: cx.focus_handle(),
             internet_focus: cx.focus_handle().tab_stop(true),
             dismissed: 0,
             dismissed_focus: cx.focus_handle().tab_stop(true),
@@ -97,10 +106,15 @@ impl Settings {
         self.count_dismissed(cx);
     }
 
-    /// Le focus sur le lien des programmes écartés, s'il y en a encore.
-    pub fn focus_dismissed(&self, window: &mut Window, cx: &mut Context<Settings>) {
+    /// Au retour des programmes écartés : le focus revient sur leur lien,
+    /// ou, la liste vidée, sur le titre, comme après « Tout effacer »
+    /// (design-system.md).
+    pub fn come_back(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
+        self.enter(cx);
         if self.dismissed > 0 {
             window.focus(&self.dismissed_focus, cx);
+        } else {
+            window.focus(&self.title_focus, cx);
         }
     }
 
@@ -109,11 +123,24 @@ impl Settings {
         &self.dismissed_focus
     }
 
-    /// Le compte du réglage « Programmes écartés », ou `None` pour
-    /// « Aucun ».
     #[cfg(test)]
-    pub fn dismissed_for_test(&self) -> Option<u32> {
-        (self.dismissed > 0).then_some(self.dismissed)
+    pub fn title_focus(&self) -> &FocusHandle {
+        &self.title_focus
+    }
+
+    /// Ce que dit le contrôle « Programmes écartés ».
+    #[cfg(test)]
+    pub fn dismissed_for_test(&self, i18n: &I18n) -> String {
+        self.dismissed_label(i18n)
+    }
+
+    /// « 3 programmes », ou « Aucun ».
+    fn dismissed_label(&self, i18n: &I18n) -> String {
+        if self.dismissed == 0 {
+            i18n.text(Text::SettingsDismissedNone)
+        } else {
+            i18n.count(Counted::DismissedPrograms, u64::from(self.dismissed))
+        }
     }
 
     /// Une base absente ou illisible laisse le compte d'avant.
@@ -131,25 +158,29 @@ impl Settings {
     /// « 3 programmes », qui ouvre leur liste, ou « Aucun ».
     fn dismissed_control(&self, colors: &Colors, cx: &Context<Settings>) -> AnyElement {
         let i18n = cx.global::<I18n>();
+        let label = self.dismissed_label(i18n);
         if self.dismissed == 0 {
-            // Le contrôle déborde de 2 px pour la bascule : le texte, lui,
-            // s'arrête au bord de la colonne.
+            // Le texte s'arrête au bord de la colonne, où s'arrête la
+            // bascule, et non au bord de sa boîte, qui le dépasse.
             return div()
-                .mr(px(2.))
+                .mr(CONTROL_OVERHANG)
                 .text_size(type_size::SMALL)
                 .text_color(colors.text_secondary)
-                .child(SharedString::from(i18n.text(Text::SettingsDismissedNone)))
+                .child(SharedString::from(label))
                 .into_any_element();
         }
+        // Lu seul, le lien dit aussi ce qu'il compte.
+        let aria = i18n.template(Template::SettingsDismissedAria { count: &label });
         text_link(
             "settings-dismissed",
-            i18n.count(Counted::DismissedPrograms, u64::from(self.dismissed)),
+            label,
             Icon::ChevronRight,
             &self.dismissed_focus,
             colors.bg_app,
             colors,
             cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(Screen::Dismissed)),
         )
+        .aria_label(SharedString::from(aria))
         .into_any_element()
     }
 
@@ -271,7 +302,11 @@ impl Render for Settings {
                     .flex()
                     .flex_col()
                     .gap(space::S4)
-                    .child(title(i18n.text(Text::TabSettings), &colors))
+                    .child(title(
+                        i18n.text(Text::TabSettings),
+                        &self.title_focus,
+                        &colors,
+                    ))
                     .child(
                         div()
                             .border_b_1()
@@ -296,12 +331,13 @@ impl Render for Settings {
     }
 }
 
-fn title(text: String, colors: &Colors) -> Div {
+/// Le titre ; il prend le focus sans anneau.
+fn title(text: String, focus: &FocusHandle, colors: &Colors) -> Div {
     div()
         .min_h(size::CONTROL_HEIGHT)
         .flex()
         .items_center()
-        .child(page_title("settings-title", text, colors))
+        .child(page_title("settings-title", text, colors).track_focus(focus))
 }
 
 /// Un réglage : son titre et sa description à gauche, son contrôle à droite,

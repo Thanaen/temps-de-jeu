@@ -427,6 +427,27 @@ fn the_back_link_returns_to_the_games_tab(cx: &mut TestAppContext) {
     assert_eq!(fixture.screen_shown(cx), Screen::Tab(Tab::Games));
 }
 
+/// Ouvert au clavier par le lien de la barre d'onglets, l'écran prend le
+/// focus sur son lien de retour, d'où Tab mène à la première ligne.
+#[gpui::test]
+fn opening_from_the_keyboard_puts_the_focus_on_the_back_link(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx);
+    fixture.open_screen(cx, Screen::Tab(Tab::Games));
+    fixture.live(cx, 2);
+    let link = fixture
+        .shell
+        .read_with(cx, |shell, _| shell.unrecognized_link().clone());
+    cx.update(|window, cx| window.focus(&link, cx));
+    press(cx, "enter");
+    cx.run_until_parked();
+    assert_eq!(fixture.screen_shown(cx), Screen::Unrecognized);
+    let back = fixture.back(cx);
+    assert!(fixture.focused(cx, &back), "le focus est au lien de retour");
+    press(cx, "tab");
+    let first = fixture.button(cx, TERRA, Decision::Game);
+    assert!(fixture.focused(cx, &first), "Tab mène à la première ligne");
+}
+
 /// « Annuler » pressé depuis l'onglet Jeux : le programme revient, mais le
 /// focus ne part pas dans l'écran caché.
 #[gpui::test]

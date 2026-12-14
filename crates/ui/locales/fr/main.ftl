@@ -377,6 +377,7 @@ settings-internet-still-on = L’accès à Internet est resté actif : le chang
 settings-internet-still-off = L’accès à Internet est resté coupé : le changement n’a pas pu être enregistré.
 settings-dismissed = Les programmes marqués « Ce n’est pas un jeu ».
 settings-dismissed-none = Aucun
+settings-dismissed-aria = Programmes écartés : { $count }
 dismissed-programs =
     { $count ->
         [one] { $number } programme

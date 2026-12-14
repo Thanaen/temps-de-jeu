@@ -145,7 +145,7 @@ impl Dismissed {
         self.rows.buttons(program.id).cloned()
     }
 
-    #[cfg(test)]
+    /// Le lien de retour, qui prend le focus à l'ouverture.
     pub fn back_focus(&self) -> &FocusHandle {
         &self.back_focus
     }

@@ -17,8 +17,8 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use tdj_core::format::Lang;
 use tdj_core::model::{Detection, Precision, ProgramId};
-use tdj_core::platform::{HourCycle, Weekday};
-use tdj_core::protocol::{ErrorCode, NotGameTarget, Outcome, UiMessage, Undo};
+use tdj_core::platform::{AutostartState, HourCycle, Weekday};
+use tdj_core::protocol::{ErrorCode, Live, NotGameTarget, Outcome, UiMessage, Undo};
 use tdj_store::{Dismissal, NewSession, Refused, Store};
 
 use super::dismissed::Dismissed;
@@ -222,6 +222,24 @@ impl Fixture {
     pub(super) fn open_screen(&self, cx: &mut VisualTestContext, screen: Screen) {
         self.shell
             .update_in(cx, |shell, window, cx| shell.open(screen, window, cx));
+        cx.run_until_parked();
+    }
+
+    /// L'agent publie son état : `waiting` programmes attendent une
+    /// décision, et la barre d'onglets le dit.
+    pub(super) fn live(&self, cx: &mut VisualTestContext, waiting: u32) {
+        let at: Timestamp = SATURDAY_EVENING.parse().unwrap();
+        self.events
+            .try_send(FeedEvent::Live(Live {
+                now: at.as_millisecond(),
+                current: None,
+                today_active_ms: 0,
+                unrecognized_pending: waiting,
+                precision: Precision::Full,
+                autostart: AutostartState::Enabled,
+                update_available: None,
+            }))
+            .unwrap();
         cx.run_until_parked();
     }
 

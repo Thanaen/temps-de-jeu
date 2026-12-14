@@ -425,6 +425,11 @@ pub enum Template<'a> {
     ProgramRestoreRefused {
         name: &'a str,
     },
+    /// Le lien du réglage « Programmes écartés », lu : `count` est son
+    /// texte, « 3 programmes ».
+    SettingsDismissedAria {
+        count: &'a str,
+    },
 }
 
 impl<'a> Template<'a> {
@@ -476,6 +481,7 @@ impl<'a> Template<'a> {
         "program-restore-aria",
         "program-restored",
         "program-restore-refused",
+        "settings-dismissed-aria",
     ];
 
     const fn id(self) -> &'static str {
@@ -524,6 +530,7 @@ impl<'a> Template<'a> {
             Template::ProgramRestoreAria { .. } => "program-restore-aria",
             Template::ProgramRestored { .. } => "program-restored",
             Template::ProgramRestoreRefused { .. } => "program-restore-refused",
+            Template::SettingsDismissedAria { .. } => "settings-dismissed-aria",
         }
     }
 
@@ -570,6 +577,7 @@ impl<'a> Template<'a> {
             | Template::ProgramRestoreAria { name }
             | Template::ProgramRestored { name }
             | Template::ProgramRestoreRefused { name } => set("name", name),
+            Template::SettingsDismissedAria { count } => set("count", count),
             Template::GamesRowAria {
                 name,
                 duration,

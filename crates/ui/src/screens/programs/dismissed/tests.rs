@@ -6,6 +6,7 @@ use tdj_core::model::ProgramState;
 use super::super::testing::{Answer, Fixture, dismissed_for_good, played, press, redraw, wait};
 use super::super::unrecognized::Decision;
 use super::*;
+use crate::i18n::I18n;
 use crate::theme::motion;
 
 /// La fenêtre, active, ouverte sur l'écran des programmes écartés. Trois
@@ -31,8 +32,10 @@ trait OnScreen {
     fn back(&self, cx: &mut VisualTestContext) -> FocusHandle;
     /// Amène le focus sur « Proposer de nouveau » d'une ligne, puis Espace.
     fn restore(&self, cx: &mut VisualTestContext, name: &str);
-    /// Le compte du réglage « Programmes écartés », `None` pour « Aucun ».
-    fn settings_count(&self, cx: &mut VisualTestContext) -> Option<u32>;
+    /// Ce que dit le contrôle du réglage « Programmes écartés ».
+    fn settings_label(&self, cx: &mut VisualTestContext) -> String;
+    /// Amène le focus sur le lien de retour, puis Entrée.
+    fn leave(&self, cx: &mut VisualTestContext);
 }
 
 impl OnScreen for Fixture {
@@ -58,10 +61,20 @@ impl OnScreen for Fixture {
         self.press_button(cx, &button);
     }
 
-    fn settings_count(&self, cx: &mut VisualTestContext) -> Option<u32> {
+    fn settings_label(&self, cx: &mut VisualTestContext) -> String {
         self.shell.read_with(cx, |shell, cx| {
-            shell.settings().read(cx).dismissed_for_test()
+            shell
+                .settings()
+                .read(cx)
+                .dismissed_for_test(cx.global::<I18n>())
         })
+    }
+
+    fn leave(&self, cx: &mut VisualTestContext) {
+        let back = self.back(cx);
+        cx.update(|window, cx| window.focus(&back, cx));
+        press(cx, "enter");
+        cx.run_until_parked();
     }
 }
 
@@ -101,13 +114,14 @@ fn a_double_click_suggests_only_one_program(cx: &mut TestAppContext) {
     assert_eq!(fixture.shown(cx), [DISCORD, TERRA]);
 }
 
-/// Le réglage compte les programmes écartés ; son lien ouvre la liste, et le
-/// lien de retour y ramène le focus.
+/// Le réglage compte les programmes écartés ; son lien, au clavier, ouvre
+/// la liste avec le focus sur le lien de retour, d'où Tab mène à la
+/// première ligne ; le lien de retour ramène le focus sur le lien.
 #[gpui::test]
 fn the_settings_item_counts_them_and_opens_the_list(cx: &mut TestAppContext) {
     let (fixture, cx) = open(cx);
     fixture.open_screen(cx, Screen::Tab(Tab::Settings));
-    assert_eq!(fixture.settings_count(cx), Some(3));
+    assert_eq!(fixture.settings_label(cx), "3\u{a0}programmes");
     let link = fixture.shell.read_with(cx, |shell, cx| {
         shell.settings().read(cx).dismissed_focus().clone()
     });
@@ -115,11 +129,13 @@ fn the_settings_item_counts_them_and_opens_the_list(cx: &mut TestAppContext) {
     press(cx, "enter");
     cx.run_until_parked();
     assert_eq!(fixture.screen_shown(cx), Screen::Dismissed);
-
     let back = fixture.back(cx);
-    cx.update(|window, cx| window.focus(&back, cx));
-    press(cx, "enter");
-    cx.run_until_parked();
+    assert!(fixture.focused(cx, &back), "le focus est au lien de retour");
+    press(cx, "tab");
+    let first = fixture.button(cx, DISCORD);
+    assert!(fixture.focused(cx, &first), "Tab mène à la première ligne");
+
+    fixture.leave(cx);
     assert_eq!(fixture.screen_shown(cx), Screen::Tab(Tab::Settings));
     assert!(fixture.focused(cx, &link), "le focus revient sur le lien");
 }
@@ -155,7 +171,7 @@ fn suggest_again_takes_the_row_away_and_says_when_it_comes_back(cx: &mut TestApp
     assert_eq!(fixture.asked().len(), 1, "Ctrl+Z n'envoie rien");
     assert_eq!(fixture.shown(cx), [DISCORD, TERRA]);
     fixture.open_screen(cx, Screen::Tab(Tab::Settings));
-    assert_eq!(fixture.settings_count(cx), Some(2));
+    assert_eq!(fixture.settings_label(cx), "2\u{a0}programmes");
 }
 
 /// La dernière ligne partie, le focus revient à la précédente ; la liste
@@ -172,8 +188,29 @@ fn the_focus_follows_the_list_down_to_the_back_link(cx: &mut TestAppContext) {
     let back = fixture.back(cx);
     assert!(fixture.focused(cx, &back));
     assert_eq!(fixture.message(cx), Some(restored_text(DISCORD)));
-    fixture.open_screen(cx, Screen::Tab(Tab::Settings));
-    assert_eq!(fixture.settings_count(cx), None, "« Aucun »");
+}
+
+/// La liste vidée, le lien de retour mène aux Réglages, qui disent
+/// « Aucun » : le lien parti, le focus va au titre, et Tab repart de lui.
+#[gpui::test]
+fn back_from_an_emptied_list_the_focus_goes_to_the_settings_title(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx);
+    for name in [DISCORD, OBS, TERRA] {
+        fixture.restore(cx, name);
+    }
+    fixture.leave(cx);
+    assert_eq!(fixture.screen_shown(cx), Screen::Tab(Tab::Settings));
+    assert_eq!(fixture.settings_label(cx), "Aucun");
+    let (title, internet) = fixture.shell.read_with(cx, |shell, cx| {
+        let settings = shell.settings().read(cx);
+        (
+            settings.title_focus().clone(),
+            settings.internet_focus().clone(),
+        )
+    });
+    assert!(fixture.focused(cx, &title), "le focus est au titre");
+    press(cx, "tab");
+    assert!(fixture.focused(cx, &internet), "Tab repart du titre");
 }
 
 fn refused(answer: Answer, cx: &mut TestAppContext) {
