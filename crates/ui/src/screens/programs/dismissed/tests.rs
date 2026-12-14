@@ -213,6 +213,30 @@ fn back_from_an_emptied_list_the_focus_goes_to_the_settings_title(cx: &mut TestA
     assert!(fixture.focused(cx, &internet), "Tab repart du titre");
 }
 
+/// La liste se vide après le retour, le focus sur son lien (une demande
+/// écrite après le départ de l'écran) : le focus passe au titre.
+#[gpui::test]
+fn emptied_after_the_return_the_focus_goes_to_the_settings_title(cx: &mut TestAppContext) {
+    let (mut fixture, cx) = open(cx);
+    for name in [DISCORD, OBS] {
+        fixture.restore(cx, name);
+    }
+    fixture.leave(cx);
+    let (link, title) = fixture.shell.read_with(cx, |shell, cx| {
+        let settings = shell.settings().read(cx);
+        (
+            settings.dismissed_focus().clone(),
+            settings.title_focus().clone(),
+        )
+    });
+    assert!(fixture.focused(cx, &link), "le focus est sur le lien");
+    let terra = fixture.id(TERRA);
+    fixture.store.restore_dismissed(terra).unwrap();
+    fixture.data_changed(cx);
+    assert_eq!(fixture.settings_label(cx), "Aucun");
+    assert!(fixture.focused(cx, &title), "le focus est au titre");
+}
+
 fn refused(answer: Answer, cx: &mut TestAppContext) {
     let (fixture, cx) = open(cx);
     fixture.answer(answer);

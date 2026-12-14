@@ -265,6 +265,11 @@ fn stored_internet_access(cx: &Context<Settings>) -> bool {
 
 impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> impl IntoElement {
+        // La liste vidée pendant que son lien a le focus : le lien part,
+        // le focus va au titre, comme au retour d'une liste vidée.
+        if self.dismissed == 0 && self.dismissed_focus.is_focused(window) {
+            window.focus(&self.title_focus, cx);
+        }
         let colors = Appearance::colors(cx);
         let feedback = self.feedback.element(&colors, window, cx);
         let dismissed = self.dismissed_control(&colors, cx);
