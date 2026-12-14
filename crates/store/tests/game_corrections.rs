@@ -2,23 +2,17 @@
 //! supprimer une session (FR-023) ou un jeu (FR-026), annulables pendant
 //! 8 secondes puis purgés.
 
+mod common;
+
 use std::time::Duration;
 
+use common::{DAY, DELAY, Fixture, NOW, minutes, refused};
 use jiff::civil::{Date, DateTime, date};
-use tdj_core::identity::Title;
-use tdj_core::model::{Detection, GameId, Precision, ProgramId, SessionId, SourceKind};
+use tdj_core::model::{GameId, SessionId};
 use tdj_core::platform::Weekday;
 use tdj_core::protocol::NotGameTarget;
 use tdj_core::stats::{Period, PeriodKind};
-use tdj_core::undo::UNDO_DELAY;
-use tdj_store::{
-    Error, GameName, HistoryDetail, NewSession, ReadStore, Refused, SessionProgress, Store,
-};
-
-/// 2025-12-06 06:26:40 UTC.
-const NOW: i64 = 1_765_000_000_000;
-const DELAY: i64 = UNDO_DELAY.as_millis() as i64;
-const DAY: &str = "2025-12-06";
+use tdj_store::{GameName, HistoryDetail, Refused};
 
 fn day() -> Date {
     date(2025, 12, 6)
@@ -28,109 +22,17 @@ fn noon() -> DateTime {
     day().at(12, 0, 0, 0)
 }
 
-fn minutes(n: u64) -> Duration {
-    Duration::from_secs(n * 60)
-}
-
-/// Le refus d'une correction, ou l'échec du test.
-fn refused<T: std::fmt::Debug>(result: tdj_store::Result<T>) -> Refused {
-    match result {
-        Err(Error::Refused(refused)) => refused,
-        other => panic!("refus attendu, reçu {other:?}"),
-    }
-}
-
-struct Fixture {
-    dir: tempfile::TempDir,
-    store: Store,
-}
-
-impl Fixture {
-    fn new() -> Fixture {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join(tdj_store::DATABASE_FILE)).unwrap();
-        Fixture { dir, store }
-    }
-
-    fn read(&self) -> ReadStore {
-        ReadStore::open(&self.dir.path().join(tdj_store::DATABASE_FILE)).unwrap()
-    }
-
-    fn game(&mut self, name: &str) -> GameId {
-        self.store
-            .game_for_title(&title(name), NOW - 86_400_000)
-            .unwrap()
-    }
-
-    fn program(&self, identity: &str, game: GameId) -> ProgramId {
-        self.store
-            .find_or_create_program(identity, identity, Some(game))
-            .unwrap()
-            .id
-    }
-
-    fn open(&self, program_id: ProgramId) -> SessionId {
-        self.store
-            .open_session(&NewSession {
-                program_id,
-                started_at_ms: NOW - 3_600_000,
-                local_date: DAY,
-                utc_offset_min: 0,
-                detection: Detection::Catalog,
-                precision: Precision::Full,
-            })
-            .unwrap()
-    }
-
-    /// Une session close du programme, de `active` minutes actives.
-    fn played(&self, program: ProgramId, active: i64) -> SessionId {
-        let session = self.open(program);
-        self.store
-            .close_session(
-                session,
-                &SessionProgress {
-                    ended_at_ms: NOW - 1_000,
-                    active_ms: active * 60_000,
-                    launched_ms: 60 * 60_000,
-                    precision: Precision::Full,
-                },
-            )
-            .unwrap();
-        session
-    }
-
-    /// Temps actif que la fiche du jeu compte ; `None` sans fiche.
-    fn counted(&self, game: GameId) -> Option<Duration> {
-        self.read().game_detail(game).unwrap().map(|d| d.active)
-    }
-
-    /// Les jeux de l'onglet Jeux : nom et temps.
-    fn library(&self) -> Vec<(String, Duration)> {
-        let mut games: Vec<_> = self
-            .read()
-            .library()
-            .unwrap()
-            .into_iter()
-            .map(|g| (g.name, g.active))
-            .collect();
-        games.sort();
-        games
-    }
-
-    fn count(&self, sql: &str) -> i64 {
-        self.store
-            .connection()
-            .query_row(sql, [], |r| r.get(0))
-            .unwrap()
-    }
-}
-
-fn title(name: &str) -> Title {
-    Title {
-        name: name.into(),
-        source: SourceKind::Catalog,
-        external_id: name.into(),
-    }
+/// Les jeux de l'onglet Jeux : nom et temps.
+fn library(f: &Fixture) -> Vec<(String, Duration)> {
+    let mut games: Vec<_> = f
+        .read()
+        .library()
+        .unwrap()
+        .into_iter()
+        .map(|g| (g.name, g.active))
+        .collect();
+    games.sort();
+    games
 }
 
 /// Le nom du jeu dans chacun des écrans qui l'affichent : Jeux, fiche,
@@ -174,7 +76,7 @@ fn names_everywhere(f: &Fixture, game: GameId) -> Vec<String> {
 fn a_renamed_game_shows_its_new_name_everywhere() {
     let mut f = Fixture::new();
     let game = f.game("hades.exe");
-    let program = f.program("c:/jeux/hades/hades.exe", game);
+    let program = f.program("c:/jeux/hades/hades.exe", Some(game));
     f.played(program, 30);
     assert_eq!(names_everywhere(&f, game), vec!["hades.exe"; 7]);
 
@@ -206,8 +108,8 @@ fn a_merge_adds_up_the_sessions_and_a_split_gives_each_back() {
     let mut f = Fixture::new();
     let asterie = f.game("Astérie");
     let lumen = f.game("Prototype Lumen");
-    let a = f.program("c:/jeux/asterie.exe", asterie);
-    let l = f.program("c:/jeux/lumen.exe", lumen);
+    let a = f.program("c:/jeux/asterie.exe", Some(asterie));
+    let l = f.program("c:/jeux/lumen.exe", Some(lumen));
     f.played(a, 20);
     f.played(a, 30);
     f.played(l, 50);
@@ -216,9 +118,9 @@ fn a_merge_adds_up_the_sessions_and_a_split_gives_each_back() {
     f.store.merge_games(lumen, asterie).unwrap();
     // Un seul jeu, qui cumule leurs sessions ; il trouve aussi l'absorbé par
     // son nom.
-    assert_eq!(f.library(), [("Astérie".to_owned(), minutes(100))]);
-    let library = f.read().library().unwrap();
-    assert_eq!(library[0].absorbed, ["Lumen"]);
+    assert_eq!(library(&f), [("Astérie".to_owned(), minutes(100))]);
+    let games = f.read().library().unwrap();
+    assert_eq!(games[0].absorbed, ["Lumen"]);
     let detail = f.read().game_detail(asterie).unwrap().unwrap();
     assert_eq!((detail.sessions.len(), detail.active), (3, minutes(100)));
     assert_eq!(f.counted(lumen), None);
@@ -236,7 +138,7 @@ fn a_merge_adds_up_the_sessions_and_a_split_gives_each_back() {
     f.store.split_game(lumen).unwrap();
     // Chaque session retrouve son jeu d'origine, et Lumen son nom.
     assert_eq!(
-        f.library(),
+        library(&f),
         [
             ("Astérie".to_owned(), minutes(50)),
             ("Lumen".to_owned(), minutes(50)),
@@ -263,9 +165,9 @@ fn merging_a_game_that_absorbed_another_takes_it_along() {
     let asterie = f.game("Astérie");
     let lumen = f.game("Lumen");
     let demo = f.game("Lumen Demo");
-    let a = f.program("c:/jeux/asterie.exe", asterie);
-    let l = f.program("c:/jeux/lumen.exe", lumen);
-    let d = f.program("c:/jeux/lumen-demo.exe", demo);
+    let a = f.program("c:/jeux/asterie.exe", Some(asterie));
+    let l = f.program("c:/jeux/lumen.exe", Some(lumen));
+    let d = f.program("c:/jeux/lumen-demo.exe", Some(demo));
     f.played(a, 10);
     f.played(l, 20);
     f.played(d, 40);
@@ -273,7 +175,7 @@ fn merging_a_game_that_absorbed_another_takes_it_along() {
     assert_eq!(f.counted(lumen), Some(minutes(60)));
 
     f.store.merge_games(lumen, asterie).unwrap();
-    assert_eq!(f.library(), [("Astérie".to_owned(), minutes(70))]);
+    assert_eq!(library(&f), [("Astérie".to_owned(), minutes(70))]);
     let mut absorbed = f.read().library().unwrap()[0].absorbed.clone();
     absorbed.sort();
     assert_eq!(absorbed, ["Lumen", "Lumen Demo"]);
@@ -284,7 +186,7 @@ fn merging_a_game_that_absorbed_another_takes_it_along() {
     assert_eq!(f.counted(asterie), Some(minutes(50)));
     f.store.split_game(demo).unwrap();
     assert_eq!(
-        f.library(),
+        library(&f),
         [
             ("Astérie".to_owned(), minutes(10)),
             ("Lumen".to_owned(), minutes(20)),
@@ -345,7 +247,7 @@ fn merges_and_splits_contrary_to_the_state_are_refused() {
 fn a_deleted_session_leaves_the_stats_and_comes_back_on_undo() {
     let mut f = Fixture::new();
     let game = f.game("Hades");
-    let program = f.program("c:/jeux/hades.exe", game);
+    let program = f.program("c:/jeux/hades.exe", Some(game));
     f.played(program, 20);
     let wrong = f.played(program, 30);
 
@@ -365,7 +267,7 @@ fn a_deleted_session_leaves_the_stats_and_comes_back_on_undo() {
 fn a_deleted_session_is_erased_at_the_deadline() {
     let mut f = Fixture::new();
     let game = f.game("Hades");
-    let program = f.program("c:/jeux/hades.exe", game);
+    let program = f.program("c:/jeux/hades.exe", Some(game));
     f.played(program, 20);
     let wrong = f.played(program, 30);
     let erasure = f.store.delete_session(wrong, NOW).unwrap();
@@ -384,7 +286,7 @@ fn a_deleted_session_is_erased_at_the_deadline() {
 fn deleting_a_missing_open_or_already_deleted_session_is_refused() {
     let mut f = Fixture::new();
     let game = f.game("Hades");
-    let program = f.program("c:/jeux/hades.exe", game);
+    let program = f.program("c:/jeux/hades.exe", Some(game));
     let closed = f.played(program, 20);
     let open = f.open(program);
     assert_eq!(
@@ -407,7 +309,7 @@ fn deleting_a_missing_open_or_already_deleted_session_is_refused() {
 fn the_sessions_and_programs_of_a_deleted_game_are_not_found() {
     let mut f = Fixture::new();
     let game = f.game("Hades");
-    let program = f.program("c:/jeux/hades.exe", game);
+    let program = f.program("c:/jeux/hades.exe", Some(game));
     let session = f.played(program, 20);
     f.store.delete_game(game, NOW).unwrap();
     assert_eq!(
@@ -453,7 +355,7 @@ fn a_game_whose_programs_all_await_not_a_game_is_not_found() {
     let mut f = Fixture::new();
     let discord = f.game("Discord");
     let hades = f.game("Hades");
-    let program = f.program("c:/discord.exe", discord);
+    let program = f.program("c:/discord.exe", Some(discord));
     f.played(program, 5);
     let target = NotGameTarget::Program {
         program_id: program,
@@ -488,9 +390,9 @@ fn merged(f: &mut Fixture) -> Merged {
     let asterie = f.game("asterie.exe");
     let lumen = f.game("Lumen");
     let celeste = f.game("Celeste");
-    let a = f.program("c:/jeux/asterie.exe", asterie);
-    let l = f.program("c:/jeux/lumen.exe", lumen);
-    let c = f.program("c:/jeux/celeste.exe", celeste);
+    let a = f.program("c:/jeux/asterie.exe", Some(asterie));
+    let l = f.program("c:/jeux/lumen.exe", Some(lumen));
+    let c = f.program("c:/jeux/celeste.exe", Some(celeste));
     f.played(a, 20);
     f.played(l, 30);
     f.played(c, 5);
@@ -518,11 +420,11 @@ fn a_deleted_game_leaves_at_once_and_comes_back_exactly_on_undo() {
         lumen,
         celeste,
     } = merged(&mut f);
-    let before = f.library();
+    let before = library(&f);
 
     let erasure = f.store.delete_game(asterie, NOW).unwrap();
     assert_eq!(erasure.until, NOW + DELAY);
-    assert_eq!(f.library(), [("Celeste".to_owned(), minutes(5))]);
+    assert_eq!(library(&f), [("Celeste".to_owned(), minutes(5))]);
     assert_eq!(f.counted(asterie), None);
     assert_eq!(f.store.today_active_ms(DAY).unwrap(), 5 * 60_000);
     // Plus le jeu en cours.
@@ -531,7 +433,7 @@ fn a_deleted_game_leaves_at_once_and_comes_back_exactly_on_undo() {
     assert!(f.store.game_name(celeste).unwrap().is_some());
 
     assert!(f.store.undo_erasure(&erasure).unwrap());
-    assert_eq!(f.library(), before);
+    assert_eq!(library(&f), before);
     let detail = f.read().game_detail(asterie).unwrap().unwrap();
     assert_eq!(
         (detail.active, detail.before_tracking.len()),
@@ -551,10 +453,10 @@ fn a_deleted_game_is_erased_with_its_history_and_detected_again() {
         lumen,
         celeste,
     } = merged(&mut f);
-    let running = f.open(f.program("c:/jeux/asterie.exe", asterie));
+    let running = f.open(f.program("c:/jeux/asterie.exe", Some(asterie)));
     let erasure = f.store.delete_game(asterie, NOW).unwrap();
     // Une session ouverte pendant le délai suit le jeu.
-    let late = f.open(f.program("c:/jeux/lumen.exe", lumen));
+    let late = f.open(f.program("c:/jeux/lumen.exe", Some(lumen)));
 
     assert!(f.store.purge_expired(NOW + DELAY - 1).unwrap().is_empty());
     let mut report = f.store.purge_expired(NOW + DELAY).unwrap();
@@ -574,14 +476,14 @@ fn a_deleted_game_is_erased_with_its_history_and_detected_again() {
         ));
         assert_eq!(n, 0, "{table}");
     }
-    assert_eq!(f.library(), [("Celeste".to_owned(), minutes(5))]);
+    assert_eq!(library(&f), [("Celeste".to_owned(), minutes(5))]);
     assert_eq!(f.counted(celeste), Some(minutes(5)));
     assert!(!f.store.undo_erasure(&erasure).unwrap());
 
     // Relancé, il est détecté de nouveau : un nouveau jeu, sans son passé.
     let again = f.game("asterie.exe");
     assert_ne!(again, asterie);
-    let program = f.program("c:/jeux/asterie.exe", again);
+    let program = f.program("c:/jeux/asterie.exe", Some(again));
     f.played(program, 1);
     assert_eq!(f.counted(again), Some(minutes(1)));
 }
@@ -617,7 +519,7 @@ fn a_game_with_only_prior_time_can_be_deleted() {
         )
         .unwrap();
     f.store.delete_game(game, NOW).unwrap();
-    assert!(f.library().is_empty());
+    assert!(library(&f).is_empty());
     f.store.purge_expired(NOW + DELAY).unwrap();
     assert_eq!(f.count("SELECT COUNT(*) FROM game"), 0);
 }

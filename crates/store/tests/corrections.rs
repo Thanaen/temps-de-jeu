@@ -1,121 +1,43 @@
 //! T062 : transitions de `program.state` (data-model.md) et délai
 //! d'annulation de 8 secondes (FR-020, FR-021, FR-024).
 
+mod common;
+
 use std::time::Duration;
 
-use tdj_core::identity::Title;
-use tdj_core::model::{
-    Detection, GameId, Precision, ProgramId, ProgramState, SessionId, SourceKind,
-};
+use common::{DELAY, Fixture, NOW, refused};
+use tdj_core::model::{GameId, Precision, ProgramId, ProgramState};
 use tdj_core::protocol::NotGameTarget;
-use tdj_core::undo::UNDO_DELAY;
-use tdj_store::{Error, NewSession, ReadStore, Refused, SessionProgress, Store};
+use tdj_store::{Refused, SessionProgress};
 
-const NOW: i64 = 1_765_000_000_000;
-const DELAY: i64 = UNDO_DELAY.as_millis() as i64;
-
-/// Le refus d'une correction, ou l'échec du test.
-fn refused<T: std::fmt::Debug>(result: tdj_store::Result<T>) -> Refused {
-    match result {
-        Err(Error::Refused(refused)) => refused,
-        other => panic!("refus attendu, reçu {other:?}"),
-    }
+/// Un programme et une session close d'une heure, dont 50 minutes
+/// actives.
+fn played(f: &Fixture, identity: &str, game: Option<GameId>) -> ProgramId {
+    let program = f.program(identity, game);
+    f.played(program, 50);
+    program
 }
 
-struct Fixture {
-    dir: tempfile::TempDir,
-    store: Store,
+fn state(f: &Fixture, identity: &str) -> Option<(ProgramState, Option<GameId>, bool)> {
+    f.store
+        .program(identity)
+        .unwrap()
+        .map(|p| (p.state, p.game_id, p.decided_by_user))
 }
 
-impl Fixture {
-    fn new() -> Fixture {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join(tdj_store::DATABASE_FILE)).unwrap();
-        Fixture { dir, store }
-    }
-
-    fn read(&self) -> ReadStore {
-        ReadStore::open(&self.dir.path().join(tdj_store::DATABASE_FILE)).unwrap()
-    }
-
-    fn game(&mut self, name: &str) -> GameId {
-        self.store
-            .game_for_title(
-                &Title {
-                    name: name.into(),
-                    source: SourceKind::Catalog,
-                    external_id: name.into(),
-                },
-                0,
-            )
-            .unwrap()
-    }
-
-    /// Un programme et une session close d'une heure, dont 50 minutes
-    /// actives.
-    fn played(&self, identity: &str, game: Option<GameId>) -> ProgramId {
-        let program = self
-            .store
-            .find_or_create_program(identity, identity, game)
-            .unwrap()
-            .id;
-        let session = self.session(program);
-        self.store
-            .close_session(
-                session,
-                &SessionProgress {
-                    ended_at_ms: NOW - 1_000,
-                    active_ms: 50 * 60_000,
-                    launched_ms: 60 * 60_000,
-                    precision: Precision::Full,
-                },
-            )
-            .unwrap();
-        program
-    }
-
-    fn session(&self, program_id: ProgramId) -> SessionId {
-        self.store
-            .open_session(&NewSession {
-                program_id,
-                started_at_ms: NOW - 3_600_000,
-                local_date: "2025-12-06",
-                utc_offset_min: 60,
-                detection: Detection::Heuristic,
-                precision: Precision::Full,
-            })
-            .unwrap()
-    }
-
-    fn state(&self, identity: &str) -> Option<(ProgramState, Option<GameId>, bool)> {
-        self.store
-            .program(identity)
-            .unwrap()
-            .map(|p| (p.state, p.game_id, p.decided_by_user))
-    }
-
-    /// Temps actif que la fiche du jeu compte.
-    fn counted(&self, game: GameId) -> Option<Duration> {
-        self.read().game_detail(game).unwrap().map(|d| d.active)
-    }
-
-    fn sessions(&self) -> i64 {
-        self.store
-            .connection()
-            .query_row("SELECT COUNT(*) FROM session", [], |r| r.get(0))
-            .unwrap()
-    }
+fn sessions(f: &Fixture) -> i64 {
+    f.count("SELECT COUNT(*) FROM session")
 }
 
 #[test]
 fn an_unrecognized_program_becomes_a_new_game_with_its_time() {
     let mut f = Fixture::new();
-    let program = f.played("c:/jeux/trap.exe", None);
+    let program = played(&f, "c:/jeux/trap.exe", None);
     assert_eq!(f.store.unrecognized_pending().unwrap(), 1);
 
     let identity = f.store.mark_game(program, None, NOW).unwrap();
     assert_eq!(identity, "c:/jeux/trap.exe");
-    let Some((ProgramState::Game, Some(game), true)) = f.state("c:/jeux/trap.exe") else {
+    let Some((ProgramState::Game, Some(game), true)) = state(&f, "c:/jeux/trap.exe") else {
         panic!("jeu tranché par l'utilisateur attendu");
     };
     assert_eq!(f.counted(game), Some(Duration::from_secs(50 * 60)));
@@ -126,12 +48,12 @@ fn an_unrecognized_program_becomes_a_new_game_with_its_time() {
 fn an_unrecognized_program_can_join_an_existing_game() {
     let mut f = Fixture::new();
     let lumen = f.game("Lumen");
-    f.played("c:/jeux/lumen/lumen.exe", Some(lumen));
-    let helper = f.played("c:/jeux/lumen/lumen-dx12.exe", None);
+    played(&f, "c:/jeux/lumen/lumen.exe", Some(lumen));
+    let helper = played(&f, "c:/jeux/lumen/lumen-dx12.exe", None);
 
     f.store.mark_game(helper, Some(lumen), NOW).unwrap();
     assert_eq!(
-        f.state("c:/jeux/lumen/lumen-dx12.exe"),
+        state(&f, "c:/jeux/lumen/lumen-dx12.exe"),
         Some((ProgramState::Game, Some(lumen), true))
     );
     assert_eq!(f.counted(lumen), Some(Duration::from_secs(100 * 60)));
@@ -141,7 +63,7 @@ fn an_unrecognized_program_can_join_an_existing_game() {
 fn not_a_game_leaves_the_stats_at_once_and_is_undone_exactly() {
     let mut f = Fixture::new();
     let lumen = f.game("Lumen");
-    f.played("c:/jeux/lumen/lumen.exe", Some(lumen));
+    played(&f, "c:/jeux/lumen/lumen.exe", Some(lumen));
 
     let erasure = f
         .store
@@ -150,7 +72,7 @@ fn not_a_game_leaves_the_stats_at_once_and_is_undone_exactly() {
     // Huit secondes pour annuler (FR-020).
     assert_eq!(erasure.until, NOW + 8_000);
     assert_eq!(
-        f.state("c:/jeux/lumen/lumen.exe"),
+        state(&f, "c:/jeux/lumen/lumen.exe"),
         Some((ProgramState::Dismissed, Some(lumen), true))
     );
     assert_eq!(f.counted(lumen).unwrap_or_default(), Duration::ZERO);
@@ -158,7 +80,7 @@ fn not_a_game_leaves_the_stats_at_once_and_is_undone_exactly() {
     assert!(f.store.undo_erasure(&erasure).unwrap());
     // L'état exact d'avant : un jeu détecté, que l'utilisateur n'a pas tranché.
     assert_eq!(
-        f.state("c:/jeux/lumen/lumen.exe"),
+        state(&f, "c:/jeux/lumen/lumen.exe"),
         Some((ProgramState::Game, Some(lumen), false))
     );
     assert_eq!(f.counted(lumen), Some(Duration::from_secs(50 * 60)));
@@ -171,8 +93,8 @@ fn a_dismissed_game_is_erased_once_the_delay_is_over() {
     let mut f = Fixture::new();
     let lumen = f.game("Lumen");
     let epic = f.game("Lumen Epic");
-    f.played("c:/jeux/lumen/lumen.exe", Some(lumen));
-    f.played("d:/epic/lumen/lumen.exe", Some(epic));
+    played(&f, "c:/jeux/lumen/lumen.exe", Some(lumen));
+    played(&f, "d:/epic/lumen/lumen.exe", Some(epic));
     f.store
         .connection()
         .execute(
@@ -191,10 +113,10 @@ fn a_dismissed_game_is_erased_once_the_delay_is_over() {
     assert!(f.store.purge_expired(NOW + DELAY - 1).unwrap().is_empty());
     let report = f.store.purge_expired(NOW + DELAY).unwrap();
     assert_eq!(report.sessions, 2);
-    assert_eq!(f.sessions(), 0);
+    assert_eq!(sessions(&f), 0);
     // Réduits à leur nom pour ne plus être proposés (FR-042).
     assert_eq!(
-        f.state("c:/jeux/lumen/lumen.exe"),
+        state(&f, "c:/jeux/lumen/lumen.exe"),
         Some((ProgramState::Dismissed, None, true))
     );
     assert_eq!(f.counted(lumen), None);
@@ -216,7 +138,7 @@ fn proposed(f: &Fixture) -> Vec<(String, Duration)> {
 #[test]
 fn a_dismissed_program_can_be_offered_again_after_the_delay() {
     let mut f = Fixture::new();
-    let program = f.played("c:/outils/capture.exe", None);
+    let program = played(&f, "c:/outils/capture.exe", None);
     f.store
         .dismiss(
             NotGameTarget::Program {
@@ -245,14 +167,14 @@ fn a_dismissed_program_can_be_offered_again_after_the_delay() {
     // Non reconnu, tranché par l'utilisateur, mais pas encore proposé :
     // il n'a pas tourné depuis.
     assert_eq!(
-        f.state("c:/outils/capture.exe"),
+        state(&f, "c:/outils/capture.exe"),
         Some((ProgramState::Unrecognized, None, true))
     );
     assert_eq!(f.store.unrecognized_pending().unwrap(), 0);
     assert_eq!(proposed(&f), []);
 
     // Il tourne de nouveau : il est proposé, avec ce temps-là seulement.
-    let session = f.session(program);
+    let session = f.open(program);
     f.store
         .close_session(
             session,
@@ -280,7 +202,7 @@ fn a_dismissed_program_can_be_offered_again_after_the_delay() {
 fn a_program_offered_again_is_not_promoted_by_a_catalog() {
     let mut f = Fixture::new();
     let hades = f.game("Hades");
-    let program = f.played("c:/jeux/hades/hades.exe", Some(hades));
+    let program = played(&f, "c:/jeux/hades/hades.exe", Some(hades));
     f.store
         .dismiss(NotGameTarget::Game { game_id: hades }, NOW)
         .unwrap();
@@ -290,13 +212,13 @@ fn a_program_offered_again_is_not_promoted_by_a_catalog() {
     let again = f.game("Hades");
     assert!(!f.store.promote_to_game(program, again).unwrap());
     assert_eq!(
-        f.state("c:/jeux/hades/hades.exe"),
+        state(&f, "c:/jeux/hades/hades.exe"),
         Some((ProgramState::Unrecognized, None, true))
     );
     // « C'est un jeu » reste possible.
     f.store.mark_game(program, Some(again), NOW).unwrap();
     assert_eq!(
-        f.state("c:/jeux/hades/hades.exe"),
+        state(&f, "c:/jeux/hades/hades.exe"),
         Some((ProgramState::Game, Some(again), true))
     );
 }
@@ -305,7 +227,7 @@ fn a_program_offered_again_is_not_promoted_by_a_catalog() {
 fn corrections_contrary_to_the_state_are_refused() {
     let mut f = Fixture::new();
     let lumen = f.game("Lumen");
-    let game_program = f.played("c:/jeux/lumen/lumen.exe", Some(lumen));
+    let game_program = played(&f, "c:/jeux/lumen/lumen.exe", Some(lumen));
     let unknown = ProgramId(999);
 
     assert_eq!(
@@ -340,7 +262,7 @@ fn corrections_contrary_to_the_state_are_refused() {
         refused(f.store.dismiss(NotGameTarget::Game { game_id: empty }, NOW)),
         Refused::Invalid
     );
-    let unrecognized = f.played("c:/jeux/trap.exe", None);
+    let unrecognized = played(&f, "c:/jeux/trap.exe", None);
     assert_eq!(
         refused(f.store.mark_game(unrecognized, Some(GameId(999)), NOW)),
         Refused::NotFound
