@@ -76,9 +76,11 @@ impl ScrollArea {
         rows: impl IntoIterator<Item = impl IntoElement>,
         bottom: gpui::Pixels,
     ) -> Div {
+        let selector = self.id.to_string();
         framed(
             div()
                 .id(self.id.clone())
+                .debug_selector(move || selector)
                 .size_full()
                 .overflow_y_scroll()
                 .track_scroll(&self.handle)

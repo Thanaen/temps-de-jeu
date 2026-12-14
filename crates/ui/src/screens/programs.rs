@@ -6,6 +6,10 @@
 //! programme.
 
 pub mod dismissed;
+mod rows;
+mod teller;
+#[cfg(test)]
+mod testing;
 pub mod unrecognized;
 
 use gpui::prelude::FluentBuilder as _;

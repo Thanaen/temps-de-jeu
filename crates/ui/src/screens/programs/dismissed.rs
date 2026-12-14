@@ -10,26 +10,26 @@
 //! il paraîtra à son prochain lancement.
 //!
 //! Une fois la réponse arrivée, l'écran reprend ce que dit la base, et son
-//! message aussi ([`Told`]) : une demande qui n'a pas été écrite ramène sa
-//! ligne et le dit, et un message qui ne dit plus vrai se retire. Le
+//! message aussi ([`Teller`]) : une demande qui n'a pas été écrite ramène
+//! sa ligne et le dit, et un message qui ne dit plus vrai se retire. Le
 //! message a son propre sujet : il attend que celui qui défait un écart
-//! s'en aille. Un échec ne se perd pas : ce qui suit attend qu'il s'en
-//! aille, chaque échec à son tour, et ne se montre que s'il est encore vrai.
+//! s'en aille.
 
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
-
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, IntoElement, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div,
 };
 use tdj_core::model::ProgramId;
 use tdj_core::protocol::{Outcome, UiMessage};
 use tdj_store::DismissedProgram;
 
+use super::rows::{Named, Rows, Taken};
+use super::teller::Teller;
 use super::{BOTTOM, column, header, page, program_row};
 use crate::appearance::Appearance;
 use crate::button::secondary_button;
@@ -39,18 +39,10 @@ use crate::feed::Feed;
 use crate::i18n::{I18n, Template, Text};
 use crate::link::back_link;
 use crate::message::{MessageEvent, Notice, Subject};
-use crate::name::middle_cut;
 use crate::scroll::ScrollArea;
 use crate::tab::{Screen, Tab};
 use crate::text::notice;
 use crate::theme::{Colors, size, space};
-
-/// Un programme tel que les messages le nomment : coupé au milieu.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Named {
-    id: ProgramId,
-    name: String,
-}
 
 /// Ce que dit le message de l'écran.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,25 +53,18 @@ enum Told {
     Refused(Named),
 }
 
-impl Told {
-    fn program(&self) -> ProgramId {
-        match self {
+impl super::teller::Told for Told {
+    fn still_true(&self, listed: &dyn Fn(ProgramId) -> Option<bool>) -> Option<Told> {
+        let wanted = match self {
+            Told::Restored(_) => false,
+            Told::Refused(_) => true,
+        };
+        let program = match self {
             Told::Restored(program) | Told::Refused(program) => program.id,
-        }
+        };
+        (listed(program) == Some(wanted)).then(|| self.clone())
     }
 
-    /// Le message dit vrai quand la liste est celle que dit `listed` : dans
-    /// la liste ou non, `None` tant qu'une demande attend sa réponse.
-    fn still_true(&self, listed: impl Fn(ProgramId) -> Option<bool>) -> bool {
-        let listed = listed(self.program());
-        match self {
-            Told::Restored(_) => listed == Some(false),
-            Told::Refused(_) => listed == Some(true),
-        }
-    }
-
-    /// Ce qui n'a pas été fait comme demandé : rien ne le remplace tant
-    /// qu'il est à dire.
     fn failure(&self) -> bool {
         matches!(self, Told::Refused(_))
     }
@@ -99,21 +84,10 @@ impl Told {
 pub struct Dismissed {
     scroll: ScrollArea,
     back_focus: FocusHandle,
-    /// L'écran est celui que montre la coquille.
-    on_screen: bool,
     data_version: u64,
-    /// Ce que dit la base, à la dernière lecture réussie.
-    programs: Vec<DismissedProgram>,
-    /// Le bouton de chaque ligne de `programs`.
-    buttons: HashMap<ProgramId, FocusHandle>,
-    /// Demandes envoyées, sans réponse encore : leur ligne est déjà partie.
-    restoring: Vec<ProgramId>,
-    /// Le message de l'écran, affiché ou en attente dans la zone, jusqu'à
-    /// ce qu'il s'en aille.
-    said: Option<Told>,
-    /// Ce qui attend qu'un échec s'en aille, dans l'ordre : chaque échec,
-    /// ou à défaut la confirmation la plus récente.
-    waiting: Vec<Told>,
+    /// « Proposer de nouveau », sur chaque ligne.
+    rows: Rows<DismissedProgram, FocusHandle>,
+    teller: Teller<Told>,
     /// La ligne dont le bouton avait le focus au dernier dessin.
     revealed: Option<ProgramId>,
 }
@@ -137,13 +111,9 @@ impl Dismissed {
         let mut screen = Dismissed {
             scroll: ScrollArea::new("screen-dismissed"),
             back_focus: cx.focus_handle().tab_stop(true),
-            on_screen: false,
             data_version: feed.read(cx).data_version(),
-            programs: Vec::new(),
-            buttons: HashMap::new(),
-            restoring: Vec::new(),
-            said: None,
-            waiting: Vec::new(),
+            rows: Rows::new(),
+            teller: Teller::new(Subject::Dismissed),
             revealed: None,
         };
         screen.reload(cx);
@@ -152,61 +122,34 @@ impl Dismissed {
 
     /// À l'ouverture : en haut, la liste telle que la base la dit.
     pub fn enter(&mut self, cx: &mut Context<Dismissed>) {
-        self.on_screen = true;
         self.scroll.scroll_to_top();
         self.reload(cx);
-    }
-
-    /// Un autre écran s'ouvre.
-    pub fn leave(&mut self) {
-        self.on_screen = false;
     }
 
     /// Le message de l'écran est parti de lui-même : ce qui l'attendait se
     /// dit, s'il est encore vrai. Il n'a pas de bouton à défaire.
     pub fn message_event(&mut self, event: MessageEvent, cx: &mut Context<Dismissed>) {
         if let MessageEvent::Ended(_) = event {
-            self.next(cx);
+            self.teller.ended(&|id| self.rows.listing(id), cx);
         }
     }
 
     /// Les noms des lignes affichées, dans l'ordre.
     #[cfg(test)]
     pub fn shown_for_test(&self) -> Vec<String> {
-        self.visible().map(|p| p.name.clone()).collect()
+        self.rows.visible().map(|p| p.name.clone()).collect()
     }
 
     /// Le bouton d'une ligne affichée.
     #[cfg(test)]
     fn button_for_test(&self, name: &str) -> Option<FocusHandle> {
-        let program = self.visible().find(|p| p.name == name)?;
-        self.buttons.get(&program.id).cloned()
+        let program = self.rows.visible().find(|p| p.name == name)?;
+        self.rows.buttons(program.id).cloned()
     }
 
     #[cfg(test)]
     pub fn back_focus(&self) -> &FocusHandle {
         &self.back_focus
-    }
-
-    #[cfg(test)]
-    fn scroll_for_test(&self) -> &ScrollArea {
-        &self.scroll
-    }
-
-    fn visible(&self) -> impl Iterator<Item = &DismissedProgram> {
-        self.programs
-            .iter()
-            .filter(|program| !self.restoring.contains(&program.id))
-    }
-
-    fn listed(&self, program: ProgramId) -> bool {
-        self.programs.iter().any(|listed| listed.id == program)
-    }
-
-    /// Dans la liste ou non : `None` tant qu'une demande sur le programme
-    /// attend sa réponse.
-    fn listing(&self, program: ProgramId) -> Option<bool> {
-        (!self.restoring.contains(&program)).then(|| self.listed(program))
     }
 
     /// Relit la liste et rend vrai si la lecture a réussi ; une base absente
@@ -218,63 +161,10 @@ impl Dismissed {
         else {
             return false;
         };
-        let mut previous = std::mem::take(&mut self.buttons);
-        self.buttons = programs
-            .iter()
-            .map(|program| {
-                let button = previous
-                    .remove(&program.id)
-                    .unwrap_or_else(|| cx.focus_handle().tab_stop(true));
-                (program.id, button)
-            })
-            .collect();
-        self.programs = programs;
-        // Le message affiché, ou en attente, ne dit plus vrai : il se retire.
-        if self
-            .said
-            .as_ref()
-            .is_some_and(|told| !told.still_true(|id| self.listing(id)))
-        {
-            cx.emit(Notice::Withdraw(Subject::Dismissed));
-            self.next(cx);
-        }
+        self.rows.set(programs, || cx.focus_handle().tab_stop(true));
+        self.teller.refresh(&|id| self.rows.listing(id), cx);
         cx.notify();
         true
-    }
-
-    /// Montre ce que dit `told`, ou le fait attendre derrière un échec qui
-    /// n'est pas encore parti. Un échec ne se perd pas ; une confirmation ne
-    /// passe pas devant un échec.
-    fn tell(&mut self, told: Told, cx: &mut Context<Dismissed>) {
-        if !self.said.as_ref().is_some_and(Told::failure) {
-            self.say(told, cx);
-        } else if told.failure() {
-            self.waiting.retain(Told::failure);
-            if !self.waiting.contains(&told) {
-                self.waiting.push(told);
-            }
-        } else if !self.waiting.iter().any(Told::failure) {
-            self.waiting = vec![told];
-        }
-    }
-
-    fn say(&mut self, told: Told, cx: &mut Context<Dismissed>) {
-        let text = told.text(cx.global::<I18n>());
-        cx.emit(Notice::show(Subject::Dismissed, text));
-        self.said = Some(told);
-    }
-
-    /// Le message est parti : ce qui l'attendait se dit, s'il est encore
-    /// vrai ; le reste attend son tour.
-    fn next(&mut self, cx: &mut Context<Dismissed>) {
-        self.said = None;
-        while !self.waiting.is_empty() {
-            let told = self.waiting.remove(0);
-            if told.still_true(|id| self.listing(id)) {
-                self.say(told, cx);
-                return;
-            }
-        }
     }
 
     /// Le bouton de la ligne `row`, ou le lien de retour sans ligne.
@@ -285,29 +175,20 @@ impl Dismissed {
         cx: &mut Context<Dismissed>,
     ) {
         let focus = row
-            .and_then(|row| self.buttons.get(&row))
+            .and_then(|row| self.rows.buttons(row))
             .unwrap_or(&self.back_focus);
         window.focus(focus, cx);
     }
 
     fn restore(&mut self, program: ProgramId, window: &mut Window, cx: &mut Context<Dismissed>) {
-        // Une ligne déjà partie n'est plus affichée : un second clic ne
-        // renvoie rien.
-        let shown: Vec<&DismissedProgram> = self.visible().collect();
-        let Some(index) = shown.iter().position(|p| p.id == program) else {
+        let Some(Taken {
+            program: named,
+            next,
+        }) = self.rows.take(program)
+        else {
             return;
         };
-        let named = Named {
-            id: program,
-            name: middle_cut(&shown[index].name),
-        };
-        // Le focus suit la liste : la ligne suivante, ou la précédente si
-        // c'était la dernière ; la liste vidée, le lien de retour.
-        let next = shown
-            .get(index + 1)
-            .or_else(|| index.checked_sub(1).and_then(|before| shown.get(before)))
-            .map(|next| next.id);
-        self.restoring.push(program);
+        // Le focus suit la liste ; la liste vidée, il va au lien de retour.
         self.focus_row_or_back(next, window, cx);
         cx.notify();
         let sent = cx.global::<Commands>().send(
@@ -330,8 +211,8 @@ impl Dismissed {
         outcome: Result<Outcome, String>,
         cx: &mut Context<Dismissed>,
     ) {
-        self.restoring.retain(|id| *id != program.id);
-        let listed = self.reload(cx).then(|| self.listed(program.id));
+        self.rows.answered(program.id);
+        let listed = self.reload(cx).then(|| self.rows.listed(program.id));
         match &outcome {
             Ok(Outcome::Done { .. }) => {}
             Ok(Outcome::Failed(code)) => eprintln!(
@@ -343,11 +224,11 @@ impl Dismissed {
         match (outcome, listed) {
             // Toujours dans la liste : la demande n'a pas été écrite, quoi
             // qu'ait répondu l'agent.
-            (_, Some(true)) => self.tell(Told::Refused(program), cx),
+            (_, Some(true)) => self.teller.tell(Told::Refused(program), cx),
             // Sorti de la liste, même sans réponse : seul « Proposer de
             // nouveau » efface un programme écarté.
             (Ok(Outcome::Done { .. }), _) | (_, Some(false)) => {
-                self.tell(Told::Restored(program), cx);
+                self.teller.tell(Told::Restored(program), cx);
             }
             // La base illisible : rien à conclure.
             (_, None) => {}
@@ -367,7 +248,7 @@ impl Dismissed {
         let button = secondary_button(
             ("program-restore", key),
             i18n.text(Text::ProgramRestore),
-            &self.buttons[&id],
+            self.rows.buttons(id).expect("chaque ligne a son bouton"),
             colors.bg_app,
             colors,
             cx.listener(move |screen, _: &ClickEvent, window, cx| {
@@ -378,7 +259,8 @@ impl Dismissed {
             Template::ProgramRestoreAria {
                 name: &program.name,
             },
-        )));
+        )))
+        .debug_selector(move || format!("program-restore-{key}"));
         // Chaque ligne est un enfant de la zone qui défile, à la largeur du
         // contenu : la zone sait ainsi la montrer.
         div().w_full().child(
@@ -400,9 +282,14 @@ impl Render for Dismissed {
         // La zone suit le focus d'une ligne à l'autre : Tab ne mène jamais
         // à un bouton caché sous le bord.
         let focused = self
+            .rows
             .visible()
             .enumerate()
-            .find(|(_, program)| self.buttons[&program.id].is_focused(window))
+            .find(|(_, program)| {
+                self.rows
+                    .buttons(program.id)
+                    .is_some_and(|button| button.is_focused(window))
+            })
             .map(|(index, program)| (index, program.id));
         if let Some((index, id)) = focused
             && self.revealed != Some(id)
@@ -411,7 +298,7 @@ impl Render for Dismissed {
         }
         self.revealed = focused.map(|(_, id)| id);
         let colors = Appearance::colors(cx);
-        let shown: Vec<&DismissedProgram> = self.visible().collect();
+        let shown: Vec<&DismissedProgram> = self.rows.visible().collect();
         let rows: Vec<Div> = shown
             .iter()
             .enumerate()

@@ -1,109 +1,12 @@
-use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use async_channel::Sender;
-use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, px};
-use jiff::Timestamp;
-use jiff::tz::TimeZone;
-use tdj_core::format::Lang;
-use tdj_core::model::{Detection, Precision, ProgramState};
-use tdj_core::platform::{HourCycle, Weekday};
-use tdj_core::protocol::{ErrorCode, NotGameTarget, Undo};
-use tdj_store::{Dismissal, NewSession, Store};
+use gpui::{TestAppContext, VisualTestContext};
+use tdj_core::model::ProgramState;
 
+use super::super::testing::{Answer, Fixture, dismissed_for_good, played, press, redraw, wait};
+use super::super::unrecognized::Decision;
 use super::*;
-use crate::Env;
-use crate::clock::Clock;
-use crate::feed::FeedEvent;
-use crate::shell::Shell;
 use crate::theme::motion;
-
-const ENV: Env = Env {
-    lang: Lang::Fr,
-    first_weekday: Weekday::Monday,
-    hour_cycle: HourCycle::H24,
-    reduce_motion: false,
-};
-
-const SATURDAY_EVENING: &str = "2026-12-05T21:36:00Z";
-
-/// Ce que fait l'agent des commandes qu'il reçoit.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Answer {
-    /// Il les écrit et le dit, comme `run/corrections.rs`.
-    Apply,
-    /// Il les refuse.
-    Refuse,
-    /// Il ne répond pas à temps, sans rien écrire.
-    Silent,
-}
-
-/// Un agent qui écrit les corrections dans la base, comme le vrai :
-/// « Proposer de nouveau » efface le programme et ne rend pas de jeton.
-struct Agent {
-    store: Store,
-    clock: Clock,
-    answer: Answer,
-    /// Ce que met la réponse à chaque sorte de commande.
-    late: HashMap<&'static str, Duration>,
-    undos: HashMap<String, Dismissal>,
-    asked: Vec<UiMessage>,
-}
-
-fn kind(message: &UiMessage) -> &'static str {
-    match message {
-        UiMessage::RestoreDismissed { .. } => "restore_dismissed",
-        UiMessage::MarkNotGame { .. } => "mark_not_game",
-        UiMessage::Undo { .. } => "undo",
-        other => panic!("commande inattendue : {other:?}"),
-    }
-}
-
-impl Agent {
-    fn handle(&mut self, message: UiMessage) -> Result<Outcome, String> {
-        self.asked.push(message.clone());
-        match self.answer {
-            Answer::Apply => {}
-            Answer::Refuse => return Ok(Outcome::Failed(ErrorCode::Internal)),
-            Answer::Silent => return Err("pas de réponse de l'agent".to_owned()),
-        }
-        let now = self.clock.timestamp().as_millisecond();
-        Ok(match message {
-            UiMessage::RestoreDismissed { program_id, .. } => {
-                match self.store.restore_dismissed(program_id) {
-                    Ok(_) => Outcome::Done { undo: None },
-                    Err(_) => Outcome::Failed(ErrorCode::Invalid),
-                }
-            }
-            UiMessage::MarkNotGame { target, .. } => {
-                let dismissal = self.store.dismiss(target, now).unwrap();
-                let token = format!("u-{}", self.undos.len() + 1);
-                let until = dismissal.until;
-                self.undos.insert(token.clone(), dismissal);
-                Outcome::Done {
-                    undo: Some(Undo { token, until }),
-                }
-            }
-            UiMessage::Undo { undo_token, .. } => match self.undos.remove(&undo_token) {
-                Some(dismissal) if self.store.undo_dismissal(&dismissal).unwrap() => {
-                    Outcome::Done { undo: None }
-                }
-                _ => Outcome::Failed(ErrorCode::Invalid),
-            },
-            other => panic!("commande inattendue : {other:?}"),
-        })
-    }
-}
-
-struct Fixture {
-    shell: Entity<Shell>,
-    events: Sender<FeedEvent>,
-    _dir: tempfile::TempDir,
-    store: Store,
-    agent: Arc<Mutex<Agent>>,
-}
 
 /// La fenêtre, active, ouverte sur l'écran des programmes écartés. Trois
 /// programmes y sont, écartés pour de bon, le délai d'annulation passé :
@@ -116,206 +19,50 @@ fn open_with<'a>(
     cx: &'a mut TestAppContext,
     dismissed: &[&str],
 ) -> (Fixture, &'a mut VisualTestContext) {
-    let dir = tempfile::tempdir().unwrap();
-    let path: PathBuf = dir.path().join("t.db");
-    let mut store = Store::open(&path).unwrap();
-    for exe in dismissed {
-        let program = program(&store, exe);
-        store
-            .dismiss(
-                NotGameTarget::Program {
-                    program_id: program,
-                },
-                0,
-            )
-            .unwrap();
-    }
-    store.purge_expired(i64::MAX).unwrap();
-    let (events, inbox) = async_channel::unbounded();
-    let at: Timestamp = SATURDAY_EVENING.parse().unwrap();
-    let agent = Arc::new(Mutex::new(Agent {
-        store: Store::open(&path).unwrap(),
-        clock: Clock::following(at, TimeZone::UTC, cx.executor()),
-        answer: Answer::Apply,
-        late: HashMap::new(),
-        undos: HashMap::new(),
-        asked: Vec::new(),
-    }));
-    let commands = {
-        let asks = Arc::clone(&agent);
-        let late = Arc::clone(&agent);
-        Commands::with_latency(
-            Arc::new(move |message| asks.lock().unwrap().handle(message)),
-            Arc::new(move |message| {
-                let late = &late.lock().unwrap().late;
-                late.get(kind(message)).copied().unwrap_or_default()
-            }),
-        )
-    };
-    let executor = cx.executor();
-    cx.update(|cx| {
-        crate::install(cx, ENV, inbox, Some(path), commands);
-        cx.set_global(Clock::following(at, TimeZone::UTC, executor));
-    });
-    let (shell, cx) = cx.add_window_view(Shell::new);
-    cx.update(|window, _| window.activate_window());
-    shell.update_in(cx, |shell, window, cx| {
-        shell.open(Screen::Dismissed, window, cx);
-    });
-    cx.run_until_parked();
-    let fixture = Fixture {
-        shell,
-        events,
-        _dir: dir,
-        store,
-        agent,
-    };
-    (fixture, cx)
+    Fixture::open(cx, Screen::Dismissed, |store| {
+        dismissed_for_good(store, dismissed);
+    })
 }
 
-/// Un programme vu tourner une fois, non reconnu.
-fn program(store: &Store, exe: &str) -> ProgramId {
-    let program = store
-        .find_or_create_program(&format!("/jeux/{exe}"), exe, None)
-        .unwrap()
-        .id;
-    store
-        .open_session(&NewSession {
-            program_id: program,
-            started_at_ms: 1_000,
-            local_date: "2026-12-04",
-            utc_offset_min: 0,
-            detection: Detection::Heuristic,
-            precision: Precision::Full,
-        })
-        .unwrap();
-    program
+/// Ce que les tests lisent et font sur cet écran.
+trait OnScreen {
+    fn shown(&self, cx: &mut VisualTestContext) -> Vec<String>;
+    fn button(&self, cx: &mut VisualTestContext, name: &str) -> FocusHandle;
+    fn back(&self, cx: &mut VisualTestContext) -> FocusHandle;
+    /// Amène le focus sur « Proposer de nouveau » d'une ligne, puis Espace.
+    fn restore(&self, cx: &mut VisualTestContext, name: &str);
+    /// Le compte du réglage « Programmes écartés », `None` pour « Aucun ».
+    fn settings_count(&self, cx: &mut VisualTestContext) -> Option<u32>;
 }
 
-impl Fixture {
-    fn screen(&self, cx: &mut VisualTestContext) -> Entity<Dismissed> {
-        self.shell
-            .read_with(cx, |shell, _| shell.dismissed().clone())
-    }
-
+impl OnScreen for Fixture {
     fn shown(&self, cx: &mut VisualTestContext) -> Vec<String> {
-        let screen = self.screen(cx);
+        let screen = self.dismissed(cx);
         screen.read_with(cx, |screen, _| screen.shown_for_test())
     }
 
-    fn message(&self, cx: &mut VisualTestContext) -> Option<String> {
-        self.shell.read_with(cx, |shell, cx| shell.message(cx))
-    }
-
-    fn message_button(&self, cx: &mut VisualTestContext) -> Option<String> {
-        self.shell
-            .read_with(cx, |shell, cx| shell.message_button(cx))
-            .map(|(label, _)| label)
-    }
-
     fn button(&self, cx: &mut VisualTestContext, name: &str) -> FocusHandle {
-        let screen = self.screen(cx);
+        let screen = self.dismissed(cx);
         screen
             .read_with(cx, |screen, _| screen.button_for_test(name))
             .unwrap_or_else(|| panic!("pas de ligne {name}"))
     }
 
     fn back(&self, cx: &mut VisualTestContext) -> FocusHandle {
-        self.screen(cx)
-            .read_with(cx, |screen, _| screen.back_focus().clone())
+        let screen = self.dismissed(cx);
+        screen.read_with(cx, |screen, _| screen.back_focus().clone())
     }
 
-    /// Amène le focus sur « Proposer de nouveau » d'une ligne, puis Espace.
     fn restore(&self, cx: &mut VisualTestContext, name: &str) {
         let button = self.button(cx, name);
-        cx.update(|window, cx| window.focus(&button, cx));
-        press(cx, "space");
-        cx.run_until_parked();
+        self.press_button(cx, &button);
     }
 
-    /// Les messages affichés pendant `by`, chacun une fois, dans l'ordre.
-    fn told_during(&self, by: Duration, cx: &mut VisualTestContext) -> Vec<String> {
-        let mut told: Vec<String> = Vec::new();
-        let step = Duration::from_millis(250);
-        let mut waited = Duration::ZERO;
-        while waited < by {
-            if let Some(message) = self.message(cx)
-                && told.last() != Some(&message)
-            {
-                told.push(message);
-            }
-            wait(step, cx);
-            waited += step;
-        }
-        told
-    }
-
-    fn focused(&self, cx: &mut VisualTestContext, handle: &FocusHandle) -> bool {
-        cx.update(|window, _| handle.is_focused(window))
-    }
-
-    fn screen_shown(&self, cx: &mut VisualTestContext) -> Screen {
-        self.shell.read_with(cx, |shell, _| shell.screen())
-    }
-
-    fn answer(&self, answer: Answer) {
-        self.agent.lock().unwrap().answer = answer;
-    }
-
-    fn late(&self, kind: &'static str, by: Duration) {
-        self.agent.lock().unwrap().late.insert(kind, by);
-    }
-
-    fn asked(&self) -> Vec<UiMessage> {
-        self.agent.lock().unwrap().asked.clone()
-    }
-
-    fn id(&self, name: &str) -> ProgramId {
-        self.store
-            .connection()
-            .query_row(
-                "SELECT id FROM program WHERE display_name = ?1",
-                [name],
-                |row| row.get(0),
-            )
-            .map(ProgramId)
-            .unwrap()
-    }
-
-    /// Le compte du réglage « Programmes écartés », `None` pour « Aucun ».
     fn settings_count(&self, cx: &mut VisualTestContext) -> Option<u32> {
         self.shell.read_with(cx, |shell, cx| {
             shell.settings().read(cx).dismissed_for_test()
         })
     }
-
-    fn open_screen(&self, cx: &mut VisualTestContext, screen: Screen) {
-        self.shell
-            .update_in(cx, |shell, window, cx| shell.open(screen, window, cx));
-        cx.run_until_parked();
-    }
-}
-
-/// Une vraie frappe : touche enfoncée, puis relâchée ; Entrée et Espace
-/// agissent au relâchement.
-fn press(cx: &mut VisualTestContext, key: &'static str) {
-    let keystroke = Keystroke::parse(key).expect("touche valide");
-    cx.simulate_event(KeyDownEvent {
-        keystroke: keystroke.clone(),
-        is_held: false,
-        prefer_character_input: false,
-    });
-    cx.simulate_event(KeyUpEvent { keystroke });
-}
-
-fn wait(by: Duration, cx: &mut VisualTestContext) {
-    cx.executor().advance_clock(by);
-    cx.run_until_parked();
-}
-
-fn redraw(cx: &mut VisualTestContext) {
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
 }
 
 const DISCORD: &str = "Discord.exe";
@@ -445,8 +192,7 @@ fn a_late_write_withdraws_the_refusal(cx: &mut TestAppContext) {
     assert_eq!(fixture.message(cx), Some(refused_text(OBS)));
     let obs = fixture.id(OBS);
     fixture.store.restore_dismissed(obs).unwrap();
-    fixture.events.try_send(FeedEvent::DataChanged).unwrap();
-    cx.run_until_parked();
+    fixture.data_changed(cx);
     assert_eq!(fixture.shown(cx), [DISCORD, TERRA]);
     assert_eq!(fixture.message(cx), None);
 }
@@ -467,25 +213,40 @@ fn a_confirmation_waits_for_a_refusal(cx: &mut TestAppContext) {
     );
 }
 
+/// Le même refus, redit pendant qu'il est affiché : il ne se redit pas, et
+/// part à son heure.
+#[gpui::test]
+fn the_same_refusal_is_not_told_twice(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx);
+    fixture.answer(Answer::Refuse);
+    fixture.restore(cx, OBS);
+    wait(Duration::from_secs(4), cx);
+    fixture.restore(cx, OBS);
+    assert_eq!(fixture.message(cx), Some(refused_text(OBS)));
+    wait(
+        motion::UNDO_DELAY - Duration::from_secs(4) + motion::FAST,
+        cx,
+    );
+    assert_eq!(fixture.message(cx), None);
+    wait(motion::UNDO_DELAY, cx);
+    assert_eq!(fixture.message(cx), None, "il ne revient pas");
+}
+
 /// Un écart encore annulable, demandé depuis les programmes non reconnus :
 /// son message garde « Annuler », et celui de « Proposer de nouveau » le
 /// suit. L'écart, dans son délai, n'est pas encore dans la liste.
 #[gpui::test]
 fn the_message_waits_for_an_undo_still_offered(cx: &mut TestAppContext) {
     let (fixture, cx) = open(cx);
-    program(&fixture.store, "zeta.exe");
-    fixture.events.try_send(FeedEvent::DataChanged).unwrap();
-    cx.run_until_parked();
+    played(&fixture.store, "zeta.exe", &[("2026-12-04", 10)]);
+    fixture.data_changed(cx);
     fixture.open_screen(cx, Screen::Unrecognized);
-    let back = fixture.shell.read_with(cx, |shell, cx| {
-        shell.unrecognized().read(cx).back_focus().clone()
+    let not_a_game = fixture.unrecognized(cx).read_with(cx, |screen, _| {
+        screen
+            .button_for_test("zeta.exe", Decision::NotGame)
+            .unwrap()
     });
-    // Au clavier : le lien de retour, « C'est un jeu », « Ce n'est pas un
-    // jeu ».
-    cx.update(|window, cx| window.focus(&back, cx));
-    cx.simulate_keystrokes("tab tab");
-    press(cx, "space");
-    cx.run_until_parked();
+    fixture.press_button(cx, &not_a_game);
     let dismissed = "zeta.exe ne sera plus proposé. Temps observé effacé.";
     assert_eq!(fixture.message(cx).as_deref(), Some(dismissed));
 
@@ -517,6 +278,20 @@ fn a_refusal_no_longer_true_gives_way(cx: &mut TestAppContext) {
     assert_eq!(fixture.message(cx), Some(restored_text(OBS)));
 }
 
+/// Le bouton « Proposer de nouveau » de `name` est-il tout entier dans la
+/// zone qui défile, telle qu'elle vient d'être dessinée ?
+fn in_view(fixture: &Fixture, cx: &mut VisualTestContext, name: &str) -> bool {
+    let key = fixture.id(name).0;
+    let selector: &'static str = Box::leak(format!("program-restore-{key}").into_boxed_str());
+    let area = cx
+        .debug_bounds("screen-dismissed")
+        .expect("la zone est dessinée");
+    let button = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{name} n'est pas dessiné"));
+    area.top() <= button.top() && button.bottom() <= area.bottom()
+}
+
 /// 137 programmes : l'en-tête reste, seules les lignes défilent, et la zone
 /// suit le focus jusqu'à la dernière ligne.
 #[gpui::test]
@@ -525,17 +300,17 @@ fn a_long_list_follows_the_focus(cx: &mut TestAppContext) {
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     let (fixture, cx) = open_with(cx, &names);
     redraw(cx);
-    let scroll = fixture
-        .screen(cx)
-        .read_with(cx, |screen, _| screen.scroll_for_test().clone());
-    assert_eq!(scroll.offset_y(), px(0.));
+    assert!(in_view(&fixture, cx, "programme-000.exe"));
+    assert!(!in_view(&fixture, cx, "programme-136.exe"));
     let last = fixture.button(cx, "programme-136.exe");
     cx.update(|window, cx| window.focus(&last, cx));
     redraw(cx);
     redraw(cx);
-    assert!(scroll.offset_y() < px(-5000.), "{:?}", scroll.offset_y());
+    assert!(in_view(&fixture, cx, "programme-136.exe"));
     // Proposé de nouveau, il laisse le focus à la précédente, visible.
     fixture.restore(cx, "programme-136.exe");
+    redraw(cx);
     let previous = fixture.button(cx, "programme-135.exe");
     assert!(fixture.focused(cx, &previous));
+    assert!(in_view(&fixture, cx, "programme-135.exe"));
 }

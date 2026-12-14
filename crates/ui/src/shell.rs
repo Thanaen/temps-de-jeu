@@ -245,9 +245,6 @@ impl Shell {
             if from == Screen::Unrecognized {
                 self.unrecognized.update(cx, |screen, _| screen.leave());
             }
-            if from == Screen::Dismissed {
-                self.dismissed.update(cx, |screen, _| screen.leave());
-            }
             self.enter(screen, from, window, cx);
             cx.notify();
         }

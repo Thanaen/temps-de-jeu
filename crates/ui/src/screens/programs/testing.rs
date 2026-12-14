@@ -1,0 +1,391 @@
+//! Ce que partagent les tests des écrans de programmes : un agent qui écrit
+//! les corrections dans la base comme le vrai, la fenêtre ouverte sur un
+//! écran, et les gestes de l'utilisateur.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_channel::Sender;
+use gpui::{
+    Entity, FocusHandle, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext,
+};
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use tdj_core::format::Lang;
+use tdj_core::model::{Detection, Precision, ProgramId};
+use tdj_core::platform::{HourCycle, Weekday};
+use tdj_core::protocol::{ErrorCode, NotGameTarget, Outcome, UiMessage, Undo};
+use tdj_store::{Dismissal, NewSession, Refused, Store};
+
+use super::dismissed::Dismissed;
+use super::unrecognized::Unrecognized;
+use crate::Env;
+use crate::clock::Clock;
+use crate::commands::Commands;
+use crate::feed::FeedEvent;
+use crate::shell::Shell;
+use crate::tab::Screen;
+
+const ENV: Env = Env {
+    lang: Lang::Fr,
+    first_weekday: Weekday::Monday,
+    hour_cycle: HourCycle::H24,
+    reduce_motion: false,
+};
+
+const SATURDAY_EVENING: &str = "2026-12-05T21:36:00Z";
+
+/// Ce que fait l'agent des commandes qu'il reçoit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Answer {
+    /// Il les écrit et le dit, comme `run/corrections.rs`.
+    Apply,
+    /// Il les écrit, mais sa réponse se perd.
+    ApplyUnanswered,
+    /// Il les écrit, puis la base devient illisible pour l'interface.
+    ApplyThenUnreadable,
+    /// Il les refuse.
+    Refuse,
+    /// Il ne répond pas à temps, sans rien écrire.
+    Silent,
+}
+
+/// Un agent qui écrit les corrections dans la base, comme le vrai : un
+/// jeton d'annulation vaut jusqu'à son échéance, à son horloge, qui avance
+/// avec celle des tests, et une correction contraire à l'état est refusée.
+struct Agent {
+    store: Store,
+    clock: Clock,
+    answer: Answer,
+    /// Ce que met la réponse à chaque sorte de commande.
+    late: HashMap<&'static str, Duration>,
+    undos: HashMap<String, Dismissal>,
+    asked: Vec<UiMessage>,
+}
+
+/// La sorte d'une commande, comme `late` la nomme.
+fn kind(message: &UiMessage) -> &'static str {
+    match message {
+        UiMessage::MarkGame { .. } => "mark_game",
+        UiMessage::MarkNotGame { .. } => "mark_not_game",
+        UiMessage::Undo { .. } => "undo",
+        UiMessage::RestoreDismissed { .. } => "restore_dismissed",
+        other => panic!("commande inattendue : {other:?}"),
+    }
+}
+
+/// La réponse de l'agent à une écriture, refus compris.
+fn outcome<T>(written: tdj_store::Result<T>, done: impl FnOnce(T) -> Outcome) -> Outcome {
+    match written {
+        Ok(written) => done(written),
+        Err(tdj_store::Error::Refused(Refused::NotFound)) => Outcome::Failed(ErrorCode::NotFound),
+        Err(tdj_store::Error::Refused(Refused::Invalid)) => Outcome::Failed(ErrorCode::Invalid),
+        Err(e) => panic!("écriture de l'agent : {e}"),
+    }
+}
+
+impl Agent {
+    fn handle(&mut self, message: UiMessage) -> Result<Outcome, String> {
+        self.asked.push(message.clone());
+        match self.answer {
+            Answer::Apply | Answer::ApplyUnanswered | Answer::ApplyThenUnreadable => {}
+            Answer::Refuse => return Ok(Outcome::Failed(ErrorCode::Internal)),
+            Answer::Silent => return Err("pas de réponse de l'agent".to_owned()),
+        }
+        let now = self.clock.timestamp().as_millisecond();
+        let outcome = match message {
+            UiMessage::MarkNotGame { target, .. } => {
+                outcome(self.store.dismiss(target, now), |dismissal| {
+                    let token = format!("u-{}", self.undos.len() + 1);
+                    let until = dismissal.until;
+                    self.undos.insert(token.clone(), dismissal);
+                    Outcome::Done {
+                        undo: Some(Undo { token, until }),
+                    }
+                })
+            }
+            UiMessage::MarkGame {
+                program_id,
+                game_id,
+                ..
+            } => outcome(self.store.mark_game(program_id, game_id, now), |_| {
+                Outcome::Done { undo: None }
+            }),
+            UiMessage::RestoreDismissed { program_id, .. } => {
+                outcome(self.store.restore_dismissed(program_id), |_| {
+                    Outcome::Done { undo: None }
+                })
+            }
+            UiMessage::Undo { undo_token, .. } => match self.undos.get(&undo_token) {
+                Some(dismissal)
+                    if now < dismissal.until && self.store.undo_dismissal(dismissal).unwrap() =>
+                {
+                    self.undos.remove(&undo_token);
+                    Outcome::Done { undo: None }
+                }
+                _ => Outcome::Failed(ErrorCode::Invalid),
+            },
+            other => panic!("commande inattendue : {other:?}"),
+        };
+        match self.answer {
+            Answer::ApplyUnanswered => Err("réponse perdue".to_owned()),
+            Answer::ApplyThenUnreadable => {
+                self.store
+                    .connection()
+                    .execute_batch("ALTER TABLE session RENAME TO session_away")
+                    .unwrap();
+                Ok(outcome)
+            }
+            _ => Ok(outcome),
+        }
+    }
+}
+
+/// La fenêtre, active, son agent et la base, que le test écrit aussi.
+pub(super) struct Fixture {
+    pub(super) shell: Entity<Shell>,
+    pub(super) events: Sender<FeedEvent>,
+    _dir: tempfile::TempDir,
+    pub(super) store: Store,
+    agent: Arc<Mutex<Agent>>,
+}
+
+impl Fixture {
+    /// La fenêtre ouverte sur `screen`, la base remplie par `fill`.
+    pub(super) fn open(
+        cx: &mut TestAppContext,
+        screen: Screen,
+        fill: impl FnOnce(&mut Store),
+    ) -> (Fixture, &mut VisualTestContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path: PathBuf = dir.path().join("t.db");
+        let mut store = Store::open(&path).unwrap();
+        fill(&mut store);
+        let (events, inbox) = async_channel::unbounded();
+        let at: Timestamp = SATURDAY_EVENING.parse().unwrap();
+        let agent = Arc::new(Mutex::new(Agent {
+            store: Store::open(&path).unwrap(),
+            clock: Clock::following(at, TimeZone::UTC, cx.executor()),
+            answer: Answer::Apply,
+            late: HashMap::new(),
+            undos: HashMap::new(),
+            asked: Vec::new(),
+        }));
+        let commands = {
+            let asks = Arc::clone(&agent);
+            let late = Arc::clone(&agent);
+            Commands::with_latency(
+                Arc::new(move |message| asks.lock().unwrap().handle(message)),
+                Arc::new(move |message| {
+                    let late = &late.lock().unwrap().late;
+                    late.get(kind(message)).copied().unwrap_or_default()
+                }),
+            )
+        };
+        let executor = cx.executor();
+        cx.update(|cx| {
+            crate::install(cx, ENV, inbox, Some(path), commands);
+            cx.set_global(Clock::following(at, TimeZone::UTC, executor));
+        });
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        cx.update(|window, _| window.activate_window());
+        shell.update_in(cx, |shell, window, cx| shell.open(screen, window, cx));
+        cx.run_until_parked();
+        let fixture = Fixture {
+            shell,
+            events,
+            _dir: dir,
+            store,
+            agent,
+        };
+        (fixture, cx)
+    }
+
+    pub(super) fn unrecognized(&self, cx: &mut VisualTestContext) -> Entity<Unrecognized> {
+        self.shell
+            .read_with(cx, |shell, _| shell.unrecognized().clone())
+    }
+
+    pub(super) fn dismissed(&self, cx: &mut VisualTestContext) -> Entity<Dismissed> {
+        self.shell
+            .read_with(cx, |shell, _| shell.dismissed().clone())
+    }
+
+    pub(super) fn screen_shown(&self, cx: &mut VisualTestContext) -> Screen {
+        self.shell.read_with(cx, |shell, _| shell.screen())
+    }
+
+    pub(super) fn open_screen(&self, cx: &mut VisualTestContext, screen: Screen) {
+        self.shell
+            .update_in(cx, |shell, window, cx| shell.open(screen, window, cx));
+        cx.run_until_parked();
+    }
+
+    /// La base a changé : l'agent le publie.
+    pub(super) fn data_changed(&self, cx: &mut VisualTestContext) {
+        self.events.try_send(FeedEvent::DataChanged).unwrap();
+        cx.run_until_parked();
+    }
+
+    pub(super) fn message(&self, cx: &mut VisualTestContext) -> Option<String> {
+        self.shell.read_with(cx, |shell, cx| shell.message(cx))
+    }
+
+    /// Le libellé du bouton du message, s'il en a un.
+    pub(super) fn message_button(&self, cx: &mut VisualTestContext) -> Option<String> {
+        self.message_button_focus(cx).map(|(label, _)| label)
+    }
+
+    pub(super) fn message_button_focus(
+        &self,
+        cx: &mut VisualTestContext,
+    ) -> Option<(String, FocusHandle)> {
+        self.shell
+            .read_with(cx, |shell, cx| shell.message_button(cx))
+    }
+
+    /// Amène le focus sur le bouton du message, puis Entrée.
+    pub(super) fn press_message_button(&self, cx: &mut VisualTestContext) {
+        let (_, button) = self
+            .message_button_focus(cx)
+            .expect("le message propose d'annuler");
+        cx.update(|window, cx| window.focus(&button, cx));
+        press(cx, "enter");
+        cx.run_until_parked();
+    }
+
+    /// Ctrl+Z, ou Cmd+Z sous macOS : la touche que la coquille lie.
+    pub(super) fn ctrl_z(&self, cx: &mut VisualTestContext) {
+        cx.simulate_keystrokes(crate::shell::UNDO_KEY);
+        cx.run_until_parked();
+    }
+
+    /// Amène le focus sur `button`, puis Espace.
+    pub(super) fn press_button(&self, cx: &mut VisualTestContext, button: &FocusHandle) {
+        cx.update(|window, cx| window.focus(button, cx));
+        press(cx, "space");
+        cx.run_until_parked();
+    }
+
+    /// Les messages affichés pendant `by`, chacun une fois, dans l'ordre.
+    pub(super) fn told_during(&self, by: Duration, cx: &mut VisualTestContext) -> Vec<String> {
+        let mut told: Vec<String> = Vec::new();
+        let step = Duration::from_millis(250);
+        let mut waited = Duration::ZERO;
+        while waited < by {
+            if let Some(message) = self.message(cx)
+                && told.last() != Some(&message)
+            {
+                told.push(message);
+            }
+            wait(step, cx);
+            waited += step;
+        }
+        told
+    }
+
+    pub(super) fn focused(&self, cx: &mut VisualTestContext, handle: &FocusHandle) -> bool {
+        cx.update(|window, _| handle.is_focused(window))
+    }
+
+    pub(super) fn answer(&self, answer: Answer) {
+        self.agent.lock().unwrap().answer = answer;
+    }
+
+    /// Les réponses à `kind` arrivent après `by`.
+    pub(super) fn late(&self, kind: &'static str, by: Duration) {
+        self.agent.lock().unwrap().late.insert(kind, by);
+    }
+
+    pub(super) fn asked(&self) -> Vec<UiMessage> {
+        self.agent.lock().unwrap().asked.clone()
+    }
+
+    pub(super) fn id(&self, name: &str) -> ProgramId {
+        self.store
+            .connection()
+            .query_row(
+                "SELECT id FROM program WHERE display_name = ?1",
+                [name],
+                |row| row.get(0),
+            )
+            .map(ProgramId)
+            .unwrap()
+    }
+}
+
+/// Un programme non reconnu et ses sessions closes : (jour, minutes
+/// actives), chacune commencée à 20 h.
+pub(super) fn played(store: &Store, exe: &str, sessions: &[(&str, i64)]) -> ProgramId {
+    let program = store
+        .find_or_create_program(&format!("/jeux/{exe}"), exe, None)
+        .unwrap()
+        .id;
+    for (day, minutes) in sessions {
+        let date: Date = day.parse().unwrap();
+        let started_at_ms = TimeZone::UTC
+            .to_timestamp(date.at(20, 0, 0, 0))
+            .unwrap()
+            .as_millisecond();
+        let id = store
+            .open_session(&NewSession {
+                program_id: program,
+                started_at_ms,
+                local_date: day,
+                utc_offset_min: 0,
+                detection: Detection::Heuristic,
+                precision: Precision::Full,
+            })
+            .unwrap();
+        store
+            .connection()
+            .execute(
+                "UPDATE session SET active_ms = ?2, launched_ms = ?2, is_open = 0 WHERE id = ?1",
+                rusqlite::params![id.0, minutes * 60_000],
+            )
+            .unwrap();
+    }
+    program
+}
+
+/// Des programmes vus tourner une fois, écartés pour de bon : le délai
+/// d'annulation passé, la purge les a réduits à leur nom.
+pub(super) fn dismissed_for_good(store: &mut Store, names: &[&str]) {
+    for exe in names {
+        let program = played(store, exe, &[("2026-12-04", 10)]);
+        store
+            .dismiss(
+                NotGameTarget::Program {
+                    program_id: program,
+                },
+                0,
+            )
+            .unwrap();
+    }
+    store.purge_expired(i64::MAX).unwrap();
+}
+
+/// Une vraie frappe : touche enfoncée, puis relâchée ; Entrée et Espace
+/// agissent au relâchement.
+pub(super) fn press(cx: &mut VisualTestContext, key: &'static str) {
+    let keystroke = Keystroke::parse(key).expect("touche valide");
+    cx.simulate_event(KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(KeyUpEvent { keystroke });
+}
+
+pub(super) fn wait(by: Duration, cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(by);
+    cx.run_until_parked();
+}
+
+pub(super) fn redraw(cx: &mut VisualTestContext) {
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+}
