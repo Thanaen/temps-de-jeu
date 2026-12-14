@@ -11,27 +11,15 @@ use crate::report;
 /// La réponse à `message`, après l'avoir appliqué à `store`. `hello` n'en
 /// appelle pas, ni les corrections que sert `Agent::correct`.
 pub fn answer(message: &UiMessage, store: &Store) -> Option<AgentMessage> {
-    let not_yet = Outcome::Failed(ErrorCode::Internal);
-    let (request_id, outcome) = match message {
-        UiMessage::Hello(_)
-        | UiMessage::MarkNotGame { .. }
-        | UiMessage::MarkGame { .. }
-        | UiMessage::Undo { .. }
-        | UiMessage::RestoreDismissed { .. }
-        | UiMessage::RenameGame { .. }
-        | UiMessage::MergeGames { .. }
-        | UiMessage::SplitGame { .. }
-        | UiMessage::DeleteSession { .. }
-        | UiMessage::DeleteGame { .. } => return None,
-        UiMessage::Quit { request_id } => (*request_id, Outcome::Done { undo: None }),
-        UiMessage::SetSetting {
-            request_id,
-            key,
-            value,
-        } => (*request_id, set(store, key, value)),
-        UiMessage::WipeAll { request_id, .. } | UiMessage::RefreshMetadata { request_id, .. } => {
-            (*request_id, not_yet)
-        }
+    if message.is_correction() {
+        return None;
+    }
+    let request_id = message.request_id()?;
+    let outcome = match message {
+        UiMessage::Quit { .. } => Outcome::Done { undo: None },
+        UiMessage::SetSetting { key, value, .. } => set(store, key, value),
+        // `wipe_all` et `refresh_metadata` arrivent avec leur lot.
+        _ => Outcome::Failed(ErrorCode::Internal),
     };
     Some(AgentMessage::Result(CommandResult {
         request_id,

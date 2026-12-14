@@ -64,8 +64,17 @@ struct Applied {
     undo: Option<Undo>,
 }
 
-impl Applied {
-    fn forget(identity: String) -> Applied {
+/// Une correction sans rien à oublier ni à annuler.
+impl From<()> for Applied {
+    fn from((): ()) -> Applied {
+        Applied::default()
+    }
+}
+
+/// Une correction qui change la décision prise pour un programme, rendu
+/// par son identité.
+impl From<String> for Applied {
+    fn from(identity: String) -> Applied {
         Applied {
             forget: vec![identity],
             undo: None,
@@ -85,84 +94,59 @@ where
     /// Applique une correction de l'interface ; `None` si `message` n'en est
     /// pas une. Le sondage suivant en tire les sessions et l'état en direct.
     pub fn correct(&mut self, message: &UiMessage) -> Option<CommandResult> {
+        let request_id = message.request_id()?;
         let now = self.probe.clock.now().0;
-        let (request_id, applied) = match message {
-            UiMessage::MarkNotGame { request_id, target } => (
-                *request_id,
-                self.store
-                    .dismiss(*target, now)
-                    .map(|erasure| self.erased(erasure, now)),
-            ),
-            UiMessage::DeleteSession {
-                request_id,
-                session_id,
-            } => (
-                *request_id,
-                self.store
-                    .delete_session(*session_id, now)
-                    .map(|erasure| self.erased(erasure, now)),
-            ),
-            UiMessage::DeleteGame {
-                request_id,
-                game_id,
-            } => (
-                *request_id,
-                self.store
-                    .delete_game(*game_id, now)
-                    .map(|erasure| self.erased(erasure, now)),
-            ),
-            UiMessage::RenameGame {
-                request_id,
-                game_id,
-                name,
-            } => (
-                *request_id,
-                self.store
-                    .rename_game(*game_id, name)
-                    .map(|()| Applied::default()),
-            ),
+        let applied = match message {
+            UiMessage::MarkNotGame { target, .. } => {
+                let erased = self.store.dismiss(*target, now);
+                erased.map(|erasure| self.erased(erasure, now))
+            }
+            UiMessage::DeleteSession { session_id, .. } => {
+                let erased = self.store.delete_session(*session_id, now);
+                erased.map(|erasure| self.erased(erasure, now))
+            }
+            UiMessage::DeleteGame { game_id, .. } => {
+                let erased = self.store.delete_game(*game_id, now);
+                erased.map(|erasure| self.erased(erasure, now))
+            }
+            UiMessage::RenameGame { game_id, name, .. } => {
+                self.store.rename_game(*game_id, name).map(Applied::from)
+            }
             UiMessage::MergeGames {
-                request_id,
                 source_id,
                 target_id,
-            } => (
-                *request_id,
-                self.store
-                    .merge_games(*source_id, *target_id)
-                    .map(|()| Applied::default()),
-            ),
-            UiMessage::SplitGame {
-                request_id,
-                game_id,
-            } => (
-                *request_id,
-                self.store.split_game(*game_id).map(|()| Applied::default()),
-            ),
+                ..
+            } => self
+                .store
+                .merge_games(*source_id, *target_id)
+                .map(Applied::from),
+            UiMessage::SplitGame { game_id, .. } => {
+                self.store.split_game(*game_id).map(Applied::from)
+            }
             UiMessage::MarkGame {
-                request_id,
                 program_id,
                 game_id,
-            } => (
-                *request_id,
-                self.store
-                    .mark_game(*program_id, *game_id, now)
-                    .map(Applied::forget),
-            ),
-            UiMessage::RestoreDismissed {
-                request_id,
-                program_id,
-            } => (
-                *request_id,
-                self.store
-                    .restore_dismissed(*program_id)
-                    .map(Applied::forget),
-            ),
-            UiMessage::Undo {
-                request_id,
-                undo_token,
-            } => (*request_id, self.undo(undo_token, now)),
-            _ => return None,
+                ..
+            } => self
+                .store
+                .mark_game(*program_id, *game_id, now)
+                .map(Applied::from),
+            UiMessage::RestoreDismissed { program_id, .. } => {
+                self.store.restore_dismissed(*program_id).map(Applied::from)
+            }
+            UiMessage::Undo { undo_token, .. } => self.undo(undo_token, now),
+            UiMessage::Hello(_)
+            | UiMessage::WipeAll { .. }
+            | UiMessage::SetSetting { .. }
+            | UiMessage::RefreshMetadata { .. }
+            | UiMessage::Quit { .. } => {
+                debug_assert!(!message.is_correction(), "{message:?}");
+                return None;
+            }
         };
+        // `commands::answer` laisse à `correct` ce que `is_correction`
+        // désigne : les deux listes doivent s'accorder.
+        debug_assert!(message.is_correction(), "{message:?}");
         let outcome = match applied {
             Ok(Applied { forget, undo }) => {
                 // Leur session se clôt ou continue au sondage suivant, qui

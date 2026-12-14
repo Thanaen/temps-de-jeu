@@ -17,25 +17,14 @@ use super::super::tests::{
 
 /// Le résultat de la correction, qui reprend le numéro de la requête.
 pub(super) fn outcome(agent: &mut TestAgent, message: UiMessage) -> Outcome {
-    let request_id = match &message {
-        UiMessage::MarkNotGame { request_id, .. }
-        | UiMessage::MarkGame { request_id, .. }
-        | UiMessage::RestoreDismissed { request_id, .. }
-        | UiMessage::RenameGame { request_id, .. }
-        | UiMessage::MergeGames { request_id, .. }
-        | UiMessage::SplitGame { request_id, .. }
-        | UiMessage::DeleteSession { request_id, .. }
-        | UiMessage::DeleteGame { request_id, .. }
-        | UiMessage::Undo { request_id, .. } => *request_id,
-        other => panic!("pas une correction : {other:?}"),
-    };
+    assert!(message.is_correction(), "pas une correction : {message:?}");
     let CommandResult {
         request_id: echoed,
         outcome,
     } = agent
         .correct(&message)
         .expect("une correction a un résultat");
-    assert_eq!(echoed, request_id);
+    assert_eq!(Some(echoed), message.request_id());
     outcome
 }
 
