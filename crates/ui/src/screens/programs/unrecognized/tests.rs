@@ -3,7 +3,7 @@ use std::time::Duration;
 use gpui::{TestAppContext, VisualTestContext};
 use tdj_core::protocol::NotGameTarget;
 
-use super::super::testing::{Answer, Fixture, played, press, wait};
+use super::super::testing::{Answer, Fixture, played, press, redraw, wait};
 use super::*;
 use crate::theme::motion;
 
@@ -232,6 +232,23 @@ fn it_is_a_game_applies_at_once_without_undo(cx: &mut TestAppContext) {
     let previous = fixture.button(cx, TERRA, Decision::Game);
     assert!(fixture.focused(cx, &previous));
     assert_eq!(fixture.store.unrecognized_pending().unwrap(), 1);
+}
+
+/// Un double clic sur « C'est un jeu » ne décide que le programme visé :
+/// la ligne suivante, venue sous le pointeur, attend toujours.
+#[gpui::test]
+fn a_double_click_decides_only_one_program(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx);
+    redraw(cx);
+    let at = fixture.double_click(cx, "program-game", TERRA);
+    let asked = fixture.asked();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    let under = cx.debug_bounds(fixture.selector("program-game", BLENDER));
+    assert!(
+        under.is_some_and(|bounds| bounds.contains(&at)),
+        "{BLENDER} est venu sous le pointeur"
+    );
+    assert_eq!(fixture.shown(cx), [BLENDER]);
 }
 
 /// Un jeu reconnu pendant qu'un écart attend : le message de l'écart reste

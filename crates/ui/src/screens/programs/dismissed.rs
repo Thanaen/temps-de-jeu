@@ -20,9 +20,8 @@ mod tests;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div,
+    ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, IntoElement, ParentElement as _,
+    Render, Styled as _, Window, div,
 };
 use tdj_core::model::ProgramId;
 use tdj_core::protocol::{Outcome, UiMessage};
@@ -30,9 +29,8 @@ use tdj_store::DismissedProgram;
 
 use super::rows::{Named, Rows, Taken};
 use super::teller::Teller;
-use super::{BOTTOM, column, header, page, program_row};
+use super::{BOTTOM, column, header, page, program_row, row_button};
 use crate::appearance::Appearance;
-use crate::button::secondary_button;
 use crate::commands::Commands;
 use crate::data::Database;
 use crate::feed::Feed;
@@ -245,22 +243,18 @@ impl Dismissed {
         let id = program.id;
         let key = id.0 as u64;
         let i18n = cx.global::<I18n>();
-        let button = secondary_button(
+        let button = row_button(
             ("program-restore", key),
             i18n.text(Text::ProgramRestore),
+            i18n.template(Template::ProgramRestoreAria {
+                name: &program.name,
+            }),
             self.rows.buttons(id).expect("chaque ligne a son bouton"),
-            colors.bg_app,
             colors,
             cx.listener(move |screen, _: &ClickEvent, window, cx| {
                 screen.restore(id, window, cx);
             }),
-        )
-        .aria_label(SharedString::from(i18n.template(
-            Template::ProgramRestoreAria {
-                name: &program.name,
-            },
-        )))
-        .debug_selector(move || format!("program-restore-{key}"));
+        );
         // Chaque ligne est un enfant de la zone qui défile, à la largeur du
         // contenu : la zone sait ainsi la montrer.
         div().w_full().child(

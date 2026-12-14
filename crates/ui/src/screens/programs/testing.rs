@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use async_channel::Sender;
 use gpui::{
-    Entity, FocusHandle, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext,
+    Entity, FocusHandle, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseUpEvent, TestAppContext, VisualTestContext,
 };
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -302,6 +303,46 @@ impl Fixture {
 
     pub(super) fn asked(&self) -> Vec<UiMessage> {
         self.agent.lock().unwrap().asked.clone()
+    }
+
+    /// Le sélecteur du bouton `button` de la ligne de `name` : celui que
+    /// lui donne `row_button`.
+    pub(super) fn selector(&self, button: &str, name: &str) -> &'static str {
+        let key = self.id(name).0;
+        Box::leak(format!("{button}-{key}").into_boxed_str())
+    }
+
+    /// Un double clic au milieu du bouton `button` de la ligne de `name`,
+    /// comme le fait une souris : le second clic arrive après que l'écran
+    /// s'est redessiné. Rend le point cliqué.
+    pub(super) fn double_click(
+        &self,
+        cx: &mut VisualTestContext,
+        button: &str,
+        name: &str,
+    ) -> gpui::Point<gpui::Pixels> {
+        let selector = self.selector(button, name);
+        let at = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} n'est pas dessiné"))
+            .center();
+        for click_count in [1, 2] {
+            cx.simulate_event(MouseDownEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers: Modifiers::none(),
+                click_count,
+                first_mouse: false,
+            });
+            cx.simulate_event(MouseUpEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers: Modifiers::none(),
+                click_count,
+            });
+            redraw(cx);
+        }
+        at
     }
 
     pub(super) fn id(&self, name: &str) -> ProgramId {

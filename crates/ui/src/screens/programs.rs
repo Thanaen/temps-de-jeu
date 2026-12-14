@@ -14,9 +14,12 @@ pub mod unrecognized;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Div, FontWeight, IntoElement, ParentElement as _, Stateful, Styled as _, div, px, relative,
+    App, ClickEvent, Div, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Window, div, px, relative,
 };
 
+use crate::button::secondary_button;
 use crate::icon::Icon;
 use crate::name::{NameStyle, program_label};
 use crate::text::{dots, exposed, page_title};
@@ -133,6 +136,34 @@ fn program_row(
         .child(program_icon(colors))
         .child(text)
         .child(div().flex_none().flex().gap(space::S4).children(actions))
+}
+
+/// Un bouton de ligne, `name` sur la ligne `key`, lu `aria`. Sa décision ne
+/// se défait pas toujours : la ligne part au premier clic et la suivante
+/// glisse sous le pointeur, où le second clic d'un double clic la
+/// déciderait sans qu'on l'ait visée. Ce second clic est ignoré.
+fn row_button(
+    (name, key): (&'static str, u64),
+    label: String,
+    aria: String,
+    focus: &FocusHandle,
+    colors: &Colors,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    secondary_button(
+        (name, key),
+        label,
+        focus,
+        colors.bg_app,
+        colors,
+        move |event, window, cx| {
+            if event.click_count() == 1 {
+                on_click(event, window, cx);
+            }
+        },
+    )
+    .aria_label(SharedString::from(aria))
+    .debug_selector(move || format!("{name}-{key}"))
 }
 
 /// Le pavé de 40 px qui tient lieu de jaquette : un programme n'en a pas.

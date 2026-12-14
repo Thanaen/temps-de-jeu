@@ -26,8 +26,8 @@ mod tests;
 use std::time::Duration;
 
 use gpui::{
-    App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, IntoElement, Render,
-    SharedString, StatefulInteractiveElement as _, Task, Window,
+    App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, IntoElement, Render, Task,
+    Window,
 };
 use jiff::civil::Date;
 use tdj_core::model::{ProgramId, ProgramState};
@@ -36,9 +36,8 @@ use tdj_store::UnrecognizedProgram;
 
 use super::rows::{Named, Rows, Taken};
 use super::teller::Teller;
-use super::{page, program_row};
+use super::{page, program_row, row_button};
 use crate::appearance::Appearance;
-use crate::button::secondary_button;
 use crate::clock::Clock;
 use crate::commands::Commands;
 use crate::data::Database;
@@ -579,17 +578,16 @@ impl Unrecognized {
         ];
         let buttons = self.rows.buttons(id).expect("chaque ligne a ses boutons");
         let actions = Decision::ALL.map(|decision| {
-            secondary_button(
+            row_button(
                 (decision.id(), key),
                 decision.label(i18n),
+                decision.aria(&program.name, i18n),
                 buttons.get(decision),
-                colors.bg_app,
                 colors,
                 cx.listener(move |screen, _: &ClickEvent, window, cx| {
                     screen.decide(id, decision, window, cx);
                 }),
             )
-            .aria_label(SharedString::from(decision.aria(&program.name, i18n)))
         });
         program_row(key, &program.name, Some(details), actions, colors)
     }

@@ -84,6 +84,23 @@ fn the_dismissed_programs_are_listed_by_name(cx: &mut TestAppContext) {
     assert_eq!(fixture.screen_shown(cx).tab(), Tab::Settings);
 }
 
+/// Un double clic sur « Proposer de nouveau » ne propose que le programme
+/// visé : la ligne suivante, venue sous le pointeur, reste.
+#[gpui::test]
+fn a_double_click_suggests_only_one_program(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx);
+    redraw(cx);
+    let at = fixture.double_click(cx, "program-restore", OBS);
+    let asked = fixture.asked();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    let under = cx.debug_bounds(fixture.selector("program-restore", TERRA));
+    assert!(
+        under.is_some_and(|bounds| bounds.contains(&at)),
+        "{TERRA} est venu sous le pointeur"
+    );
+    assert_eq!(fixture.shown(cx), [DISCORD, TERRA]);
+}
+
 /// Le réglage compte les programmes écartés ; son lien ouvre la liste, et le
 /// lien de retour y ramène le focus.
 #[gpui::test]
@@ -281,8 +298,7 @@ fn a_refusal_no_longer_true_gives_way(cx: &mut TestAppContext) {
 /// Le bouton « Proposer de nouveau » de `name` est-il tout entier dans la
 /// zone qui défile, telle qu'elle vient d'être dessinée ?
 fn in_view(fixture: &Fixture, cx: &mut VisualTestContext, name: &str) -> bool {
-    let key = fixture.id(name).0;
-    let selector: &'static str = Box::leak(format!("program-restore-{key}").into_boxed_str());
+    let selector = fixture.selector("program-restore", name);
     let area = cx
         .debug_bounds("screen-dismissed")
         .expect("la zone est dessinée");
