@@ -35,7 +35,6 @@ use tdj_core::protocol::{NotGameTarget, Outcome, UiMessage};
 use tdj_store::UnrecognizedProgram;
 
 use super::rows::{Named, Rows, Taken};
-use super::teller::Teller;
 use super::{page, program_row, row_button};
 use crate::appearance::Appearance;
 use crate::clock::Clock;
@@ -45,6 +44,7 @@ use crate::feed::Feed;
 use crate::i18n::{Counted, I18n, Template, Text};
 use crate::link::back_link;
 use crate::message::{MessageEvent, Notice, Subject, UndoScope};
+use crate::screens::teller::Teller;
 use crate::scroll::ScrollArea;
 use crate::tab::{Screen, Tab};
 use crate::text::notice;
@@ -166,7 +166,9 @@ enum Told {
     StillDismissed(Vec<Named>),
 }
 
-impl super::teller::Told for Told {
+impl crate::screens::teller::Told for Told {
+    type Key = ProgramId;
+
     fn still_true(&self, listed: &dyn Fn(ProgramId) -> Option<bool>) -> Option<Told> {
         match self {
             Told::Game(program) | Told::Dismissed(program) => {

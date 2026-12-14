@@ -3,10 +3,10 @@ use std::time::Duration;
 use gpui::{TestAppContext, VisualTestContext};
 use tdj_core::model::ProgramState;
 
-use super::super::testing::{Answer, Fixture, dismissed_for_good, played, press, redraw, wait};
 use super::super::unrecognized::Decision;
 use super::*;
 use crate::i18n::I18n;
+use crate::screens::testing::{Answer, Fixture, dismissed_for_good, played, press, redraw, wait};
 use crate::theme::motion;
 
 /// La fenêtre, active, ouverte sur l'écran des programmes écartés. Trois

@@ -42,6 +42,20 @@ pub fn middle_cut(name: &str) -> String {
     format!("{start}…{end}")
 }
 
+/// Au-delà de ces caractères, un nom de jeu est coupé par la fin dans un
+/// message (maquettes, `cut`).
+const MESSAGE_CUT_MAX: usize = 32;
+
+/// Un nom de jeu tel qu'un message l'écrit : 32 caractères au plus, la fin
+/// laissant place à « … », sans espace avant lui.
+pub fn message_cut(name: &str) -> String {
+    if name.chars().count() <= MESSAGE_CUT_MAX {
+        return name.to_owned();
+    }
+    let head: String = name.chars().take(MESSAGE_CUT_MAX - 1).collect();
+    format!("{}…", head.trim_end())
+}
+
 /// Le nom, dans la place que son parent lui laisse. `below` : l'élément sous
 /// lequel passe l'infobulle, s'il n'est pas le nom lui-même.
 pub fn name_label(
@@ -113,5 +127,18 @@ mod tests {
         let cut = middle_cut(long);
         assert_eq!(cut, "Chroniques-d-Alderia-L-Herita…4-Shipping.exe");
         assert_eq!(cut.chars().count(), 44);
+    }
+
+    #[test]
+    fn a_long_game_name_is_cut_at_32_characters_in_a_message() {
+        let exact = "a".repeat(32);
+        assert_eq!(message_cut(&exact), exact);
+        let long = "Chroniques d’Aldéria : L’Héritage des Sept Couronnes";
+        assert_eq!(message_cut(long), "Chroniques d’Aldéria : L’Hérita…");
+        // L'espace d'avant la coupure ne reste pas devant « … ».
+        assert_eq!(
+            message_cut(&format!("{} bcd", "a".repeat(30))),
+            format!("{}…", "a".repeat(30))
+        );
     }
 }

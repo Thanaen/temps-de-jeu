@@ -43,6 +43,9 @@ pub enum Subject {
     Programs,
     /// Un programme écarté proposé de nouveau, ou resté écarté.
     Dismissed,
+    /// Ce qui vient d'être corrigé d'un jeu ou de ses sessions, et qui se
+    /// défait peut-être (menu Corriger de la fiche).
+    Game,
 }
 
 /// Ce que défait le bouton d'un message.

@@ -180,6 +180,41 @@ fn templates() -> Vec<Template<'static>> {
         Template::SettingsDismissedAria {
             count: "3\u{a0}programmes",
         },
+        Template::GameCorrectAria { name: "Astérie" },
+        Template::GameRenameAria { name: "Astérie" },
+        Template::GameSplit {
+            name: "Prototype Lumen",
+        },
+        Template::GameSplitTitle { name: "Astérie" },
+        Template::GameMergeTitle { name: "Astérie" },
+        Template::GameMergeAria { name: "Astérie" },
+        Template::SessionActionsAria {
+            session: "samedi, de 20:00 à 21:00, 1 heure",
+        },
+        Template::GameDeleted { name: "Astérie" },
+        Template::GameDeletedPlaying { name: "Astérie" },
+        Template::GameDismissed { name: "Astérie" },
+        Template::GameMerged {
+            source: "Prototype Lumen",
+            target: "Astérie",
+        },
+        Template::GameSplitDone {
+            name: "Prototype Lumen",
+            target: "Astérie",
+        },
+        Template::GameRenameRefused { name: "Astérie" },
+        Template::GameMergeRefused {
+            source: "Prototype Lumen",
+            target: "Astérie",
+        },
+        Template::GameSplitRefused {
+            name: "Prototype Lumen",
+            target: "Astérie",
+        },
+        Template::GameDeleteRefused { name: "Astérie" },
+        Template::GameDismissRefused { name: "Astérie" },
+        Template::GameStillDeleted { name: "Astérie" },
+        Template::GameStillDismissed { name: "Astérie" },
     ]
 }
 

@@ -28,7 +28,6 @@ use tdj_core::protocol::{Outcome, UiMessage};
 use tdj_store::DismissedProgram;
 
 use super::rows::{Named, Rows, Taken};
-use super::teller::Teller;
 use super::{bottom, column, content_width, header, program_row, row_button};
 use crate::appearance::Appearance;
 use crate::commands::Commands;
@@ -37,6 +36,7 @@ use crate::feed::Feed;
 use crate::i18n::{I18n, Template, Text};
 use crate::link::back_link;
 use crate::message::{MessageEvent, Notice, Subject};
+use crate::screens::teller::Teller;
 use crate::scroll::ScrollArea;
 use crate::tab::{Screen, Tab};
 use crate::text::notice;
@@ -51,7 +51,9 @@ enum Told {
     Refused(Named),
 }
 
-impl super::teller::Told for Told {
+impl crate::screens::teller::Told for Told {
+    type Key = ProgramId;
+
     fn still_true(&self, listed: &dyn Fn(ProgramId) -> Option<bool>) -> Option<Told> {
         let wanted = match self {
             Told::Restored(_) => false,

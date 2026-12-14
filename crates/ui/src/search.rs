@@ -2,7 +2,7 @@
 //! loupe, saisie, puis la croix « Vider la recherche » tant que le champ
 //! contient du texte. La saisie, le curseur et la sélection viennent de
 //! gpui-base (research.md R1) ; le cadre, les couleurs et la croix sont ceux
-//! des maquettes. Le même champ servira à « Fusionner avec… ».
+//! des maquettes. Le même champ sert à « Fusionner avec… ».
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -12,7 +12,7 @@ use gpui::{
 };
 /// Les gestes du champ qu'un écran peut prendre avant lui, pour le relier à
 /// sa liste (`capture_action` sur [`SearchField::element`]).
-pub use gpui_base::input::{Enter, Escape, MoveDown};
+pub use gpui_base::input::{Enter, Escape, MoveDown, MoveUp};
 use gpui_base::input::{InputAccessibility, InputEditorStyle, InputEvent, InputState};
 use tdj_core::format::search_key;
 

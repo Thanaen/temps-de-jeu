@@ -52,37 +52,69 @@ pub fn secondary_button(
         .child(label)
 }
 
-/// Un bouton secondaire carré qui ne montre qu'une icône : « Mois
-/// précédent ». `on_click` est `None` quand il est désactivé.
+/// L'allure d'un bouton d'icône (design-system.md, « Boutons à icône ») :
+/// secondaire, ou ghost, sans fond ni contour au repos, comme le crayon de
+/// la fiche d'un jeu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    Secondary,
+    Ghost,
+}
+
+/// Un bouton carré qui ne montre qu'une icône : « Mois précédent ». `label`
+/// est son infobulle et son nom lu, sauf si `aria` en donne un plus précis
+/// (« Corriger Astérie », DESIGN.md, règle 21). `open` : le menu qu'il ouvre
+/// est affiché, et l'infobulle ne vient pas le couvrir. `on_click` est
+/// `None` quand il est désactivé.
+#[allow(clippy::too_many_arguments)]
 pub fn icon_button(
-    id: &'static str,
+    id: impl Into<ElementId>,
+    look: Look,
     icon: Icon,
     label: String,
+    aria: Option<String>,
+    open: bool,
     focus: &FocusHandle,
     colors: &Colors,
     on_click: Option<impl Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
 ) -> Stateful<Div> {
+    let id = id.into();
+    let selector = id.to_string();
+    // Ouvert, le bouton change d'identité : l'infobulle attendue au moment
+    // du clic part avec l'ancienne au lieu de couvrir le menu, et l'appui
+    // qui ferme le menu en cliquant le bouton n'y fait pas de clic, qui le
+    // rouvrirait.
+    let id = if open {
+        ElementId::NamedChild(std::sync::Arc::new(id), "open".into())
+    } else {
+        id
+    };
     let ring = focus_ring(colors, colors.bg_app);
     let label = SharedString::from(label);
+    let aria = aria.map_or_else(|| label.clone(), SharedString::from);
     let enabled = on_click.is_some();
     let focus = focus.clone().tab_stop(enabled);
     let button = div()
         .id(id)
-        .debug_selector(move || id.to_owned())
+        .debug_selector(move || selector.clone())
         .track_focus(&focus)
         .role(Role::Button)
-        .aria_label(label.clone())
+        .aria_label(aria)
         .flex_none()
         .size(size::CONTROL_HEIGHT)
         .flex()
         .items_center()
         .justify_center()
         .rounded(radius::MD)
-        .border_1()
-        .border_color(colors.border_strong)
-        .bg(colors.bg_raised)
         .focus_visible(move |style| style.shadow(ring))
         .child(icon.element(gpui::px(16.), colors.text_primary));
+    let button = match look {
+        Look::Secondary => button
+            .border_1()
+            .border_color(colors.border_strong)
+            .bg(colors.bg_raised),
+        Look::Ghost => button,
+    };
     let button = match on_click {
         Some(on_click) => button
             .cursor_pointer()
@@ -90,5 +122,7 @@ pub fn icon_button(
             .on_click(on_click),
         None => button.opacity(0.45),
     };
-    with_tooltip(button, Anchor::start(), move |_, _| Some(label.clone()))
+    with_tooltip(button, Anchor::start(), move |_, _| {
+        (!open).then(|| label.clone())
+    })
 }

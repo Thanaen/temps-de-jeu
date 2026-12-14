@@ -31,6 +31,7 @@ mod fonts;
 pub mod i18n;
 mod icon;
 mod link;
+mod menu;
 mod message;
 mod name;
 mod placement;

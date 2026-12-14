@@ -90,15 +90,16 @@ impl Shell {
         let home = cx.new(|cx| Home::new(feed.clone(), cx));
         let history = cx.new(|cx| History::new(feed.clone(), cx));
         let games = cx.new(|cx| Games::new(feed.clone(), window, cx));
-        let game = cx.new(|cx| GameSheet::new(feed.clone(), cx));
-        let settings = cx.new(|cx| Settings::new(feed.clone(), cx));
         let message = cx.new(|cx| MessageArea::new(window, cx));
         let message_button = message.read(cx).button_focus().clone();
+        let game = cx.new(|cx| GameSheet::new(feed.clone(), message_button.clone(), cx));
+        let settings = cx.new(|cx| Settings::new(feed.clone(), cx));
         let unrecognized = cx.new(|cx| Unrecognized::new(feed.clone(), message_button, cx));
         let dismissed = cx.new(|cx| Dismissed::new(feed.clone(), cx));
         Shell::route_notices(&settings, cx);
         Shell::route_notices(&unrecognized, cx);
         Shell::route_notices(&dismissed, cx);
+        Shell::route_notices(&game, cx);
         // Chaque message revient à l'écran de son sujet.
         cx.subscribe_in(
             &message,
@@ -109,6 +110,9 @@ impl Shell {
                 }),
                 Subject::Dismissed => shell.dismissed.update(cx, |screen, cx| {
                     screen.message_event(*event, cx);
+                }),
+                Subject::Game => shell.game.update(cx, |sheet, cx| {
+                    sheet.message_event(*event, window, cx);
                 }),
                 Subject::InternetAccess => {}
             },
@@ -205,6 +209,16 @@ impl Shell {
     #[cfg(test)]
     pub fn dismissed(&self) -> &Entity<Dismissed> {
         &self.dismissed
+    }
+
+    #[cfg(test)]
+    pub fn game(&self) -> &Entity<GameSheet> {
+        &self.game
+    }
+
+    #[cfg(test)]
+    pub fn games(&self) -> &Entity<Games> {
+        &self.games
     }
 
     #[cfg(test)]

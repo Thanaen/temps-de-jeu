@@ -1,0 +1,2 @@
+fr: La fiche d'un jeu a un menu Corriger pour le renommer, le fusionner avec un autre jeu, séparer un jeu fusionné, le déclarer « pas un jeu » ou le supprimer, et chaque session close peut être supprimée, avec quelques secondes pour annuler.
+en: A game's page has a Fix menu to rename it, merge it with another game, split a merged game, mark it as not a game or delete it, and each finished session can be deleted, with a few seconds to undo.

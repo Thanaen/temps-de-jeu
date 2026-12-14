@@ -7,3 +7,6 @@ pub mod home;
 pub mod popover;
 pub mod programs;
 pub mod settings;
+mod teller;
+#[cfg(test)]
+mod testing;

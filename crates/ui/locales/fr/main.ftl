@@ -344,6 +344,69 @@ game-more-sessions =
         [one] { $number } session de plus
        *[other] { $number } sessions de plus
     }
+
+# Menu Corriger de la fiche d'un jeu (FR-022, FR-023, FR-025, FR-026).
+game-rename = Renommer
+game-rename-aria = Renommer { $name }
+game-correct = Corriger
+game-correct-aria = Corriger { $name }
+game-merge = Fusionner avec…
+game-split = Séparer { $name }
+# Plus de trois jeux absorbés : une seule entrée ouvre leur liste.
+game-split-many = Séparer…
+game-split-title = Jeux fusionnés avec { $name }
+game-not-game-tip = Erreur de détection : efface ses sessions ; ce programme ne sera plus suivi.
+game-delete = Supprimer le jeu
+game-delete-tip = Efface son historique ; il sera de nouveau suivi s’il est relancé.
+game-name-label = Nom du jeu
+game-merge-title = Fusionner « { $name } » avec
+game-merge-aria = Fusionner { $name } avec un autre jeu
+merge-list = Jeux
+session-actions = Actions sur la session
+session-actions-aria = Actions sur la session : { $session }
+session-delete = Supprimer la session
+# Messages après une correction ; un nom de jeu y est coupé à 32 caractères.
+session-deleted = Session supprimée.
+sessions-deleted =
+    { $count ->
+        [one] { $number } session supprimée.
+       *[other] { $number } sessions supprimées.
+    }
+game-deleted = { $name } supprimé avec son historique. Il sera de nouveau suivi s’il est relancé.
+game-deleted-playing = { $name } supprimé avec son historique. Sa session en cours repart de zéro.
+games-deleted =
+    { $count ->
+        [one] { $number } jeu supprimé avec son historique. Il sera de nouveau suivi s’il est relancé.
+       *[other] { $number } jeux supprimés avec leur historique. Ils seront de nouveau suivis s’ils sont relancés.
+    }
+game-dismissed = { $name } n’est plus suivi. Sessions effacées.
+games-dismissed =
+    { $count ->
+        [one] { $number } jeu n’est plus suivi. Sessions effacées.
+       *[other] { $number } jeux ne sont plus suivis. Sessions effacées.
+    }
+changes-done =
+    { $count ->
+        [one] { $number } modification effectuée.
+       *[other] { $number } modifications effectuées.
+    }
+game-merged = { $source } fusionné avec { $target }.
+game-split-done = { $name } et { $target } sont de nouveau séparés.
+# Ce qui n’a pas eu lieu.
+game-rename-refused = { $name } garde son nom : le changement n’a pas pu être enregistré.
+game-merge-refused = { $source } n’a pas été fusionné avec { $target } : la demande n’a pas pu être enregistrée.
+game-split-refused = { $name } est resté fusionné avec { $target } : la demande n’a pas pu être enregistrée.
+session-delete-refused = La session n’a pas été supprimée : la demande n’a pas pu être enregistrée.
+game-delete-refused = { $name } n’a pas été supprimé : la demande n’a pas pu être enregistrée.
+game-dismiss-refused = { $name } est toujours suivi : la demande n’a pas pu être enregistrée.
+session-still-deleted = La session est restée supprimée : l’annulation n’a pas abouti.
+game-still-deleted = { $name } est resté supprimé : l’annulation n’a pas abouti.
+game-still-dismissed = { $name } est resté écarté : l’annulation n’a pas abouti.
+changes-not-undone =
+    { $count ->
+        [one] { $number } modification n’a pas été annulée : l’annulation n’a pas abouti.
+       *[other] { $number } modifications n’ont pas été annulées : l’annulation n’a pas abouti.
+    }
 week-of = semaine du { $date }
 chart-week-current = { $date } : { $duration } (cette semaine)
 chart-weeks-hours-caption = En heures

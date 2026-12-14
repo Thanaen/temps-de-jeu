@@ -3,8 +3,8 @@ use std::time::Duration;
 use gpui::{TestAppContext, VisualTestContext};
 use tdj_core::protocol::NotGameTarget;
 
-use super::super::testing::{Answer, Fixture, played, press, redraw, wait};
 use super::*;
+use crate::screens::testing::{Answer, Fixture, played, press, redraw, wait};
 use crate::theme::motion;
 
 /// La fenêtre, active, ouverte sur l'écran des programmes non reconnus.

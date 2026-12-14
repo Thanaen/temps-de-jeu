@@ -125,6 +125,20 @@ message_ids! {
         GameGroupDays => "game-group-days",
         GameGroupWeeks => "game-group-weeks",
         GameOngoing => "game-ongoing",
+        GameRename => "game-rename",
+        GameCorrect => "game-correct",
+        GameMerge => "game-merge",
+        GameSplitMany => "game-split-many",
+        GameNotGameTip => "game-not-game-tip",
+        GameDelete => "game-delete",
+        GameDeleteTip => "game-delete-tip",
+        GameNameLabel => "game-name-label",
+        SessionActions => "session-actions",
+        SessionDelete => "session-delete",
+        SessionDeleted => "session-deleted",
+        SessionDeleteRefused => "session-delete-refused",
+        SessionStillDeleted => "session-still-deleted",
+        MergeList => "merge-list",
         SettingsInternet => "settings-internet",
         SettingsInternetUse => "settings-internet-use",
         SettingsInternetPrivacy => "settings-internet-privacy",
@@ -170,6 +184,11 @@ message_ids! {
         ProgramsDismissed => "programs-dismissed",
         ProgramsStillDismissed => "programs-still-dismissed",
         DismissedPrograms => "dismissed-programs",
+        SessionsDeleted => "sessions-deleted",
+        GamesDeleted => "games-deleted",
+        GamesDismissed => "games-dismissed",
+        ChangesDone => "changes-done",
+        ChangesNotUndone => "changes-not-undone",
     }
 }
 
@@ -228,7 +247,12 @@ impl Counted {
             | Counted::GameMoreSessions
             | Counted::ProgramsDismissed
             | Counted::ProgramsStillDismissed
-            | Counted::DismissedPrograms => "count",
+            | Counted::DismissedPrograms
+            | Counted::SessionsDeleted
+            | Counted::GamesDeleted
+            | Counted::GamesDismissed
+            | Counted::ChangesDone
+            | Counted::ChangesNotUndone => "count",
             Counted::SpokenHours => "hours",
             Counted::SpokenMinutes => "minutes",
         }
@@ -430,6 +454,73 @@ pub enum Template<'a> {
     SettingsDismissedAria {
         count: &'a str,
     },
+    /// « Corriger Astérie » : le « … » de la fiche, lu (DESIGN.md, règle 21).
+    GameCorrectAria {
+        name: &'a str,
+    },
+    GameRenameAria {
+        name: &'a str,
+    },
+    /// « Séparer Prototype Lumen » : `name` est le jeu absorbé.
+    GameSplit {
+        name: &'a str,
+    },
+    /// « Jeux fusionnés avec Astérie », au-dessus de la liste de « Séparer… ».
+    GameSplitTitle {
+        name: &'a str,
+    },
+    GameMergeTitle {
+        name: &'a str,
+    },
+    GameMergeAria {
+        name: &'a str,
+    },
+    /// Le « … » d'une session, lu : `session` est la ligne telle qu'elle se lit.
+    SessionActionsAria {
+        session: &'a str,
+    },
+    /// Les messages d'après une correction : un nom de jeu y arrive coupé à 32
+    /// caractères.
+    GameDeleted {
+        name: &'a str,
+    },
+    GameDeletedPlaying {
+        name: &'a str,
+    },
+    GameDismissed {
+        name: &'a str,
+    },
+    GameMerged {
+        source: &'a str,
+        target: &'a str,
+    },
+    GameSplitDone {
+        name: &'a str,
+        target: &'a str,
+    },
+    GameRenameRefused {
+        name: &'a str,
+    },
+    GameMergeRefused {
+        source: &'a str,
+        target: &'a str,
+    },
+    GameSplitRefused {
+        name: &'a str,
+        target: &'a str,
+    },
+    GameDeleteRefused {
+        name: &'a str,
+    },
+    GameDismissRefused {
+        name: &'a str,
+    },
+    GameStillDeleted {
+        name: &'a str,
+    },
+    GameStillDismissed {
+        name: &'a str,
+    },
 }
 
 impl<'a> Template<'a> {
@@ -482,6 +573,25 @@ impl<'a> Template<'a> {
         "program-restored",
         "program-restore-refused",
         "settings-dismissed-aria",
+        "game-correct-aria",
+        "game-rename-aria",
+        "game-split",
+        "game-split-title",
+        "game-merge-title",
+        "game-merge-aria",
+        "session-actions-aria",
+        "game-deleted",
+        "game-deleted-playing",
+        "game-dismissed",
+        "game-merged",
+        "game-split-done",
+        "game-rename-refused",
+        "game-merge-refused",
+        "game-split-refused",
+        "game-delete-refused",
+        "game-dismiss-refused",
+        "game-still-deleted",
+        "game-still-dismissed",
     ];
 
     const fn id(self) -> &'static str {
@@ -531,6 +641,25 @@ impl<'a> Template<'a> {
             Template::ProgramRestored { .. } => "program-restored",
             Template::ProgramRestoreRefused { .. } => "program-restore-refused",
             Template::SettingsDismissedAria { .. } => "settings-dismissed-aria",
+            Template::GameCorrectAria { .. } => "game-correct-aria",
+            Template::GameRenameAria { .. } => "game-rename-aria",
+            Template::GameSplit { .. } => "game-split",
+            Template::GameSplitTitle { .. } => "game-split-title",
+            Template::GameMergeTitle { .. } => "game-merge-title",
+            Template::GameMergeAria { .. } => "game-merge-aria",
+            Template::SessionActionsAria { .. } => "session-actions-aria",
+            Template::GameDeleted { .. } => "game-deleted",
+            Template::GameDeletedPlaying { .. } => "game-deleted-playing",
+            Template::GameDismissed { .. } => "game-dismissed",
+            Template::GameMerged { .. } => "game-merged",
+            Template::GameSplitDone { .. } => "game-split-done",
+            Template::GameRenameRefused { .. } => "game-rename-refused",
+            Template::GameMergeRefused { .. } => "game-merge-refused",
+            Template::GameSplitRefused { .. } => "game-split-refused",
+            Template::GameDeleteRefused { .. } => "game-delete-refused",
+            Template::GameDismissRefused { .. } => "game-dismiss-refused",
+            Template::GameStillDeleted { .. } => "game-still-deleted",
+            Template::GameStillDismissed { .. } => "game-still-dismissed",
         }
     }
 
@@ -578,6 +707,31 @@ impl<'a> Template<'a> {
             | Template::ProgramRestored { name }
             | Template::ProgramRestoreRefused { name } => set("name", name),
             Template::SettingsDismissedAria { count } => set("count", count),
+            Template::GameCorrectAria { name }
+            | Template::GameRenameAria { name }
+            | Template::GameSplit { name }
+            | Template::GameSplitTitle { name }
+            | Template::GameMergeTitle { name }
+            | Template::GameMergeAria { name }
+            | Template::GameDeleted { name }
+            | Template::GameDeletedPlaying { name }
+            | Template::GameDismissed { name }
+            | Template::GameRenameRefused { name }
+            | Template::GameDeleteRefused { name }
+            | Template::GameDismissRefused { name }
+            | Template::GameStillDeleted { name }
+            | Template::GameStillDismissed { name } => set("name", name),
+            Template::SessionActionsAria { session } => set("session", session),
+            Template::GameMerged { source, target }
+            | Template::GameMergeRefused { source, target } => {
+                set("source", source);
+                set("target", target);
+            }
+            Template::GameSplitDone { name, target }
+            | Template::GameSplitRefused { name, target } => {
+                set("name", name);
+                set("target", target);
+            }
             Template::GamesRowAria {
                 name,
                 duration,

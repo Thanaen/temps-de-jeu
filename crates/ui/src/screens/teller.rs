@@ -1,4 +1,4 @@
-//! Le message sans bouton d'un écran de programmes ([`Teller`]) : ce qu'il
+//! Le message sans bouton d'un écran ([`Teller`]) : ce qu'il
 //! dit, ce qui attend son tour, et ce qui ne se dit plus quand la base a
 //! changé.
 //!
@@ -9,17 +9,19 @@
 //! tout attend.
 
 use gpui::{Context, EventEmitter};
-use tdj_core::model::ProgramId;
 
 use crate::i18n::I18n;
 use crate::message::{Notice, Subject};
 
 /// Ce que dit un message sans bouton, propre à chaque écran.
-pub(super) trait Told: Clone + PartialEq {
+pub(crate) trait Told: Clone + PartialEq {
+    /// Ce qui identifie une ligne de la liste dont parle le message.
+    type Key;
+
     /// Ce qui reste vrai du message quand la liste est celle que dit
-    /// `listing` (dans la liste ou non, `None` tant qu'une demande sur le
-    /// programme attend sa réponse) ; `None` s'il ne dit plus rien de vrai.
-    fn still_true(&self, listing: &dyn Fn(ProgramId) -> Option<bool>) -> Option<Self>;
+    /// `listing` (dans la liste ou non, `None` tant qu'une demande sur la
+    /// ligne attend sa réponse) ; `None` s'il ne dit plus rien de vrai.
+    fn still_true(&self, listing: &dyn Fn(Self::Key) -> Option<bool>) -> Option<Self>;
 
     /// Ce qui n'a pas été fait comme demandé : rien ne le remplace tant
     /// qu'il est à dire.
@@ -29,7 +31,7 @@ pub(super) trait Told: Clone + PartialEq {
 }
 
 /// Le message sans bouton d'un écran, affiché ou en attente.
-pub(super) struct Teller<T> {
+pub(crate) struct Teller<T> {
     subject: Subject,
     /// Le message affiché, jusqu'à ce qu'il s'en aille.
     said: Option<T>,
@@ -41,7 +43,7 @@ pub(super) struct Teller<T> {
 }
 
 impl<T: Told> Teller<T> {
-    pub(super) fn new(subject: Subject) -> Teller<T> {
+    pub(crate) fn new(subject: Subject) -> Teller<T> {
         Teller {
             subject,
             said: None,
@@ -52,7 +54,7 @@ impl<T: Told> Teller<T> {
 
     /// Montre `told`, ou le fait attendre derrière un échec affiché ou le
     /// message de l'écran. Ce qui est déjà affiché ne se redit pas.
-    pub(super) fn tell<S: EventEmitter<Notice>>(&mut self, told: T, cx: &mut Context<S>) {
+    pub(crate) fn tell<S: EventEmitter<Notice>>(&mut self, told: T, cx: &mut Context<S>) {
         if self.said.as_ref() == Some(&told) {
             return;
         }
@@ -75,7 +77,7 @@ impl<T: Told> Teller<T> {
 
     /// L'écran montre un message à lui (« Annuler ») : ce qui était
     /// affiché cède la place, un échec en tête de ce qui attend.
-    pub(super) fn hold(&mut self) {
+    pub(crate) fn hold(&mut self) {
         self.held = true;
         if let Some(told) = self.said.take()
             && told.failure()
@@ -86,9 +88,9 @@ impl<T: Told> Teller<T> {
 
     /// Le message affiché est parti, de lui-même ou défait : ce qui
     /// attendait se dit, s'il est encore vrai ; le reste attend son tour.
-    pub(super) fn ended<S: EventEmitter<Notice>>(
+    pub(crate) fn ended<S: EventEmitter<Notice>>(
         &mut self,
-        listing: &dyn Fn(ProgramId) -> Option<bool>,
+        listing: &dyn Fn(T::Key) -> Option<bool>,
         cx: &mut Context<S>,
     ) {
         self.held = false;
@@ -104,9 +106,9 @@ impl<T: Told> Teller<T> {
 
     /// La liste a changé : le message affiché dit ce qui reste vrai, ou se
     /// retire.
-    pub(super) fn refresh<S: EventEmitter<Notice>>(
+    pub(crate) fn refresh<S: EventEmitter<Notice>>(
         &mut self,
-        listing: &dyn Fn(ProgramId) -> Option<bool>,
+        listing: &dyn Fn(T::Key) -> Option<bool>,
         cx: &mut Context<S>,
     ) {
         let Some(said) = &self.said else {
