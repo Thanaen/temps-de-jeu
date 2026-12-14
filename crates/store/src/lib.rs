@@ -27,7 +27,7 @@ mod stats;
 mod test_history;
 mod write;
 
-pub use corrections::{Dismissal, Refused};
+pub use corrections::{Erasure, Refused};
 pub use game_detail::{GameDetail, GameSession, PriorTime};
 pub use history::{DaySession, HistoryDetail, HistoryPeriod};
 pub use library::{LastSession, LibraryGame, LibraryOrder};

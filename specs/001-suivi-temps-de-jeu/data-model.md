@@ -29,10 +29,10 @@ Un titre, quels que soient le launcher et l'exécutable.
 | --- | --- | --- |
 | `id` | INTEGER PK | |
 | `detected_name` | TEXT NOT NULL | nom trouvé par la détection (launcher, catalogue, ou nom de fichier) |
-| `custom_name` | TEXT NULL | renommage de l'utilisateur (FR-022) ; prioritaire à l'affichage |
-| `merged_into` | INTEGER NULL → game.id | fusion (FR-025) ; NULL sinon. Une seule profondeur : on fusionne toujours vers un jeu non fusionné |
+| `custom_name` | TEXT NULL | renommage de l'utilisateur (FR-022), sans les espaces qui l'entourent ; prioritaire à l'affichage. NULL rend le nom officiel ou détecté |
+| `merged_into` | INTEGER NULL → game.id | fusion (FR-025) ; NULL sinon. Une seule profondeur : on fusionne toujours vers un jeu non fusionné, et un jeu fusionné à son tour emmène ceux qu'il avait absorbés |
 | `created_at` | INTEGER NOT NULL | |
-| `purge_after` | INTEGER NULL | suppression annulable en cours (FR-026) |
+| `purge_after` | INTEGER NULL | suppression annulable en cours (FR-026) ; ses sessions sortent des stats avec lui |
 
 Nom affiché : `custom_name`, sinon `game_metadata.official_name`, sinon `detected_name`.
 
@@ -143,10 +143,10 @@ Réglages de l'utilisateur (clé, valeur) : accès à Internet (`internet_access
 | « C'est un jeu » (FR-021) | création ou rattachement d'un jeu ; les sessions du programme prennent ce jeu comme `origin_game_id` | | non concernée |
 | « Pas un jeu » sur un non reconnu (FR-021) | `dismissed` + `purge_after` | sessions supprimées | comme ci-dessus |
 | « Proposer de nouveau » sur un programme écarté (FR-024) | `unrecognized`, `game_id` et `purge_after` vides, `decided_by_user = 1` ; refusé pendant le délai d'annulation | | non concernée |
-| Renommer (FR-022) | `custom_name` | | |
-| Fusionner A dans B (FR-025) | `A.merged_into = B` | | « Séparer » : `A.merged_into = NULL` |
-| Supprimer une session (FR-023) | `purge_after` | ligne supprimée | effacer `purge_after` |
-| Supprimer un jeu (FR-026) | `purge_after` sur le jeu, ses programmes et ses sessions | tout supprimé, programmes compris (ils seront de nouveau détectés s'ils tournent) | effacer `purge_after` |
+| Renommer (FR-022) | `custom_name` ; un nom vide le remet à NULL | | |
+| Fusionner A dans B (FR-025) | `A.merged_into = B`, et `merged_into = B` pour les jeux fusionnés dans A : une seule profondeur | | « Séparer » A : `A.merged_into = NULL` ; les jeux qu'A avait absorbés restent dans B, et se séparent chacun à part. Chaque session garde son `origin_game_id` : la séparation est exacte |
+| Supprimer une session (FR-023) | `purge_after` ; refusé pour une session ouverte | ligne supprimée | effacer `purge_after` |
+| Supprimer un jeu (FR-026) | `purge_after` sur le jeu et les jeux fusionnés dans le sien ; leurs sessions, même ouvertes pendant le délai, sortent des stats avec eux. Refusé pour un jeu fusionné | tout supprimé, programmes compris (ils seront de nouveau détectés s'ils tournent) ; une session ouverte est abandonnée et l'agent en rouvre une, qui repart de zéro | effacer `purge_after` |
 | Tout effacer (FR-026) | après confirmation : suppression de toutes les tables sauf `setting` et `app_state`, fichiers du cache de jaquettes compris | | aucune (définitif, confirmé) |
 
 Les échéances passées pendant que l'agent était arrêté sont purgées à son démarrage. Au démarrage aussi, les sessions closes d'un même jeu qui se chevauchent (écrites par une version d'avant « une seule session par jeu », ou amenées par un non reconnu promu jeu) sont fusionnées : la ligne qui a mesuré le plus de temps actif est gardée, du premier début à la dernière fin, à la journée de la première, précision la moins bonne. Les temps actifs s'additionnent quand le premier plan était connu (il n'appartient qu'à un programme à la fois) ; en mesure dégradée, seul le plus grand est gardé. Le délai d'annulation vaut 8 secondes (au moins 8 selon le glossaire de la spec) et se règle à un seul endroit du cœur.

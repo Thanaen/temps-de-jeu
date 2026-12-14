@@ -1,10 +1,11 @@
 //! Corrections d'un programme (T063, data-model.md « Opérations et leurs
 //! effets ») : « Ce n'est pas un jeu », « C'est un jeu », annulation, et
-//! retrait de la liste des programmes écartés.
+//! retrait de la liste des programmes écartés. Celles d'un jeu (T066) sont
+//! dans `games`.
 //!
 //! Chaque écriture se fait dans une transaction. L'annulation remet l'état
-//! exact d'avant, que [`Dismissal`] garde ; à l'échéance, la purge
-//! (`purge.rs`) efface les sessions des programmes écartés.
+//! exact d'avant, que [`Erasure`] garde ; à l'échéance, la purge
+//! (`purge.rs`) efface ce qui attendait.
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use tdj_core::identity::Title;
@@ -14,6 +15,8 @@ use tdj_core::undo::purge_deadline;
 
 use crate::write::game_for_title;
 use crate::{Result, Store};
+
+mod games;
 
 /// Pourquoi une correction est refusée (contracts/ipc.md). Arrive comme
 /// [`crate::Error::Refused`].
@@ -35,22 +38,30 @@ struct Before {
     decided_by_user: bool,
 }
 
-/// « Ce n'est pas un jeu » appliqué, annulable jusqu'à `until`.
+/// Un effacement annulable jusqu'à `until` : « Ce n'est pas un jeu »
+/// (FR-020, FR-021), « Supprimer la session » (FR-023) ou « Supprimer le
+/// jeu » (FR-026). Les lignes touchées portent l'échéance `until` ; à
+/// l'échéance, la purge (`purge.rs`) les efface avec ce qui en dépend.
+/// L'annulation remet l'état exact d'avant.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Dismissal {
-    programs: Vec<Before>,
-    /// Sessions que l'écart a sorties des stats (celles qui ne l'étaient pas
-    /// déjà, par une suppression en cours).
+pub struct Erasure {
+    /// Programmes écartés, avec leur état d'avant.
+    dismissed: Vec<Before>,
+    /// Lignes marquées de l'échéance sans changer d'état : l'annulation la
+    /// retire. Celles qui attendaient déjà leur propre échéance n'y sont
+    /// pas.
+    games: Vec<GameId>,
     sessions: Vec<SessionId>,
-    /// Échéance (millisecondes UTC) : la purge efface alors les sessions.
+    /// Échéance (millisecondes UTC).
     pub until: i64,
 }
 
-impl Dismissal {
+impl Erasure {
     /// Clés de reconnaissance des programmes écartés : l'agent oublie ce
-    /// qu'il en avait conclu.
+    /// qu'il en avait conclu. Une suppression ne change pas ce que l'agent
+    /// suit avant l'échéance : elle n'en a pas.
     pub fn identities(&self) -> impl Iterator<Item = &str> {
-        self.programs
+        self.dismissed
             .iter()
             .map(|program| program.identity.as_str())
     }
@@ -109,13 +120,34 @@ fn live_game(tx: &Transaction<'_>, game: GameId) -> Result<()> {
     .ok_or(Refused::NotFound.into())
 }
 
+/// Pose l'échéance `until` sur les lignes de `table` que `filter` choisit
+/// (avec `id` pour `?1`) et qui n'en attendent pas déjà une ; rend leurs
+/// identifiants, pour l'annulation.
+fn mark<T>(
+    tx: &Transaction<'_>,
+    table: &str,
+    filter: &str,
+    id: i64,
+    until: i64,
+    wrap: fn(i64) -> T,
+) -> Result<Vec<T>> {
+    let mut update = tx.prepare(&format!(
+        "UPDATE {table} SET purge_after = ?2
+         WHERE purge_after IS NULL AND ({filter}) RETURNING id"
+    ))?;
+    let ids = update
+        .query_map(params![id, until], |row| row.get(0).map(wrap))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(ids)
+}
+
 impl Store {
     /// « Ce n'est pas un jeu » sur un jeu (FR-020) ou un programme suivi
     /// (FR-021) : programmes `dismissed`, tranchés par l'utilisateur, et
     /// leurs sessions, avec une échéance. Elles sortent aussitôt des stats ;
     /// à l'échéance, la purge les efface et réduit les programmes à leur nom
     /// (FR-042).
-    pub fn dismiss(&mut self, target: NotGameTarget, now_ms: i64) -> Result<Dismissal> {
+    pub fn dismiss(&mut self, target: NotGameTarget, now_ms: i64) -> Result<Erasure> {
         let tx = self.conn.transaction()?;
         let programs: Vec<Before> = match target {
             NotGameTarget::Game { game_id } => {
@@ -142,31 +174,31 @@ impl Store {
                  WHERE id = ?1",
                 params![program.program.0, until],
             )?;
-            let mut update = tx.prepare(
-                "UPDATE session SET purge_after = ?2
-                 WHERE program_id = ?1 AND purge_after IS NULL RETURNING id",
-            )?;
-            for id in update.query_map(params![program.program.0, until], |row| {
-                row.get(0).map(SessionId)
-            })? {
-                sessions.push(id?);
-            }
+            sessions.extend(mark(
+                &tx,
+                "session",
+                "program_id = ?1",
+                program.program.0,
+                until,
+                SessionId,
+            )?);
         }
         tx.commit()?;
-        Ok(Dismissal {
-            programs,
+        Ok(Erasure {
+            dismissed: programs,
+            games: Vec::new(),
             sessions,
             until,
         })
     }
 
-    /// Annule [`Store::dismiss`] : chaque programme retrouve son état exact.
-    /// Un programme qui n'est plus écarté avec cette échéance (purgé, ou
-    /// changé depuis) n'est pas touché ; rend faux si aucun ne l'était plus.
-    pub fn undo_dismissal(&mut self, dismissal: &Dismissal) -> Result<bool> {
+    /// Annule un effacement : chaque ligne retrouve son état exact. Une ligne
+    /// qui n'attend plus cette échéance (purgée entre-temps) n'est pas
+    /// touchée ; rend faux si aucune ne l'attendait plus.
+    pub fn undo_erasure(&mut self, erasure: &Erasure) -> Result<bool> {
         let tx = self.conn.transaction()?;
         let mut restored = 0;
-        for program in &dismissal.programs {
+        for program in &erasure.dismissed {
             restored += tx.execute(
                 "UPDATE program SET state = ?2, game_id = ?3, decided_by_user = ?4,
                      purge_after = NULL
@@ -176,16 +208,23 @@ impl Store {
                     program.state.as_str(),
                     program.game_id.map(|g| g.0),
                     program.decided_by_user,
-                    dismissal.until,
+                    erasure.until,
                 ],
             )?;
         }
-        if restored > 0 {
-            for session in &dismissal.sessions {
-                tx.execute(
-                    "UPDATE session SET purge_after = NULL WHERE id = ?1 AND purge_after = ?2",
-                    params![session.0, dismissal.until],
-                )?;
+        let rows = [
+            (
+                "game",
+                erasure.games.iter().map(|g| g.0).collect::<Vec<_>>(),
+            ),
+            ("session", erasure.sessions.iter().map(|s| s.0).collect()),
+        ];
+        for (table, ids) in rows {
+            let mut unmark = tx.prepare(&format!(
+                "UPDATE {table} SET purge_after = NULL WHERE id = ?1 AND purge_after = ?2"
+            ))?;
+            for id in ids {
+                restored += unmark.execute(params![id, erasure.until])?;
             }
         }
         tx.commit()?;

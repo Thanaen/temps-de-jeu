@@ -275,7 +275,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(rows(&history), []);
-        assert!(history.store.undo_dismissal(&dismissal).unwrap());
+        assert!(history.store.undo_erasure(&dismissal).unwrap());
         assert_eq!(
             rows(&history),
             [("blender.exe".into(), 60, 1, date(2026, 12, 4))]

@@ -19,7 +19,7 @@ use tdj_core::format::Lang;
 use tdj_core::model::{Detection, Precision, ProgramId};
 use tdj_core::platform::{AutostartState, HourCycle, Weekday};
 use tdj_core::protocol::{ErrorCode, Live, NotGameTarget, Outcome, UiMessage, Undo};
-use tdj_store::{Dismissal, NewSession, Refused, Store};
+use tdj_store::{Erasure, NewSession, Refused, Store};
 
 use super::dismissed::Dismissed;
 use super::unrecognized::Unrecognized;
@@ -63,7 +63,7 @@ struct Agent {
     answer: Answer,
     /// Ce que met la réponse à chaque sorte de commande.
     late: HashMap<&'static str, Duration>,
-    undos: HashMap<String, Dismissal>,
+    undos: HashMap<String, Erasure>,
     asked: Vec<UiMessage>,
 }
 
@@ -122,7 +122,7 @@ impl Agent {
             }
             UiMessage::Undo { undo_token, .. } => match self.undos.get(&undo_token) {
                 Some(dismissal)
-                    if now < dismissal.until && self.store.undo_dismissal(dismissal).unwrap() =>
+                    if now < dismissal.until && self.store.undo_erasure(dismissal).unwrap() =>
                 {
                     self.undos.remove(&undo_token);
                     Outcome::Done { undo: None }

@@ -155,7 +155,7 @@ fn not_a_game_leaves_the_stats_at_once_and_is_undone_exactly() {
     );
     assert_eq!(f.counted(lumen).unwrap_or_default(), Duration::ZERO);
 
-    assert!(f.store.undo_dismissal(&dismissal).unwrap());
+    assert!(f.store.undo_erasure(&dismissal).unwrap());
     // L'état exact d'avant : un jeu détecté, que l'utilisateur n'a pas tranché.
     assert_eq!(
         f.state("c:/jeux/lumen/lumen.exe"),
@@ -200,7 +200,7 @@ fn a_dismissed_game_is_erased_once_the_delay_is_over() {
     assert_eq!(f.counted(lumen), None);
     assert_eq!(f.counted(epic), None);
     // Trop tard pour annuler.
-    assert!(!f.store.undo_dismissal(&dismissal).unwrap());
+    assert!(!f.store.undo_erasure(&dismissal).unwrap());
 }
 
 /// Les programmes que l'écran des non reconnus montre, avec leur temps.

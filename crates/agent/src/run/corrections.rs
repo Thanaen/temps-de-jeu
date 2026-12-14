@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use tdj_core::clock::Clock;
 use tdj_core::platform::{ActivitySource, Autostart, ForegroundSource, PowerEvents, ProcessSource};
 use tdj_core::protocol::{CommandResult, ErrorCode, Outcome, UiMessage, Undo};
-use tdj_store::{Dismissal, Error, Refused};
+use tdj_store::{Erasure, Error, Refused};
 
 use super::Agent;
 use crate::report;
@@ -23,7 +23,7 @@ pub(super) struct Undos {
     /// Début de l'agent : un jeton d'un agent d'avant ne vaut rien ici.
     epoch: i64,
     next: u64,
-    pending: BTreeMap<String, Dismissal>,
+    pending: BTreeMap<String, Erasure>,
 }
 
 impl Undos {
@@ -35,7 +35,7 @@ impl Undos {
         }
     }
 
-    fn add(&mut self, dismissal: Dismissal, now_ms: i64) -> Undo {
+    fn add(&mut self, dismissal: Erasure, now_ms: i64) -> Undo {
         self.pending.retain(|_, dismissal| now_ms < dismissal.until);
         self.next += 1;
         let undo = Undo {
@@ -47,7 +47,7 @@ impl Undos {
     }
 
     /// L'écart du jeton, s'il est encore annulable à `now_ms`.
-    fn get(&self, token: &str, now_ms: i64) -> Option<&Dismissal> {
+    fn get(&self, token: &str, now_ms: i64) -> Option<&Erasure> {
         self.pending
             .get(token)
             .filter(|dismissal| now_ms < dismissal.until)
@@ -150,7 +150,7 @@ where
     /// base, il reste valable jusqu'à son échéance.
     fn undo(&mut self, token: &str, now: i64) -> tdj_store::Result<Applied> {
         let dismissal = self.undos.get(token, now).ok_or(Refused::Invalid)?;
-        if !self.store.undo_dismissal(dismissal)? {
+        if !self.store.undo_erasure(dismissal)? {
             return Err(Refused::Invalid.into());
         }
         let forget = dismissal.identities().map(str::to_owned).collect();
