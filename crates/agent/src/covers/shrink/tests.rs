@@ -1,4 +1,4 @@
-use image::{ImageEncoder, Rgb, RgbImage, Rgba, RgbaImage};
+use image::{ImageBuffer, ImageEncoder, Rgb, RgbImage, Rgba, RgbaImage};
 
 use super::*;
 
@@ -113,6 +113,95 @@ fn an_opaque_webp_becomes_a_jpeg_and_a_transparent_one_stays_webp() {
     assert!(cover(&mut clear));
     assert_eq!(clear.format, ImageFormat::WebP);
     assert_eq!(dimensions(&clear.bytes), (COVER_SAVED_WIDTH, 288));
+
+    // Un canal alpha où tout est opaque ne compte pas comme transparence.
+    let image = DynamicImage::from(picture(400, 600)).to_rgba8();
+    let mut opaque_alpha = encoded(image.into(), ImageFormat::WebP);
+    assert!(cover(&mut opaque_alpha));
+    assert_eq!(opaque_alpha.format, ImageFormat::Jpeg);
+}
+
+/// `webp` (fichier simple, « RIFF », taille, « WEBP », un bloc) suivi de
+/// `chunk`, qui annonce `declared` octets ; la taille RIFF est recalculée.
+fn webp_with(webp: &[u8], first: Option<&[u8]>, chunk: &[u8; 4], declared: u32) -> Vec<u8> {
+    let mut body = b"WEBP".to_vec();
+    body.extend_from_slice(first.unwrap_or_default());
+    body.extend_from_slice(&webp[12..]);
+    body.extend_from_slice(chunk);
+    body.extend_from_slice(&declared.to_le_bytes());
+    body.extend_from_slice(b"II*\0");
+    let mut file = b"RIFF".to_vec();
+    file.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    file.extend_from_slice(&body);
+    file
+}
+
+/// Le décodeur WebP réserve la taille qu'un bloc annonce avant de le lire :
+/// un bloc qui dépasse la fin du fichier le fait refuser avant tout décodage.
+#[test]
+fn a_webp_whose_chunk_runs_past_the_end_is_kept_as_it_is() {
+    let webp = encoded(picture(400, 600).into(), ImageFormat::WebP).bytes;
+    assert_eq!(&webp[12..16], b"VP8L");
+    // Un bloc inconnu que le décodeur ne lirait pas : l'image se décoderait.
+    let junk = webp_with(&webp, None, b"JUNK", 1000);
+    // Un bloc EXIF de 4 Gio annoncés, lu pour l'orientation avant la
+    // largeur : sans la vérification, l'agent réservait 4 Gio.
+    let mut vp8x = b"VP8X".to_vec();
+    vp8x.extend_from_slice(&10u32.to_le_bytes());
+    vp8x.extend_from_slice(&[0x08, 0, 0, 0]);
+    vp8x.extend_from_slice(&399u32.to_le_bytes()[..3]);
+    vp8x.extend_from_slice(&599u32.to_le_bytes()[..3]);
+    let exif = webp_with(&webp, Some(&vp8x), b"EXIF", 0xFFFF_FFF0);
+    // Sans le refus, la réservation de 4 Gio réussirait souvent à vide
+    // (mémoire virtuelle) et le décodage échouerait ensuite : seul le refus
+    // se voit.
+    assert_eq!(webp_chunks_sound(&mut Cursor::new(&exif)), None);
+    for bytes in [junk, exif] {
+        let original = Cover {
+            bytes,
+            format: ImageFormat::WebP,
+        };
+        let mut kept = original.clone();
+        assert!(!cover(&mut kept));
+        assert_eq!(kept, original);
+    }
+}
+
+/// Une image `VP8 ` plus grande que le canevas `VP8X` serait décodée en
+/// entier avant d'être refusée : elle est refusée sur ses en-têtes.
+#[test]
+fn a_webp_frame_larger_than_its_canvas_is_refused_on_its_headers() {
+    let vp8x = |width: u32, height: u32| {
+        let mut chunk = b"VP8X".to_vec();
+        chunk.extend_from_slice(&10u32.to_le_bytes());
+        chunk.extend_from_slice(&[0; 4]);
+        chunk.extend_from_slice(&(width - 1).to_le_bytes()[..3]);
+        chunk.extend_from_slice(&(height - 1).to_le_bytes()[..3]);
+        chunk
+    };
+    // En-tête d'image clé VP8 : étiquette, code de départ, côtés.
+    let mut frame = vec![0x10, 0x02, 0x00, 0x9D, 0x01, 0x2A];
+    frame.extend_from_slice(&14_000u16.to_le_bytes());
+    frame.extend_from_slice(&14_000u16.to_le_bytes());
+    let file = |canvas: Vec<u8>| {
+        let mut body = b"WEBP".to_vec();
+        body.extend_from_slice(&canvas);
+        body.extend_from_slice(b"VP8 ");
+        body.extend_from_slice(&(frame.len() as u32).to_le_bytes());
+        body.extend_from_slice(&frame);
+        let mut file = b"RIFF".to_vec();
+        file.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        file.extend_from_slice(&body);
+        file
+    };
+    assert_eq!(
+        webp_chunks_sound(&mut Cursor::new(file(vp8x(400, 600)))),
+        None
+    );
+    assert_eq!(
+        webp_chunks_sound(&mut Cursor::new(file(vp8x(14_000, 14_000)))),
+        Some(())
+    );
 }
 
 #[test]
@@ -122,6 +211,11 @@ fn a_narrow_huge_or_unreadable_cover_is_kept_as_it_is() {
         jpeg(120, 180),
         // Plus large que ce que l'agent accepte de décoder.
         encoded(RgbImage::new(MAX_SIDE + 1, 2).into(), ImageFormat::Png),
+        // Petit fichier, mais plus lourd une fois décodé (8 octets par pixel).
+        encoded(
+            DynamicImage::ImageRgba16(ImageBuffer::new(2100, 2100)),
+            ImageFormat::Png,
+        ),
         Cover {
             bytes: vec![0xFF, 0xD8, 0xFF, 0xE0],
             format: ImageFormat::Jpeg,

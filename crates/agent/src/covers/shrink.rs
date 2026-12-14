@@ -2,7 +2,7 @@
 //! ([`COVER_SAVED_WIDTH`], docs/perf/jaquettes.md) : l'interface décode
 //! chaque image en entier et la garde tant qu'elle tourne.
 
-use std::io::{BufRead, Cursor, Seek};
+use std::io::{BufRead, Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use image::codecs::jpeg::JpegEncoder;
@@ -21,8 +21,10 @@ const JPEG_QUALITY: u8 = 85;
 
 /// Au-delà, ce n'est pas une jaquette : l'image est gardée telle quelle
 /// plutôt que décodée par l'agent, dont la mémoire reste petite (SC-006).
+/// Les limites du décodeur ne bornent que les côtés : la taille décodée
+/// se vérifie à part, avant de décoder.
 const MAX_SIDE: u32 = 8192;
-const MAX_ALLOC: u64 = 64 * 1024 * 1024;
+const MAX_DECODED: u64 = 32 * 1024 * 1024;
 
 /// Réduit la jaquette à [`COVER_SAVED_WIDTH`] de large ; vrai si elle l'a
 /// été. Une jaquette plus étroite, animée, démesurée ou illisible est
@@ -43,9 +45,10 @@ pub(super) fn cover(cover: &mut Cover) -> bool {
 }
 
 /// Réduit les jaquettes enregistrées par une version d'avant, sous le même
-/// nom : le format se lit dans les octets, pas dans l'extension. Seul
-/// l'en-tête d'une jaquette déjà réduite est lu. Une interface ouverte
-/// garde l'image d'avant jusqu'à sa fermeture : c'est la même image.
+/// nom : le format se lit dans les octets, pas dans l'extension. Une
+/// jaquette déjà réduite n'est pas décodée (un JPEG est tout de même lu en
+/// entier, quelques dizaines de Ko). Une interface ouverte garde l'image
+/// d'avant jusqu'à sa fermeture : c'est la même image.
 pub(super) fn saved(dir: &Path, files: &[String]) {
     for name in files {
         let path = dir.join(name);
@@ -79,6 +82,7 @@ fn wide_decoder<'a, R: BufRead + Seek + 'a>(
         ImageFormat::Jpeg => image::ImageFormat::Jpeg,
         ImageFormat::Png => image::ImageFormat::Png,
         ImageFormat::WebP => {
+            webp_chunks_sound(&mut reader)?;
             // Une jaquette animée le reste : réduite, elle serait figée.
             let start = reader.stream_position().ok()?;
             let animated = WebPDecoder::new(&mut reader).ok()?.has_animation();
@@ -92,10 +96,13 @@ fn wide_decoder<'a, R: BufRead + Seek + 'a>(
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_SIDE);
     limits.max_image_height = Some(MAX_SIDE);
-    limits.max_alloc = Some(MAX_ALLOC);
+    limits.max_alloc = Some(MAX_DECODED);
     let mut reader = ImageReader::with_format(reader, format);
     reader.limits(limits);
     let mut decoder = reader.into_decoder().ok()?;
+    if decoder.total_bytes() > MAX_DECODED {
+        return None;
+    }
     let (width, height) = decoder.dimensions();
     let turned = matches!(
         decoder.orientation().ok()?,
@@ -108,6 +115,52 @@ fn wide_decoder<'a, R: BufRead + Seek + 'a>(
     (shown_width > COVER_SAVED_WIDTH).then(|| Box::new(decoder) as Box<dyn ImageDecoder + 'a>)
 }
 
+/// Vérifie les blocs du fichier WebP avant de le confier au décodeur, qui
+/// réserve la mémoire sur la foi de tailles qu'il ne compare à rien :
+/// - chaque bloc tient dans le fichier (sinon 4 Gio pour un bloc EXIF
+///   mensonger de 68 octets) ;
+/// - l'image `VP8 ` a la taille du canevas `VP8X`, celle que
+///   `total_bytes` donne (sinon une image de 16 383 px de côté se décode
+///   en entier avant d'être refusée). Le décodeur refuse de toute façon un
+///   fichier où elles diffèrent.
+fn webp_chunks_sound<R: Read + Seek>(reader: &mut R) -> Option<()> {
+    let start = reader.stream_position().ok()?;
+    let end = reader.seek(SeekFrom::End(0)).ok()?;
+    let mut canvas = None;
+    // « RIFF », taille, « WEBP », puis les blocs : nom, taille, données
+    // complétées à un nombre pair d'octets.
+    let mut at = start + 12;
+    while at + 8 <= end {
+        reader.seek(SeekFrom::Start(at)).ok()?;
+        // Nom, taille et les 10 premiers octets de données.
+        let mut header = Vec::with_capacity(18);
+        reader.by_ref().take(18).read_to_end(&mut header).ok()?;
+        let le = |bytes: &[u8]| bytes.iter().rev().fold(0u32, |n, &b| n << 8 | u32::from(b));
+        let size = u64::from(le(&header[4..8]));
+        let data_end = at + 8 + size;
+        if data_end > end {
+            return None;
+        }
+        let data = &header[8..];
+        match &header[..4] {
+            b"VP8X" if data.len() >= 10 => {
+                canvas = Some((le(&data[4..7]) + 1, le(&data[7..10]) + 1));
+            }
+            b"VP8 " if canvas.is_some() => {
+                let frame = (data.len() >= 10)
+                    .then(|| (le(&data[6..8]) & 0x3FFF, le(&data[8..10]) & 0x3FFF));
+                if frame != canvas {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+        at = data_end + size % 2;
+    }
+    reader.seek(SeekFrom::Start(start)).ok()?;
+    Some(())
+}
+
 /// Décode, tourne comme le fait l'interface (le nouveau fichier ne garde
 /// pas les EXIF), réduit et encode.
 fn shrunk(
@@ -118,7 +171,9 @@ fn shrunk(
     let mut image = DynamicImage::from_decoder(decoder).ok()?;
     image.apply_orientation(orientation);
     let image = image.resize(COVER_SAVED_WIDTH, u32::MAX, FilterType::Lanczos3);
-    let alpha = image.color().has_alpha();
+    // Un canal alpha tout opaque compte pour rien : le WebP sans perte
+    // ferait grossir une photo.
+    let alpha = image.color().has_alpha() && image.to_rgba8().pixels().any(|p| p.0[3] < u8::MAX);
     let format = match format {
         ImageFormat::WebP if !alpha => ImageFormat::Jpeg,
         other => other,
