@@ -11,7 +11,7 @@ use rusqlite::{OptionalExtension, params};
 use tdj_core::model::{GameId, SessionId};
 use tdj_core::undo::purge_deadline;
 
-use super::{Erasure, GameRow, Refused, Sessions, game, mark_sessions};
+use super::{Erasure, GameRow, Refused, Sessions, game, mark_games, mark_sessions};
 use crate::counted::under_game;
 use crate::{Result, Store};
 
@@ -110,14 +110,7 @@ impl Store {
             GameRow::Merged => return Err(Refused::Invalid.into()),
         }
         let mut erasure = Erasure::new(purge_deadline(now_ms));
-        erasure.marked.games = tx
-            .prepare(concat!(
-                "UPDATE game SET purge_after = ?2 WHERE purge_after IS NULL AND id IN ",
-                under_game!(),
-                " RETURNING id"
-            ))?
-            .query_map(params![id.0, erasure.until], |row| row.get(0).map(GameId))?
-            .collect::<rusqlite::Result<_>>()?;
+        erasure.marked.games = mark_games(&tx, id, erasure.until)?;
         tx.commit()?;
         Ok(erasure)
     }

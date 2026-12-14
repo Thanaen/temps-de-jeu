@@ -10,7 +10,7 @@
 use rusqlite::{OptionalExtension, Transaction, params};
 use tdj_core::model::{GameId, ProgramId, ProgramState, SessionId};
 
-use crate::counted::awaits_erasure;
+use crate::counted::{awaits_erasure, under_game};
 use crate::{Result, Store};
 
 mod games;
@@ -138,6 +138,21 @@ fn mark_sessions(tx: &Transaction<'_>, sessions: Sessions, until: i64) -> Result
     let ids = tx
         .prepare(sql)?
         .query_map(params![id, until], |row| row.get(0).map(SessionId))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(ids)
+}
+
+/// Pose l'échéance `until` sur le jeu `id` et sur les jeux fusionnés dans
+/// le sien, qui s'affichent sous lui ; rend leurs identifiants, pour
+/// l'annulation.
+fn mark_games(tx: &Transaction<'_>, id: GameId, until: i64) -> Result<Vec<GameId>> {
+    let ids = tx
+        .prepare(concat!(
+            "UPDATE game SET purge_after = ?2 WHERE purge_after IS NULL AND id IN ",
+            under_game!(),
+            " RETURNING id"
+        ))?
+        .query_map(params![id.0, until], |row| row.get(0).map(GameId))?
         .collect::<rusqlite::Result<_>>()?;
     Ok(ids)
 }

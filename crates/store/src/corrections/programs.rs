@@ -8,7 +8,7 @@ use tdj_core::model::{GameId, ProgramId, ProgramState, SourceKind};
 use tdj_core::protocol::NotGameTarget;
 use tdj_core::undo::purge_deadline;
 
-use super::{Before, Erasure, GameRow, Refused, Sessions, game, mark_sessions};
+use super::{Before, Erasure, GameRow, Refused, Sessions, game, mark_games, mark_sessions};
 use crate::counted::game_programs;
 use crate::write::game_for_title;
 use crate::{Result, Store};
@@ -72,7 +72,8 @@ impl Store {
     /// (FR-021) : programmes `dismissed`, tranchés par l'utilisateur, et
     /// leurs sessions, avec une échéance. Elles sortent aussitôt des stats ;
     /// à l'échéance, la purge les efface et réduit les programmes à leur nom
-    /// (FR-042).
+    /// (FR-042). Visé, un jeu prend aussi l'échéance, avec les jeux fusionnés
+    /// dans le sien, comme pour « Supprimer le jeu ».
     pub fn dismiss(&mut self, target: NotGameTarget, now_ms: i64) -> Result<Erasure> {
         let tx = self.conn.transaction()?;
         let programs: Vec<Before> = match target {
@@ -97,6 +98,12 @@ impl Store {
         }
         let mut erasure = Erasure::new(purge_deadline(now_ms));
         let until = erasure.until;
+        // Le jeu visé part comme un jeu supprimé, avec les jeux fusionnés
+        // dans le sien : ses programmes peuvent n'être que les leurs (un jeu
+        // importé d'un launcher), et il ne resterait alors qu'une coquille.
+        if let NotGameTarget::Game { game_id } = target {
+            erasure.marked.games = mark_games(&tx, game_id, until)?;
+        }
         for program in &programs {
             tx.execute(
                 "UPDATE program SET state = 'dismissed', decided_by_user = 1, purge_after = ?2

@@ -155,9 +155,10 @@ impl ReadStore {
             "SELECT t.merged_into, t.id, {GAME_NAME}
              FROM game t
              LEFT JOIN game_metadata md ON md.game_id = t.id
-             WHERE t.merged_into IS NOT NULL AND t.purge_after IS NULL
+             WHERE t.merged_into IS NOT NULL AND NOT {ERASING}
                AND (?1 IS NULL OR t.merged_into = ?1)
-             ORDER BY t.id"
+             ORDER BY t.id",
+            ERASING = awaits_erasure!("t")
         ))?;
         let mut games: HashMap<GameId, Vec<AbsorbedGame>> = HashMap::new();
         let rows = statement.query_map([into.map(|id| id.0)], |row| {

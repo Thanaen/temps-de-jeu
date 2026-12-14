@@ -706,6 +706,48 @@ fn a_game_without_programs_has_no_not_a_game_entry(cx: &mut TestAppContext) {
     );
 }
 
+/// « Ce n'est pas un jeu » sur un jeu importé d'un launcher, sans
+/// programme à lui, où Cœur de pierre a été fusionné : il part de Jeux avec
+/// lui, et le message garde « Annuler », qui les rend tous deux.
+#[gpui::test]
+fn not_a_game_on_a_merge_target_without_programs_can_be_undone(cx: &mut TestAppContext) {
+    let mut potager = None;
+    let (fixture, cx, _) = open_with(cx, |store, games| {
+        let title = Title {
+            name: "Potager".into(),
+            source: SourceKind::Launcher(Launcher::Gog),
+            external_id: "potager".into(),
+        };
+        let id = store.game_for_title(&title, 0).unwrap();
+        store
+            .connection()
+            .execute(
+                "INSERT INTO prior_time VALUES (?1, 'gog', 3600000, 0)",
+                [id.0],
+            )
+            .unwrap();
+        store.merge_games(games.coeur, id).unwrap();
+        potager = Some(id);
+    });
+    let list = fixture.games(cx);
+    let before = list.read_with(cx, |list, _| list.names_for_test());
+    fixture.open_screen(cx, Screen::Game(potager.unwrap(), Tab::Games));
+    click(cx, "game-more");
+    click(cx, "menu-not-game");
+    assert_eq!(fixture.screen_shown(cx), Screen::Tab(Tab::Games));
+    let after = list.read_with(cx, |list, _| list.names_for_test());
+    assert!(!after.contains(&"Potager".to_owned()), "{after:?}");
+    assert_eq!(
+        fixture.message(cx).as_deref(),
+        Some("Potager n’est plus suivi. Sessions effacées.")
+    );
+    assert_eq!(fixture.message_button(cx).as_deref(), Some("Annuler"));
+    fixture.ctrl_z(cx);
+    fixture.data_changed(cx);
+    assert_eq!(fixture.message(cx), None, "l'annulation a abouti");
+    assert_eq!(list.read_with(cx, |list, _| list.names_for_test()), before);
+}
+
 #[gpui::test]
 fn a_refused_session_deletion_brings_its_row_back(cx: &mut TestAppContext) {
     let (fixture, cx, _) = open(cx);
