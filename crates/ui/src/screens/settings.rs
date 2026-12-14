@@ -1,6 +1,7 @@
 //! Écran Réglages (T057, design-system.md, planche « Réglages ») : pour
-//! l'instant le seul « Accès à Internet » (FR-036), avec ce qu'il permet et
-//! ce que voient les services interrogés (FR-034), puis la version de l'app.
+//! l'instant « Accès à Internet » (FR-036), avec ce qu'il permet et ce que
+//! voient les services interrogés (FR-034), puis les programmes écartés
+//! (FR-024), dont le lien ouvre la liste, et la version de l'app.
 //!
 //! La bascule change d'état au clic et l'agent écrit le réglage. Une fois
 //! toutes les réponses arrivées, ou quand l'agent dit avoir écrit, elle
@@ -10,8 +11,8 @@
 //! réglage demandé.
 
 use gpui::{
-    Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, IntoElement, ParentElement as _,
-    Render, SharedString, Styled as _, Window, div, px, relative,
+    AnyElement, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div, px, relative,
 };
 use tdj_core::protocol::{Outcome, Setting};
 
@@ -20,9 +21,12 @@ use crate::commands::Commands;
 use crate::data::Database;
 use crate::env::Env;
 use crate::feed::Feed;
-use crate::i18n::{I18n, Text};
+use crate::i18n::{Counted, I18n, Text};
+use crate::icon::Icon;
+use crate::link::text_link;
 use crate::message::{Notice, Subject};
 use crate::scroll::ScrollArea;
+use crate::tab::Screen;
 use crate::text::{exposed, page_title};
 use crate::theme::{Colors, size, space, type_size};
 use crate::toggle::{Toggle, ToggleState};
@@ -45,6 +49,9 @@ pub struct Settings {
     wanted: bool,
     data_version: u64,
     internet_focus: FocusHandle,
+    /// Les programmes écartés, à la dernière lecture réussie de la base.
+    dismissed: u32,
+    dismissed_focus: FocusHandle,
     /// Build perso : « Envoyer un retour ».
     feedback: feedback::Feedback,
 }
@@ -57,6 +64,7 @@ impl Settings {
             let version = feed.read(cx).data_version();
             if version != settings.data_version {
                 settings.data_version = version;
+                settings.count_dismissed(cx);
                 if let Some(stored) = settings.sync(cx)
                     && stored == settings.wanted
                 {
@@ -67,21 +75,82 @@ impl Settings {
         .detach();
         let data_version = feed.read(cx).data_version();
         let stored = stored_internet_access(cx);
-        Settings {
+        let mut settings = Settings {
             scroll: ScrollArea::new("screen-settings"),
             internet: ToggleState::new(stored),
             pending: 0,
             wanted: stored,
             data_version,
             internet_focus: cx.focus_handle().tab_stop(true),
+            dismissed: 0,
+            dismissed_focus: cx.focus_handle().tab_stop(true),
             feedback: feedback::Feedback::new(cx),
-        }
+        };
+        settings.count_dismissed(cx);
+        settings
     }
 
     /// À l'ouverture : en haut, le réglage tel que la base le dit.
     pub fn enter(&mut self, cx: &mut Context<Settings>) {
         self.scroll.scroll_to_top();
         self.internet.reset(stored_internet_access(cx));
+        self.count_dismissed(cx);
+    }
+
+    /// Le focus sur le lien des programmes écartés, s'il y en a encore.
+    pub fn focus_dismissed(&self, window: &mut Window, cx: &mut Context<Settings>) {
+        if self.dismissed > 0 {
+            window.focus(&self.dismissed_focus, cx);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn dismissed_focus(&self) -> &FocusHandle {
+        &self.dismissed_focus
+    }
+
+    /// Le compte du réglage « Programmes écartés », ou `None` pour
+    /// « Aucun ».
+    #[cfg(test)]
+    pub fn dismissed_for_test(&self) -> Option<u32> {
+        (self.dismissed > 0).then_some(self.dismissed)
+    }
+
+    /// Une base absente ou illisible laisse le compte d'avant.
+    fn count_dismissed(&mut self, cx: &mut Context<Settings>) {
+        if let Some(count) = cx
+            .global::<Database>()
+            .read(|store| store.dismissed_count())
+            && count != self.dismissed
+        {
+            self.dismissed = count;
+            cx.notify();
+        }
+    }
+
+    /// « 3 programmes », qui ouvre leur liste, ou « Aucun ».
+    fn dismissed_control(&self, colors: &Colors, cx: &Context<Settings>) -> AnyElement {
+        let i18n = cx.global::<I18n>();
+        if self.dismissed == 0 {
+            // Le contrôle déborde de 2 px pour la bascule : le texte, lui,
+            // s'arrête au bord de la colonne.
+            return div()
+                .mr(px(2.))
+                .text_size(type_size::SMALL)
+                .text_color(colors.text_secondary)
+                .child(SharedString::from(i18n.text(Text::SettingsDismissedNone)))
+                .into_any_element();
+        }
+        text_link(
+            "settings-dismissed",
+            i18n.count(Counted::DismissedPrograms, u64::from(self.dismissed)),
+            Icon::ChevronRight,
+            &self.dismissed_focus,
+            colors.bg_app,
+            colors,
+            cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(Screen::Dismissed)),
+        )
+        .into_any_element()
     }
 
     #[cfg(test)]
@@ -151,6 +220,9 @@ impl Settings {
 
 impl EventEmitter<Notice> for Settings {}
 
+/// Le lien des programmes écartés : la coquille ouvre leur écran.
+impl EventEmitter<Screen> for Settings {}
+
 /// Sans base encore, le réglage vaut sa valeur par défaut : actif. Une base
 /// illisible le dit aussi, quand l'agent, lui, le tient pour coupé : rien ne
 /// part sur un doute.
@@ -164,6 +236,7 @@ impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> impl IntoElement {
         let colors = Appearance::colors(cx);
         let feedback = self.feedback.element(&colors, window, cx);
+        let dismissed = self.dismissed_control(&colors, cx);
         let i18n = cx.global::<I18n>();
         let reduce_motion = cx.global::<Env>().reduce_motion;
         let use_text = i18n.text(Text::SettingsInternetUse);
@@ -207,6 +280,12 @@ impl Render for Settings {
                                 i18n.text(Text::SettingsInternet),
                                 vec![use_text, privacy],
                                 internet,
+                                &colors,
+                            ))
+                            .child(item(
+                                i18n.text(Text::DismissedTitle),
+                                vec![i18n.text(Text::SettingsDismissed)],
+                                dismissed,
                                 &colors,
                             )),
                     )

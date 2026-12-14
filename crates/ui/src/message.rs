@@ -41,6 +41,8 @@ pub enum Subject {
     /// Ce qui vient d'être décidé des programmes non reconnus, et qui se
     /// défait peut-être.
     Programs,
+    /// Un programme écarté proposé de nouveau, ou resté écarté.
+    Dismissed,
 }
 
 /// Ce que défait le bouton d'un message.

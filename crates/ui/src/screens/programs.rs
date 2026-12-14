@@ -1,11 +1,14 @@
-//! Les écrans de programmes (T064, FR-021, design-system.md, planche
-//! « Programmes non reconnus ») : les programmes non reconnus, sous Jeux
-//! ([`unrecognized`]), puis les programmes écartés, sous Réglages. Ils
-//! partagent la page (lien de retour, titre et paragraphe, liste) et la
-//! ligne d'un programme.
+//! Les écrans de programmes (T064, FR-021, FR-024, design-system.md,
+//! planches « Programmes non reconnus » et « Programmes écartés ») : les
+//! programmes non reconnus, sous Jeux ([`unrecognized`]), puis les
+//! programmes écartés, sous Réglages ([`dismissed`]). Ils partagent
+//! l'en-tête (lien de retour, titre et paragraphe) et la ligne d'un
+//! programme.
 
+pub mod dismissed;
 pub mod unrecognized;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Div, FontWeight, IntoElement, ParentElement as _, Stateful, Styled as _, div, px, relative,
 };
@@ -20,10 +23,13 @@ const INTRO_MAX_WIDTH: f32 = 680.;
 /// Le pavé « ? » d'un programme.
 const ICON_BOX: f32 = 40.;
 
-/// Un écran de programmes : le lien de retour, le titre et son paragraphe,
-/// qui reste quand la liste se vide (rien ne saute après la dernière
-/// décision), puis les lignes ou la phrase qui en tient lieu. La marge du
-/// bas laisse la dernière ligne au-dessus du message.
+/// La marge sous la dernière ligne (S16 + S8), qui la laisse au-dessus du
+/// message.
+const BOTTOM: gpui::Pixels = px(96.);
+
+/// Un écran de programmes : l'en-tête, qui reste quand la liste se vide
+/// (rien ne saute après la dernière décision), puis les lignes ou la phrase
+/// qui en tient lieu.
 fn page(
     back: Stateful<Div>,
     title: String,
@@ -41,13 +47,28 @@ fn page(
             .children(rows)
             .into_any_element()
     };
+    column()
+        .pb(BOTTOM)
+        .child(header(back, title, intro, colors))
+        .child(list)
+}
+
+/// La colonne du contenu, centrée, avec l'écart entre ses blocs.
+fn column() -> Div {
     div()
         .w_full()
         .max_w(size::CONTENT_MAX_WIDTH)
         .mx_auto()
         .px(size::PAGE_MARGIN)
+        .flex()
+        .flex_col()
+        .gap(space::S5)
+}
+
+/// Le lien de retour, puis le titre et son paragraphe.
+fn header(back: Stateful<Div>, title: String, intro: String, colors: &Colors) -> Div {
+    div()
         .pt(space::S5)
-        .pb(space::S16 + space::S8)
         .flex()
         .flex_col()
         .gap(space::S5)
@@ -66,12 +87,12 @@ fn page(
                         .text_color(colors.text_secondary),
                 ),
         )
-        .child(list)
 }
 
-/// Une ligne de 72 px : le pavé « ? », le nom coupé au milieu, la ligne de
-/// détails s'il y en a une, puis les boutons. `key` distingue ses éléments
-/// de ceux des autres lignes.
+/// Une ligne : le pavé « ? », le nom coupé au milieu, la ligne de détails
+/// s'il y en a une, puis les boutons. 72 px avec ses détails ; sans eux, le
+/// pavé et 12 px de part et d'autre. `key` distingue ses éléments de ceux
+/// des autres lignes.
 fn program_row(
     key: u64,
     name: &str,
@@ -79,6 +100,7 @@ fn program_row(
     actions: impl IntoIterator<Item = impl IntoElement>,
     colors: &Colors,
 ) -> Div {
+    let has_details = details.is_some();
     let text = div()
         .flex_1()
         .min_w_0()
@@ -92,7 +114,13 @@ fn program_row(
         )))
         .children(details.map(|details| dots(("program-details", key), details, colors)));
     div()
-        .h(size::ROW_PROGRAM)
+        .map(|row| {
+            if has_details {
+                row.h(size::ROW_PROGRAM)
+            } else {
+                row.py(space::S3)
+            }
+        })
         .flex()
         .items_center()
         .gap(space::S4)

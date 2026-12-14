@@ -57,6 +57,10 @@ message_ids! {
         UnrecognizedEmpty => "unrecognized-empty",
         ProgramIsGame => "program-is-game",
         ProgramNotGame => "program-not-game",
+        DismissedTitle => "dismissed-title",
+        DismissedIntro => "dismissed-intro",
+        DismissedEmpty => "dismissed-empty",
+        ProgramRestore => "program-restore",
         MessageUndo => "message-undo",
         MessageUndoAll => "message-undo-all",
         DurationUnderMinute => "duration-spoken-under-minute",
@@ -126,6 +130,8 @@ message_ids! {
         SettingsInternetPrivacy => "settings-internet-privacy",
         SettingsInternetStillOn => "settings-internet-still-on",
         SettingsInternetStillOff => "settings-internet-still-off",
+        SettingsDismissed => "settings-dismissed",
+        SettingsDismissedNone => "settings-dismissed-none",
         HistoryPeriodLabel => "history-period-label",
         HistoryWeek => "history-week",
         HistoryMonth => "history-month",
@@ -163,6 +169,7 @@ message_ids! {
         GameMoreSessions => "game-more-sessions",
         ProgramsDismissed => "programs-dismissed",
         ProgramsStillDismissed => "programs-still-dismissed",
+        DismissedPrograms => "dismissed-programs",
     }
 }
 
@@ -220,7 +227,8 @@ impl Counted {
             | Counted::GameAllSessions
             | Counted::GameMoreSessions
             | Counted::ProgramsDismissed
-            | Counted::ProgramsStillDismissed => "count",
+            | Counted::ProgramsStillDismissed
+            | Counted::DismissedPrograms => "count",
             Counted::SpokenHours => "hours",
             Counted::SpokenMinutes => "minutes",
         }
@@ -406,6 +414,17 @@ pub enum Template<'a> {
     ProgramStillDismissed {
         name: &'a str,
     },
+    ProgramRestoreAria {
+        name: &'a str,
+    },
+    /// Les messages d'après « Proposer de nouveau » : `name` arrive coupé
+    /// au milieu.
+    ProgramRestored {
+        name: &'a str,
+    },
+    ProgramRestoreRefused {
+        name: &'a str,
+    },
 }
 
 impl<'a> Template<'a> {
@@ -454,6 +473,9 @@ impl<'a> Template<'a> {
         "program-marked-game",
         "program-refused",
         "program-still-dismissed",
+        "program-restore-aria",
+        "program-restored",
+        "program-restore-refused",
     ];
 
     const fn id(self) -> &'static str {
@@ -499,6 +521,9 @@ impl<'a> Template<'a> {
             Template::ProgramMarkedGame { .. } => "program-marked-game",
             Template::ProgramRefused { .. } => "program-refused",
             Template::ProgramStillDismissed { .. } => "program-still-dismissed",
+            Template::ProgramRestoreAria { .. } => "program-restore-aria",
+            Template::ProgramRestored { .. } => "program-restored",
+            Template::ProgramRestoreRefused { .. } => "program-restore-refused",
         }
     }
 
@@ -541,7 +566,10 @@ impl<'a> Template<'a> {
             | Template::ProgramDismissed { name }
             | Template::ProgramMarkedGame { name }
             | Template::ProgramRefused { name }
-            | Template::ProgramStillDismissed { name } => set("name", name),
+            | Template::ProgramStillDismissed { name }
+            | Template::ProgramRestoreAria { name }
+            | Template::ProgramRestored { name }
+            | Template::ProgramRestoreRefused { name } => set("name", name),
             Template::GamesRowAria {
                 name,
                 duration,

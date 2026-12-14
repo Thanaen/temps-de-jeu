@@ -61,6 +61,33 @@ impl ScrollArea {
         self.handle.offset().y
     }
 
+    /// Fait défiler juste assez pour montrer la ligne `index` d'une zone
+    /// dessinée par [`ScrollArea::render_rows`].
+    pub fn reveal(&self, index: usize) {
+        self.handle.scroll_to_item(index);
+    }
+
+    /// Comme [`ScrollArea::render`], chaque ligne en enfant direct de la
+    /// zone, pour que [`ScrollArea::reveal`] la trouve ; `bottom` est la
+    /// marge sous la dernière.
+    pub fn render_rows(
+        &self,
+        colors: &Colors,
+        rows: impl IntoIterator<Item = impl IntoElement>,
+        bottom: gpui::Pixels,
+    ) -> Div {
+        framed(
+            div()
+                .id(self.id.clone())
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(&self.handle)
+                .pb(bottom)
+                .children(rows),
+            bar((self.id.clone(), "bar"), &self.handle, colors),
+        )
+    }
+
     /// La zone prend la place qu'on lui laisse (`flex_1`) ; `content` prend
     /// sa largeur.
     pub fn render(&self, colors: &Colors, content: impl IntoElement) -> Div {

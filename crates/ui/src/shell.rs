@@ -27,6 +27,7 @@ use crate::screens::game::GameSheet;
 use crate::screens::games::Games;
 use crate::screens::history::History;
 use crate::screens::home::Home;
+use crate::screens::programs::dismissed::Dismissed;
 use crate::screens::programs::unrecognized::Unrecognized;
 use crate::screens::settings::Settings;
 use crate::strip::live_strip;
@@ -68,6 +69,7 @@ pub struct Shell {
     game: Entity<GameSheet>,
     settings: Entity<Settings>,
     unrecognized: Entity<Unrecognized>,
+    dismissed: Entity<Dismissed>,
     /// Le message en bas à gauche du contenu, que les écrans demandent.
     message: Entity<MessageArea>,
 }
@@ -93,6 +95,7 @@ impl Shell {
         let message = cx.new(|cx| MessageArea::new(window, cx));
         let message_button = message.read(cx).button_focus().clone();
         let unrecognized = cx.new(|cx| Unrecognized::new(feed.clone(), message_button, cx));
+        let dismissed = cx.new(|cx| Dismissed::new(feed.clone(), cx));
         cx.subscribe(&settings, |shell, _, notice: &Notice, cx| {
             shell
                 .message
@@ -100,6 +103,12 @@ impl Shell {
         })
         .detach();
         cx.subscribe(&unrecognized, |shell, _, notice: &Notice, cx| {
+            shell
+                .message
+                .update(cx, |message, cx| message.notice(notice, cx));
+        })
+        .detach();
+        cx.subscribe(&dismissed, |shell, _, notice: &Notice, cx| {
             shell
                 .message
                 .update(cx, |message, cx| message.notice(notice, cx));
@@ -113,6 +122,9 @@ impl Shell {
                 Subject::Programs => shell.unrecognized.update(cx, |screen, cx| {
                     screen.message_event(*event, window, cx);
                 }),
+                Subject::Dismissed => shell.dismissed.update(cx, |screen, cx| {
+                    screen.message_event(*event, cx);
+                }),
                 Subject::InternetAccess => {}
             },
         )
@@ -124,6 +136,14 @@ impl Shell {
                 shell.open(*to, window, cx);
             },
         )
+        .detach();
+        cx.subscribe_in(&dismissed, window, |shell, _, to: &Screen, window, cx| {
+            shell.open(*to, window, cx);
+        })
+        .detach();
+        cx.subscribe_in(&settings, window, |shell, _, to: &Screen, window, cx| {
+            shell.open(*to, window, cx);
+        })
         .detach();
         cx.subscribe_in(&home, window, |shell, _, to: &Screen, window, cx| {
             shell.open(*to, window, cx);
@@ -156,6 +176,7 @@ impl Shell {
             game,
             settings,
             unrecognized,
+            dismissed,
             message,
         }
     }
@@ -193,6 +214,16 @@ impl Shell {
         &self.unrecognized
     }
 
+    #[cfg(test)]
+    pub fn dismissed(&self) -> &Entity<Dismissed> {
+        &self.dismissed
+    }
+
+    #[cfg(test)]
+    pub fn settings(&self) -> &Entity<Settings> {
+        &self.settings
+    }
+
     pub fn screen(&self) -> Screen {
         self.screen
     }
@@ -213,6 +244,9 @@ impl Shell {
             }
             if from == Screen::Unrecognized {
                 self.unrecognized.update(cx, |screen, _| screen.leave());
+            }
+            if from == Screen::Dismissed {
+                self.dismissed.update(cx, |screen, _| screen.leave());
             }
             self.enter(screen, from, window, cx);
             cx.notify();
@@ -249,8 +283,16 @@ impl Shell {
                     window.focus(game.back_focus(), cx);
                 });
             }
-            Screen::Tab(Tab::Settings) => self.settings.update(cx, Settings::enter),
+            Screen::Tab(Tab::Settings) => self.settings.update(cx, |settings, cx| {
+                settings.enter(cx);
+                // Au retour des programmes écartés, le focus revient sur leur
+                // lien.
+                if from == Screen::Dismissed {
+                    settings.focus_dismissed(window, cx);
+                }
+            }),
             Screen::Unrecognized => self.unrecognized.update(cx, Unrecognized::enter),
+            Screen::Dismissed => self.dismissed.update(cx, Dismissed::enter),
         }
     }
 
@@ -334,7 +376,7 @@ impl Shell {
     }
 
     fn settings_button(&self, label: String, colors: &Colors, cx: &Context<Self>) -> Stateful<Div> {
-        let on = self.screen == Screen::Tab(Tab::Settings);
+        let on = self.screen.tab() == Tab::Settings;
         let icon = if on {
             colors.text_primary
         } else {
@@ -471,6 +513,7 @@ impl Render for Shell {
             Screen::Tab(Tab::Games) => self.games.clone().into_any_element(),
             Screen::Tab(Tab::Settings) => self.settings.clone().into_any_element(),
             Screen::Unrecognized => self.unrecognized.clone().into_any_element(),
+            Screen::Dismissed => self.dismissed.clone().into_any_element(),
             Screen::Game(..) => self.game.clone().into_any_element(),
         };
         div()
