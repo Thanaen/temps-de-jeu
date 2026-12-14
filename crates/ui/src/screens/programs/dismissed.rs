@@ -5,9 +5,9 @@
 //!
 //! « Proposer de nouveau » s'applique tout de suite : la ligne part au clic
 //! et le focus passe à la ligne suivante, ou à la précédente si c'était la
-//! dernière, ou au lien de retour. Rien ne se défait : l'agent efface le
-//! programme (`restore_dismissed`, contracts/ipc.md), qui reviendra parmi
-//! les programmes non reconnus à son prochain lancement.
+//! dernière, ou au lien de retour. Rien ne se défait : l'agent rend le
+//! programme aux non reconnus (`restore_dismissed`, contracts/ipc.md), où
+//! il paraîtra à son prochain lancement.
 //!
 //! Une fois la réponse arrivée, l'écran reprend ce que dit la base, et son
 //! message aussi ([`Told`]) : une demande qui n'a pas été écrite ramène sa

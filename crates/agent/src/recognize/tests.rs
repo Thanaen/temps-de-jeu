@@ -169,7 +169,8 @@ fn an_unknown_program_writes_nothing_until_fullscreen_lasts() {
     assert_eq!(tracked.detection, Detection::Heuristic);
     assert_eq!(tracked.game, None);
     assert_eq!(fx.count("program"), 1);
-    assert_eq!(fx.store.unrecognized_pending().unwrap(), 1);
+    // Non reconnu : proposé dès qu'une session l'aura vu tourner.
+    assert_eq!(program_state(&fx), ("unrecognized".to_owned(), None));
 }
 
 #[test]

@@ -690,12 +690,12 @@ impl Unrecognized {
         let id = program.id;
         let key = id.0 as u64;
         let i18n = cx.global::<I18n>();
-        let mut details = vec![i18n.template(Template::ProgramObserved {
-            duration: &i18n.duration(program.observed),
-        })];
-        if let Some(first) = program.first_seen {
-            details.push(i18n.program_seen(program.sightings, first, today));
-        }
+        let details = vec![
+            i18n.template(Template::ProgramObserved {
+                duration: &i18n.duration(program.observed),
+            }),
+            i18n.program_seen(program.sightings, program.first_seen, today),
+        ];
         let buttons = &self.buttons[&id];
         let actions = Decision::ALL.map(|decision| {
             secondary_button(

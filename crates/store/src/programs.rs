@@ -23,8 +23,8 @@ pub struct UnrecognizedProgram {
     pub observed: Duration,
     /// Nombre de fois où il a été vu tourner : ses sessions.
     pub sightings: u32,
-    /// Le jour local de sa première session ; `None` s'il n'en a aucune.
-    pub first_seen: Option<Date>,
+    /// Le jour local de sa première session.
+    pub first_seen: Date,
 }
 
 /// Un programme écarté : seul son nom est gardé, pour ne plus le proposer
@@ -35,6 +35,15 @@ pub struct DismissedProgram {
     /// Le nom de l'exécutable, tel que l'agent l'affiche.
     pub name: String,
 }
+
+/// Les programmes non reconnus qui attendent une décision : ceux vus
+/// tourner, par une session qui n'est pas en cours d'effacement. Un
+/// programme écarté puis proposé de nouveau (FR-024) n'y revient qu'à son
+/// prochain lancement. La liste et le compte de l'état en direct
+/// (`live.rs`) partent de là : ils s'accordent toujours.
+pub(crate) const PROPOSED_FROM: &str = "FROM program p
+     JOIN session s ON s.program_id = p.id AND s.purge_after IS NULL
+     WHERE p.state = 'unrecognized' AND p.purge_after IS NULL";
 
 /// Les programmes écartés que « Proposer de nouveau » peut rendre : pendant
 /// le délai d'annulation, c'est l'annulation qui sert, et l'agent refuse
@@ -89,28 +98,25 @@ fn name_order(name: &str) -> Vec<Piece> {
 }
 
 impl ReadStore {
-    /// Les programmes qui attendent une décision, comme les compte
-    /// l'état en direct (`unrecognized_pending`), du premier vu au dernier :
-    /// une ligne ne change pas de place pendant que son temps avance. Une
-    /// session en cours d'effacement n'est pas comptée.
+    /// Les programmes qui attendent une décision ([`PROPOSED_FROM`]), comme
+    /// les compte l'état en direct (`unrecognized_pending`), du premier vu
+    /// au dernier : une ligne ne change pas de place pendant que son temps
+    /// avance. Une session en cours d'effacement n'est pas comptée.
     pub fn unrecognized_programs(&self) -> Result<Vec<UnrecognizedProgram>> {
-        let mut statement = self.conn.prepare(
-            "SELECT p.id, p.display_name, COALESCE(SUM(s.active_ms), 0), COUNT(s.id),
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT p.id, p.display_name, SUM(s.active_ms), COUNT(s.id),
                     MIN(s.local_date) AS first_seen
-             FROM program p
-             LEFT JOIN session s ON s.program_id = p.id AND s.purge_after IS NULL
-             WHERE p.state = 'unrecognized' AND p.purge_after IS NULL
+             {PROPOSED_FROM}
              GROUP BY p.id
-             ORDER BY first_seen IS NULL, first_seen, p.id",
-        )?;
+             ORDER BY first_seen, p.id"
+        ))?;
         let rows = statement.query_map([], |row| {
-            let first_seen: Option<String> = row.get(4)?;
             Ok(UnrecognizedProgram {
                 id: ProgramId(row.get(0)?),
                 name: row.get(1)?,
                 observed: millis(row.get(2)?),
                 sightings: row.get(3)?,
-                first_seen: first_seen.map(|_| date_column(row, 4)).transpose()?,
+                first_seen: date_column(row, 4)?,
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
@@ -169,7 +175,7 @@ mod tests {
 
     /// Ce que l'écran montre d'un programme : nom, minutes observées, fois
     /// où il a été vu, premier jour.
-    fn rows(history: &History) -> Vec<(String, u64, u32, Option<Date>)> {
+    fn rows(history: &History) -> Vec<(String, u64, u32, Date)> {
         history
             .read
             .unrecognized_programs()
@@ -208,26 +214,42 @@ mod tests {
         assert_eq!(
             rows(&history),
             [
-                ("TerraNova.x86_64".into(), 200, 4, Some(date(2026, 11, 28))),
-                ("blender.exe".into(), 95, 2, Some(date(2026, 12, 1))),
+                ("TerraNova.x86_64".into(), 200, 4, date(2026, 11, 28)),
+                ("blender.exe".into(), 95, 2, date(2026, 12, 1)),
             ]
         );
     }
 
+    /// Un programme sans session (proposé de nouveau, FR-024, et pas
+    /// relancé depuis) n'attend rien : ni dans la liste, ni dans le compte.
     #[test]
-    fn a_program_never_seen_running_comes_last_with_nothing_observed() {
+    fn a_program_never_seen_running_is_not_proposed() {
         let history = history();
-        let quiet = unrecognized(&history, "a-quiet.exe");
+        unrecognized(&history, "a-quiet.exe");
         let seen = unrecognized(&history, "z-seen.exe");
         history.session(seen, "2026-12-04", SATURDAY - 24 * HOUR, 0, HOUR);
         assert_eq!(
             rows(&history),
-            [
-                ("z-seen.exe".into(), 60, 1, Some(date(2026, 12, 4))),
-                ("a-quiet.exe".into(), 0, 0, None),
-            ]
+            [("z-seen.exe".into(), 60, 1, date(2026, 12, 4))]
         );
-        assert_eq!(history.read.unrecognized_programs().unwrap()[1].id, quiet);
+        assert_eq!(history.store.unrecognized_pending().unwrap(), 1);
+    }
+
+    /// Toutes ses sessions en cours d'effacement : il sort de la liste et
+    /// du compte ensemble.
+    #[test]
+    fn the_list_and_the_count_agree_when_sessions_are_deleted() {
+        let history = history();
+        let program = unrecognized(&history, "blender.exe");
+        history.session(program, "2026-12-04", SATURDAY - 24 * HOUR, 0, HOUR);
+        history.session(program, "2026-12-03", SATURDAY - 2 * 24 * HOUR, 0, HOUR);
+        assert_eq!(history.store.unrecognized_pending().unwrap(), 1);
+        history.sql(
+            "UPDATE session SET purge_after = 9 WHERE program_id = ?1",
+            [program.0],
+        );
+        assert_eq!(rows(&history), []);
+        assert_eq!(history.store.unrecognized_pending().unwrap(), 0);
     }
 
     #[test]
@@ -256,7 +278,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             rows(&history),
-            [("kept.exe".into(), 60, 1, Some(date(2026, 12, 4)))]
+            [("kept.exe".into(), 60, 1, date(2026, 12, 4))]
         );
     }
 
@@ -302,7 +324,7 @@ mod tests {
         assert!(history.store.undo_dismissal(&dismissal).unwrap());
         assert_eq!(
             rows(&history),
-            [("blender.exe".into(), 60, 1, Some(date(2026, 12, 4)))]
+            [("blender.exe".into(), 60, 1, date(2026, 12, 4))]
         );
     }
     fn dismissed(history: &History) -> Vec<String> {

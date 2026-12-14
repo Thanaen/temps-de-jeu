@@ -8,7 +8,7 @@ use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContex
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use tdj_core::format::Lang;
-use tdj_core::model::{Detection, Precision};
+use tdj_core::model::{Detection, Precision, ProgramState};
 use tdj_core::platform::{HourCycle, Weekday};
 use tdj_core::protocol::{ErrorCode, NotGameTarget, Undo};
 use tdj_store::{Dismissal, NewSession, Store};
@@ -371,18 +371,18 @@ fn suggest_again_takes_the_row_away_and_says_when_it_comes_back(cx: &mut TestApp
     ));
     assert_eq!(fixture.shown(cx), [DISCORD, TERRA]);
     assert_eq!(fixture.message(cx), Some(restored_text(OBS)));
-    // Rien ne se défait : l'agent a effacé le programme.
+    // Rien ne se défait : le programme attend son prochain lancement parmi
+    // les non reconnus, sans y paraître encore.
     assert_eq!(fixture.message_button(cx), None);
-    let left: i64 = fixture
-        .store
-        .connection()
-        .query_row(
-            "SELECT COUNT(*) FROM program WHERE id = ?1",
-            [obs.0],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(left, 0, "le programme est effacé");
+    assert_eq!(
+        fixture
+            .store
+            .program(&format!("/jeux/{OBS}"))
+            .unwrap()
+            .map(|p| p.state),
+        Some(ProgramState::Unrecognized)
+    );
+    assert_eq!(fixture.store.unrecognized_pending().unwrap(), 0);
     // Le focus passe à la ligne suivante.
     let next = fixture.button(cx, TERRA);
     assert!(fixture.focused(cx, &next));

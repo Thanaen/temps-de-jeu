@@ -203,6 +203,16 @@ fn a_dismissed_game_is_erased_once_the_delay_is_over() {
     assert!(!f.store.undo_dismissal(&dismissal).unwrap());
 }
 
+/// Les programmes que l'écran des non reconnus montre, avec leur temps.
+fn proposed(f: &Fixture) -> Vec<(String, Duration)> {
+    f.read()
+        .unrecognized_programs()
+        .unwrap()
+        .into_iter()
+        .map(|p| (p.name, p.observed))
+        .collect()
+}
+
 #[test]
 fn a_dismissed_program_can_be_offered_again_after_the_delay() {
     let mut f = Fixture::new();
@@ -227,16 +237,67 @@ fn a_dismissed_program_can_be_offered_again_after_the_delay() {
         f.store.restore_dismissed(program).unwrap(),
         "c:/outils/capture.exe"
     );
+    // Il n'est plus écarté : rien à rétablir une seconde fois.
     assert_eq!(
         refused(f.store.restore_dismissed(program)),
-        Refused::NotFound
+        Refused::Invalid
     );
-    assert_eq!(f.state("c:/outils/capture.exe"), None);
-    // Il tourne de nouveau : il redevient un non reconnu.
-    f.played("c:/outils/capture.exe", None);
+    // Non reconnu, tranché par l'utilisateur, mais pas encore proposé :
+    // il n'a pas tourné depuis.
     assert_eq!(
         f.state("c:/outils/capture.exe"),
-        Some((ProgramState::Unrecognized, None, false))
+        Some((ProgramState::Unrecognized, None, true))
+    );
+    assert_eq!(f.store.unrecognized_pending().unwrap(), 0);
+    assert_eq!(proposed(&f), []);
+
+    // Il tourne de nouveau : il est proposé, avec ce temps-là seulement.
+    let session = f.session(program);
+    f.store
+        .close_session(
+            session,
+            &SessionProgress {
+                ended_at_ms: NOW,
+                active_ms: 20 * 60_000,
+                launched_ms: 30 * 60_000,
+                precision: Precision::Full,
+            },
+        )
+        .unwrap();
+    assert_eq!(f.store.unrecognized_pending().unwrap(), 1);
+    assert_eq!(
+        proposed(&f),
+        [(
+            "c:/outils/capture.exe".to_owned(),
+            Duration::from_secs(20 * 60)
+        )]
+    );
+}
+
+/// Un jeu du catalogue écarté puis proposé de nouveau n'est pas promu par
+/// le catalogue : la décision revient à l'utilisateur (FR-024).
+#[test]
+fn a_program_offered_again_is_not_promoted_by_a_catalog() {
+    let mut f = Fixture::new();
+    let hades = f.game("Hades");
+    let program = f.played("c:/jeux/hades/hades.exe", Some(hades));
+    f.store
+        .dismiss(NotGameTarget::Game { game_id: hades }, NOW)
+        .unwrap();
+    f.store.purge_expired(NOW + DELAY).unwrap();
+    f.store.restore_dismissed(program).unwrap();
+
+    let again = f.game("Hades");
+    assert!(!f.store.promote_to_game(program, again).unwrap());
+    assert_eq!(
+        f.state("c:/jeux/hades/hades.exe"),
+        Some((ProgramState::Unrecognized, None, true))
+    );
+    // « C'est un jeu » reste possible.
+    f.store.mark_game(program, Some(again), NOW).unwrap();
+    assert_eq!(
+        f.state("c:/jeux/hades/hades.exe"),
+        Some((ProgramState::Game, Some(again), true))
     );
 }
 

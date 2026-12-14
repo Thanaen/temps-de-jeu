@@ -5,6 +5,7 @@ use rusqlite::OptionalExtension;
 use tdj_core::model::GameId;
 
 use crate::counted::{COUNTED_FROM, GAME_NAME};
+use crate::programs::PROPOSED_FROM;
 use crate::{Result, Store};
 
 /// Un jeu tel que les stats le comptent.
@@ -28,10 +29,11 @@ impl Store {
         )?)
     }
 
-    /// Programmes non reconnus qui attendent la décision de l'utilisateur.
+    /// Programmes non reconnus qui attendent la décision de l'utilisateur :
+    /// ceux que leur écran liste (`unrecognized_programs`).
     pub fn unrecognized_pending(&self) -> Result<u32> {
         Ok(self.conn.query_row(
-            "SELECT COUNT(*) FROM program WHERE state = 'unrecognized' AND purge_after IS NULL",
+            &format!("SELECT COUNT(DISTINCT p.id) {PROPOSED_FROM}"),
             [],
             |row| row.get(0),
         )?)
@@ -168,9 +170,15 @@ mod tests {
     fn unrecognized_programs_are_counted_until_decided() {
         let (_dir, store) = store();
         assert_eq!(store.unrecognized_pending().unwrap(), 0);
-        store.find_or_create_program("/a", "a", None).unwrap();
-        store.find_or_create_program("/b", "b", None).unwrap();
-        store.find_or_create_program("/c", "c", None).unwrap();
+        for identity in ["/a", "/b", "/c"] {
+            let program = store
+                .find_or_create_program(identity, identity, None)
+                .unwrap();
+            session(&store, program.id, "2026-12-07", 1_000);
+            session(&store, program.id, "2026-12-08", 1_000);
+        }
+        // Pas encore vu tourner : rien n'attend de décision.
+        store.find_or_create_program("/d", "d", None).unwrap();
         store
             .connection()
             .execute(

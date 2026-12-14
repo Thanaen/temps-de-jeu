@@ -259,7 +259,7 @@ dismissed-intro = Ces programmes ne sont plus proposés et rien n’est mesuré 
 dismissed-empty = Aucun programme écarté. Un programme marqué « Ce n’est pas un jeu » apparaîtra ici.
 program-restore = Proposer de nouveau
 program-restore-aria = Proposer de nouveau : { $name }
-# Après « Proposer de nouveau » : $name est coupé au milieu. Rien ne se défait, l’agent ayant effacé le programme.
+# Après « Proposer de nouveau » : $name est coupé au milieu. Rien ne se défait : l’agent le rend aux programmes non reconnus, où il paraîtra à son prochain lancement.
 program-restored = { $name } sera de nouveau proposé à son prochain lancement.
 program-restore-refused = { $name } est resté écarté : la demande n’a pas pu être enregistrée.
 

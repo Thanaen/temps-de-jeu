@@ -253,7 +253,7 @@ dismissed-intro = These programs are no longer suggested and nothing is measured
 dismissed-empty = No dismissed programs. A program marked “Not a game” will appear here.
 program-restore = Suggest again
 program-restore-aria = Suggest again: { $name }
-# After “Suggest again”: $name is cut in the middle. Nothing can be undone, as the agent erased the program.
+# After “Suggest again”: $name is cut in the middle. Nothing can be undone: the agent hands it back to the unrecognized programs, where it shows up the next time it runs.
 program-restored = { $name } will be suggested again the next time it runs.
 program-restore-refused = { $name } is still dismissed: the request couldn’t be saved.
 
