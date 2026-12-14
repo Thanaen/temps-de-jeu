@@ -7461,6 +7461,7 @@ dependencies = [
  "futures-lite",
  "image",
  "jiff",
+ "rusqlite",
  "self-replace",
  "serde",
  "serde_json",

@@ -41,7 +41,8 @@ impl Store {
 
     /// Jeu pour les stats (la cible d'une fusion, s'il y en a une) et nom
     /// affiché : celui de l'utilisateur, sinon le nom officiel, sinon le nom
-    /// détecté. `None` si le jeu n'existe plus.
+    /// détecté. `None` si le jeu n'existe plus ou attend sa suppression
+    /// (FR-026) : il n'est plus le jeu en cours.
     pub fn game_name(&self, game: GameId) -> Result<Option<GameName>> {
         Ok(self
             .conn
@@ -51,7 +52,7 @@ impl Store {
                      FROM game g
                      JOIN game t ON t.id = COALESCE(g.merged_into, g.id)
                      LEFT JOIN game_metadata md ON md.game_id = t.id
-                     WHERE g.id = ?1"
+                     WHERE g.id = ?1 AND g.purge_after IS NULL AND t.purge_after IS NULL"
                 ),
                 [game.0],
                 |row| {
@@ -60,6 +61,21 @@ impl Store {
                         name: row.get(1)?,
                     })
                 },
+            )
+            .optional()?)
+    }
+
+    /// Jeu pour les stats de `game` : la cible de sa fusion, sinon lui-même,
+    /// qu'il attende sa suppression ou non (le regroupement des sessions
+    /// en cours ne change pas pendant le délai d'annulation). `None` si le
+    /// jeu n'existe plus.
+    pub fn stats_game(&self, game: GameId) -> Result<Option<GameId>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT COALESCE(merged_into, id) FROM game WHERE id = ?1",
+                [game.0],
+                |row| Ok(GameId(row.get(0)?)),
             )
             .optional()?)
     }

@@ -168,7 +168,7 @@ pub enum UiMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         game_id: Option<GameId>,
     },
-    /// FR-022 : un nom vide rend le nom détecté.
+    /// FR-022 : un nom vide rend le nom officiel, sinon le nom détecté.
     RenameGame {
         request_id: u64,
         game_id: GameId,
@@ -224,6 +224,49 @@ pub enum UiMessage {
     Quit {
         request_id: u64,
     },
+}
+
+impl UiMessage {
+    /// Le numéro de la requête, que la réponse reprend ; `hello` n'en a pas.
+    pub fn request_id(&self) -> Option<u64> {
+        match self {
+            UiMessage::Hello(_) => None,
+            UiMessage::MarkNotGame { request_id, .. }
+            | UiMessage::MarkGame { request_id, .. }
+            | UiMessage::RenameGame { request_id, .. }
+            | UiMessage::MergeGames { request_id, .. }
+            | UiMessage::SplitGame { request_id, .. }
+            | UiMessage::DeleteSession { request_id, .. }
+            | UiMessage::DeleteGame { request_id, .. }
+            | UiMessage::Undo { request_id, .. }
+            | UiMessage::RestoreDismissed { request_id, .. }
+            | UiMessage::WipeAll { request_id, .. }
+            | UiMessage::SetSetting { request_id, .. }
+            | UiMessage::RefreshMetadata { request_id, .. }
+            | UiMessage::Quit { request_id } => Some(*request_id),
+        }
+    }
+
+    /// Une correction d'un programme ou d'un jeu, annulation comprise : le
+    /// moteur de l'agent la sert, pas le gestionnaire des autres commandes.
+    pub fn is_correction(&self) -> bool {
+        match self {
+            UiMessage::MarkNotGame { .. }
+            | UiMessage::MarkGame { .. }
+            | UiMessage::RenameGame { .. }
+            | UiMessage::MergeGames { .. }
+            | UiMessage::SplitGame { .. }
+            | UiMessage::DeleteSession { .. }
+            | UiMessage::DeleteGame { .. }
+            | UiMessage::Undo { .. }
+            | UiMessage::RestoreDismissed { .. } => true,
+            UiMessage::Hello(_)
+            | UiMessage::WipeAll { .. }
+            | UiMessage::SetSetting { .. }
+            | UiMessage::RefreshMetadata { .. }
+            | UiMessage::Quit { .. } => false,
+        }
+    }
 }
 
 /// Un réglage que `set_setting` sait écrire (contracts/ipc.md). Sur le fil,

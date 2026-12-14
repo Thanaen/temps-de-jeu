@@ -5,7 +5,7 @@
 //! `live` décrit l'état, `stop` clôt les sessions. La boucle qui les appelle
 //! est dans `lib.rs`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 use jiff::tz::TimeZone;
@@ -50,6 +50,9 @@ struct OpenSession {
     local_date: String,
     /// Temps actif du dernier point de contrôle écrit.
     written_active_ms: i64,
+    /// Temps actif écrit que le total du jour lu compte déjà : celui du
+    /// dernier point de contrôle à la dernière lecture réussie du total.
+    counted_active_ms: i64,
     /// Processus de la session au dernier sondage : ceux de tous les
     /// programmes du jeu qui tournent.
     pids: Vec<u32>,
@@ -73,19 +76,30 @@ pub struct Agent<C, P, F, A, W, S> {
     recognizer: Recognizer,
     open: BTreeMap<ProgramKey, OpenSession>,
     unopened: BTreeMap<ProgramKey, PendingOpen>,
-    /// Clé de suivi de chaque jeu qui tourne : l'identité du premier de ses
-    /// programmes vu. Ses autres programmes la prennent aussi, pour qu'un jeu
-    /// n'ait qu'une session quand plusieurs de ses exécutables tournent
-    /// (FR-003).
+    /// Clé de suivi de chaque jeu qui tourne, par jeu pour les stats :
+    /// l'identité du premier de ses programmes vu. Ses autres programmes la
+    /// prennent aussi, ceux des jeux fusionnés dans le sien compris, pour
+    /// qu'un jeu n'ait qu'une session quand plusieurs de ses exécutables
+    /// tournent (FR-003, FR-025).
     leads: HashMap<GameId, ProgramKey>,
     /// Processus au premier plan en plein écran, et depuis quand (R8, règle 6).
     fullscreen: Option<(u32, Monotonic)>,
     foreground: Foreground,
     degraded: bool,
-    /// Nom affiché des jeux en cours, par jeu d'origine.
-    names: HashMap<GameId, GameName>,
+    /// Jeux en cours, par jeu d'origine : leur nom affiché et leur jeu pour
+    /// les stats, ou `None` s'ils n'existent plus ou attendent leur
+    /// suppression (FR-026). Un jeu absent n'a pas encore été lu.
+    names: HashMap<GameId, Option<GameName>>,
+    /// Jeu pour les stats de chaque jeu d'origine déjà lu, qui regroupe les
+    /// programmes en cours sous une seule session (FR-003, FR-025). Il
+    /// ignore le délai d'annulation d'une suppression, et une lecture ratée
+    /// garde la dernière valeur lue.
+    grouping: HashMap<GameId, GameId>,
     /// Temps actif écrit du jour, sessions ouvertes comprises.
     today: Option<(String, i64)>,
+    /// Ce que `refresh` lit est à relire : une écriture l'a changé, ou une
+    /// lecture a échoué. Jusque-là, la dernière valeur lue sert.
+    reread: bool,
     unrecognized: u32,
     undos: corrections::Undos,
     /// Prochaine échéance de purge que la base retient.
@@ -150,7 +164,9 @@ where
             foreground: Foreground::Other,
             degraded: false,
             names: HashMap::new(),
+            grouping: HashMap::new(),
             today: None,
+            reread: false,
             unrecognized,
             undos: corrections::Undos::new(now.0),
             next_purge,
@@ -167,16 +183,32 @@ where
         self.purge_due(wall.0);
         self.recognizer.refresh_if_due(mono);
         let fullscreen = self.fullscreen;
-        let (recognizer, store, leads) = (&mut self.recognizer, &mut self.store, &mut self.leads);
+        let (recognizer, store, leads, grouping) = (
+            &mut self.recognizer,
+            &mut self.store,
+            &mut self.leads,
+            &mut self.grouping,
+        );
         let (observation, events) = self.probe.step(&mut self.tracker, |info| {
             let fullscreen_for = match fullscreen {
                 Some((pid, since)) if pid == info.pid => mono.since(since),
                 _ => Duration::ZERO,
             };
             let identity = recognizer.key_for(store, info, fullscreen_for, wall, mono)?;
-            Some(match recognizer.tracked(&identity).and_then(|t| t.game) {
-                Some(game) => leads.entry(game).or_insert(identity).clone(),
-                None => identity,
+            let Some(game) = stats_game(recognizer, store, grouping, &identity) else {
+                return Some(identity);
+            };
+            // La clé du jeu ne sert que tant que son programme compte encore
+            // pour ce jeu : une fusion, une séparation ou une correction a pu
+            // l'en sortir depuis.
+            Some(match leads.get(&game) {
+                Some(lead) if stats_game(recognizer, store, grouping, lead) == Some(game) => {
+                    lead.clone()
+                }
+                _ => {
+                    leads.insert(game, identity.clone());
+                    identity
+                }
             })
         });
         // Un jeu qui ne tourne plus rend sa clé : au prochain lancement, la
@@ -300,6 +332,7 @@ where
                         started_at: start.started_at,
                         local_date: start.local_date,
                         written_active_ms: 0,
+                        counted_active_ms: 0,
                         pids: Vec::new(),
                     },
                 );
@@ -318,33 +351,71 @@ where
     }
 
     /// Remet à jour ce que `live` lit sans interroger la base : après une
-    /// écriture, ou quand le jour local change.
+    /// écriture, quand le jour local change, ou pour un jeu qui vient de
+    /// s'ouvrir. Une lecture en échec garde la dernière valeur lue, et sera
+    /// refaite au sondage suivant : une erreur passagère de la base ne retire
+    /// pas le jeu en cours de l'accueil ni du total du jour.
     fn refresh(&mut self, wrote: bool, now: Timestamp) {
-        if wrote {
-            self.names.clear();
-            self.today = None;
-            match self.store.unrecognized_pending() {
-                Ok(count) => self.unrecognized = count,
-                Err(e) => report(e),
-            }
+        let reread = self.reread || wrote;
+        let mut failed = false;
+        if reread
+            && let Some(count) = read_or_report(self.store.unrecognized_pending(), &mut failed)
+        {
+            self.unrecognized = count;
         }
         let date = self.tracker.local_date(now);
-        if self.today.as_ref().is_none_or(|(day, _)| *day != date) {
-            match self.store.today_active_ms(&date) {
-                Ok(total) => self.today = Some((date, total)),
-                Err(e) => report(e),
+        if (reread || self.today.as_ref().is_none_or(|(day, _)| *day != date))
+            && let Some(total) = read_or_report(self.store.today_active_ms(&date), &mut failed)
+        {
+            self.today = Some((date, total));
+            for open in self.open.values_mut() {
+                open.counted_active_ms = open.written_active_ms;
             }
         }
-        for game in self.open.values().filter_map(|open| open.game) {
-            if self.names.contains_key(&game) {
-                continue;
+        if reread {
+            self.reread_grouping(&mut failed);
+        }
+        let games: HashSet<GameId> = self.open.values().filter_map(|open| open.game).collect();
+        if reread {
+            self.names.retain(|game, _| games.contains(game));
+        }
+        for game in games {
+            if (reread || !self.names.contains_key(&game))
+                && let Some(name) = read_or_report(self.store.game_name(game), &mut failed)
+            {
+                self.names.insert(game, name);
             }
-            match self.store.game_name(game) {
-                Ok(Some(name)) => {
-                    self.names.insert(game, name);
+        }
+        self.reread = failed;
+    }
+
+    /// Relit le nom et le jeu pour les stats de chaque jeu déjà lu ; un
+    /// échec garde la dernière valeur, et `refresh` la relira.
+    fn reread_names(&mut self) {
+        let mut failed = false;
+        let games: Vec<GameId> = self.names.keys().copied().collect();
+        for game in games {
+            if let Some(name) = read_or_report(self.store.game_name(game), &mut failed) {
+                self.names.insert(game, name);
+            }
+        }
+        self.reread_grouping(&mut failed);
+        self.reread |= failed;
+    }
+
+    /// Relit le jeu pour les stats de chaque jeu d'origine déjà lu : un jeu
+    /// qui n'existe plus est oublié, un échec garde la dernière valeur.
+    fn reread_grouping(&mut self, failed: &mut bool) {
+        let origins: Vec<GameId> = self.grouping.keys().copied().collect();
+        for origin in origins {
+            match read_or_report(self.store.stats_game(origin), failed) {
+                Some(Some(game)) => {
+                    self.grouping.insert(origin, game);
                 }
-                Ok(None) => {}
-                Err(e) => report(e),
+                Some(None) => {
+                    self.grouping.remove(&origin);
+                }
+                None => {}
             }
         }
     }
@@ -358,14 +429,14 @@ where
             .as_ref()
             .filter(|(day, _)| *day == date)
             .map_or(0, |(_, total)| *total);
-        // Le temps déjà écrit des sessions ouvertes est dans le total : on
-        // n'y ajoute que ce qui a couru depuis.
+        // Le temps des sessions ouvertes que le total lu compte déjà n'y est
+        // pas ajouté une seconde fois : seulement ce qui a couru depuis.
         for (key, open) in &self.open {
-            if open.game.is_some()
+            if self.shown(open).is_some()
                 && open.local_date == date
                 && let Some(measure) = self.tracker.measure(key, now)
             {
-                today_active_ms += (measure.active_ms - open.written_active_ms).max(0);
+                today_active_ms += (measure.active_ms - open.counted_active_ms).max(0);
             }
         }
         Live {
@@ -389,22 +460,30 @@ where
         &self.store
     }
 
-    /// La session d'un jeu dont un processus a le premier plan, sinon celle
-    /// qui a le plus de temps actif. Les programmes non reconnus n'y sont pas.
+    /// Le jeu de la session ouverte, s'il est affiché : ni un programme non
+    /// reconnu, ni un jeu qui attend sa suppression (FR-026), ni un jeu dont
+    /// le nom n'a encore jamais pu être lu. Lui seul compte dans l'état en
+    /// direct.
+    fn shown(&self, open: &OpenSession) -> Option<&GameName> {
+        self.names.get(&open.game?)?.as_ref()
+    }
+
+    /// La session d'un jeu affiché dont un processus a le premier plan, sinon
+    /// celle qui a le plus de temps actif.
     fn current(&self, now: Timestamp) -> Option<CurrentSession> {
-        let (open, measure) = self
+        let (open, game, measure) = self
             .open
             .iter()
-            .filter(|(_, open)| open.game.is_some())
-            .filter_map(|(key, open)| Some((open, self.tracker.measure(key, now)?)))
-            .max_by_key(|(open, measure)| {
+            .filter_map(|(key, open)| {
+                Some((open, self.shown(open)?, self.tracker.measure(key, now)?))
+            })
+            .max_by_key(|(open, _, measure)| {
                 let in_front = self.foreground.holds(open.pids.iter().copied()) == Some(true);
                 (in_front, measure.active_ms)
             })?;
-        let GameName { id, name } = self.names.get(&open.game?)?.clone();
         Some(CurrentSession {
-            game_id: id,
-            name,
+            game_id: game.id,
+            name: game.name.clone(),
             session_started_at: open.started_at.0,
             active_ms: measure.active_ms,
         })
@@ -418,6 +497,40 @@ where
             .close_all(self.probe.clock.now(), self.probe.clock.monotonic());
         self.probe.activity.set_gamepads_enabled(false);
         self.write(events);
+    }
+}
+
+/// La valeur lue, ou `None` après avoir dit l'erreur et noté l'échec.
+fn read_or_report<T>(result: tdj_store::Result<T>, failed: &mut bool) -> Option<T> {
+    result.inspect_err(|_| *failed = true).map_err(report).ok()
+}
+
+/// Jeu pour les stats du programme suivi `key` : la cible de la fusion de
+/// son jeu d'origine, s'il a été fusionné (FR-025), même pendant le délai
+/// d'annulation d'une suppression. Lu en base au besoin et retenu dans
+/// `grouping` ; un jeu jamais lu que la base ne peut pas lire reste sous
+/// son jeu d'origine. `None` pour un programme non reconnu ou qui n'est
+/// plus suivi.
+fn stats_game(
+    recognizer: &Recognizer,
+    store: &Store,
+    grouping: &mut HashMap<GameId, GameId>,
+    key: &str,
+) -> Option<GameId> {
+    let origin = recognizer.tracked(key)?.game?;
+    if let Some(game) = grouping.get(&origin) {
+        return Some(*game);
+    }
+    match store.stats_game(origin) {
+        Ok(Some(game)) => {
+            grouping.insert(origin, game);
+            Some(game)
+        }
+        Ok(None) => Some(origin),
+        Err(e) => {
+            report(e);
+            Some(origin)
+        }
     }
 }
 

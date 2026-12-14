@@ -40,6 +40,8 @@ perso = [
 
 [dev-dependencies]
 tdj-core = { workspace = true, features = ["testing"] }
+# Lectures directes de la base dans les tests.
+rusqlite.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
 

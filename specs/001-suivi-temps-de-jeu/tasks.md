@@ -204,8 +204,8 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 ### L23 · Renommer, fusionner, séparer, supprimer (issue #64)
 
-- [ ] T065 [P] [US5] Tests : `game.custom_name` repris partout, fusion par `game.merged_into` et séparation qui rend chaque session à son `session.origin_game_id`, suppression de session et de jeu annulables (FR-022, FR-023, FR-025, FR-026)
-- [ ] T066 [US5] Commandes `rename_game`, `merge_games`, `split_game`, `delete_session`, `delete_game` dans `crates/agent/src/commands.rs`
+- [x] T065 [P] [US5] Tests : `game.custom_name` repris partout, fusion par `game.merged_into` et séparation qui rend chaque session à son `session.origin_game_id`, suppression de session et de jeu annulables (FR-022, FR-023, FR-025, FR-026)
+- [x] T066 [US5] Commandes `rename_game`, `merge_games`, `split_game`, `delete_session`, `delete_game` dans `crates/agent/src/commands.rs`
 - [ ] T067 [US5] Menu « Corriger » de la fiche et des sessions dans `crates/ui/src/screens/game.rs`, entrée « Séparer <jeu> » ; relecture des trois relecteurs
 
 ---

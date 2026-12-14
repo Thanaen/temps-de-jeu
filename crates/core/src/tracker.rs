@@ -274,6 +274,13 @@ impl Tracker {
         }
     }
 
+    /// Abandonne la session de `key` sans la clore : sa ligne a été effacée
+    /// (« Supprimer le jeu », FR-026). Si le programme tourne encore, le
+    /// sondage suivant ouvre une nouvelle session, qui repart de zéro.
+    pub fn forget(&mut self, key: &str) {
+        self.sessions.remove(key);
+    }
+
     /// Une session est ouverte : l'écoute des manettes doit l'être aussi.
     pub fn is_tracking(&self) -> bool {
         !self.sessions.is_empty()
