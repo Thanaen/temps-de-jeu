@@ -533,10 +533,17 @@ fn settled(program: Named, cx: &Context<Unrecognized>) -> Option<Told> {
 impl UndoScreen for Unrecognized {
     type Undoable = Dismissal;
 
+    /// La liste relue après toutes les réponses dit ce qui est revenu.
+    type Settled = Dismissal;
+
     const SUBJECT: Subject = Subject::Programs;
 
     fn undo_offer(&mut self) -> &mut UndoOffer<Dismissal> {
         &mut self.offer
+    }
+
+    fn settle(&mut self, undo: Dismissal, _: &mut Context<Unrecognized>) -> Dismissal {
+        undo
     }
 
     fn offer_shown(&mut self) {

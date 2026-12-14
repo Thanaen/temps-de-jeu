@@ -522,6 +522,65 @@ fn splitting_gives_an_absorbed_game_back(cx: &mut TestAppContext) {
     assert_eq!(absorbed, 1);
 }
 
+/// Astérie fusionnée avec Cœur de pierre, puis Cœur de pierre supprimé :
+/// « Tout annuler » défait d'abord la suppression, la plus récente, puis la
+/// fusion, qui sans cela serait refusée sur un jeu en cours d'effacement.
+#[gpui::test(iterations = 12)]
+fn undo_all_undoes_the_newest_first(cx: &mut TestAppContext) {
+    let (fixture, cx, games) = open(cx);
+    let list = fixture.games(cx);
+    let before = list.read_with(cx, |list, _| list.names_for_test());
+    click(cx, "game-more");
+    click(cx, "menu-merge");
+    key(cx, "down");
+    key(cx, "enter");
+    assert_eq!(
+        fixture.screen_shown(cx),
+        Screen::Game(games.coeur, Tab::Games)
+    );
+    click(cx, "game-more");
+    click(cx, "menu-delete");
+    assert_eq!(fixture.message_button(cx).as_deref(), Some("Tout annuler"));
+    fixture.ctrl_z(cx);
+    fixture.data_changed(cx);
+    assert_eq!(fixture.message(cx), None, "tout a été défait");
+    assert_eq!(list.read_with(cx, |list, _| list.names_for_test()), before);
+}
+
+/// Cœur de pierre séparé d'Astérie, puis fusionné de nouveau : « Tout
+/// annuler » revient à l'état de départ, et ne dit d'aucune des deux
+/// qu'elle est restée en place.
+#[gpui::test(iterations = 4)]
+fn undoing_a_split_and_the_merge_back_reports_both_undone(cx: &mut TestAppContext) {
+    let (fixture, cx, games) = open_with(cx, |store, games| {
+        store.merge_games(games.coeur, games.asterie).unwrap();
+    });
+    click(cx, "game-more");
+    click(cx, split_entry(games.coeur));
+    fixture.open_screen(cx, Screen::Game(games.coeur, Tab::Games));
+    click(cx, "game-more");
+    click(cx, "menu-merge");
+    cx.simulate_input("ast");
+    redraw(cx);
+    key(cx, "enter");
+    assert!(matches!(
+        fixture.asked().last(),
+        Some(UiMessage::MergeGames { source_id, target_id, .. })
+            if *source_id == games.coeur && *target_id == games.asterie
+    ));
+    assert_eq!(fixture.message_button(cx).as_deref(), Some("Tout annuler"));
+    fixture.ctrl_z(cx);
+    fixture.data_changed(cx);
+    assert_eq!(fixture.message(cx), None, "rien n'est resté en place");
+    let absorbed = read(&fixture, cx, |sheet| {
+        sheet.detail().unwrap().absorbed.clone()
+    });
+    assert_eq!(
+        absorbed.iter().map(|a| a.id).collect::<Vec<_>>(),
+        [games.coeur]
+    );
+}
+
 /// Le libellé d'une entrée en occupe toute la hauteur : l'infobulle d'un
 /// nom coupé, posée à côté du menu à la hauteur du libellé, s'aligne sur le
 /// haut de l'entrée.

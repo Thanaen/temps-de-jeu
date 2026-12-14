@@ -822,19 +822,19 @@ impl GameSheet {
         self.teller.ended_unlisted(cx);
     }
 
-    /// Les réponses arrivées, ce que dit la base : ce qui est revenu, ce
-    /// qui est resté en place.
+    /// Les réponses arrivées, ce que la base disait après chacune : ce qui
+    /// est revenu, ce qui est resté en place.
     fn undone(
         &mut self,
-        undone: Vec<Reversible>,
+        undone: Vec<(Change, Option<bool>)>,
         window: &mut Window,
         cx: &mut Context<GameSheet>,
     ) {
         self.undoing = false;
         let mut back = Vec::new();
         let mut still = Vec::new();
-        for change in undone.into_iter().map(|undo| undo.change) {
-            match change.is_back(cx) {
+        for (change, is_back) in undone {
+            match is_back {
                 Some(true) => back.push(change),
                 Some(false) => still.push(change),
                 None => {}
@@ -869,10 +869,18 @@ impl GameSheet {
 impl UndoScreen for GameSheet {
     type Undoable = Reversible;
 
+    /// L'action, et si la base la montre défaite ; `None` : illisible.
+    type Settled = (Change, Option<bool>);
+
     const SUBJECT: Subject = Subject::Game;
 
     fn undo_offer(&mut self) -> &mut UndoOffer<Reversible> {
         &mut self.offer
+    }
+
+    fn settle(&mut self, undo: Reversible, cx: &mut Context<GameSheet>) -> (Change, Option<bool>) {
+        let back = undo.change.is_back(cx);
+        (undo.change, back)
     }
 
     fn offer_shown(&mut self) {

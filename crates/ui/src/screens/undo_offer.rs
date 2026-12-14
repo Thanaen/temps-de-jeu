@@ -10,8 +10,8 @@
 
 use std::time::Duration;
 
-use gpui::{App, Context, EventEmitter, Task, Window};
-use tdj_core::protocol::{Outcome, UiMessage};
+use gpui::{Context, EventEmitter, Task, Window};
+use tdj_core::protocol::UiMessage;
 
 use crate::clock::Clock;
 use crate::commands::{Commands, log};
@@ -65,7 +65,13 @@ pub(crate) trait UndoScreen: EventEmitter<Notice> + Sized + 'static {
     /// Le sujet de ses messages.
     const SUBJECT: Subject;
 
+    /// Ce que l'écran retient d'une action défaite.
+    type Settled;
+
     fn undo_offer(&mut self) -> &mut UndoOffer<Self::Undoable>;
+
+    /// Lit ce qu'est devenue `undo`, juste après la réponse à sa commande.
+    fn settle(&mut self, undo: Self::Undoable, cx: &mut Context<Self>) -> Self::Settled;
 
     /// Le message qui défait s'affiche : ce que l'écran a d'autre à dire
     /// attend.
@@ -112,15 +118,20 @@ pub(crate) trait UndoScreen: EventEmitter<Notice> + Sized + 'static {
         cx.emit(Notice::with_undo(Self::SUBJECT, text, scope));
     }
 
-    /// « Annuler » : défait les actions du message, dont la commande part
-    /// si leur délai court encore (l'agent refuserait un jeton échu).
-    /// `then` reçoit toutes les actions une fois les réponses arrivées : la
-    /// base dit ensuite ce qui est revenu.
+    /// « Annuler » : défait les actions du message, la plus récente
+    /// d'abord, une commande après l'autre : chacune trouve la base telle
+    /// que l'action suivante l'avait laissée (une fusion ne se sépare pas
+    /// d'un jeu encore supprimé). La commande d'une action échue ne part pas
+    /// (l'agent refuserait son jeton). Chaque action se règle ([`settle`])
+    /// dès la réponse à la sienne, avant que la suivante ne change la base ;
+    /// `then` les reçoit toutes, de la plus ancienne à la plus récente.
+    ///
+    /// [`settle`]: UndoScreen::settle
     fn undo_offered(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-        then: fn(&mut Self, Vec<Self::Undoable>, &mut Window, &mut Context<Self>),
+        then: fn(&mut Self, Vec<Self::Settled>, &mut Window, &mut Context<Self>),
     ) {
         let offer = self.undo_offer();
         let undoable = std::mem::take(&mut offer.undoable);
@@ -128,24 +139,26 @@ pub(crate) trait UndoScreen: EventEmitter<Notice> + Sized + 'static {
         if undoable.is_empty() {
             return;
         }
-        let sent = send_live(&undoable, cx);
+        let now = cx.global::<Clock>().timestamp().as_millisecond();
         cx.spawn_in(window, async move |screen, cx| {
-            for answer in sent {
-                log("annulation", &answer.await);
+            let mut settled = Vec::with_capacity(undoable.len());
+            for undo in undoable.into_iter().rev() {
+                if now < undo.until() {
+                    let reverse = undo.reverse();
+                    let Ok(answer) = cx.update(|_, cx| cx.global::<Commands>().send(reverse, cx))
+                    else {
+                        return;
+                    };
+                    log("annulation", &answer.await);
+                }
+                let Ok(one) = screen.update(cx, |screen, cx| screen.settle(undo, cx)) else {
+                    return;
+                };
+                settled.push(one);
             }
-            let _ = screen.update_in(cx, |screen, window, cx| then(screen, undoable, window, cx));
+            settled.reverse();
+            let _ = screen.update_in(cx, |screen, window, cx| then(screen, settled, window, cx));
         })
         .detach();
     }
-}
-
-/// Envoie la commande de chaque action dont le délai court encore.
-fn send_live<U: Undoable>(undoable: &[U], cx: &App) -> Vec<Task<Result<Outcome, String>>> {
-    let now = cx.global::<Clock>().timestamp().as_millisecond();
-    let commands = cx.global::<Commands>();
-    undoable
-        .iter()
-        .filter(|undo| now < undo.until())
-        .map(|undo| commands.send(undo.reverse(), cx))
-        .collect()
 }
