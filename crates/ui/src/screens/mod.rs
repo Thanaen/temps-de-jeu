@@ -6,6 +6,7 @@ pub mod history;
 pub mod home;
 pub mod popover;
 pub mod programs;
+mod rows;
 pub mod settings;
 mod teller;
 #[cfg(test)]

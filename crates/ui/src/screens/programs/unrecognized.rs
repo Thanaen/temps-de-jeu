@@ -32,7 +32,7 @@ use tdj_core::model::{ProgramId, ProgramState};
 use tdj_core::protocol::{NotGameTarget, Outcome, UiMessage};
 use tdj_store::UnrecognizedProgram;
 
-use super::rows::{Named, Rows, Taken};
+use super::rows::Named;
 use super::{page, program_row, row_button};
 use crate::appearance::Appearance;
 use crate::clock::Clock;
@@ -42,6 +42,7 @@ use crate::feed::Feed;
 use crate::i18n::{Counted, I18n, Template, Text};
 use crate::link::back_link;
 use crate::message::{MessageEvent, Notice, Subject};
+use crate::screens::rows::Rows;
 use crate::screens::teller::{self, Teller};
 use crate::screens::undo_offer::{UndoOffer, UndoScreen, Undoable};
 use crate::scroll::ScrollArea;
@@ -355,10 +356,10 @@ impl Unrecognized {
         window: &mut Window,
         cx: &mut Context<Unrecognized>,
     ) {
-        let Some(Taken {
-            program: named,
-            next,
-        }) = self.rows.take(program)
+        let Some((named, next)) = self
+            .rows
+            .take(program)
+            .map(|taken| (Named::of(taken.row), taken.next))
         else {
             return;
         };

@@ -27,7 +27,7 @@ use tdj_core::model::ProgramId;
 use tdj_core::protocol::{Outcome, UiMessage};
 use tdj_store::DismissedProgram;
 
-use super::rows::{Named, Rows, Taken};
+use super::rows::Named;
 use super::{bottom, column, content_width, header, program_row, row_button};
 use crate::appearance::Appearance;
 use crate::commands::{Commands, log};
@@ -36,6 +36,7 @@ use crate::feed::Feed;
 use crate::i18n::{I18n, Template, Text};
 use crate::link::back_link;
 use crate::message::{MessageEvent, Notice, Subject};
+use crate::screens::rows::Rows;
 use crate::screens::teller::Teller;
 use crate::scroll::ScrollArea;
 use crate::tab::{Screen, Tab};
@@ -178,10 +179,10 @@ impl Dismissed {
     }
 
     fn restore(&mut self, program: ProgramId, window: &mut Window, cx: &mut Context<Dismissed>) {
-        let Some(Taken {
-            program: named,
-            next,
-        }) = self.rows.take(program)
+        let Some((named, next)) = self
+            .rows
+            .take(program)
+            .map(|taken| (Named::of(taken.row), taken.next))
         else {
             return;
         };

@@ -22,7 +22,6 @@ mod rename;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
 use std::time::Instant;
 
 use gpui::prelude::FluentBuilder as _;
@@ -40,7 +39,6 @@ use crate::button::{Look, icon_button};
 use crate::chart::{Chart, Period, bar_chart};
 use crate::clock::{Clock, until_next_minute};
 use crate::cover::Covers;
-use crate::data::Database;
 use crate::duration::{DurationStyle, approximate, baseline_offset, duration, numeral};
 use crate::env::Env;
 use crate::feed::Feed;
@@ -49,6 +47,7 @@ use crate::icon::Icon;
 use crate::link::{back_link, expander};
 use crate::menu::{Entry, Item, menu, under_button};
 use crate::message::MessageArea;
+use crate::screens::rows::{Row, Rows};
 use crate::screens::undo_offer::UndoOffer;
 use crate::scroll::ScrollArea;
 use crate::segmented::{Segment, segmented};
@@ -57,7 +56,7 @@ use crate::text::{dots, exposed, label, notice};
 use crate::theme::{Colors, size, space, type_size};
 use crate::tooltip::{Anchor, with_tooltip};
 
-use correct::{GameErasure, Popup, Reversible, Told};
+use correct::{GameErasure, Popup, Reread, Reversible, Told};
 use model::{
     Expand, SESSION_PAGE, SHOWN_SESSIONS, SheetView, day_columns, expand, meta, session_day,
     session_day_spoken, week_columns,
@@ -110,8 +109,9 @@ pub struct GameSheet {
     /// Le crayon et le « … » de l'en-tête.
     rename_focus: FocusHandle,
     more_focus: FocusHandle,
-    /// Le « … » de chaque session close, gardé d'une lecture à l'autre.
-    session_focus: HashMap<SessionId, FocusHandle>,
+    /// Les sessions closes montrées, chacune avec son « … » ; une session
+    /// dont la suppression attend sa réponse est déjà partie.
+    sessions: Rows<GameSession, FocusHandle>,
     /// Les entrées du menu ouvert, dans l'ordre.
     item_focus: Vec<FocusHandle>,
     /// Le message, que la coquille affiche, et son bouton.
@@ -121,9 +121,6 @@ pub struct GameSheet {
     renaming: Option<rename::Rename>,
     /// Le nom envoyé à l'agent, montré en attendant sa réponse.
     pending_name: Option<String>,
-    /// Sessions dont la suppression attend sa réponse : leur ligne est déjà
-    /// partie.
-    asked_sessions: Vec<SessionId>,
     /// Une suppression, un écart ou une fusion du jeu attend sa réponse :
     /// le menu ne s'ouvre plus.
     leaving: bool,
@@ -187,14 +184,13 @@ impl GameSheet {
             }),
             rename_focus: cx.focus_handle().tab_stop(true),
             more_focus: cx.focus_handle().tab_stop(true),
-            session_focus: HashMap::new(),
+            sessions: Rows::new(),
             item_focus: Vec::new(),
             message: message.downgrade(),
             message_button,
             popup: None,
             renaming: None,
             pending_name: None,
-            asked_sessions: Vec::new(),
             leaving: false,
             offer: UndoOffer::new(),
             undoing: false,
@@ -205,6 +201,7 @@ impl GameSheet {
     /// Ouvre la fiche de `game`, en haut, par semaine, la liste repliée.
     pub fn show(&mut self, game: GameId, back: Tab, cx: &mut Context<GameSheet>) {
         self.loaded = None;
+        self.sync_sessions(cx);
         self.popup = None;
         self.renaming = None;
         self.pending_name = None;
@@ -230,14 +227,9 @@ impl GameSheet {
         &self.back_focus
     }
 
-    #[cfg(test)]
-    pub(crate) fn detail_for_test(&self) -> Option<&GameDetail> {
-        self.loaded.as_ref().map(|l| &l.detail)
-    }
-
     /// Relit la fiche si les données ont changé. Un jeu effacé ou fusionné
-    /// pendant qu'on le regarde renvoie à l'onglet Jeux ; une base absente
-    /// ou illisible laisse ce qu'on avait.
+    /// pendant qu'on le regarde renvoie à l'onglet d'où la fiche a été
+    /// ouverte ; une base absente ou illisible laisse ce qu'on avait.
     fn refresh(&mut self, cx: &mut Context<GameSheet>) {
         let Some(game) = self.game else {
             return;
@@ -250,23 +242,42 @@ impl GameSheet {
         {
             return;
         }
-        match cx
-            .global::<Database>()
-            .read(|store| store.game_detail(game))
-        {
-            Some(Some(detail)) => {
-                self.loaded = Some(Loaded { version, detail });
-                cx.notify();
-            }
+        match self.reread(game, cx) {
             // Une suppression ou une fusion demandée d'ici : sa réponse dit
             // où aller, et quoi en dire.
-            Some(None) if self.leaving => {}
-            Some(None) => {
+            Reread::Gone if !self.leaving => {
                 self.loaded = None;
+                self.sync_sessions(cx);
                 cx.emit(Screen::Tab(self.back));
             }
-            None => {}
+            Reread::Shown(_) | Reread::Gone | Reread::Unreadable => {}
         }
+    }
+
+    /// La fiche lue devient `detail`.
+    fn adopt(&mut self, detail: GameDetail, cx: &mut Context<GameSheet>) {
+        let version = self.feed.read(cx).data_version();
+        self.loaded = Some(Loaded { version, detail });
+        self.sync_sessions(cx);
+        cx.notify();
+    }
+
+    /// Les sessions à « … » suivent la fiche lue et ce qu'elle montre : les
+    /// sessions closes parmi les `shown` premières.
+    fn sync_sessions(&mut self, cx: &mut Context<GameSheet>) {
+        let closed = self
+            .detail()
+            .map(|detail| {
+                let shown = self.shown.min(detail.sessions.len());
+                detail.sessions[..shown]
+                    .iter()
+                    .filter(|session| !session.is_open)
+                    .copied()
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.sessions
+            .set(closed, || cx.focus_handle().tab_stop(true));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -379,18 +390,6 @@ impl GameSheet {
             .into_any_element()
     }
 
-    /// Les sessions montrées, sauf celles dont la suppression attend sa
-    /// réponse, avec leur rang dans la fiche.
-    fn visible_sessions<'a>(
-        &'a self,
-        detail: &'a GameDetail,
-    ) -> impl Iterator<Item = &'a GameSession> + 'a {
-        let shown = self.shown.min(detail.sessions.len());
-        detail.sessions[..shown]
-            .iter()
-            .filter(|session| !self.asked_sessions.contains(&session.id))
-    }
-
     /// Ce qui flotte, et le bouton qui l'a ouvert : celui de l'en-tête, ou le
     /// « … » d'une session.
     fn popup_element(
@@ -402,7 +401,7 @@ impl GameSheet {
         let detail = self.loaded.as_ref().map(|loaded| loaded.detail.clone())?;
         // Ce que le menu visait est parti entre-temps : il se ferme.
         let gone = match &self.popup {
-            Some(Popup::Session(id)) => !self.visible_sessions(&detail).any(|s| s.id == *id),
+            Some(Popup::Session(id)) => self.sessions.listing(*id) != Some(true),
             Some(Popup::Split) => detail.absorbed.is_empty(),
             _ => false,
         };
@@ -638,7 +637,7 @@ impl GameSheet {
         let rows: Vec<Stateful<Div>> = sessions[..shown]
             .iter()
             .enumerate()
-            .filter(|(_, session)| !self.asked_sessions.contains(&session.id))
+            .filter(|(_, session)| !self.sessions.waiting(session.id))
             .enumerate()
             .map(|(position, (index, session))| {
                 let ongoing = view.is_ongoing(index);
@@ -651,36 +650,31 @@ impl GameSheet {
                 let (aria, row) = session_row(&row, self.today, i18n, colors);
                 // Une session ouverte ne se supprime pas (contracts/ipc.md) :
                 // sa place reste vide.
-                let more = (!session.is_open)
-                    .then(|| self.session_focus.get(&session.id))
-                    .flatten()
-                    .map(|focus| {
-                        let id = session.id;
-                        let menu = popup
-                            .take_if(|(open, _)| *open == id)
-                            .map(|(_, menu)| under_button(size::CONTROL_HEIGHT, menu));
-                        let open = menu.is_some();
-                        div()
-                            .relative()
-                            .child(icon_button(
-                                ("game-session-more", id.0 as u64),
-                                Look::Ghost,
-                                Icon::More,
-                                i18n.text(Text::SessionActions),
-                                Some(
-                                    i18n.template(Template::SessionActionsAria { session: &aria }),
-                                ),
-                                open,
-                                focus,
-                                colors,
-                                Some(cx.listener(move |sheet, event: &ClickEvent, window, cx| {
-                                    if event.click_count() == 1 {
-                                        sheet.toggle_session_menu(id, window, cx);
-                                    }
-                                })),
-                            ))
-                            .children(menu)
-                    });
+                let more = self.sessions.buttons(session.id).map(|focus| {
+                    let id = session.id;
+                    let menu = popup
+                        .take_if(|(open, _)| *open == id)
+                        .map(|(_, menu)| under_button(size::CONTROL_HEIGHT, menu));
+                    let open = menu.is_some();
+                    div()
+                        .relative()
+                        .child(icon_button(
+                            ("game-session-more", id.0 as u64),
+                            Look::Ghost,
+                            Icon::More,
+                            i18n.text(Text::SessionActions),
+                            Some(i18n.template(Template::SessionActionsAria { session: &aria })),
+                            open,
+                            focus,
+                            colors,
+                            Some(cx.listener(move |sheet, event: &ClickEvent, window, cx| {
+                                if event.click_count() == 1 {
+                                    sheet.toggle_session_menu(id, window, cx);
+                                }
+                            })),
+                        ))
+                        .children(menu)
+                });
                 row.child(div().flex_none().w(MORE_WIDTH).children(more))
             })
             .collect();
@@ -727,6 +721,7 @@ impl GameSheet {
                                     Expand::Collapse => SHOWN_SESSIONS,
                                     _ => sheet.shown + SESSION_PAGE,
                                 };
+                                sheet.sync_sessions(cx);
                                 cx.notify();
                             }),
                         )
@@ -1027,7 +1022,7 @@ impl Render for GameSheet {
                 .detail
                 .sessions
                 .iter()
-                .all(|s| self.asked_sessions.contains(&s.id));
+                .all(|s| self.sessions.waiting(s.id));
             content = if none {
                 content.child(notice(
                     "game-no-session",
@@ -1051,29 +1046,13 @@ impl Render for GameSheet {
 }
 
 impl GameSheet {
-    /// Les focus du dessin à venir : un « … » par session close montrée,
-    /// assez d'entrées pour le menu ; et le focus resté sur le bouton d'un
+    /// Les focus du dessin à venir : assez d'entrées pour le menu ; et le
+    /// focus resté sur le bouton d'un
     /// message parti, sans annulation à attendre, revient au « … » de
     /// l'en-tête, plutôt que sur un bouton qui n'est plus dessiné. Le
     /// bouton d'un message encore affiché, de la fiche ou d'un autre écran,
     /// garde le focus.
     fn prepare_focus(&mut self, window: &mut Window, cx: &mut Context<GameSheet>) {
-        let missing: Vec<SessionId> = self
-            .loaded
-            .as_ref()
-            .map(|loaded| {
-                let shown = self.shown.min(loaded.detail.sessions.len());
-                loaded.detail.sessions[..shown]
-                    .iter()
-                    .filter(|s| !s.is_open && !self.session_focus.contains_key(&s.id))
-                    .map(|s| s.id)
-                    .collect()
-            })
-            .unwrap_or_default();
-        for id in missing {
-            self.session_focus
-                .insert(id, cx.focus_handle().tab_stop(true));
-        }
         self.ensure_items(cx);
         let button_shown = self
             .message
@@ -1086,5 +1065,13 @@ impl GameSheet {
         {
             window.focus(&self.more_focus, cx);
         }
+    }
+}
+
+impl Row for GameSession {
+    type Key = SessionId;
+
+    fn key(&self) -> SessionId {
+        self.id
     }
 }

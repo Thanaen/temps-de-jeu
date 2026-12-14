@@ -374,7 +374,7 @@ pub(super) enum GameErasure {
 }
 
 impl GameSheet {
-    pub(super) fn detail(&self) -> Option<&GameDetail> {
+    pub(crate) fn detail(&self) -> Option<&GameDetail> {
         self.loaded.as_ref().map(|loaded| &loaded.detail)
     }
 
@@ -402,17 +402,12 @@ impl GameSheet {
 
     /// Relit le jeu `id`, même sans `data_changed` : l'agent a pu écrire
     /// avant de le publier. La fiche prend la lecture si elle le montre.
-    fn reread(&mut self, id: GameId, cx: &mut Context<GameSheet>) -> Reread {
+    pub(super) fn reread(&mut self, id: GameId, cx: &mut Context<GameSheet>) -> Reread {
         let read = read_game(id, cx);
         if let Reread::Shown(detail) = &read
             && self.showing(id)
         {
-            let version = self.feed.read(cx).data_version();
-            self.loaded = Some(super::Loaded {
-                version,
-                detail: (**detail).clone(),
-            });
-            cx.notify();
+            self.adopt((**detail).clone(), cx);
         }
         read
     }
@@ -498,7 +493,7 @@ impl GameSheet {
             return;
         };
         let trigger = match popup {
-            Popup::Session(session) => self.session_focus.get(&session).cloned(),
+            Popup::Session(session) => self.sessions.buttons(session).cloned(),
             Popup::Game { .. } | Popup::Split | Popup::Merge(_) => None,
         };
         window.focus(trigger.as_ref().unwrap_or(&self.more_focus), cx);
@@ -828,25 +823,17 @@ impl GameSheet {
         window: &mut Window,
         cx: &mut Context<GameSheet>,
     ) {
-        let (Some(game), Some(detail)) = (self.game, self.detail()) else {
+        let Some(game) = self.game else {
             return;
         };
-        let shown: Vec<SessionId> = self
-            .visible_sessions(detail)
-            .filter(|s| !s.is_open)
-            .map(|s| s.id)
-            .collect();
-        let Some(index) = shown.iter().position(|id| *id == session) else {
+        let Some(next) = self.sessions.take(session).map(|taken| taken.next) else {
             return;
         };
-        let next = shown
-            .get(index + 1)
-            .or_else(|| index.checked_sub(1).and_then(|before| shown.get(before)))
-            .and_then(|next| self.session_focus.get(next))
+        let next = next
+            .and_then(|next| self.sessions.buttons(next))
             .unwrap_or(&self.more_focus)
             .clone();
         self.popup = None;
-        self.asked_sessions.push(session);
         window.focus(&next, cx);
         cx.notify();
         let message = UiMessage::DeleteSession {
@@ -855,7 +842,7 @@ impl GameSheet {
         };
         self.ask(message, window, cx, move |sheet, outcome, window, cx| {
             log("suppression de la session", &outcome);
-            sheet.asked_sessions.retain(|id| *id != session);
+            sheet.sessions.answered(session);
             cx.notify();
             let written = match sheet.reread(game, cx) {
                 Reread::Shown(detail) => Some(!detail.sessions.iter().any(|s| s.id == session)),
@@ -868,7 +855,7 @@ impl GameSheet {
                     // La base illisible garde l'ancienne lecture : la ligne
                     // n'y revient pas pour autant.
                     if unread && sheet.showing(game) {
-                        sheet.forget_session(session);
+                        sheet.forget_session(session, cx);
                     }
                     sheet.done(Change::SessionDeleted { id: session, game }, undo, cx);
                 }
@@ -884,10 +871,11 @@ impl GameSheet {
     }
 
     /// Retire `session` de la fiche lue : l'agent l'a supprimée.
-    fn forget_session(&mut self, session: SessionId) {
+    fn forget_session(&mut self, session: SessionId, cx: &mut Context<GameSheet>) {
         if let Some(loaded) = &mut self.loaded {
             loaded.detail.sessions.retain(|s| s.id != session);
         }
+        self.sync_sessions(cx);
     }
 
     // ------------------------------------------------------------ annuler
@@ -976,7 +964,7 @@ impl GameSheet {
             .is_none_or(|focus| focus == self.message_button);
         if lost {
             let session = back.iter().find_map(|change| match change {
-                Change::SessionDeleted { id, .. } => self.session_focus.get(id),
+                Change::SessionDeleted { id, .. } => self.sessions.buttons(*id),
                 _ => None,
             });
             window.focus(session.unwrap_or(&self.more_focus), cx);

@@ -86,7 +86,7 @@ fn title(fixture: &Fixture, cx: &mut VisualTestContext) -> String {
         sheet
             .pending_name
             .clone()
-            .unwrap_or_else(|| sheet.detail_for_test().expect("fiche lue").name.clone())
+            .unwrap_or_else(|| sheet.detail().expect("fiche lue").name.clone())
     })
 }
 
@@ -94,7 +94,7 @@ fn title(fixture: &Fixture, cx: &mut VisualTestContext) -> String {
 fn rows(fixture: &Fixture, cx: &mut VisualTestContext) -> Vec<SessionId> {
     let ids: Vec<SessionId> = read(fixture, cx, |sheet| {
         sheet
-            .detail_for_test()
+            .detail()
             .map(|d| d.sessions.iter().map(|s| s.id).collect())
             .unwrap_or_default()
     });
@@ -124,7 +124,13 @@ fn pencil(fixture: &Fixture, cx: &mut VisualTestContext) -> FocusHandle {
 }
 
 fn session_more(fixture: &Fixture, cx: &mut VisualTestContext, id: SessionId) -> FocusHandle {
-    read(fixture, cx, |sheet| sheet.session_focus[&id].clone())
+    read(fixture, cx, |sheet| {
+        sheet
+            .sessions
+            .buttons(id)
+            .expect("« … » de la session")
+            .clone()
+    })
 }
 
 /// Le rang de l'entrée du menu qui a le focus.
@@ -414,7 +420,7 @@ fn merging_picks_a_game_with_the_arrows_and_opens_its_sheet(cx: &mut TestAppCont
     );
     assert_eq!(title(&fixture, cx), COEUR);
     let absorbed = read(&fixture, cx, |sheet| {
-        sheet.detail_for_test().unwrap().absorbed.clone()
+        sheet.detail().unwrap().absorbed.clone()
     });
     assert_eq!(absorbed.len(), 1);
     assert_eq!(absorbed[0].name, ASTERIE);
@@ -430,9 +436,7 @@ fn merging_picks_a_game_with_the_arrows_and_opens_its_sheet(cx: &mut TestAppCont
         Some(UiMessage::SplitGame { game_id, .. }) if *game_id == games.asterie
     ));
     assert_eq!(fixture.message(cx), None, "l'annulation a abouti");
-    let absorbed = read(&fixture, cx, |sheet| {
-        sheet.detail_for_test().unwrap().absorbed.len()
-    });
+    let absorbed = read(&fixture, cx, |sheet| sheet.detail().unwrap().absorbed.len());
     assert_eq!(absorbed, 0);
     let list = fixture.games(cx);
     assert!(
@@ -531,9 +535,7 @@ fn splitting_gives_an_absorbed_game_back(cx: &mut TestAppContext) {
         fixture.message(cx).as_deref(),
         Some("Cœur de pierre et Astérie sont de nouveau séparés.")
     );
-    let absorbed = read(&fixture, cx, |sheet| {
-        sheet.detail_for_test().unwrap().absorbed.len()
-    });
+    let absorbed = read(&fixture, cx, |sheet| sheet.detail().unwrap().absorbed.len());
     assert_eq!(absorbed, 0);
     let more = more(&fixture, cx);
     assert!(fixture.focused(cx, &more));
@@ -549,9 +551,7 @@ fn splitting_gives_an_absorbed_game_back(cx: &mut TestAppContext) {
             if *source_id == games.coeur && *target_id == games.asterie
     ));
     assert_eq!(fixture.message(cx), None, "l'annulation a abouti");
-    let absorbed = read(&fixture, cx, |sheet| {
-        sheet.detail_for_test().unwrap().absorbed.len()
-    });
+    let absorbed = read(&fixture, cx, |sheet| sheet.detail().unwrap().absorbed.len());
     assert_eq!(absorbed, 1);
 }
 
@@ -634,7 +634,7 @@ fn an_open_session_has_no_actions(cx: &mut TestAppContext) {
     });
     let _ = games;
     let sessions: Vec<(SessionId, bool)> = read(&fixture, cx, |sheet| {
-        let detail = sheet.detail_for_test().unwrap();
+        let detail = sheet.detail().unwrap();
         detail.sessions.iter().map(|s| (s.id, s.is_open)).collect()
     });
     redraw(cx);
