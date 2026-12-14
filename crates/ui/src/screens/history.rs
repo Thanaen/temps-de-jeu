@@ -300,19 +300,14 @@ impl History {
         };
         let arrow = |id, icon, text, focus, by: i64| {
             let target = self.neighbor(by, cx);
-            icon_button(
-                id,
-                Look::Secondary,
-                icon,
-                i18n.text(text),
-                None,
-                false,
-                focus,
-                colors,
-                target.map(|day| {
-                    cx.listener(move |history, _: &ClickEvent, _, cx| history.select(day, cx))
-                }),
-            )
+            let button = icon_button(id, Look::Secondary, icon, i18n.text(text), focus);
+            match target {
+                Some(day) => button.on_click(
+                    cx.listener(move |history, _: &ClickEvent, _, cx| history.select(day, cx)),
+                ),
+                None => button,
+            }
+            .element(colors)
         };
         let title = SharedString::from(self.title(first, i18n));
         let segments = View::ALL

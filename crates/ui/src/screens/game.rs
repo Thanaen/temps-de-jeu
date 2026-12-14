@@ -280,18 +280,18 @@ impl GameSheet {
             .set(closed, || cx.focus_handle().tab_stop(true));
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Le visuel, le nom (ou son champ), ses boutons et le menu ouvert de
+    /// l'en-tête, puis les valeurs.
     fn header(
         &self,
         view: &SheetView<'_>,
         name: AnyElement,
         popup: Option<AnyElement>,
-        i18n: &I18n,
-        colors: &Colors,
-        covers: &Covers,
         degraded: bool,
+        colors: &Colors,
         cx: &Context<GameSheet>,
     ) -> Div {
+        let i18n = cx.global::<I18n>();
         let detail = view.detail;
         let title = div()
             .flex_1()
@@ -310,33 +310,34 @@ impl GameSheet {
             Look::Ghost,
             Icon::Pencil,
             i18n.text(Text::GameRename),
-            Some(i18n.template(Template::GameRenameAria { name: shown_name })),
-            false,
             &self.rename_focus,
-            colors,
-            Some(cx.listener(|sheet, event: &ClickEvent, window, cx| {
-                if event.click_count() == 1 {
-                    sheet.start_rename(window, cx);
-                }
-            })),
-        );
+        )
+        .aria(i18n.template(Template::GameRenameAria { name: shown_name }))
+        .on_click(cx.listener(|sheet, event: &ClickEvent, window, cx| {
+            if event.click_count() == 1 {
+                sheet.start_rename(window, cx);
+            }
+        }))
+        .element(colors);
         let more = icon_button(
             "game-more",
             Look::Secondary,
             Icon::More,
             i18n.text(Text::GameCorrect),
-            Some(i18n.template(Template::GameCorrectAria { name: shown_name })),
+            &self.more_focus,
+        )
+        .aria(i18n.template(Template::GameCorrectAria { name: shown_name }))
+        .open(
             self.popup
                 .as_ref()
                 .is_some_and(|popup| !matches!(popup, Popup::Session(_))),
-            &self.more_focus,
-            colors,
-            Some(cx.listener(|sheet, event: &ClickEvent, window, cx| {
-                if event.click_count() == 1 {
-                    sheet.toggle_game_menu(window, cx);
-                }
-            })),
-        );
+        )
+        .on_click(cx.listener(|sheet, event: &ClickEvent, window, cx| {
+            if event.click_count() == 1 {
+                sheet.toggle_game_menu(window, cx);
+            }
+        }))
+        .element(colors);
         // À place fixe, en haut à droite : le nom peut passer sur deux
         // lignes sans les déplacer ni passer dessous.
         let buttons = div().flex_none().flex().gap(space::S1).child(pencil).child(
@@ -370,7 +371,10 @@ impl GameSheet {
             .flex_wrap()
             .items_start()
             .gap(space::S6)
-            .child(covers.visual(detail.id, &detail.name, COVER, colors))
+            .child(
+                cx.global::<Covers>()
+                    .visual(detail.id, &detail.name, COVER, colors),
+            )
             .child(column)
     }
 
@@ -658,21 +662,23 @@ impl GameSheet {
                     let open = menu.is_some();
                     div()
                         .relative()
-                        .child(icon_button(
-                            ("game-session-more", id.0 as u64),
-                            Look::Ghost,
-                            Icon::More,
-                            i18n.text(Text::SessionActions),
-                            Some(i18n.template(Template::SessionActionsAria { session: &aria })),
-                            open,
-                            focus,
-                            colors,
-                            Some(cx.listener(move |sheet, event: &ClickEvent, window, cx| {
+                        .child(
+                            icon_button(
+                                ("game-session-more", id.0 as u64),
+                                Look::Ghost,
+                                Icon::More,
+                                i18n.text(Text::SessionActions),
+                                focus,
+                            )
+                            .aria(i18n.template(Template::SessionActionsAria { session: &aria }))
+                            .open(open)
+                            .on_click(cx.listener(move |sheet, event: &ClickEvent, window, cx| {
                                 if event.click_count() == 1 {
                                     sheet.toggle_session_menu(id, window, cx);
                                 }
-                            })),
-                        ))
+                            }))
+                            .element(colors),
+                        )
                         .children(menu)
                 });
                 row.child(div().flex_none().w(MORE_WIDTH).children(more))
@@ -1007,16 +1013,7 @@ impl Render for GameSheet {
             let view = SheetView::new(&loaded.detail, live);
             let degraded = live.is_some_and(|live| live.degraded);
             let title = title.unwrap_or_else(|| self.title(&loaded.detail, &colors));
-            content = content.child(self.header(
-                &view,
-                title,
-                header_popup,
-                i18n,
-                &colors,
-                cx.global::<Covers>(),
-                degraded,
-                cx,
-            ));
+            content = content.child(self.header(&view, title, header_popup, degraded, &colors, cx));
             // Sans session, ou la dernière en train de partir.
             let none = view
                 .detail
