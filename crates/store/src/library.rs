@@ -16,7 +16,7 @@ use jiff::civil::DateTime;
 use tdj_core::format::search_key;
 use tdj_core::model::GameId;
 
-use crate::counted::{COUNTED_FROM, GAME_NAME};
+use crate::counted::{COUNTED_FROM, GAME_NAME, awaits_erasure};
 use crate::stats::{millis, timestamp, wall_time};
 use crate::{ReadStore, Result};
 
@@ -118,7 +118,8 @@ impl ReadStore {
              LEFT JOIN game_metadata md ON md.game_id = t.id
              LEFT JOIN played ON played.game_id = t.id
              LEFT JOIN before ON before.game_id = t.id
-             WHERE t.merged_into IS NULL AND t.purge_after IS NULL"
+             WHERE t.merged_into IS NULL AND NOT {ERASING}",
+            ERASING = awaits_erasure!("t")
         ))?;
         let rows = statement.query_map([], |row| {
             let last: Option<(i64, i64)> = match (row.get(4)?, row.get(5)?) {

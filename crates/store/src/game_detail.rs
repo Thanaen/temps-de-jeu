@@ -14,7 +14,7 @@ use jiff::civil::DateTime;
 use rusqlite::OptionalExtension;
 use tdj_core::model::{GameId, Launcher, SessionId};
 
-use crate::counted::{COUNTED_FROM, GAME_NAME, OF_GAME, game_programs};
+use crate::counted::{COUNTED_FROM, GAME_NAME, OF_GAME, awaits_erasure, game_programs};
 use crate::library::AbsorbedGame;
 use crate::stats::{DayTotal, date_column, millis, timestamp, wall_time};
 use crate::{ReadStore, Result};
@@ -126,7 +126,8 @@ impl ReadStore {
                 &format!(
                     "SELECT {GAME_NAME} FROM game t
                      LEFT JOIN game_metadata md ON md.game_id = t.id
-                     WHERE t.id = ?1 AND t.merged_into IS NULL AND t.purge_after IS NULL"
+                     WHERE t.id = ?1 AND t.merged_into IS NULL AND NOT {ERASING}",
+                    ERASING = awaits_erasure!("t")
                 ),
                 [id.0],
                 |row| row.get(0),

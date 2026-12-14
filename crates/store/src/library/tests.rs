@@ -196,3 +196,37 @@ fn an_empty_base_has_an_empty_library() {
             .is_empty()
     );
 }
+
+/// « Ce n'est pas un jeu » sur un jeu : il quitte Jeux dès l'écart, pas à
+/// l'échéance, et y revient si l'écart est annulé.
+#[test]
+fn a_game_marked_not_a_game_leaves_the_library_at_once() {
+    let mut history = history();
+    let erasure = history
+        .store
+        .dismiss(
+            tdj_core::protocol::NotGameTarget::Game {
+                game_id: history.prototype,
+            },
+            0,
+        )
+        .unwrap();
+    let ids: Vec<GameId> = history
+        .read
+        .library()
+        .unwrap()
+        .iter()
+        .map(|g| g.id)
+        .collect();
+    assert!(!ids.contains(&history.prototype), "{ids:?}");
+    assert_eq!(ids.len(), 2);
+    assert!(history.store.undo_erasure(&erasure).unwrap());
+    let ids: Vec<GameId> = history
+        .read
+        .library()
+        .unwrap()
+        .iter()
+        .map(|g| g.id)
+        .collect();
+    assert!(ids.contains(&history.prototype));
+}

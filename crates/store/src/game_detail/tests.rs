@@ -266,3 +266,21 @@ fn a_game_page_reads_only_its_own_sessions() {
         "{short} pas sur 200 jours, {long} sur 2 000"
     );
 }
+
+/// Un jeu dont tous les programmes attendent « Ce n'est pas un jeu » n'a
+/// plus de fiche, comme un jeu supprimé : toute correction le refuserait.
+#[test]
+fn a_game_marked_not_a_game_has_no_sheet() {
+    let mut history = history();
+    history
+        .store
+        .dismiss(
+            tdj_core::protocol::NotGameTarget::Game {
+                game_id: history.asterie,
+            },
+            0,
+        )
+        .unwrap();
+    assert_eq!(history.read.game_detail(history.asterie).unwrap(), None);
+    assert!(history.read.game_detail(history.orbite).unwrap().is_some());
+}
