@@ -26,8 +26,8 @@ mod tests;
 use std::time::Duration;
 
 use gpui::{
-    App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, IntoElement, Render, Task,
-    Window,
+    App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, IntoElement, Render,
+    Styled as _, Task, Window,
 };
 use jiff::civil::Date;
 use tdj_core::model::{ProgramId, ProgramState};
@@ -589,7 +589,7 @@ impl Unrecognized {
                 }),
             )
         });
-        program_row(key, &program.name, Some(details), actions, colors)
+        program_row(key, &program.name, Some(details), actions, colors).border_t_1()
     }
 }
 

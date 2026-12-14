@@ -12,11 +12,10 @@ mod teller;
 mod testing;
 pub mod unrecognized;
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, ClickEvent, Div, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Window, div, px, relative,
+    ParentElement as _, Pixels, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Window, div, px, relative,
 };
 
 use crate::button::secondary_button;
@@ -30,13 +29,18 @@ const INTRO_MAX_WIDTH: f32 = 680.;
 /// Le pavé « ? » d'un programme.
 const ICON_BOX: f32 = 40.;
 
-/// La marge sous la dernière ligne (S16 + S8), qui la laisse au-dessus du
-/// message.
-const BOTTOM: gpui::Pixels = px(96.);
+/// Une ligne sans détails : le pavé, 12 px de part et d'autre, et son
+/// filet de 1 px. Avec ses détails, elle prend `size::ROW_PROGRAM`.
+const ROW_NAME_ONLY: Pixels = px(ICON_BOX + 2. * 12. + 1.);
 
-/// Un écran de programmes : l'en-tête, qui reste quand la liste se vide
-/// (rien ne saute après la dernière décision), puis les lignes ou la phrase
-/// qui en tient lieu.
+/// La marge sous la dernière ligne, qui la laisse au-dessus du message.
+fn bottom() -> Pixels {
+    space::S16 + space::S8
+}
+
+/// Un écran de programmes qui défile d'un bloc (les non reconnus) :
+/// l'en-tête, qui reste quand la liste se vide (rien ne saute après la
+/// dernière décision), puis les lignes ou la phrase qui en tient lieu.
 fn page(
     back: Stateful<Div>,
     title: String,
@@ -55,21 +59,23 @@ fn page(
             .into_any_element()
     };
     column()
-        .pb(BOTTOM)
+        .pb(bottom())
         .child(header(back, title, intro, colors))
         .child(list)
 }
 
-/// La colonne du contenu, centrée, avec l'écart entre ses blocs.
-fn column() -> Div {
+/// La largeur du contenu, centrée, entre les marges de la page.
+fn content_width() -> Div {
     div()
         .w_full()
         .max_w(size::CONTENT_MAX_WIDTH)
         .mx_auto()
         .px(size::PAGE_MARGIN)
-        .flex()
-        .flex_col()
-        .gap(space::S5)
+}
+
+/// La colonne du contenu, avec l'écart entre ses blocs.
+fn column() -> Div {
+    content_width().flex().flex_col().gap(space::S5)
 }
 
 /// Le lien de retour, puis le titre et son paragraphe.
@@ -97,9 +103,8 @@ fn header(back: Stateful<Div>, title: String, intro: String, colors: &Colors) ->
 }
 
 /// Une ligne : le pavé « ? », le nom coupé au milieu, la ligne de détails
-/// s'il y en a une, puis les boutons. 72 px avec ses détails ; sans eux, le
-/// pavé et 12 px de part et d'autre. `key` distingue ses éléments de ceux
-/// des autres lignes.
+/// s'il y en a une, puis les boutons. L'écran trace son filet, en haut ou
+/// en bas. `key` distingue ses éléments de ceux des autres lignes.
 fn program_row(
     key: u64,
     name: &str,
@@ -107,7 +112,10 @@ fn program_row(
     actions: impl IntoIterator<Item = impl IntoElement>,
     colors: &Colors,
 ) -> Div {
-    let has_details = details.is_some();
+    let height = match details {
+        Some(_) => size::ROW_PROGRAM,
+        None => ROW_NAME_ONLY,
+    };
     let text = div()
         .flex_1()
         .min_w_0()
@@ -121,17 +129,10 @@ fn program_row(
         )))
         .children(details.map(|details| dots(("program-details", key), details, colors)));
     div()
-        .map(|row| {
-            if has_details {
-                row.h(size::ROW_PROGRAM)
-            } else {
-                row.py(space::S3)
-            }
-        })
+        .h(height)
         .flex()
         .items_center()
         .gap(space::S4)
-        .border_t_1()
         .border_color(colors.border_subtle)
         .child(program_icon(colors))
         .child(text)

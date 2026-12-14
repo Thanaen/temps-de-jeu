@@ -500,7 +500,7 @@ export function dismissedScreen(T, { message, without } = {}) {
     h('span', { flex: 1, minWidth: 0, display: 'flex' }, exeName(T, exe)),
     button(T, 'secondary', 'Proposer de nouveau', { aria: `Proposer de nouveau : ${exe}` })));
   return shell(T, 'Réglages', now.playing,
-    h('main', { display: 'flex', flexDirection: 'column', gap: T.space[5], ...container(`${T.space[5]}px ${T.space[8]}px ${T.space[8]}px`) },
+    h('main', { display: 'flex', flexDirection: 'column', gap: T.space[5], ...container(`${T.space[5]}px ${T.space[8]}px ${T.space[16] + T.space[8]}px`) },
       backLink(T, F.settings, 'Réglages'),
       col({ gap: T.space[2], maxWidth: 680 },
         pageTitle(T, 'Programmes écartés'),

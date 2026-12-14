@@ -29,7 +29,7 @@ use tdj_store::DismissedProgram;
 
 use super::rows::{Named, Rows, Taken};
 use super::teller::Teller;
-use super::{BOTTOM, column, header, page, program_row, row_button};
+use super::{bottom, column, content_width, header, program_row, row_button};
 use crate::appearance::Appearance;
 use crate::commands::Commands;
 use crate::data::Database;
@@ -40,7 +40,7 @@ use crate::message::{MessageEvent, Notice, Subject};
 use crate::scroll::ScrollArea;
 use crate::tab::{Screen, Tab};
 use crate::text::notice;
-use crate::theme::{Colors, size, space};
+use crate::theme::{Colors, space};
 
 /// Ce que dit le message de l'écran.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,8 +86,6 @@ pub struct Dismissed {
     /// « Proposer de nouveau », sur chaque ligne.
     rows: Rows<DismissedProgram, FocusHandle>,
     teller: Teller<Told>,
-    /// La ligne dont le bouton avait le focus au dernier dessin.
-    revealed: Option<ProgramId>,
 }
 
 /// Le lien « Réglages » : la coquille ouvre l'onglet.
@@ -112,7 +110,6 @@ impl Dismissed {
             data_version: feed.read(cx).data_version(),
             rows: Rows::new(),
             teller: Teller::new(Subject::Dismissed),
-            revealed: None,
         };
         screen.reload(cx);
         screen
@@ -233,13 +230,7 @@ impl Dismissed {
         }
     }
 
-    fn row(
-        &self,
-        program: &DismissedProgram,
-        last: bool,
-        colors: &Colors,
-        cx: &Context<Dismissed>,
-    ) -> Div {
+    fn row(&self, program: &DismissedProgram, colors: &Colors, cx: &Context<Dismissed>) -> Div {
         let id = program.id;
         let key = id.0 as u64;
         let i18n = cx.global::<I18n>();
@@ -256,25 +247,14 @@ impl Dismissed {
             }),
         );
         // Chaque ligne est un enfant de la zone qui défile, à la largeur du
-        // contenu : la zone sait ainsi la montrer.
-        div().w_full().child(
-            div()
-                .w_full()
-                .max_w(size::CONTENT_MAX_WIDTH)
-                .mx_auto()
-                .px(size::PAGE_MARGIN)
-                .child(
-                    program_row(key, &program.name, None, [button], colors)
-                        .when(last, |row| row.border_b_1()),
-                ),
-        )
+        // contenu : la zone sait ainsi la montrer. Son filet est en bas ;
+        // celui de l'en-tête tient lieu du premier.
+        content_width().child(program_row(key, &program.name, None, [button], colors).border_b_1())
     }
 }
 
 impl Render for Dismissed {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Dismissed>) -> impl IntoElement {
-        // La zone suit le focus d'une ligne à l'autre : Tab ne mène jamais
-        // à un bouton caché sous le bord.
         let focused = self
             .rows
             .visible()
@@ -284,21 +264,22 @@ impl Render for Dismissed {
                     .buttons(program.id)
                     .is_some_and(|button| button.is_focused(window))
             })
-            .map(|(index, program)| (index, program.id));
-        if let Some((index, id)) = focused
-            && self.revealed != Some(id)
-        {
-            self.scroll.reveal(index);
-        }
-        self.revealed = focused.map(|(_, id)| id);
+            .map(|(index, program)| (index, program.id.0 as u64));
         let colors = Appearance::colors(cx);
-        let shown: Vec<&DismissedProgram> = self.rows.visible().collect();
-        let rows: Vec<Div> = shown
-            .iter()
-            .enumerate()
-            .map(|(index, program)| self.row(program, index + 1 == shown.len(), &colors, cx))
+        let mut rows: Vec<Div> = self
+            .rows
+            .visible()
+            .map(|program| self.row(program, &colors, cx))
             .collect();
+        let listed = !rows.is_empty();
         let i18n = cx.global::<I18n>();
+        if !listed {
+            rows.push(content_width().child(notice(
+                "dismissed-empty",
+                i18n.text(Text::DismissedEmpty),
+                colors.text_secondary,
+            )));
+        }
         let back = back_link(
             "dismissed-back",
             i18n.text(Tab::Settings.msg()),
@@ -306,28 +287,24 @@ impl Render for Dismissed {
             &colors,
             cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(Screen::Tab(Tab::Settings))),
         );
-        let title = i18n.text(Text::DismissedTitle);
-        let intro = i18n.text(Text::DismissedIntro);
-        if rows.is_empty() {
-            let empty = notice(
-                "dismissed-empty",
-                i18n.text(Text::DismissedEmpty),
-                colors.text_secondary,
-            );
-            let content = page(back, title, intro, rows, empty, &colors);
-            return self.scroll.render(&colors, content);
-        }
+        // L'en-tête reste fixe ; son filet marque le bord sous lequel les
+        // lignes défilent. La liste vide n'en a pas.
+        let header = header(
+            back,
+            i18n.text(Text::DismissedTitle),
+            i18n.text(Text::DismissedIntro),
+            &colors,
+        )
+        .pb(space::S5)
+        .when(listed, |header| {
+            header.border_b_1().border_color(colors.border_subtle)
+        });
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
-            .child(
-                column()
-                    .flex_none()
-                    .pb(space::S5)
-                    .child(header(back, title, intro, &colors)),
-            )
-            .child(self.scroll.render_rows(&colors, rows, BOTTOM))
+            .child(column().flex_none().child(header))
+            .child(self.scroll.render_rows(&colors, rows, bottom(), focused))
     }
 }
