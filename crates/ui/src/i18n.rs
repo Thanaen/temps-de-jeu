@@ -57,7 +57,6 @@ message_ids! {
         UnrecognizedEmpty => "unrecognized-empty",
         ProgramIsGame => "program-is-game",
         ProgramNotGame => "program-not-game",
-        ProgramsUndoFailed => "programs-undo-failed",
         MessageUndo => "message-undo",
         MessageUndoAll => "message-undo-all",
         DurationUnderMinute => "duration-spoken-under-minute",
@@ -163,6 +162,7 @@ message_ids! {
         GameAllSessions => "game-all-sessions",
         GameMoreSessions => "game-more-sessions",
         ProgramsDismissed => "programs-dismissed",
+        ProgramsStillDismissed => "programs-still-dismissed",
     }
 }
 
@@ -219,7 +219,8 @@ impl Counted {
             | Counted::UnrecognizedWaiting
             | Counted::GameAllSessions
             | Counted::GameMoreSessions
-            | Counted::ProgramsDismissed => "count",
+            | Counted::ProgramsDismissed
+            | Counted::ProgramsStillDismissed => "count",
             Counted::SpokenHours => "hours",
             Counted::SpokenMinutes => "minutes",
         }
@@ -402,6 +403,9 @@ pub enum Template<'a> {
     ProgramRefused {
         name: &'a str,
     },
+    ProgramStillDismissed {
+        name: &'a str,
+    },
 }
 
 impl<'a> Template<'a> {
@@ -449,6 +453,7 @@ impl<'a> Template<'a> {
         "program-dismissed",
         "program-marked-game",
         "program-refused",
+        "program-still-dismissed",
     ];
 
     const fn id(self) -> &'static str {
@@ -493,6 +498,7 @@ impl<'a> Template<'a> {
             Template::ProgramDismissed { .. } => "program-dismissed",
             Template::ProgramMarkedGame { .. } => "program-marked-game",
             Template::ProgramRefused { .. } => "program-refused",
+            Template::ProgramStillDismissed { .. } => "program-still-dismissed",
         }
     }
 
@@ -534,7 +540,8 @@ impl<'a> Template<'a> {
             | Template::ProgramNotGameAria { name }
             | Template::ProgramDismissed { name }
             | Template::ProgramMarkedGame { name }
-            | Template::ProgramRefused { name } => set("name", name),
+            | Template::ProgramRefused { name }
+            | Template::ProgramStillDismissed { name } => set("name", name),
             Template::GamesRowAria {
                 name,
                 duration,
@@ -703,6 +710,19 @@ impl I18n {
         self.calendar(Calendar::DateShort, day, false)
     }
 
+    /// Un jour abrégé, avec son année si ce n'est pas celle de `today` :
+    /// « 22 nov. », « 24 oct. 2025 ».
+    pub fn date_short_from(&self, day: Date, today: Date) -> String {
+        if day.year() == today.year() {
+            self.date_short(day)
+        } else {
+            self.template(Template::DateWithYear {
+                date: &self.date_short(day),
+                year: &day.year().to_string(),
+            })
+        }
+    }
+
     /// Le jour d'une dernière session, vu de `today` : « aujourd'hui »,
     /// « hier », « jeudi » dans les six derniers jours, sinon « 22 nov. », et
     /// « 24 oct. 2025 » une autre année.
@@ -716,11 +736,7 @@ impl I18n {
                 args.set("weekday", i64::from(day.weekday().to_monday_one_offset()));
                 self.format(Calendar::WeekdayLong.id(), Some(&args))
             }
-            _ if day.year() == today.year() => self.date_short(day),
-            _ => self.template(Template::DateWithYear {
-                date: &self.date_short(day),
-                year: &day.year().to_string(),
-            }),
+            _ => self.date_short_from(day, today),
         }
     }
 
@@ -835,14 +851,7 @@ impl I18n {
     /// programme, écrite court, avec son année si ce n'est pas celle de
     /// `today`.
     pub fn program_seen(&self, sightings: u32, first: Date, today: Date) -> String {
-        let date = if first.year() == today.year() {
-            self.date_short(first)
-        } else {
-            self.template(Template::DateWithYear {
-                date: &self.date_short(first),
-                year: &first.year().to_string(),
-            })
-        };
+        let date = self.date_short_from(first, today);
         let mut args = FluentArgs::new();
         args.set("count", sightings);
         args.set("number", number(u64::from(sightings), self.lang));

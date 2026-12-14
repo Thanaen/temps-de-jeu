@@ -241,8 +241,14 @@ programs-dismissed =
        *[other] { $number } programmes ne seront plus proposés. Temps observé effacé.
     }
 program-marked-game = { $name } est maintenant un jeu. Temps observé ajouté aux statistiques.
-program-refused = { $name } n’a pas pu être classé : il reste dans la liste.
-programs-undo-failed = L’annulation n’a pas pu se faire.
+program-refused = { $name } est resté dans la liste : la décision n’a pas pu être enregistrée.
+# Après une annulation : ce qui n’est pas revenu dans la liste.
+program-still-dismissed = { $name } est resté écarté : l’annulation n’a pas abouti.
+programs-still-dismissed =
+    { $count ->
+        [one] { $number } programme est resté écarté : l’annulation n’a pas abouti.
+       *[other] { $number } programmes sont restés écartés : l’annulation n’a pas abouti.
+    }
 # Le bouton du message : « Tout annuler » dès que plusieurs actions sont dans le délai.
 message-undo = Annuler
 message-undo-all = Tout annuler

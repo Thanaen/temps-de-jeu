@@ -214,7 +214,7 @@ named-duration = { $name }: { $duration }
 
 # Unrecognized programs screen (FR-021).
 unrecognized-title = Unrecognized programs
-unrecognized-intro = An unrecognized program counts in no statistic. "It’s a game" adds its observed time to the statistics. "Not a game" erases it, and the program is no longer suggested.
+unrecognized-intro = An unrecognized program doesn’t count in any statistics. “It’s a game” adds its observed time to the statistics. “Not a game” erases that time, and the program is no longer suggested.
 unrecognized-empty = No unrecognized programs for now.
 program-observed = Observed time: { $duration }
 # First session of a program: $date is written short ("Nov 28"), with its year when it is not this year.
@@ -235,8 +235,14 @@ programs-dismissed =
        *[other] { $number } programs won’t be suggested again. Observed time erased.
     }
 program-marked-game = { $name } is now a game. Observed time added to the statistics.
-program-refused = { $name } couldn’t be sorted: it stays in the list.
-programs-undo-failed = The undo couldn’t be done.
+program-refused = { $name } is still in the list: the decision couldn’t be saved.
+# After an undo: what didn’t come back to the list.
+program-still-dismissed = { $name } is still dismissed: the undo didn’t go through.
+programs-still-dismissed =
+    { $count ->
+        [one] { $number } program is still dismissed: the undo didn’t go through.
+       *[other] { $number } programs are still dismissed: the undo didn’t go through.
+    }
 # The message's button: "Undo all" as soon as several actions are within the delay.
 message-undo = Undo
 message-undo-all = Undo all

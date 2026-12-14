@@ -22,12 +22,12 @@ use crate::env::Env;
 use crate::feed::{Feed, FeedHandle, FeedNow};
 use crate::focus::focus_ring;
 use crate::i18n::{I18n, Text};
-use crate::message::{MessageArea, MessageEvent, Notice};
+use crate::message::{MessageArea, MessageEvent, Notice, Subject};
 use crate::screens::game::GameSheet;
 use crate::screens::games::Games;
 use crate::screens::history::History;
 use crate::screens::home::Home;
-use crate::screens::programs::Unrecognized;
+use crate::screens::programs::unrecognized::Unrecognized;
 use crate::screens::settings::Settings;
 use crate::strip::live_strip;
 use crate::tab::{Screen, Tab};
@@ -104,16 +104,15 @@ impl Shell {
                 .update(cx, |message, cx| message.notice(notice, cx));
         })
         .detach();
-        // Seuls les messages des programmes se défont ; l'écran ignore ceux
-        // des autres sujets.
+        // Chaque message revient à l'écran de son sujet.
         cx.subscribe_in(
             &message,
             window,
-            |shell, message, event: &MessageEvent, window, cx| {
-                let refocus = message.read(cx).button_focused(window);
-                shell.unrecognized.update(cx, |screen, cx| {
-                    screen.message_event(*event, refocus, window, cx);
-                });
+            |shell, _, event: &MessageEvent, window, cx| match event.subject() {
+                Subject::Programs => shell.unrecognized.update(cx, |screen, cx| {
+                    screen.message_event(*event, window, cx);
+                }),
+                Subject::InternetAccess => {}
             },
         )
         .detach();
@@ -180,9 +179,12 @@ impl Shell {
     #[cfg(test)]
     pub fn message_button(&self, cx: &App) -> Option<(String, FocusHandle)> {
         let message = self.message.read(cx);
-        message
-            .undo_label()
-            .map(|label| (label.to_string(), message.button_focus().clone()))
+        message.undo_scope().map(|scope| {
+            (
+                scope.label(cx.global::<I18n>()),
+                message.button_focus().clone(),
+            )
+        })
     }
 
     #[cfg(test)]

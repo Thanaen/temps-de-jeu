@@ -23,11 +23,7 @@ fn show(area: &Entity<MessageArea>, text: &'static str, cx: &mut VisualTestConte
 
 /// Un message des programmes, avec son bouton « Annuler ».
 fn offer(area: &Entity<MessageArea>, text: &'static str, cx: &mut VisualTestContext) {
-    let notice = Notice::Show {
-        subject: Subject::Programs,
-        text: text.into(),
-        undo: Some("Annuler".into()),
-    };
+    let notice = Notice::with_undo(Subject::Programs, text, UndoScope::One);
     area.update(cx, |area, cx| area.notice(&notice, cx));
 }
 
@@ -125,20 +121,61 @@ fn undo_reports_to_the_subject_and_the_message_leaves(cx: &mut TestAppContext) {
     let events = events(&area, cx);
     // Sans bouton, rien à défaire.
     show(&area, "Un", cx);
-    assert!(!area.update(cx, |area, cx| area.undo(cx)));
+    area.update(cx, |area, cx| area.undo(cx));
+    cx.run_until_parked();
+    assert!(events.borrow().is_empty());
+    assert_eq!(shown(&area, cx).as_deref(), Some("Un"));
     offer(&area, "Deux", cx);
-    assert!(area.update(cx, |area, cx| area.undo(cx)));
+    area.update(cx, |area, cx| area.undo(cx));
     cx.run_until_parked();
     assert_eq!(shown(&area, cx), None);
+    // Déjà parti : rien de plus.
+    area.update(cx, |area, cx| area.undo(cx));
+    cx.run_until_parked();
     assert_eq!(
         *events.borrow(),
         [
             MessageEvent::Ended(SUBJECT),
-            MessageEvent::Undo(Subject::Programs),
-            MessageEvent::Ended(Subject::Programs),
+            MessageEvent::Undo {
+                subject: Subject::Programs,
+                from_button: false,
+            },
         ]
     );
-    assert!(!area.update(cx, |area, cx| area.undo(cx)), "déjà parti");
+}
+
+/// Un message d'un autre sujet ne fait pas perdre une annulation encore
+/// possible : il attend que le message qui défait s'en aille.
+#[gpui::test]
+fn a_message_of_another_subject_waits_for_the_undo_message(cx: &mut TestAppContext) {
+    let (area, cx) = area(cx);
+    let events = events(&area, cx);
+    offer(&area, "Un", cx);
+    wait(Duration::from_secs(5), cx);
+    show(&area, "Deux", cx);
+    assert_eq!(shown(&area, cx).as_deref(), Some("Un"));
+    assert!(events.borrow().is_empty());
+    area.update(cx, |area, cx| area.undo(cx));
+    cx.run_until_parked();
+    wait(motion::FAST, cx);
+    assert_eq!(shown(&area, cx).as_deref(), Some("Deux"));
+    wait(SHOWN_FOR - Duration::from_millis(1), cx);
+    assert_eq!(
+        shown(&area, cx).as_deref(),
+        Some("Deux"),
+        "son délai entier"
+    );
+}
+
+/// Retiré pendant qu'il attend, le message ne se montre pas.
+#[gpui::test]
+fn a_waiting_message_can_be_withdrawn(cx: &mut TestAppContext) {
+    let (area, cx) = area(cx);
+    offer(&area, "Un", cx);
+    show(&area, "Deux", cx);
+    area.update(cx, |area, cx| area.notice(&Notice::Withdraw(SUBJECT), cx));
+    wait(SHOWN_FOR + motion::FAST, cx);
+    assert_eq!(shown(&area, cx), None);
 }
 
 /// Une nouvelle action du même sujet met le message à jour et le délai
@@ -163,6 +200,7 @@ fn the_delay_stops_while_the_button_has_focus(cx: &mut TestAppContext) {
     // Dessiné, cette fois : le focus ne tient que sur un bouton affiché.
     cx.update(|cx| {
         cx.set_global(Appearance::dark());
+        cx.set_global(I18n::new(tdj_core::format::Lang::Fr));
         cx.set_global(Env {
             lang: tdj_core::format::Lang::Fr,
             first_weekday: tdj_core::platform::Weekday::Monday,
@@ -174,13 +212,51 @@ fn the_delay_stops_while_the_button_has_focus(cx: &mut TestAppContext) {
     cx.update(|window, _| window.activate_window());
     offer(&area, "Un", cx);
     cx.run_until_parked();
+    let events = events(&area, cx);
     let button = area.read_with(cx, |area, _| area.button_focus().clone());
     cx.update(|window, cx| window.focus(&button, cx));
     cx.run_until_parked();
     wait(Duration::from_secs(60), cx);
     assert_eq!(shown(&area, cx).as_deref(), Some("Un"));
+    // Un nouveau message du même sujet garde le bouton, et le focus.
+    offer(&area, "Deux", cx);
+    cx.run_until_parked();
+    assert!(cx.update(|window, _| button.is_focused(window)));
+    assert!(events.borrow().is_empty());
     cx.update(|window, cx| window.blur(cx));
     cx.run_until_parked();
     wait(SHOWN_FOR, cx);
     assert_eq!(shown(&area, cx), None);
+}
+
+/// Le bouton qui avait le focus s'en va : l'écran le sait, pour le reprendre.
+#[gpui::test]
+fn undo_from_the_focused_button_says_so(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        cx.set_global(Appearance::dark());
+        cx.set_global(I18n::new(tdj_core::format::Lang::Fr));
+        cx.set_global(Env {
+            lang: tdj_core::format::Lang::Fr,
+            first_weekday: tdj_core::platform::Weekday::Monday,
+            hour_cycle: tdj_core::platform::HourCycle::H24,
+            reduce_motion: false,
+        });
+    });
+    let (area, cx) = cx.add_window_view(MessageArea::new);
+    cx.update(|window, _| window.activate_window());
+    let events = events(&area, cx);
+    offer(&area, "Un", cx);
+    cx.run_until_parked();
+    let button = area.read_with(cx, |area, _| area.button_focus().clone());
+    cx.update(|window, cx| window.focus(&button, cx));
+    cx.run_until_parked();
+    area.update(cx, |area, cx| area.undo(cx));
+    cx.run_until_parked();
+    assert_eq!(
+        events.borrow().first(),
+        Some(&MessageEvent::Undo {
+            subject: Subject::Programs,
+            from_button: true,
+        })
+    );
 }

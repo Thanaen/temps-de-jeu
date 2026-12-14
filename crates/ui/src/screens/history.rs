@@ -25,9 +25,8 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Task, Window, div, px, relative,
+    App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Task, Window, div, px,
 };
 use jiff::civil::{Date, DateTime};
 use tdj_core::model::SessionId;
@@ -50,8 +49,8 @@ use crate::rank::rank_list;
 use crate::scroll::ScrollArea;
 use crate::segmented::{Segment, segmented};
 use crate::tab::{Screen, Tab};
-use crate::text::{capitalized, label, notice, small};
-use crate::theme::{Colors, size, space, type_size};
+use crate::text::{capitalized, label, notice, page_title, small};
+use crate::theme::{Colors, size, space};
 
 use calendar::{Calendar, OnDay, calendar, legend};
 use model::{HistoryView, Range, View, neighbor};
@@ -362,18 +361,7 @@ impl History {
                         &self.next_focus,
                         1,
                     ))
-                    .child(
-                        div()
-                            .id("history-title")
-                            .role(Role::Heading)
-                            .aria_label(title.clone())
-                            .ml(space::S2)
-                            .text_size(type_size::TITLE)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .line_height(relative(1.2))
-                            .text_color(colors.text_primary)
-                            .child(title),
-                    ),
+                    .child(page_title("history-title", title, colors).ml(space::S2)),
             )
             .child(switch)
     }

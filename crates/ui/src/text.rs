@@ -31,6 +31,20 @@ pub fn exposed(id: impl Into<ElementId>, text: impl Into<SharedString>) -> State
         .child(text)
 }
 
+/// Le titre d'un écran : 22 px, demi-gras, lu comme un titre.
+pub fn page_title(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    colors: &Colors,
+) -> Stateful<Div> {
+    exposed(id, text)
+        .role(Role::Heading)
+        .text_size(type_size::TITLE)
+        .font_weight(FontWeight::SEMIBOLD)
+        .line_height(relative(1.2))
+        .text_color(colors.text_primary)
+}
+
 /// Une phrase qui tient lieu de liste : liste vide, recherche sans résultat.
 /// Texte courant, interligne 1,5, 640 px au plus.
 pub fn notice(

@@ -46,7 +46,7 @@ use crate::scroll::ListArea;
 use crate::search::{Enter, Escape, MoveDown, SearchField};
 use crate::segmented::{Segment, segmented};
 use crate::tab::{Screen, Tab};
-use crate::text::{exposed, notice};
+use crate::text::{exposed, notice, page_title};
 use crate::theme::{Colors, radius, size, space, type_size};
 
 /// Largeur de la colonne « Dernière session ».
@@ -344,14 +344,7 @@ impl Games {
             .flex()
             .items_baseline()
             .gap(space::S3)
-            .child(
-                exposed("games-title", i18n.text(Text::TabGames))
-                    .role(Role::Heading)
-                    .text_size(type_size::TITLE)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .line_height(relative(1.2))
-                    .text_color(colors.text_primary),
-            )
+            .child(page_title("games-title", i18n.text(Text::TabGames), colors))
             .when(count > 0, |title| {
                 title.child(
                     exposed("games-count", counted)

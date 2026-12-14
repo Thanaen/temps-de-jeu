@@ -8,7 +8,11 @@
 //! Un message qui défait porte un bouton (« Annuler », « Tout annuler ») :
 //! son clic, ou Ctrl+Z tant qu'il est affiché, revient à l'écran qui l'a
 //! demandé ([`MessageEvent::Undo`]). L'écran apprend aussi quand son message
-//! s'en va ([`MessageEvent::Ended`]) : ce qu'il proposait ne l'est plus.
+//! s'en va de lui-même ([`MessageEvent::Ended`]) : ce qu'il proposait ne
+//! l'est plus.
+//! Seul un message de son sujet remplace un message qui défait : celui d'un
+//! autre sujet attend qu'il s'en aille, pour que rien ne fasse perdre une
+//! annulation encore possible.
 
 use std::time::{Duration, Instant};
 
@@ -21,6 +25,7 @@ use gpui::{
 use crate::appearance::Appearance;
 use crate::button::secondary_button;
 use crate::env::Env;
+use crate::i18n::{I18n, Text};
 use crate::theme::{motion, radius, size, space, type_size};
 
 const MIN_HEIGHT: f32 = 50.;
@@ -35,23 +40,39 @@ pub enum Subject {
     /// Ce qui vient d'être décidé des programmes non reconnus, et qui se
     /// défait peut-être.
     Programs,
-    /// Une décision sur un programme que l'agent n'a pas écrite.
-    ProgramRefused,
+}
+
+/// Ce que défait le bouton d'un message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UndoScope {
+    /// Une action : « Annuler ».
+    One,
+    /// Plusieurs actions dans le délai : « Tout annuler ».
+    All,
+}
+
+impl UndoScope {
+    pub fn label(self, i18n: &I18n) -> String {
+        i18n.text(match self {
+            UndoScope::One => Text::MessageUndo,
+            UndoScope::All => Text::MessageUndoAll,
+        })
+    }
 }
 
 /// Ce qu'un écran demande à la coquille.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Notice {
-    /// Montre `text`. Avec `undo`, le libellé du bouton qui défait ce qu'il
-    /// dit. Un message du même sujet se met à jour sans rejouer son entrée ;
-    /// le délai, lui, repart.
+    /// Montre `text`. Avec `undo`, le bouton qui défait ce qu'il dit. Un
+    /// message du même sujet se met à jour sans rejouer son entrée ; le
+    /// délai, lui, repart.
     Show {
         subject: Subject,
         text: SharedString,
-        undo: Option<SharedString>,
+        undo: Option<UndoScope>,
     },
-    /// Retire le message de ce sujet s'il est affiché : ce qu'il disait
-    /// n'est plus vrai.
+    /// Retire le message de ce sujet, affiché ou en attente : ce qu'il
+    /// disait n'est plus vrai.
     Withdraw(Subject),
 }
 
@@ -64,20 +85,43 @@ impl Notice {
             undo: None,
         }
     }
+
+    /// Un message qui défait ce qu'il dit.
+    pub fn with_undo(subject: Subject, text: impl Into<SharedString>, undo: UndoScope) -> Notice {
+        Notice::Show {
+            subject,
+            text: text.into(),
+            undo: Some(undo),
+        }
+    }
 }
 
 /// Ce que la zone dit à la coquille, qui le passe à l'écran du sujet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MessageEvent {
     /// Le bouton du message, ou Ctrl+Z pendant qu'il est affiché.
-    Undo(Subject),
-    /// Le message de ce sujet s'en va : délai écoulé, retiré, défait ou
-    /// remplacé par celui d'un autre sujet.
+    /// `from_button` : le focus était sur le bouton, qui s'en va ; l'écran
+    /// le reprend.
+    Undo { subject: Subject, from_button: bool },
+    /// Le message de ce sujet s'en va de lui-même : délai écoulé, ou
+    /// remplacé par celui d'un autre sujet. Retiré ou défait, l'écran le
+    /// sait déjà, et il a pu montrer un nouveau message depuis.
     Ended(Subject),
+}
+
+impl MessageEvent {
+    pub fn subject(self) -> Subject {
+        match self {
+            MessageEvent::Undo { subject, .. } | MessageEvent::Ended(subject) => subject,
+        }
+    }
 }
 
 pub struct MessageArea {
     shown: Option<Shown>,
+    /// Le message d'un autre sujet arrivé pendant un message qui défait :
+    /// il le suit.
+    waiting: Option<Waiting>,
     hovered: bool,
     /// Le focus est sur le bouton du message.
     focused: bool,
@@ -86,10 +130,16 @@ pub struct MessageArea {
     _focus: [Subscription; 2],
 }
 
+struct Waiting {
+    subject: Subject,
+    text: SharedString,
+    undo: Option<UndoScope>,
+}
+
 struct Shown {
     subject: Subject,
     text: SharedString,
-    undo: Option<SharedString>,
+    undo: Option<UndoScope>,
     /// Début de l'entrée, à l'horloge réelle : le fondu.
     appeared: Instant,
     phase: Phase,
@@ -131,6 +181,7 @@ impl MessageArea {
         ];
         MessageArea {
             shown: None,
+            waiting: None,
             hovered: false,
             focused: false,
             window_active: window.is_window_active(),
@@ -146,80 +197,89 @@ impl MessageArea {
                 text,
                 undo,
             } => {
-                let showing = self.showing();
-                if let Some(old) = showing
-                    && old != *subject
-                {
-                    cx.emit(MessageEvent::Ended(old));
-                }
-                let appeared = match (&self.shown, showing) {
-                    (Some(shown), Some(old)) if old == *subject => shown.appeared,
-                    _ => Instant::now(),
-                };
-                self.shown = Some(Shown {
+                let next = Waiting {
                     subject: *subject,
                     text: text.clone(),
-                    undo: undo.clone(),
-                    appeared,
-                    phase: Phase::Paused {
-                        left: motion::UNDO_DELAY,
-                    },
-                });
-                self.pause_or_resume(cx);
-                cx.notify();
+                    undo: *undo,
+                };
+                let holds = self
+                    .visible()
+                    .is_some_and(|shown| shown.undo.is_some() && shown.subject != *subject);
+                if holds {
+                    self.waiting = Some(next);
+                } else {
+                    self.show(next, cx);
+                }
             }
             Notice::Withdraw(subject) => {
-                if self.shown.as_ref().is_some_and(|s| s.subject == *subject) {
-                    self.leave(cx);
+                if self.waiting.as_ref().is_some_and(|w| w.subject == *subject) {
+                    self.waiting = None;
+                }
+                if self.visible().is_some_and(|s| s.subject == *subject) {
+                    self.leave(false, cx);
                 }
             }
         }
+    }
+
+    fn show(&mut self, next: Waiting, cx: &mut Context<Self>) {
+        let showing = self.visible().map(|shown| (shown.subject, shown.appeared));
+        if let Some((old, _)) = showing
+            && old != next.subject
+        {
+            cx.emit(MessageEvent::Ended(old));
+        }
+        let appeared = match showing {
+            Some((old, appeared)) if old == next.subject => appeared,
+            _ => Instant::now(),
+        };
+        self.shown = Some(Shown {
+            subject: next.subject,
+            text: next.text,
+            undo: next.undo,
+            appeared,
+            phase: Phase::Paused {
+                left: motion::UNDO_DELAY,
+            },
+        });
+        self.pause_or_resume(cx);
+        cx.notify();
     }
 
     /// Défait ce que dit le message affiché, s'il a un bouton : l'écran du
-    /// sujet le fait, le message s'en va. Rend faux s'il n'y avait rien à
-    /// défaire.
-    pub fn undo(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(subject) = self.showing() else {
-            return false;
+    /// sujet le fait, le message s'en va.
+    pub fn undo(&mut self, cx: &mut Context<Self>) {
+        let Some(subject) = self
+            .visible()
+            .filter(|shown| shown.undo.is_some())
+            .map(|shown| shown.subject)
+        else {
+            return;
         };
-        if self.shown.as_ref().is_none_or(|shown| shown.undo.is_none()) {
-            return false;
-        }
-        cx.emit(MessageEvent::Undo(subject));
-        self.leave(cx);
-        true
+        cx.emit(MessageEvent::Undo {
+            subject,
+            from_button: self.focused,
+        });
+        self.leave(false, cx);
     }
 
-    /// Le focus est sur le bouton du message.
-    pub fn button_focused(&self, window: &Window) -> bool {
-        self.button_focus.is_focused(window)
-    }
-
-    /// Le sujet du message affiché, sauf pendant la sortie.
-    fn showing(&self) -> Option<Subject> {
+    /// Le message affiché, sauf pendant sa sortie.
+    fn visible(&self) -> Option<&Shown> {
         self.shown
             .as_ref()
             .filter(|shown| !matches!(shown.phase, Phase::Leaving { .. }))
-            .map(|shown| shown.subject)
     }
 
     /// Le texte affiché, sauf pendant la sortie.
     #[cfg(test)]
     pub fn text(&self) -> Option<&SharedString> {
-        self.shown
-            .as_ref()
-            .filter(|shown| !matches!(shown.phase, Phase::Leaving { .. }))
-            .map(|shown| &shown.text)
+        self.visible().map(|shown| &shown.text)
     }
 
-    /// Le libellé du bouton du message affiché.
+    /// Le bouton du message affiché.
     #[cfg(test)]
-    pub fn undo_label(&self) -> Option<&SharedString> {
-        self.shown
-            .as_ref()
-            .filter(|shown| !matches!(shown.phase, Phase::Leaving { .. }))
-            .and_then(|shown| shown.undo.as_ref())
+    pub fn undo_scope(&self) -> Option<UndoScope> {
+        self.visible().and_then(|shown| shown.undo)
     }
 
     #[cfg(test)]
@@ -257,14 +317,16 @@ impl MessageArea {
                 since: now,
                 _timer: cx.spawn(async move |area, cx| {
                     cx.background_executor().timer(left).await;
-                    let _ = area.update(cx, |area, cx| area.leave(cx));
+                    let _ = area.update(cx, |area, cx| area.leave(true, cx));
                 }),
             },
             phase => phase,
         };
     }
 
-    fn leave(&mut self, cx: &mut Context<Self>) {
+    /// Le message s'en va. `ended` : il le fait de lui-même, et l'écran du
+    /// sujet l'apprend ; un retrait ou une annulation viennent de lui.
+    fn leave(&mut self, ended: bool, cx: &mut Context<Self>) {
         let Some(shown) = self.shown.as_mut() else {
             return;
         };
@@ -283,11 +345,16 @@ impl MessageArea {
                     // partir en comptant.
                     area.hovered = false;
                     area.focused = false;
+                    if let Some(next) = area.waiting.take() {
+                        area.show(next, cx);
+                    }
                     cx.notify();
                 });
             }),
         };
-        cx.emit(MessageEvent::Ended(subject));
+        if ended {
+            cx.emit(MessageEvent::Ended(subject));
+        }
         cx.notify();
     }
 }
@@ -323,10 +390,10 @@ impl Render for MessageArea {
             window.request_animation_frame();
         }
         let text = shown.text.clone();
-        let button = shown.undo.clone().map(|label| {
+        let button = shown.undo.map(|scope| {
             secondary_button(
                 "message-undo",
-                label.to_string(),
+                scope.label(cx.global::<I18n>()),
                 &self.button_focus,
                 colors.bg_raised,
                 &colors,

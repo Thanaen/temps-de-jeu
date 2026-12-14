@@ -171,6 +171,9 @@ fn templates() -> Vec<Template<'static>> {
         Template::ProgramRefused {
             name: "blender.exe",
         },
+        Template::ProgramStillDismissed {
+            name: "blender.exe",
+        },
     ]
 }
 

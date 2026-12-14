@@ -5,7 +5,8 @@
 use std::time::Duration;
 
 use jiff::civil::Date;
-use tdj_core::model::ProgramId;
+use rusqlite::OptionalExtension as _;
+use tdj_core::model::{ProgramId, ProgramState};
 
 use crate::stats::{date_column, millis};
 use crate::{ReadStore, Result};
@@ -51,6 +52,22 @@ impl ReadStore {
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Ce que la base retient d'un programme : jeu, non reconnu ou écarté ;
+    /// `None` s'il n'y est plus.
+    pub fn program_state(&self, program: ProgramId) -> Result<Option<ProgramState>> {
+        let state: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT state FROM program WHERE id = ?1",
+                [program.0],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(state.map(|state| {
+            ProgramState::parse(&state).expect("program.state contraint par le schéma")
+        }))
     }
 }
 
@@ -153,6 +170,29 @@ mod tests {
             rows(&history),
             [("kept.exe".into(), 60, 1, Some(date(2026, 12, 4)))]
         );
+    }
+
+    #[test]
+    fn the_state_of_a_program_is_what_was_decided() {
+        let mut history = history();
+        let game = unrecognized(&history, "game.exe");
+        let dismissed = unrecognized(&history, "dismissed.exe");
+        let waiting = unrecognized(&history, "waiting.exe");
+        history.store.mark_game(game, None, 0).unwrap();
+        history
+            .store
+            .dismiss(
+                NotGameTarget::Program {
+                    program_id: dismissed,
+                },
+                0,
+            )
+            .unwrap();
+        let state = |program| history.read.program_state(program).unwrap();
+        assert_eq!(state(game), Some(ProgramState::Game));
+        assert_eq!(state(dismissed), Some(ProgramState::Dismissed));
+        assert_eq!(state(waiting), Some(ProgramState::Unrecognized));
+        assert_eq!(state(ProgramId(999)), None);
     }
 
     /// Annulé, l'écart rend le programme à la liste, avec son temps.
