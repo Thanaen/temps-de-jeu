@@ -522,6 +522,22 @@ fn splitting_gives_an_absorbed_game_back(cx: &mut TestAppContext) {
     assert_eq!(absorbed, 1);
 }
 
+/// Le libellé d'une entrée en occupe toute la hauteur : l'infobulle d'un
+/// nom coupé, posée à côté du menu à la hauteur du libellé, s'aligne sur le
+/// haut de l'entrée.
+#[gpui::test]
+fn an_entry_label_spans_its_entry(cx: &mut TestAppContext) {
+    let (_fixture, cx, games) = open_with(cx, |store, games| {
+        store.merge_games(games.coeur, games.asterie).unwrap();
+    });
+    click(cx, "game-more");
+    let entry = cx.debug_bounds(split_entry(games.coeur)).unwrap();
+    let label = Box::leak(format!("{}-label", split_entry(games.coeur)).into_boxed_str());
+    let label = cx.debug_bounds(label).unwrap();
+    assert_eq!(label.top(), entry.top());
+    assert_eq!(label.bottom(), entry.bottom());
+}
+
 /// Plus de trois jeux absorbés : « Séparer… » ouvre leur liste, dans le
 /// même menu ; Échap ferme tout et rend le focus au « … ».
 #[gpui::test]

@@ -31,6 +31,8 @@ pub const WIDTH: Pixels = px(216.);
 pub const MAX_WIDTH: Pixels = px(320.);
 /// Écart entre le bouton et le menu qu'il ouvre.
 const GAP: Pixels = px(4.);
+/// Hauteur d'une entrée.
+const ITEM_HEIGHT: Pixels = px(32.);
 
 type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -310,6 +312,7 @@ fn item_element(
     let hover = colors.bg_hover;
     let on_click = item.on_click;
     let selector = item.id.to_string();
+    let label_selector = format!("{selector}-label");
     let label = SharedString::from(item.label.clone());
     let text = menu_label(
         (item.id.clone(), "label"),
@@ -319,17 +322,21 @@ fn item_element(
             size: type_size::SMALL,
             weight: FontWeight::MEDIUM,
             color,
-            line_height: 1.,
+            // Le libellé occupe toute la hauteur de l'entrée : l'infobulle
+            // d'un nom coupé, posée à côté du menu, s'aligne sur le haut de
+            // l'entrée.
+            line_height: ITEM_HEIGHT / type_size::SMALL,
         },
         menu,
-    );
+    )
+    .debug_selector(move || label_selector.clone());
     let row = div()
         .id(item.id)
         .debug_selector(move || selector.clone())
         .track_focus(focus)
         .role(Role::MenuItem)
         .aria_label(label)
-        .h(px(32.))
+        .h(ITEM_HEIGHT)
         .px(space::S3)
         .flex()
         .items_center()
