@@ -173,9 +173,10 @@ where
                     self.recognizer.forget(identity);
                 }
                 // Une fusion ou une séparation change le jeu pour les stats
-                // des programmes qui tournent : le sondage suivant les
-                // regroupe avant d'écrire.
-                self.names.clear();
+                // des programmes qui tournent : il est relu tout de suite,
+                // pour que le sondage suivant les regroupe avant d'écrire.
+                // Ce sondage relit le reste.
+                self.reread_names();
                 self.corrected = true;
                 Outcome::Done { undo }
             }

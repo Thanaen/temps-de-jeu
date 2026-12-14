@@ -142,6 +142,30 @@ fn a_running_game_merged_then_split_is_shown_under_each_in_turn() {
     );
 }
 
+/// La base ne sait pas relire le nom ni le total après une correction : le
+/// jeu en cours reste affiché et compté, sur ce qu'elle avait lu, puis tout
+/// est relu dès qu'elle le peut.
+#[test]
+fn a_failed_read_keeps_the_running_game_shown_and_counted() {
+    let (_dir, mut world, mut agent) = setup();
+    let game = hades(&mut world, &mut agent);
+    let before = agent.live();
+    let sql = agent.store.connection();
+    sql.execute_batch("ALTER TABLE game_metadata RENAME TO illisible")
+        .unwrap();
+    assert_eq!(outcome(&mut agent, rename(game, "Hades II")), DONE);
+    agent.tick();
+    let live = agent.live();
+    assert_eq!(name(&live), Some("Hades"));
+    assert!(live.today_active_ms >= before.today_active_ms, "{live:?}");
+
+    let sql = agent.store.connection();
+    sql.execute_batch("ALTER TABLE illisible RENAME TO game_metadata")
+        .unwrap();
+    agent.tick();
+    assert_eq!(name(&agent.live()), Some("Hades II"));
+}
+
 /// FR-003 : deux jeux qui tournent, fusionnés, n'ont plus qu'une session,
 /// celle du jeu qui absorbe ; séparés, chacun reprend la sienne.
 #[test]

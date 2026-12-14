@@ -5,7 +5,7 @@
 //! `live` décrit l'état, `stop` clôt les sessions. La boucle qui les appelle
 //! est dans `lib.rs`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 use jiff::tz::TimeZone;
@@ -50,6 +50,9 @@ struct OpenSession {
     local_date: String,
     /// Temps actif du dernier point de contrôle écrit.
     written_active_ms: i64,
+    /// Temps actif écrit que le total du jour lu compte déjà : celui du
+    /// dernier point de contrôle à la dernière lecture réussie du total.
+    counted_active_ms: i64,
     /// Processus de la session au dernier sondage : ceux de tous les
     /// programmes du jeu qui tournent.
     pids: Vec<u32>,
@@ -83,10 +86,15 @@ pub struct Agent<C, P, F, A, W, S> {
     fullscreen: Option<(u32, Monotonic)>,
     foreground: Foreground,
     degraded: bool,
-    /// Nom affiché des jeux en cours, par jeu d'origine.
-    names: HashMap<GameId, GameName>,
+    /// Jeux en cours, par jeu d'origine : leur nom affiché et leur jeu pour
+    /// les stats, ou `None` s'ils n'existent plus ou attendent leur
+    /// suppression (FR-026). Un jeu absent n'a pas encore été lu.
+    names: HashMap<GameId, Option<GameName>>,
     /// Temps actif écrit du jour, sessions ouvertes comprises.
     today: Option<(String, i64)>,
+    /// Ce que `refresh` lit est à relire : une écriture l'a changé, ou une
+    /// lecture a échoué. Jusque-là, la dernière valeur lue sert.
+    reread: bool,
     unrecognized: u32,
     undos: corrections::Undos,
     /// Prochaine échéance de purge que la base retient.
@@ -152,6 +160,7 @@ where
             degraded: false,
             names: HashMap::new(),
             today: None,
+            reread: false,
             unrecognized,
             undos: corrections::Undos::new(now.0),
             next_purge,
@@ -317,6 +326,7 @@ where
                         started_at: start.started_at,
                         local_date: start.local_date,
                         written_active_ms: 0,
+                        counted_active_ms: 0,
                         pids: Vec::new(),
                     },
                 );
@@ -335,35 +345,52 @@ where
     }
 
     /// Remet à jour ce que `live` lit sans interroger la base : après une
-    /// écriture, ou quand le jour local change.
+    /// écriture, quand le jour local change, ou pour un jeu qui vient de
+    /// s'ouvrir. Une lecture en échec garde la dernière valeur lue, et sera
+    /// refaite au sondage suivant : une erreur passagère de la base ne retire
+    /// pas le jeu en cours de l'accueil ni du total du jour.
     fn refresh(&mut self, wrote: bool, now: Timestamp) {
-        if wrote {
-            self.names.clear();
-            self.today = None;
-            match self.store.unrecognized_pending() {
-                Ok(count) => self.unrecognized = count,
-                Err(e) => report(e),
-            }
+        let reread = self.reread || wrote;
+        let mut failed = false;
+        if reread
+            && let Some(count) = read_or_report(self.store.unrecognized_pending(), &mut failed)
+        {
+            self.unrecognized = count;
         }
         let date = self.tracker.local_date(now);
-        if self.today.as_ref().is_none_or(|(day, _)| *day != date) {
-            match self.store.today_active_ms(&date) {
-                Ok(total) => self.today = Some((date, total)),
-                Err(e) => report(e),
+        if (reread || self.today.as_ref().is_none_or(|(day, _)| *day != date))
+            && let Some(total) = read_or_report(self.store.today_active_ms(&date), &mut failed)
+        {
+            self.today = Some((date, total));
+            for open in self.open.values_mut() {
+                open.counted_active_ms = open.written_active_ms;
             }
         }
-        for game in self.open.values().filter_map(|open| open.game) {
-            if self.names.contains_key(&game) {
-                continue;
-            }
-            match self.store.game_name(game) {
-                Ok(Some(name)) => {
-                    self.names.insert(game, name);
-                }
-                Ok(None) => {}
-                Err(e) => report(e),
+        let games: HashSet<GameId> = self.open.values().filter_map(|open| open.game).collect();
+        if reread {
+            self.names.retain(|game, _| games.contains(game));
+        }
+        for game in games {
+            if (reread || !self.names.contains_key(&game))
+                && let Some(name) = read_or_report(self.store.game_name(game), &mut failed)
+            {
+                self.names.insert(game, name);
             }
         }
+        self.reread = failed;
+    }
+
+    /// Relit le nom et le jeu pour les stats de chaque jeu déjà lu ; un
+    /// échec garde la dernière valeur, et `refresh` la relira.
+    fn reread_names(&mut self) {
+        let mut failed = false;
+        let games: Vec<GameId> = self.names.keys().copied().collect();
+        for game in games {
+            if let Some(name) = read_or_report(self.store.game_name(game), &mut failed) {
+                self.names.insert(game, name);
+            }
+        }
+        self.reread |= failed;
     }
 
     /// État en direct pour l'interface (contracts/ipc.md).
@@ -375,15 +402,14 @@ where
             .as_ref()
             .filter(|(day, _)| *day == date)
             .map_or(0, |(_, total)| *total);
-        // Le temps déjà écrit des sessions ouvertes est dans le total : on
-        // n'y ajoute que ce qui a couru depuis. Un jeu sans nom attend sa
-        // suppression : il n'est plus compté.
+        // Le temps des sessions ouvertes que le total lu compte déjà n'y est
+        // pas ajouté une seconde fois : seulement ce qui a couru depuis.
         for (key, open) in &self.open {
-            if open.game.is_some_and(|game| self.names.contains_key(&game))
+            if self.shown(open).is_some()
                 && open.local_date == date
                 && let Some(measure) = self.tracker.measure(key, now)
             {
-                today_active_ms += (measure.active_ms - open.written_active_ms).max(0);
+                today_active_ms += (measure.active_ms - open.counted_active_ms).max(0);
             }
         }
         Live {
@@ -407,24 +433,30 @@ where
         &self.store
     }
 
-    /// La session d'un jeu dont un processus a le premier plan, sinon celle
-    /// qui a le plus de temps actif. Les programmes non reconnus n'y sont pas,
-    /// ni un jeu qui attend sa suppression (FR-026).
+    /// Le jeu de la session ouverte, s'il est affiché : ni un programme non
+    /// reconnu, ni un jeu qui attend sa suppression (FR-026), ni un jeu dont
+    /// le nom n'a encore jamais pu être lu. Lui seul compte dans l'état en
+    /// direct.
+    fn shown(&self, open: &OpenSession) -> Option<&GameName> {
+        self.names.get(&open.game?)?.as_ref()
+    }
+
+    /// La session d'un jeu affiché dont un processus a le premier plan, sinon
+    /// celle qui a le plus de temps actif.
     fn current(&self, now: Timestamp) -> Option<CurrentSession> {
-        let (open, measure) = self
+        let (open, game, measure) = self
             .open
             .iter()
-            // Un jeu sans nom attend sa suppression : il n'est plus en cours.
-            .filter(|(_, open)| open.game.is_some_and(|game| self.names.contains_key(&game)))
-            .filter_map(|(key, open)| Some((open, self.tracker.measure(key, now)?)))
-            .max_by_key(|(open, measure)| {
+            .filter_map(|(key, open)| {
+                Some((open, self.shown(open)?, self.tracker.measure(key, now)?))
+            })
+            .max_by_key(|(open, _, measure)| {
                 let in_front = self.foreground.holds(open.pids.iter().copied()) == Some(true);
                 (in_front, measure.active_ms)
             })?;
-        let GameName { id, name } = self.names.get(&open.game?)?.clone();
         Some(CurrentSession {
-            game_id: id,
-            name,
+            game_id: game.id,
+            name: game.name.clone(),
             session_started_at: open.started_at.0,
             active_ms: measure.active_ms,
         })
@@ -441,6 +473,11 @@ where
     }
 }
 
+/// La valeur lue, ou `None` après avoir dit l'erreur et noté l'échec.
+fn read_or_report<T>(result: tdj_store::Result<T>, failed: &mut bool) -> Option<T> {
+    result.inspect_err(|_| *failed = true).map_err(report).ok()
+}
+
 /// Jeu pour les stats du programme suivi `key` : la cible de la fusion de
 /// son jeu d'origine, s'il a été fusionné (FR-025). Lu en base au besoin et
 /// retenu dans `names`. Un jeu qui attend sa suppression, ou que la base n'a
@@ -449,21 +486,21 @@ where
 fn stats_game(
     recognizer: &Recognizer,
     store: &Store,
-    names: &mut HashMap<GameId, GameName>,
+    names: &mut HashMap<GameId, Option<GameName>>,
     key: &str,
 ) -> Option<GameId> {
     let origin = recognizer.tracked(key)?.game?;
-    if let Some(name) = names.get(&origin) {
-        return Some(name.id);
-    }
-    match store.game_name(origin) {
-        Ok(Some(name)) => Some(names.entry(origin).or_insert(name).id),
-        Ok(None) => Some(origin),
-        Err(e) => {
-            report(e);
-            Some(origin)
-        }
-    }
+    let name = match names.get(&origin) {
+        Some(name) => name,
+        None => match store.game_name(origin) {
+            Ok(name) => names.entry(origin).or_insert(name),
+            Err(e) => {
+                report(e);
+                return Some(origin);
+            }
+        },
+    };
+    Some(name.as_ref().map_or(origin, |name| name.id))
 }
 
 fn progress(measure: &Measure) -> SessionProgress {
