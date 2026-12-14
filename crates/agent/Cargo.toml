@@ -15,6 +15,8 @@ tdj-net.workspace = true
 tdj-platform.workspace = true
 tdj-store.workspace = true
 jiff.workspace = true
+# Jaquettes réduites à leur taille d'affichage (docs/perf/jaquettes.md).
+image = { workspace = true, features = ["jpeg", "png", "webp"] }
 tray-icon.workspace = true
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }

@@ -26,6 +26,11 @@ use tdj_store::{MetadataOutcome, MetadataRequest, Store};
 
 use crate::report;
 
+mod shrink;
+
+/// Âge sous lequel un fichier temporaire est celui d'une écriture en cours.
+const WRITING: Duration = Duration::from_secs(60);
+
 /// Tout est à jour : la base n'est relue qu'au bout de ce délai.
 const IDLE_MS: i64 = 10 * 60 * 1000;
 
@@ -65,7 +70,12 @@ impl Covers {
             idle_until: i64::MIN,
             online: Arc::new(AtomicBool::new(false)),
         };
-        covers.sweep(store);
+        // Jaquettes d'une version d'avant, encore à leur taille d'origine :
+        // réduites une fois, à côté du suivi.
+        if let Some(files) = covers.sweep(store) {
+            let dir = covers.dir.clone();
+            std::thread::spawn(move || shrink::saved(&dir, &files));
+        }
         covers
     }
 
@@ -147,7 +157,15 @@ impl Covers {
         let (fetch, online) = (Arc::clone(&self.fetch), Arc::clone(&self.online));
         let asked = request.clone();
         std::thread::spawn(move || {
-            let _ = answer.send(fetch(&asked, &|| online.load(Ordering::SeqCst)));
+            let mut fetched = fetch(&asked, &|| online.load(Ordering::SeqCst));
+            // Réduite ici, pas sur le fil du suivi.
+            if let Ok(Fetched::Found(Metadata {
+                cover: Some(cover), ..
+            })) = &mut fetched
+            {
+                shrink::cover(cover);
+            }
+            let _ = answer.send(fetched);
         });
         self.pending = Some((request, pending));
     }
@@ -206,23 +224,29 @@ impl Covers {
         Ok(Some(name))
     }
 
-    /// Retire les fichiers que la base ne cite plus.
-    fn sweep(&self, store: &Store) {
-        let Ok(kept) = store
+    /// Retire les fichiers que la base ne cite plus, et rend ceux qu'elle
+    /// cite. Un fichier temporaire récent est celui d'une écriture en cours
+    /// (`write_atomically`, peut-être sur le fil de la réduction) : il reste.
+    fn sweep(&self, store: &Store) -> Option<Vec<String>> {
+        let kept = store
             .cover_files()
             .inspect_err(|e| report(format!("jaquette : {e}")))
-        else {
-            return;
-        };
+            .ok()?;
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
-            return;
+            return Some(kept);
         };
         for entry in entries.flatten() {
             let name = entry.file_name();
-            if !kept.iter().any(|file| name == file.as_str()) {
+            let writing = name.to_string_lossy().ends_with(".part")
+                && entry
+                    .metadata()
+                    .and_then(|file| file.modified())
+                    .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < WRITING));
+            if !writing && !kept.iter().any(|file| name == file.as_str()) {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
+        Some(kept)
     }
 }
 

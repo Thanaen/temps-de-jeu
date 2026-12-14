@@ -7459,6 +7459,7 @@ version = "0.1.0"
 dependencies = [
  "blocking",
  "futures-lite",
+ "image",
  "jiff",
  "self-replace",
  "serde",

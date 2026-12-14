@@ -148,6 +148,12 @@ pub fn covers_dir(database: &Path) -> PathBuf {
     database.with_file_name("covers")
 }
 
+/// Largeur, en pixels, à laquelle l'agent enregistre les jaquettes : deux
+/// fois la plus grande que l'interface affiche, pour les écrans à haute
+/// densité (docs/perf/jaquettes.md). Une jaquette n'est jamais redemandée :
+/// l'interface ne doit pas en afficher de plus grande.
+pub const COVER_SAVED_WIDTH: u32 = 192;
+
 /// Accès en écriture, réservé à l'agent.
 pub struct Store {
     conn: Connection,

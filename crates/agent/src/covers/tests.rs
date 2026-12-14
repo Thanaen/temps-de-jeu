@@ -252,14 +252,26 @@ fn covers_of_deleted_games_are_removed() {
         setup.files(),
         [format!("{}-0.jpg", hades.0), format!("{}-0.jpg", celeste.0)]
     );
-    std::fs::write(setup.covers_dir().join("9.jpg.part"), b"coupe").unwrap();
+    // Le reste d'une écriture interrompue part ; une écriture en cours reste.
+    let stale = setup.covers_dir().join("9.jpg.part");
+    std::fs::write(&stale, b"coupe").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&stale)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - 2 * WRITING)
+        .unwrap();
+    std::fs::write(setup.covers_dir().join("8.jpg.part"), b"en cours").unwrap();
     setup
         .store
         .connection()
         .execute("DELETE FROM game WHERE id = ?1", [hades.0])
         .unwrap();
     setup.covers(&fake);
-    assert_eq!(setup.files(), [format!("{}-0.jpg", celeste.0)]);
+    assert_eq!(
+        setup.files(),
+        [format!("{}-0.jpg", celeste.0), "8.jpg.part".to_owned()]
+    );
 }
 
 #[test]
@@ -359,4 +371,58 @@ fn the_local_cover_is_read_from_the_launcher_cache() {
     );
     assert!(ask(Launcher::Lutris, "absent").is_err());
     assert!(ask(Launcher::Heroic, "Brume").is_err());
+}
+
+/// Une jaquette de boutique : 600 × 900, en JPEG.
+fn shop_jpeg() -> Vec<u8> {
+    shrink::tests::jpeg(600, 900).bytes
+}
+
+fn width(path: &Path) -> u32 {
+    image::image_dimensions(path).unwrap().0
+}
+
+#[test]
+fn a_cover_is_saved_at_the_size_it_is_shown() {
+    let mut setup = Setup::new();
+    let game = setup.game("Brume", Launcher::Steam, "10");
+    let fake = fake(Ok(Fetched::Found(Metadata {
+        official_name: None,
+        cover: Some(Cover {
+            bytes: shop_jpeg(),
+            format: ImageFormat::Jpeg,
+        }),
+    })));
+    let mut covers = setup.covers(&fake);
+    assert!(settle(&mut covers, &setup.store, DAY_MS));
+    let files = setup.files();
+    assert_eq!(files, [format!("{}-{DAY_MS}.jpg", game.0)]);
+    assert_eq!(
+        width(&setup.covers_dir().join(&files[0])),
+        tdj_store::COVER_SAVED_WIDTH
+    );
+}
+
+#[test]
+fn covers_saved_by_an_older_version_are_shrunk_at_start() {
+    let mut setup = Setup::new();
+    let game = setup.game("Brume", Launcher::Steam, "10");
+    let name = format!("{}-5.jpg", game.0);
+    std::fs::create_dir_all(setup.covers_dir()).unwrap();
+    std::fs::write(setup.covers_dir().join(&name), shop_jpeg()).unwrap();
+    let outcome = MetadataOutcome::Fetched {
+        official_name: None,
+        cover_file: Some(name.clone()),
+    };
+    setup.store.set_metadata(game, &outcome, 5).unwrap();
+    let _covers = setup.covers(&fake(Ok(Fetched::Unknown)));
+    let path = setup.covers_dir().join(&name);
+    let start = Instant::now();
+    while width(&path) != tdj_store::COVER_SAVED_WIDTH {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "jaquette non réduite"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
