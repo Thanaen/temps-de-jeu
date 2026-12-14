@@ -12,7 +12,8 @@
 //! l'est plus.
 //! Seul un message de son sujet remplace un message qui défait : celui d'un
 //! autre sujet attend qu'il s'en aille, pour que rien ne fasse perdre une
-//! annulation encore possible.
+//! annulation encore possible. Les messages qui attendent passent chacun à
+//! leur tour, dans l'ordre d'arrivée ; un message qui défait n'attend pas.
 
 use std::time::{Duration, Instant};
 
@@ -100,9 +101,7 @@ impl Notice {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MessageEvent {
     /// Le bouton du message, ou Ctrl+Z pendant qu'il est affiché.
-    /// `from_button` : le focus était sur le bouton, qui s'en va ; l'écran
-    /// le reprend.
-    Undo { subject: Subject, from_button: bool },
+    Undo(Subject),
     /// Le message de ce sujet s'en va de lui-même : délai écoulé, ou
     /// remplacé par celui d'un autre sujet. Retiré ou défait, l'écran le
     /// sait déjà, et il a pu montrer un nouveau message depuis.
@@ -112,16 +111,17 @@ pub enum MessageEvent {
 impl MessageEvent {
     pub fn subject(self) -> Subject {
         match self {
-            MessageEvent::Undo { subject, .. } | MessageEvent::Ended(subject) => subject,
+            MessageEvent::Undo(subject) | MessageEvent::Ended(subject) => subject,
         }
     }
 }
 
 pub struct MessageArea {
     shown: Option<Shown>,
-    /// Le message d'un autre sujet arrivé pendant un message qui défait :
-    /// il le suit.
-    waiting: Option<Waiting>,
+    /// Les messages qui attendent leur tour, dans l'ordre d'arrivée, un par
+    /// sujet : arrivés pendant un message qui défait d'un autre sujet, ou
+    /// derrière d'autres qui attendaient déjà.
+    waiting: Vec<Waiting>,
     hovered: bool,
     /// Le focus est sur le bouton du message.
     focused: bool,
@@ -181,7 +181,7 @@ impl MessageArea {
         ];
         MessageArea {
             shown: None,
-            waiting: None,
+            waiting: Vec::new(),
             hovered: false,
             focused: false,
             window_active: window.is_window_active(),
@@ -202,19 +202,24 @@ impl MessageArea {
                     text: text.clone(),
                     undo: *undo,
                 };
-                let holds = self
-                    .visible()
-                    .is_some_and(|shown| shown.undo.is_some() && shown.subject != *subject);
-                if holds {
-                    self.waiting = Some(next);
-                } else {
+                // Le message affiché de ce sujet se met à jour ; sinon, un
+                // message sans bouton attend son tour.
+                let holds = undo.is_none()
+                    && match self.visible() {
+                        Some(shown) if shown.subject == *subject => false,
+                        Some(shown) => shown.undo.is_some() || !self.waiting.is_empty(),
+                        None => !self.waiting.is_empty(),
+                    };
+                if !holds {
                     self.show(next, cx);
+                } else if let Some(same) = self.waiting.iter_mut().find(|w| w.subject == *subject) {
+                    *same = next;
+                } else {
+                    self.waiting.push(next);
                 }
             }
             Notice::Withdraw(subject) => {
-                if self.waiting.as_ref().is_some_and(|w| w.subject == *subject) {
-                    self.waiting = None;
-                }
+                self.waiting.retain(|w| w.subject != *subject);
                 if self.visible().is_some_and(|s| s.subject == *subject) {
                     self.leave(false, cx);
                 }
@@ -223,6 +228,8 @@ impl MessageArea {
     }
 
     fn show(&mut self, next: Waiting, cx: &mut Context<Self>) {
+        // Plus ancien, celui de ce sujet qui attendait ne dit plus vrai.
+        self.waiting.retain(|w| w.subject != next.subject);
         let showing = self.visible().map(|shown| (shown.subject, shown.appeared));
         if let Some((old, _)) = showing
             && old != next.subject
@@ -256,10 +263,7 @@ impl MessageArea {
         else {
             return;
         };
-        cx.emit(MessageEvent::Undo {
-            subject,
-            from_button: self.focused,
-        });
+        cx.emit(MessageEvent::Undo(subject));
         self.leave(false, cx);
     }
 
@@ -282,7 +286,7 @@ impl MessageArea {
         self.visible().and_then(|shown| shown.undo)
     }
 
-    #[cfg(test)]
+    /// Le bouton du message : un écran sait ainsi si le focus y est resté.
     pub fn button_focus(&self) -> &FocusHandle {
         &self.button_focus
     }
@@ -345,7 +349,8 @@ impl MessageArea {
                     // partir en comptant.
                     area.hovered = false;
                     area.focused = false;
-                    if let Some(next) = area.waiting.take() {
+                    if !area.waiting.is_empty() {
+                        let next = area.waiting.remove(0);
                         area.show(next, cx);
                     }
                     cx.notify();

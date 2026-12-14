@@ -16,16 +16,19 @@
 //! sa ligne et le dit, une annulation dit ce qui est resté écarté, et un
 //! message qui ne dit plus vrai se retire. Tant que des écarts se défont
 //! encore, leur message reste : ce que l'écran a d'autre à dire attend
-//! qu'il s'en aille, et ne se montre que s'il est encore vrai.
+//! qu'il s'en aille, chaque échec à son tour, et ne se montre que s'il est
+//! encore vrai. Un écart dont le jeton échoit n'est plus proposé, même
+//! message en pause.
 
 #[cfg(test)]
 mod tests;
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use gpui::{
-    ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, IntoElement, Render, SharedString,
-    StatefulInteractiveElement as _, Window,
+    App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, IntoElement, Render,
+    SharedString, StatefulInteractiveElement as _, Task, Window,
 };
 use jiff::civil::Date;
 use tdj_core::model::{ProgramId, ProgramState};
@@ -123,6 +126,19 @@ impl RowButtons {
     }
 }
 
+/// Où est le focus quand une annulation a répondu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Focus {
+    /// Nulle part, ou sur le bouton d'un message parti : il revient à la
+    /// liste.
+    Lost,
+    /// Sur le lien de retour ou une ligne, où un retrait l'a amené : il va
+    /// à la ligne rendue, s'il y en a une.
+    InList,
+    /// Ailleurs, ou l'écran est caché : il y reste.
+    Elsewhere,
+}
+
 /// Un programme tel que les messages le nomment : coupé au milieu.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Named {
@@ -151,8 +167,12 @@ struct Undoable {
 enum Said {
     Nothing,
     /// Les écarts dans le délai, du plus ancien au plus récent ; le message
-    /// propose de les défaire.
-    Undoable(Vec<Undoable>),
+    /// propose de les défaire. `_expiry` le refait sans le premier jeton
+    /// échu, à son échéance.
+    Undoable {
+        undoable: Vec<Undoable>,
+        _expiry: Task<()>,
+    },
     Told(Told),
 }
 
@@ -171,17 +191,18 @@ enum Told {
 
 impl Told {
     /// Ce qui reste vrai du message quand la liste est celle que dit
-    /// `listed`.
-    fn still_true(&self, listed: impl Fn(ProgramId) -> bool) -> Option<Told> {
+    /// `listed` : dans la liste ou non, `None` tant qu'une décision sur le
+    /// programme attend sa réponse.
+    fn still_true(&self, listed: impl Fn(ProgramId) -> Option<bool>) -> Option<Told> {
         match self {
             Told::Game(program) | Told::Dismissed(program) => {
-                (!listed(program.id)).then(|| self.clone())
+                (listed(program.id) == Some(false)).then(|| self.clone())
             }
-            Told::Refused(program) => listed(program.id).then(|| self.clone()),
+            Told::Refused(program) => (listed(program.id) == Some(true)).then(|| self.clone()),
             Told::StillDismissed(programs) => {
                 let left: Vec<Named> = programs
                     .iter()
-                    .filter(|program| !listed(program.id))
+                    .filter(|program| listed(program.id) == Some(false))
                     .cloned()
                     .collect();
                 (!left.is_empty()).then_some(Told::StillDismissed(left))
@@ -219,6 +240,10 @@ impl Told {
 pub struct Unrecognized {
     scroll: ScrollArea,
     back_focus: FocusHandle,
+    /// Le bouton du message, que la coquille affiche.
+    message_button: FocusHandle,
+    /// L'écran est celui que montre la coquille.
+    on_screen: bool,
     data_version: u64,
     /// Ce que dit la base, à la dernière lecture réussie.
     programs: Vec<UnrecognizedProgram>,
@@ -227,9 +252,9 @@ pub struct Unrecognized {
     /// Décisions envoyées, sans réponse encore : leur ligne est déjà partie.
     deciding: Vec<ProgramId>,
     said: Said,
-    /// Ce qui attend la fin du message qui défait : le plus récent, sauf
-    /// qu'une confirmation ne remplace pas un échec.
-    waiting: Option<Told>,
+    /// Ce qui attend la fin du message affiché, dans l'ordre : chaque échec,
+    /// ou à défaut la confirmation la plus récente.
+    waiting: Vec<Told>,
 }
 
 /// Le lien « Jeux » : la coquille ouvre l'onglet.
@@ -239,7 +264,11 @@ impl EventEmitter<Screen> for Unrecognized {}
 impl EventEmitter<Notice> for Unrecognized {}
 
 impl Unrecognized {
-    pub fn new(feed: Entity<Feed>, cx: &mut Context<Unrecognized>) -> Unrecognized {
+    pub fn new(
+        feed: Entity<Feed>,
+        message_button: FocusHandle,
+        cx: &mut Context<Unrecognized>,
+    ) -> Unrecognized {
         cx.observe(&feed, |screen, feed, cx| {
             let version = feed.read(cx).data_version();
             if version != screen.data_version {
@@ -251,12 +280,14 @@ impl Unrecognized {
         let mut screen = Unrecognized {
             scroll: ScrollArea::new("screen-unrecognized"),
             back_focus: cx.focus_handle().tab_stop(true),
+            message_button,
+            on_screen: false,
             data_version: feed.read(cx).data_version(),
             programs: Vec::new(),
             buttons: HashMap::new(),
             deciding: Vec::new(),
             said: Said::Nothing,
-            waiting: None,
+            waiting: Vec::new(),
         };
         screen.reload(cx);
         screen
@@ -264,8 +295,14 @@ impl Unrecognized {
 
     /// À l'ouverture : en haut, la liste telle que la base la dit.
     pub fn enter(&mut self, cx: &mut Context<Unrecognized>) {
+        self.on_screen = true;
         self.scroll.scroll_to_top();
         self.reload(cx);
+    }
+
+    /// Un autre écran s'ouvre : le focus n'est plus à prendre ici.
+    pub fn leave(&mut self) {
+        self.on_screen = false;
     }
 
     /// Le message de l'écran est parti, défait ou de lui-même.
@@ -275,18 +312,22 @@ impl Unrecognized {
         window: &mut Window,
         cx: &mut Context<Unrecognized>,
     ) {
-        if let MessageEvent::Undo { from_button, .. } = event {
-            self.undo_all(from_button, window, cx);
+        if let MessageEvent::Undo(_) = event {
+            self.undo_all(window, cx);
         }
-        // Le message est parti : ce qui l'attendait se dit, s'il est encore
-        // vrai.
+        self.next(cx);
+    }
+
+    /// Le message est parti : ce qui l'attendait se dit, s'il est encore
+    /// vrai ; le reste attend son tour.
+    fn next(&mut self, cx: &mut Context<Unrecognized>) {
         self.said = Said::Nothing;
-        let next = self
-            .waiting
-            .take()
-            .and_then(|told| told.still_true(|id| self.listed(id)));
-        if let Some(told) = next {
-            self.tell(told, cx);
+        while !self.waiting.is_empty() {
+            let told = self.waiting.remove(0);
+            if let Some(told) = told.still_true(|id| self.listing(id)) {
+                self.say(told, cx);
+                return;
+            }
         }
     }
 
@@ -320,6 +361,12 @@ impl Unrecognized {
         self.programs.iter().any(|listed| listed.id == program)
     }
 
+    /// Dans la liste ou non, une fois décidé : `None` tant qu'une décision
+    /// sur le programme attend sa réponse.
+    fn listing(&self, program: ProgramId) -> Option<bool> {
+        (!self.deciding.contains(&program)).then(|| self.listed(program))
+    }
+
     /// Relit la liste et rend vrai si la lecture a réussi ; une base absente
     /// ou illisible laisse ce qu'on avait, sans rien en conclure.
     fn reload(&mut self, cx: &mut Context<Unrecognized>) -> bool {
@@ -344,16 +391,16 @@ impl Unrecognized {
         // Le message affiché dit ce qui reste vrai, ou se retire.
         let change = match &self.said {
             Said::Told(told) => {
-                let now = told.still_true(|id| self.listed(id));
+                let now = told.still_true(|id| self.listing(id));
                 (now.as_ref() != Some(told)).then_some(now)
             }
-            Said::Nothing | Said::Undoable(_) => None,
+            Said::Nothing | Said::Undoable { .. } => None,
         };
         match change {
-            Some(Some(now)) => self.tell(now, cx),
+            Some(Some(now)) => self.say(now, cx),
             Some(None) => {
-                self.said = Said::Nothing;
                 cx.emit(Notice::Withdraw(Subject::Programs));
+                self.next(cx);
             }
             None => {}
         }
@@ -362,18 +409,22 @@ impl Unrecognized {
     }
 
     /// Montre ce que dit `told`, ou le fait attendre derrière le message qui
-    /// défait.
+    /// défait et ce qui attend déjà. Un échec ne se perd pas ; une
+    /// confirmation ne passe pas devant un échec.
     fn tell(&mut self, told: Told, cx: &mut Context<Unrecognized>) {
-        if let Said::Undoable(_) = self.said {
-            if self
-                .waiting
-                .as_ref()
-                .is_none_or(|waiting| told.failure() || !waiting.failure())
-            {
-                self.waiting = Some(told);
+        if !matches!(self.said, Said::Undoable { .. }) && self.waiting.is_empty() {
+            self.say(told, cx);
+        } else if told.failure() {
+            self.waiting.retain(Told::failure);
+            if !self.waiting.contains(&told) {
+                self.waiting.push(told);
             }
-            return;
+        } else if !self.waiting.iter().any(Told::failure) {
+            self.waiting = vec![told];
         }
+    }
+
+    fn say(&mut self, told: Told, cx: &mut Context<Unrecognized>) {
         let text = told.text(cx.global::<I18n>());
         cx.emit(Notice::show(Subject::Programs, text));
         self.said = Said::Told(told);
@@ -382,10 +433,24 @@ impl Unrecognized {
     /// Ajoute un écart au message qui défait ; il repart pour 8 secondes.
     fn offer(&mut self, undo: Undoable, cx: &mut Context<Unrecognized>) {
         let mut undoable = match std::mem::replace(&mut self.said, Said::Nothing) {
-            Said::Undoable(undoable) => undoable,
+            Said::Undoable { undoable, .. } => undoable,
             Said::Nothing | Said::Told(_) => Vec::new(),
         };
         undoable.push(undo);
+        self.propose(undoable, cx);
+    }
+
+    /// Propose de défaire les écarts dont le jeton vaut encore, et se refait
+    /// quand le premier échoit, même message en pause. Plus aucun : le
+    /// message s'en va, et ce qui l'attendait se dit.
+    fn propose(&mut self, mut undoable: Vec<Undoable>, cx: &mut Context<Unrecognized>) {
+        let now = cx.global::<Clock>().timestamp().as_millisecond();
+        undoable.retain(|undo| now < undo.until);
+        let Some(first) = undoable.iter().map(|undo| undo.until).min() else {
+            cx.emit(Notice::Withdraw(Subject::Programs));
+            self.next(cx);
+            return;
+        };
         let i18n = cx.global::<I18n>();
         let (text, scope) = match undoable.as_slice() {
             [one] => (
@@ -400,7 +465,20 @@ impl Unrecognized {
             ),
         };
         cx.emit(Notice::with_undo(Subject::Programs, text, scope));
-        self.said = Said::Undoable(undoable);
+        let left = Duration::from_millis((first - now).unsigned_abs());
+        let expiry = cx.spawn(async move |screen, cx| {
+            cx.background_executor().timer(left).await;
+            let _ = screen.update(cx, |screen, cx| {
+                if let Said::Undoable { undoable, .. } = &mut screen.said {
+                    let undoable = std::mem::take(undoable);
+                    screen.propose(undoable, cx);
+                }
+            });
+        });
+        self.said = Said::Undoable {
+            undoable,
+            _expiry: expiry,
+        };
     }
 
     /// Le bouton `decision` de la ligne `row`, ou le lien de retour sans
@@ -503,9 +581,9 @@ impl Unrecognized {
 
     /// Défait les écarts du message. Un jeton échu ne part pas : l'agent le
     /// refuserait.
-    fn undo_all(&mut self, from_button: bool, window: &mut Window, cx: &mut Context<Unrecognized>) {
+    fn undo_all(&mut self, window: &mut Window, cx: &mut Context<Unrecognized>) {
         let undoable = match std::mem::replace(&mut self.said, Said::Nothing) {
-            Said::Undoable(undoable) => undoable,
+            Said::Undoable { undoable, .. } => undoable,
             other => {
                 self.said = other;
                 return;
@@ -538,7 +616,7 @@ impl Unrecognized {
                 }
             }
             let _ = screen.update_in(cx, |screen, window, cx| {
-                screen.undone(programs, from_button, window, cx);
+                screen.undone(programs, window, cx);
             });
         })
         .detach();
@@ -549,17 +627,12 @@ impl Unrecognized {
     fn undone(
         &mut self,
         programs: Vec<Named>,
-        from_button: bool,
         window: &mut Window,
         cx: &mut Context<Unrecognized>,
     ) {
-        // Le focus est sur un bouton de ligne ou sur le lien de retour : un
-        // retrait l'y a amené. Ou sur le bouton du message, parti.
-        let in_list = from_button
-            || self.back_focus.is_focused(window)
-            || self.buttons.values().any(|buttons| buttons.focused(window));
+        let focus = self.focus(window, cx);
         if !self.reload(cx) {
-            if from_button {
+            if focus == Focus::Lost {
                 self.focus_row_or_back(None, Decision::NotGame, window, cx);
             }
             return;
@@ -574,8 +647,36 @@ impl Unrecognized {
             .visible()
             .find(|shown| back.iter().any(|program| program.id == shown.id))
             .map(|shown| shown.id);
-        if in_list && (first_back.is_some() || from_button) {
+        let take = match focus {
+            Focus::Lost => true,
+            Focus::InList => first_back.is_some(),
+            Focus::Elsewhere => false,
+        };
+        if take {
             self.focus_row_or_back(first_back, Decision::NotGame, window, cx);
+        }
+    }
+
+    /// Où est le focus, pour savoir s'il revient à la liste. Rien n'est à
+    /// prendre quand l'écran est caché, ni sur un « Annuler » encore
+    /// proposé.
+    fn focus(&self, window: &Window, cx: &App) -> Focus {
+        if !self.on_screen {
+            return Focus::Elsewhere;
+        }
+        match window.focused(cx) {
+            None => Focus::Lost,
+            Some(focus) if focus == self.message_button => match self.said {
+                Said::Undoable { .. } => Focus::Elsewhere,
+                Said::Nothing | Said::Told(_) => Focus::Lost,
+            },
+            Some(focus)
+                if focus == self.back_focus
+                    || self.buttons.values().any(|buttons| buttons.focused(window)) =>
+            {
+                Focus::InList
+            }
+            Some(_) => Focus::Elsewhere,
         }
     }
 

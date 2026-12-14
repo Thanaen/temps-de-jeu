@@ -268,6 +268,23 @@ impl Fixture {
         cx.run_until_parked();
     }
 
+    /// Les messages affichés pendant `by`, chacun une fois, dans l'ordre.
+    fn told_during(&self, by: Duration, cx: &mut VisualTestContext) -> Vec<String> {
+        let mut told: Vec<String> = Vec::new();
+        let step = Duration::from_millis(250);
+        let mut waited = Duration::ZERO;
+        while waited < by {
+            if let Some(message) = self.message(cx)
+                && told.last() != Some(&message)
+            {
+                told.push(message);
+            }
+            wait(step, cx);
+            waited += step;
+        }
+        told
+    }
+
     fn ctrl_z(&self, cx: &mut VisualTestContext) {
         cx.simulate_keystrokes("ctrl-z");
         cx.run_until_parked();
@@ -425,16 +442,18 @@ fn undo_all_takes_back_every_dismissal_in_the_delay(cx: &mut TestAppContext) {
 }
 
 /// Chaque jeton échoit huit secondes après son écart, même si le message,
-/// reparti au second, est encore là : le premier ne part pas, et le message
-/// dit ce qui est resté écarté.
+/// reparti au second, est encore là : le premier n'est plus proposé, et
+/// « Annuler » ne défait que le second.
 #[gpui::test]
-fn undo_all_says_what_stayed_dismissed_once_part_of_the_delay_is_over(cx: &mut TestAppContext) {
+fn undo_all_offers_only_the_dismissals_still_in_their_delay(cx: &mut TestAppContext) {
     let (fixture, cx) = open(cx);
     fixture.decide(cx, BLENDER, Decision::NotGame);
     wait(Duration::from_secs(5), cx);
     fixture.decide(cx, TERRA, Decision::NotGame);
-    wait(Duration::from_secs(5), cx);
     assert_eq!(fixture.message_button(cx).as_deref(), Some("Tout annuler"));
+    wait(Duration::from_secs(5), cx);
+    assert_eq!(fixture.message(cx).as_deref(), Some(TERRA_DISMISSED));
+    assert_eq!(fixture.message_button(cx).as_deref(), Some("Annuler"));
     fixture.ctrl_z(cx);
     let undone: Vec<String> = fixture
         .asked()
@@ -446,12 +465,27 @@ fn undo_all_says_what_stayed_dismissed_once_part_of_the_delay_is_over(cx: &mut T
         .collect();
     assert_eq!(undone, ["u-2"], "le jeton échu ne part pas");
     assert_eq!(fixture.shown(cx), [TERRA]);
-    assert_eq!(
-        fixture.message(cx),
-        Some(still_dismissed_text(BLENDER)),
-        "blender.exe est resté écarté"
-    );
+    assert_eq!(fixture.message(cx), None);
+}
+
+/// Le message en pause, fenêtre inactive, ne propose plus un écart dont le
+/// jeton est échu : il se retire, et Ctrl+Z n'envoie rien.
+#[gpui::test]
+fn an_expired_undo_is_withdrawn_even_while_the_message_is_paused(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx);
+    fixture.decide(cx, TERRA, Decision::NotGame);
+    cx.deactivate_window();
+    cx.run_until_parked();
+    wait(Duration::from_secs(5), cx);
+    assert_eq!(fixture.message_button(cx).as_deref(), Some("Annuler"));
+    wait(Duration::from_secs(3), cx);
+    assert_eq!(fixture.message(cx), None);
     assert_eq!(fixture.message_button(cx), None);
+    cx.update(|window, _| window.activate_window());
+    let asked = fixture.asked().len();
+    fixture.ctrl_z(cx);
+    assert_eq!(fixture.asked().len(), asked, "plus rien à défaire");
+    assert_eq!(fixture.shown(cx), [BLENDER]);
 }
 
 #[gpui::test]
@@ -631,4 +665,90 @@ fn the_back_link_returns_to_the_games_tab(cx: &mut TestAppContext) {
         fixture.shell.read_with(cx, |shell, _| shell.screen()),
         Screen::Tab(Tab::Games)
     );
+}
+
+/// « Annuler » pressé depuis l'onglet Jeux : le programme revient, mais le
+/// focus ne part pas dans l'écran caché.
+#[gpui::test]
+fn undo_from_another_screen_leaves_the_focus_there(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx);
+    fixture.decide(cx, TERRA, Decision::NotGame);
+    fixture.shell.update_in(cx, |shell, window, cx| {
+        shell.open(Screen::Tab(Tab::Games), window, cx);
+    });
+    cx.run_until_parked();
+    fixture.press_message_button(cx);
+    assert_eq!(
+        fixture.shell.read_with(cx, |shell, _| shell.screen()),
+        Screen::Tab(Tab::Games)
+    );
+    assert_eq!(fixture.store.unrecognized_pending().unwrap(), 2);
+    let terra = fixture.button(cx, TERRA, Decision::NotGame);
+    assert!(!fixture.focused(cx, &terra), "le focus est resté sur Jeux");
+}
+
+/// L'annulation répond tard ; entre-temps, un nouvel écart propose
+/// « Annuler », que l'utilisateur a pris : la réponse ne le lui enlève pas.
+#[gpui::test]
+fn a_late_undo_leaves_the_focus_on_a_newer_undo_button(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx);
+    fixture.decide(cx, TERRA, Decision::NotGame);
+    fixture.late("undo", Duration::from_secs(1));
+    fixture.press_message_button(cx);
+    fixture.decide(cx, BLENDER, Decision::NotGame);
+    assert_eq!(fixture.message(cx).as_deref(), Some(BLENDER_DISMISSED));
+    let (_, undo) = fixture
+        .shell
+        .read_with(cx, |shell, cx| shell.message_button(cx))
+        .unwrap();
+    cx.update(|window, cx| window.focus(&undo, cx));
+    cx.run_until_parked();
+    wait(Duration::from_secs(1), cx);
+    assert_eq!(fixture.shown(cx), [TERRA], "TerraNova.x86_64 est revenu");
+    assert_eq!(fixture.message_button(cx).as_deref(), Some("Annuler"));
+    assert!(fixture.focused(cx, &undo), "le focus reste sur « Annuler »");
+}
+
+/// Deux échecs attendent derrière le message qui défait : chacun se dit à
+/// son tour, aucun ne remplace l'autre.
+#[gpui::test]
+fn every_failure_waiting_for_the_undo_message_is_told(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx);
+    program(&fixture.store, "zeta.exe", &[("2026-12-04", 10)]);
+    fixture.events.try_send(FeedEvent::DataChanged).unwrap();
+    cx.run_until_parked();
+    fixture.decide(cx, TERRA, Decision::NotGame);
+    fixture.late("undo", Duration::from_secs(1));
+    fixture.ctrl_z(cx);
+    fixture.decide(cx, "zeta.exe", Decision::NotGame);
+    fixture.answer(Answer::Refuse);
+    fixture.decide(cx, BLENDER, Decision::Game);
+    assert_eq!(fixture.shown(cx), [BLENDER]);
+    assert_eq!(
+        fixture.told_during(Duration::from_secs(20), cx),
+        [
+            "zeta.exe ne sera plus proposé. Temps observé effacé.".to_owned(),
+            refused_text(BLENDER),
+            still_dismissed_text(TERRA),
+        ]
+    );
+}
+
+/// Un refus attend derrière le message qui défait ; le même programme est
+/// redécidé entre-temps, sa ligne partie : le refus ne se dit pas, la
+/// nouvelle décision si.
+#[gpui::test]
+fn a_refusal_is_not_told_while_the_program_is_decided_again(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx);
+    fixture.decide(cx, TERRA, Decision::NotGame);
+    fixture.answer(Answer::Refuse);
+    fixture.decide(cx, BLENDER, Decision::Game);
+    fixture.answer(Answer::Apply);
+    fixture.late("mark_game", Duration::from_secs(10));
+    fixture.decide(cx, BLENDER, Decision::Game);
+    assert_eq!(fixture.shown(cx), Vec::<String>::new());
+    wait(motion::UNDO_DELAY, cx);
+    assert_eq!(fixture.message(cx), None);
+    wait(Duration::from_secs(2), cx);
+    assert_eq!(fixture.message(cx).as_deref(), Some(BLENDER_GAME));
 }

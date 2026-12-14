@@ -27,6 +27,12 @@ fn offer(area: &Entity<MessageArea>, text: &'static str, cx: &mut VisualTestCont
     area.update(cx, |area, cx| area.notice(&notice, cx));
 }
 
+/// Un message des programmes, sans bouton.
+fn tell(area: &Entity<MessageArea>, text: &'static str, cx: &mut VisualTestContext) {
+    let notice = Notice::show(Subject::Programs, text);
+    area.update(cx, |area, cx| area.notice(&notice, cx));
+}
+
 /// Ce que la zone dit à la coquille, dans l'ordre.
 fn events(
     area: &Entity<MessageArea>,
@@ -136,10 +142,7 @@ fn undo_reports_to_the_subject_and_the_message_leaves(cx: &mut TestAppContext) {
         *events.borrow(),
         [
             MessageEvent::Ended(SUBJECT),
-            MessageEvent::Undo {
-                subject: Subject::Programs,
-                from_button: false,
-            },
+            MessageEvent::Undo(Subject::Programs),
         ]
     );
 }
@@ -174,6 +177,42 @@ fn a_waiting_message_can_be_withdrawn(cx: &mut TestAppContext) {
     offer(&area, "Un", cx);
     show(&area, "Deux", cx);
     area.update(cx, |area, cx| area.notice(&Notice::Withdraw(SUBJECT), cx));
+    wait(SHOWN_FOR + motion::FAST, cx);
+    assert_eq!(shown(&area, cx), None);
+}
+
+/// Un message arrivé pendant la sortie du message qui défait passe après
+/// celui qui l'attendait déjà : chacun son tour, dans l'ordre d'arrivée.
+#[gpui::test]
+fn a_message_arriving_during_the_exit_waits_its_turn(cx: &mut TestAppContext) {
+    let (area, cx) = area(cx);
+    offer(&area, "Un", cx);
+    show(&area, "Deux", cx);
+    area.update(cx, |area, cx| area.undo(cx));
+    tell(&area, "Trois", cx);
+    cx.run_until_parked();
+    assert_eq!(shown(&area, cx), None, "en sortie");
+    wait(motion::FAST, cx);
+    assert_eq!(shown(&area, cx).as_deref(), Some("Deux"));
+    wait(SHOWN_FOR + motion::FAST, cx);
+    assert_eq!(shown(&area, cx).as_deref(), Some("Trois"));
+}
+
+/// Un message montré retire celui de son sujet qui attendait : un message
+/// plus ancien ne suit jamais un plus récent.
+#[gpui::test]
+fn a_shown_message_drops_the_older_one_of_its_subject_waiting(cx: &mut TestAppContext) {
+    let (area, cx) = area(cx);
+    offer(&area, "Un", cx);
+    show(&area, "Deux", cx);
+    area.update(cx, |area, cx| area.undo(cx));
+    tell(&area, "Trois", cx);
+    offer(&area, "Quatre", cx);
+    cx.run_until_parked();
+    assert_eq!(shown(&area, cx).as_deref(), Some("Quatre"));
+    area.update(cx, |area, cx| area.undo(cx));
+    wait(motion::FAST, cx);
+    assert_eq!(shown(&area, cx).as_deref(), Some("Deux"));
     wait(SHOWN_FOR + motion::FAST, cx);
     assert_eq!(shown(&area, cx), None);
 }
@@ -227,36 +266,4 @@ fn the_delay_stops_while_the_button_has_focus(cx: &mut TestAppContext) {
     cx.run_until_parked();
     wait(SHOWN_FOR, cx);
     assert_eq!(shown(&area, cx), None);
-}
-
-/// Le bouton qui avait le focus s'en va : l'écran le sait, pour le reprendre.
-#[gpui::test]
-fn undo_from_the_focused_button_says_so(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        cx.set_global(Appearance::dark());
-        cx.set_global(I18n::new(tdj_core::format::Lang::Fr));
-        cx.set_global(Env {
-            lang: tdj_core::format::Lang::Fr,
-            first_weekday: tdj_core::platform::Weekday::Monday,
-            hour_cycle: tdj_core::platform::HourCycle::H24,
-            reduce_motion: false,
-        });
-    });
-    let (area, cx) = cx.add_window_view(MessageArea::new);
-    cx.update(|window, _| window.activate_window());
-    let events = events(&area, cx);
-    offer(&area, "Un", cx);
-    cx.run_until_parked();
-    let button = area.read_with(cx, |area, _| area.button_focus().clone());
-    cx.update(|window, cx| window.focus(&button, cx));
-    cx.run_until_parked();
-    area.update(cx, |area, cx| area.undo(cx));
-    cx.run_until_parked();
-    assert_eq!(
-        events.borrow().first(),
-        Some(&MessageEvent::Undo {
-            subject: Subject::Programs,
-            from_button: true,
-        })
-    );
 }

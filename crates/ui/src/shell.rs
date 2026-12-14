@@ -90,8 +90,9 @@ impl Shell {
         let games = cx.new(|cx| Games::new(feed.clone(), window, cx));
         let game = cx.new(|cx| GameSheet::new(feed.clone(), cx));
         let settings = cx.new(|cx| Settings::new(feed.clone(), cx));
-        let unrecognized = cx.new(|cx| Unrecognized::new(feed.clone(), cx));
         let message = cx.new(|cx| MessageArea::new(window, cx));
+        let message_button = message.read(cx).button_focus().clone();
+        let unrecognized = cx.new(|cx| Unrecognized::new(feed.clone(), message_button, cx));
         cx.subscribe(&settings, |shell, _, notice: &Notice, cx| {
             shell
                 .message
@@ -209,6 +210,9 @@ impl Shell {
             let from = std::mem::replace(&mut self.screen, screen);
             if matches!(from, Screen::Game(..)) {
                 self.game.update(cx, |game, _| game.close());
+            }
+            if from == Screen::Unrecognized {
+                self.unrecognized.update(cx, |screen, _| screen.leave());
             }
             self.enter(screen, from, window, cx);
             cx.notify();
