@@ -2,6 +2,7 @@ use jiff::civil::date;
 use rusqlite::params;
 use serde_json::Value;
 use tdj_core::model::SessionId;
+use tdj_core::protocol::NotGameTarget;
 
 use super::*;
 use crate::test_history::*;
@@ -264,4 +265,49 @@ fn there_is_something_to_export_while_a_game_is_visible() {
     }
     assert!(!history.read.has_export().unwrap());
     assert!(history.read.export().unwrap().is_empty());
+}
+
+/// Le jeu qui en a absorbé un autre attend d'être effacé (son programme
+/// vient d'être écarté) : les sessions du jeu absorbé, comptées sous lui,
+/// attendent avec lui. Aucune ligne de l'export ne cite un jeu absent.
+#[test]
+fn nothing_is_exported_under_a_game_that_awaits_erasure() {
+    let mut history = history();
+    history
+        .store
+        .merge_games(history.prototype, history.asterie)
+        .unwrap();
+    let program = history
+        .store
+        .find_or_create_program(&format!("exe-{}", history.asterie.0), "exe", None)
+        .unwrap()
+        .id;
+    history
+        .store
+        .dismiss(
+            NotGameTarget::Program {
+                program_id: program,
+            },
+            SATURDAY,
+        )
+        .unwrap();
+    let export = history.read.export().unwrap();
+    let games: Vec<_> = export.games.iter().map(|g| g.id).collect();
+    assert_eq!(games, [history.orbite]);
+    assert!(export.sessions.iter().all(|s| s.game_id == history.orbite));
+    assert!(
+        export
+            .prior_time
+            .iter()
+            .all(|p| p.game_id == history.orbite)
+    );
+    assert!(!export.sessions_csv().contains("\r\n,"));
+}
+
+/// Un tableur en français coupe au point-virgule : un champ qui en contient
+/// un est entre guillemets, pour qu'aucune formule n'y commence une cellule.
+#[test]
+fn a_semicolon_stays_inside_its_field() {
+    assert_eq!(csv_field("x;=1+1"), "\"x;=1+1\"");
+    assert_eq!(csv_field("Astérie"), "Astérie");
 }

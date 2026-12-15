@@ -15,62 +15,77 @@ use serde_json::json;
 use tdj_core::model::GameId;
 
 use crate::counted::{COUNTED_FROM, GAME_NAME, awaits_erasure};
+
+/// Le jeu `t` est visible : ni fusionné dans un autre, ni en attente
+/// d'effacement. Jeux, sessions et temps d'avant le suivi de l'export s'y
+/// rapportent tous, pour qu'aucune ligne ne cite un jeu absent.
+const VISIBLE: &str = concat!("t.merged_into IS NULL AND NOT ", awaits_erasure!("t"));
 use crate::stats::timestamp;
 use crate::{ReadStore, Result};
 
 /// Fichier JSON de l'export.
-pub const JSON_FILE: &str = "temps-de-jeu.json";
+const JSON_FILE: &str = "temps-de-jeu.json";
 /// Fichier CSV des sessions.
-pub const SESSIONS_CSV_FILE: &str = "temps-de-jeu-sessions.csv";
+const SESSIONS_CSV_FILE: &str = "temps-de-jeu-sessions.csv";
 /// Fichier CSV des temps d'avant le suivi.
-pub const PRIOR_TIME_CSV_FILE: &str = "temps-de-jeu-temps-anterieur.csv";
+const PRIOR_TIME_CSV_FILE: &str = "temps-de-jeu-temps-anterieur.csv";
 
 /// Version du format JSON : elle augmente à chaque changement incompatible.
 const JSON_VERSION: u32 = 1;
 
-/// Tout ce qu'un export écrit, lu d'un coup.
+/// Les deux formats de l'export (contracts/export.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    /// Deux fichiers : les sessions, et les temps d'avant le suivi.
+    Csv,
+    /// Un fichier.
+    Json,
+}
+
+/// Tout ce qu'un export écrit, lu d'un coup. Chaque session et chaque temps
+/// d'avant le suivi appartient à l'un de ses jeux.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Export {
     /// Les jeux visibles, par identifiant croissant.
-    pub games: Vec<ExportedGame>,
+    games: Vec<ExportedGame>,
     /// Les sessions comptées, de la plus ancienne à la plus récente.
-    pub sessions: Vec<ExportedSession>,
+    sessions: Vec<ExportedSession>,
     /// Les temps d'avant le suivi, par jeu puis par launcher.
-    pub prior_time: Vec<ExportedPriorTime>,
+    prior_time: Vec<ExportedPriorTime>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExportedGame {
-    pub id: GameId,
-    pub name: String,
+struct ExportedGame {
+    id: GameId,
+    name: String,
     /// `(launcher, identifiant)` du jeu et des jeux fusionnés dans le sien.
-    pub sources: Vec<(String, String)>,
+    sources: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExportedSession {
+struct ExportedSession {
     /// Le jeu qui l'affiche.
-    pub game_id: GameId,
-    pub start: Timestamp,
-    pub end: Timestamp,
+    game_id: GameId,
+    start: Timestamp,
+    end: Timestamp,
     /// Le décalage local au début de la session, en minutes.
-    pub utc_offset_min: i32,
+    utc_offset_min: i32,
     /// `AAAA-MM-JJ`, le jour où elle compte.
-    pub local_date: String,
-    pub active_ms: i64,
-    pub launched_ms: i64,
+    local_date: String,
+    active_ms: i64,
+    launched_ms: i64,
     /// Forme texte de `Detection` (`launcher:steam`, `catalog`…).
-    pub detection: String,
+    detection: String,
     /// `full` ou `degraded`.
-    pub precision: String,
+    precision: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExportedPriorTime {
-    pub game_id: GameId,
-    pub launcher: String,
-    pub total_ms: i64,
-    pub imported_at: Timestamp,
+struct ExportedPriorTime {
+    game_id: GameId,
+    launcher: String,
+    total_ms: i64,
+    imported_at: Timestamp,
 }
 
 impl ReadStore {
@@ -79,11 +94,7 @@ impl ReadStore {
     /// jeu.
     pub fn has_export(&self) -> Result<bool> {
         Ok(self.conn.query_row(
-            &format!(
-                "SELECT EXISTS (SELECT 1 FROM game t
-                                WHERE t.merged_into IS NULL AND NOT {ERASING})",
-                ERASING = awaits_erasure!("t")
-            ),
+            &format!("SELECT EXISTS (SELECT 1 FROM game t WHERE {VISIBLE})"),
             [],
             |row| row.get(0),
         )?)
@@ -123,9 +134,8 @@ impl ReadStore {
         let mut statement = self.conn.prepare(&format!(
             "SELECT t.id, {GAME_NAME}
              FROM game t LEFT JOIN game_metadata md ON md.game_id = t.id
-             WHERE t.merged_into IS NULL AND NOT {ERASING}
-             ORDER BY t.id",
-            ERASING = awaits_erasure!("t")
+             WHERE {VISIBLE}
+             ORDER BY t.id"
         ))?;
         let rows = statement.query_map([], |row| Ok((GameId(row.get(0)?), row.get(1)?)))?;
         let mut games = Vec::new();
@@ -141,7 +151,7 @@ impl ReadStore {
         let mut statement = self.conn.prepare(&format!(
             "SELECT t.id, s.started_at, s.ended_at, s.utc_offset_min, s.local_date,
                     s.active_ms, s.launched_ms, s.detection, s.precision
-             {COUNTED_FROM}
+             {COUNTED_FROM} AND {VISIBLE}
              ORDER BY s.started_at, s.id"
         ))?;
         let rows = statement.query_map([], |row| {
@@ -169,10 +179,9 @@ impl ReadStore {
              FROM prior_time p
              JOIN game g ON g.id = p.game_id
              JOIN game t ON t.id = COALESCE(g.merged_into, g.id)
-             WHERE g.purge_after IS NULL AND NOT {ERASING}
+             WHERE g.purge_after IS NULL AND {VISIBLE}
              GROUP BY t.id, p.launcher
-             ORDER BY t.id, p.launcher",
-            ERASING = awaits_erasure!("t")
+             ORDER BY t.id, p.launcher"
         ))?;
         let rows = statement.query_map([], |row| {
             Ok(ExportedPriorTime {
@@ -187,13 +196,26 @@ impl ReadStore {
 }
 
 impl Export {
-    /// Rien à exporter : ni jeu, ni session, ni temps d'avant le suivi.
+    /// Rien à exporter : aucun jeu, donc ni session ni temps d'avant le
+    /// suivi.
     pub fn is_empty(&self) -> bool {
-        self.games.is_empty() && self.sessions.is_empty() && self.prior_time.is_empty()
+        self.games.is_empty()
+    }
+
+    /// Les fichiers de l'export au format `format`, nom et contenu, exporté
+    /// à `now` : ses instants sans session prennent ce fuseau.
+    pub fn files(&self, format: Format, now: &ZonedDateTime) -> Vec<(&'static str, String)> {
+        match format {
+            Format::Csv => vec![
+                (SESSIONS_CSV_FILE, self.sessions_csv()),
+                (PRIOR_TIME_CSV_FILE, self.prior_time_csv(now.time_zone())),
+            ],
+            Format::Json => vec![(JSON_FILE, self.json(now))],
+        }
     }
 
     /// `temps-de-jeu.json`, exporté à `now`.
-    pub fn json(&self, now: &ZonedDateTime) -> String {
+    fn json(&self, now: &ZonedDateTime) -> String {
         let tz = now.time_zone();
         let games: Vec<_> = self
             .games
@@ -249,7 +271,7 @@ impl Export {
     }
 
     /// `temps-de-jeu-sessions.csv`.
-    pub fn sessions_csv(&self) -> String {
+    fn sessions_csv(&self) -> String {
         let names = self.names();
         let mut csv = Csv::new(&[
             "game",
@@ -263,7 +285,7 @@ impl Export {
         ]);
         for s in &self.sessions {
             csv.row(&[
-                names.get(&s.game_id).copied().unwrap_or_default(),
+                names[&s.game_id],
                 &at_offset(s.start, s.utc_offset_min),
                 &at_offset(s.end, s.utc_offset_min),
                 &s.local_date,
@@ -277,12 +299,12 @@ impl Export {
     }
 
     /// `temps-de-jeu-temps-anterieur.csv`, ses instants dans `tz`.
-    pub fn prior_time_csv(&self, tz: &TimeZone) -> String {
+    fn prior_time_csv(&self, tz: &TimeZone) -> String {
         let names = self.names();
         let mut csv = Csv::new(&["game", "launcher", "total_seconds", "imported_at"]);
         for p in &self.prior_time {
             csv.row(&[
-                names.get(&p.game_id).copied().unwrap_or_default(),
+                names[&p.game_id],
                 &p.launcher,
                 &seconds(p.total_ms).to_string(),
                 &in_zone(p.imported_at, tz),
@@ -327,16 +349,18 @@ impl Csv {
 }
 
 /// Un champ CSV. Un texte qu'un tableur lirait comme une formule (`=`, `+`,
-/// `-`, `@` en tête) prend une apostrophe devant : un nom de jeu vient d'un
-/// exécutable ou d'une boutique, pas de l'utilisateur. Les guillemets
-/// protègent virgules, guillemets et retours à la ligne.
+/// `-`, `@` en tête) prend une apostrophe devant : un nom de jeu peut venir
+/// d'un exécutable ou d'une boutique. Les guillemets protègent virgules,
+/// guillemets et retours à la ligne, et le point-virgule, séparateur d'un
+/// tableur en français : `x;=1` n'y devient pas deux cellules dont une
+/// formule.
 fn csv_field(field: &str) -> String {
     let guarded = if field.starts_with(['=', '+', '-', '@', '\t', '\r']) {
         format!("'{field}")
     } else {
         field.to_owned()
     };
-    if guarded.contains([',', '"', '\r', '\n']) {
+    if guarded.contains([',', ';', '"', '\r', '\n']) {
         format!("\"{}\"", guarded.replace('"', "\"\""))
     } else {
         guarded

@@ -437,14 +437,16 @@ impl Games {
                 i18n.template(Template::GamesNoMatch { query: &query }),
                 colors.text_secondary,
             ))
-            .child(secondary_button(
-                "games-show-all",
-                i18n.text(Text::GamesShowAll),
-                &self.show_all_focus,
-                colors.bg_app,
-                colors,
-                move |_, window, cx| search.clear_and_focus(window, cx),
-            ))
+            .child(
+                secondary_button(
+                    "games-show-all",
+                    i18n.text(Text::GamesShowAll),
+                    &self.show_all_focus,
+                    colors.bg_app,
+                )
+                .on_click(move |_, window, cx| search.clear_and_focus(window, cx))
+                .element(colors),
+            )
     }
 }
 

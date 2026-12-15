@@ -1,8 +1,8 @@
 //! Bouton secondaire (design-system.md, section 4) : 32 px de haut, fond
 //! `bg_raised`, contour `border_strong`, texte de 13 px en 500, `bg_hover`
 //! au survol. Entrée et Espace y deviennent un clic (GPUI). Un bouton
-//! d'icône est carré, son nom en infobulle ; désactivé, il passe à 45 %
-//! d'opacité, ne se clique plus et sort de l'ordre de tabulation.
+//! d'icône est carré, son nom en infobulle. Désactivé, un bouton passe à
+//! 45 % d'opacité, ne se clique plus et sort de l'ordre de tabulation.
 
 use gpui::{
     App, ClickEvent, Div, ElementId, FocusHandle, FontWeight, InteractiveElement as _,
@@ -15,35 +15,22 @@ use crate::icon::Icon;
 use crate::theme::{Colors, radius, size, space, type_size};
 use crate::tooltip::{Anchor, with_tooltip};
 
-/// `background` est le fond sur lequel le bouton pose, pour la marge de
+/// Un bouton secondaire : son texte, une icône devant s'il en a une, un nom
+/// lu plus précis s'il le faut. Sans [`SecondaryButton::on_click`], il est
+/// désactivé. `background` est le fond sur lequel il pose, pour la marge de
 /// l'anneau de focus.
-pub fn secondary_button(
-    id: impl Into<ElementId>,
-    label: String,
-    focus: &FocusHandle,
-    background: Rgba,
-    colors: &Colors,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    secondary(id, label, focus, background)
-        .on_click(on_click)
-        .element(colors)
-}
-
-/// Un bouton secondaire à régler : une icône devant son texte, un nom lu
-/// plus précis, désactivé sans [`SecondaryButton::on_click`].
 pub struct SecondaryButton {
     id: ElementId,
     label: String,
     aria: Option<String>,
     icon: Option<Icon>,
-    pressed: bool,
+    open: bool,
     focus: FocusHandle,
     background: Rgba,
     on_click: Option<OnClick>,
 }
 
-pub fn secondary(
+pub fn secondary_button(
     id: impl Into<ElementId>,
     label: String,
     focus: &FocusHandle,
@@ -54,7 +41,7 @@ pub fn secondary(
         label,
         aria: None,
         icon: None,
-        pressed: false,
+        open: false,
         focus: focus.clone(),
         background,
         on_click: None,
@@ -77,8 +64,8 @@ impl SecondaryButton {
     /// Ce qu'il a ouvert est encore là (un sélecteur de fichiers) : il reste
     /// enfoncé, comme le bouton dont le menu est ouvert (design-system.md,
     /// section 4).
-    pub fn pressed(mut self, pressed: bool) -> SecondaryButton {
-        self.pressed = pressed;
+    pub fn open(mut self, open: bool) -> SecondaryButton {
+        self.open = open;
         self
     }
 
@@ -96,7 +83,7 @@ impl SecondaryButton {
             label,
             aria,
             icon,
-            pressed,
+            open,
             focus,
             background,
             on_click,
@@ -121,7 +108,7 @@ impl SecondaryButton {
             .rounded(radius::MD)
             .border_1()
             .border_color(colors.border_strong)
-            .bg(if pressed {
+            .bg(if open {
                 colors.bg_hover
             } else {
                 colors.bg_raised
@@ -133,18 +120,21 @@ impl SecondaryButton {
             .text_color(colors.text_primary)
             .children(icon.map(|icon| icon.element(gpui::px(16.), colors.text_primary)))
             .child(label);
-        match on_click {
-            Some(on_click) => button
-                .cursor_pointer()
-                .hover(|style| style.bg(colors.bg_hover))
-                .on_click(on_click),
-            None => button.opacity(DISABLED_OPACITY),
-        }
+        clickable(button, on_click, colors)
     }
 }
 
-/// Un bouton désactivé (design-system.md, section 4).
-const DISABLED_OPACITY: f32 = 0.45;
+/// Le clic d'un bouton, ou, sans clic, son allure désactivée
+/// (design-system.md, section 4) : 45 % d'opacité, sans survol.
+fn clickable(button: Stateful<Div>, on_click: Option<OnClick>, colors: &Colors) -> Stateful<Div> {
+    match on_click {
+        Some(on_click) => button
+            .cursor_pointer()
+            .hover(|style| style.bg(colors.bg_hover))
+            .on_click(on_click),
+        None => button.opacity(0.45),
+    }
+}
 
 /// L'allure d'un bouton d'icône (design-system.md, « Boutons à icône ») :
 /// secondaire, ou ghost, sans fond ni contour au repos, comme le crayon de
@@ -269,13 +259,7 @@ impl IconButton {
         } else {
             button
         };
-        let button = match on_click {
-            Some(on_click) => button
-                .cursor_pointer()
-                .hover(|style| style.bg(colors.bg_hover))
-                .on_click(on_click),
-            None => button.opacity(DISABLED_OPACITY),
-        };
+        let button = clickable(button, on_click, colors);
         with_tooltip(button, Anchor::start(), move |_, _| {
             (!open).then(|| label.clone())
         })

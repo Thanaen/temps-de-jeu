@@ -290,30 +290,36 @@ mod on {
                             .flex_wrap()
                             .items_center()
                             .gap(space::S3)
-                            .child(secondary_button(
-                                "settings-feedback-send",
-                                "Envoyer".to_owned(),
-                                &self.focus,
-                                colors.bg_app,
-                                colors,
-                                move |event, window, cx| send(event, window, cx),
-                            ))
-                            .child(secondary_button(
-                                "settings-feedback-paste",
-                                "Coller une capture".to_owned(),
-                                &self.paste_focus,
-                                colors.bg_app,
-                                colors,
-                                move |event, window, cx| paste(event, window, cx),
-                            ))
-                            .child(secondary_button(
-                                "settings-feedback-pick",
-                                "Joindre une image…".to_owned(),
-                                &self.pick_focus,
-                                colors.bg_app,
-                                colors,
-                                move |event, window, cx| pick(event, window, cx),
-                            ))
+                            .child(
+                                secondary_button(
+                                    "settings-feedback-send",
+                                    "Envoyer".to_owned(),
+                                    &self.focus,
+                                    colors.bg_app,
+                                )
+                                .on_click(move |event, window, cx| send(event, window, cx))
+                                .element(colors),
+                            )
+                            .child(
+                                secondary_button(
+                                    "settings-feedback-paste",
+                                    "Coller une capture".to_owned(),
+                                    &self.paste_focus,
+                                    colors.bg_app,
+                                )
+                                .on_click(move |event, window, cx| paste(event, window, cx))
+                                .element(colors),
+                            )
+                            .child(
+                                secondary_button(
+                                    "settings-feedback-pick",
+                                    "Joindre une image…".to_owned(),
+                                    &self.pick_focus,
+                                    colors.bg_app,
+                                )
+                                .on_click(move |event, window, cx| pick(event, window, cx))
+                                .element(colors),
+                            )
                             .children(self.status.clone().map(|status| {
                                 div()
                                     .text_size(type_size::CAPTION)

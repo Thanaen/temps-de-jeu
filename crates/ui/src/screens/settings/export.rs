@@ -2,23 +2,22 @@
 //! et « JSON » demandent un dossier au système, puis y écrivent l'export
 //! (contracts/export.md). Un fichier déjà là n'est jamais remplacé : l'export
 //! prend le nom suivant, « (2) », « (3) »… Un message dit où il est, ou
-//! pourquoi il n'y est pas. Sans sélecteur (Linux sans portail), l'export va
-//! dans le dossier des téléchargements, et le message le nomme. Sans jeu,
-//! les deux boutons sont désactivés.
+//! pourquoi il n'y est pas. Sous Linux sans sélecteur (pas de portail),
+//! l'export va dans le dossier des téléchargements, et le message le nomme.
+//! Sans jeu, les deux boutons sont désactivés.
 
 use std::fs::File;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, ClickEvent, Context, FocusHandle, IntoElement, ParentElement as _,
-    PathPromptOptions, Styled as _, div,
+    AnyElement, AsyncApp, ClickEvent, Context, FocusHandle, IntoElement, ParentElement as _,
+    PathPromptOptions, Styled as _, WeakEntity, div,
 };
-use jiff::ZonedDateTime;
-use tdj_store::{JSON_FILE, PRIOR_TIME_CSV_FILE, SESSIONS_CSV_FILE};
+use tdj_store::Format;
 
 use super::{CONTROL_OVERHANG, Settings};
-use crate::button::secondary;
+use crate::button::secondary_button;
 use crate::clock::Clock;
 use crate::data::Database;
 use crate::i18n::{I18n, Template, Text};
@@ -26,11 +25,8 @@ use crate::icon::Icon;
 use crate::message::{Notice, Subject};
 use crate::theme::{Colors, space};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Format {
-    Csv,
-    Json,
-}
+/// Les deux boutons, dans l'ordre de la ligne.
+const FORMATS: [Format; 2] = [Format::Csv, Format::Json];
 
 pub struct Exporter {
     /// Au moins un jeu, à la dernière lecture réussie de la base.
@@ -38,8 +34,8 @@ pub struct Exporter {
     /// Le bouton d'un export en route, du choix du dossier jusqu'au
     /// message : il reste enfoncé.
     busy: Option<Format>,
-    csv_focus: FocusHandle,
-    json_focus: FocusHandle,
+    /// Une poignée par bouton, dans l'ordre de [`FORMATS`].
+    focus: [FocusHandle; 2],
 }
 
 impl Exporter {
@@ -47,8 +43,7 @@ impl Exporter {
         let mut exporter = Exporter {
             available: false,
             busy: None,
-            csv_focus: cx.focus_handle(),
-            json_focus: cx.focus_handle(),
+            focus: [cx.focus_handle(), cx.focus_handle()],
         };
         exporter.refresh(cx);
         exporter
@@ -72,53 +67,28 @@ impl Exporter {
         })
     }
 
-    #[cfg(test)]
-    pub fn available(&self) -> bool {
-        self.available
-    }
-
-    #[cfg(test)]
-    pub fn busy(&self) -> Option<Format> {
-        self.busy
-    }
-
-    #[cfg(test)]
     pub fn focus(&self, format: Format) -> &FocusHandle {
-        match format {
-            Format::Csv => &self.csv_focus,
-            Format::Json => &self.json_focus,
-        }
+        &self.focus[match format {
+            Format::Csv => 0,
+            Format::Json => 1,
+        }]
     }
 
     /// « CSV » et « JSON ».
     pub fn control(&self, colors: &Colors, cx: &mut Context<Settings>) -> AnyElement {
         let i18n = cx.global::<I18n>();
-        let buttons = [
-            (
-                Format::Csv,
-                "CSV",
-                Text::SettingsExportCsvAria,
-                &self.csv_focus,
-            ),
-            (
-                Format::Json,
-                "JSON",
-                Text::SettingsExportJsonAria,
-                &self.json_focus,
-            ),
-        ]
-        .map(|(format, label, aria, focus)| {
-            let id = match format {
-                Format::Csv => "settings-export-csv",
-                Format::Json => "settings-export-json",
+        let buttons = FORMATS.map(|format| {
+            let (id, label, aria) = match format {
+                Format::Csv => ("settings-export-csv", "CSV", Text::SettingsExportCsvAria),
+                Format::Json => ("settings-export-json", "JSON", Text::SettingsExportJsonAria),
             };
-            let button = secondary(id, label.to_owned(), focus, colors.bg_app)
+            let button = secondary_button(id, label.to_owned(), self.focus(format), colors.bg_app)
                 .icon(Icon::Download)
                 .aria(i18n.text(aria))
-                .pressed(self.busy == Some(format));
+                .open(self.busy == Some(format));
             if self.available {
                 button.on_click(cx.listener(move |settings, _: &ClickEvent, _, cx| {
-                    start(settings, format, cx);
+                    settings.export.start(format, cx);
                 }))
             } else {
                 button
@@ -132,103 +102,61 @@ impl Exporter {
             .children(buttons)
             .into_any_element()
     }
-}
 
-/// Demande un dossier, puis y écrit l'export ; un second clic pendant ce
-/// temps ne fait rien.
-fn start(settings: &mut Settings, format: Format, cx: &mut Context<Settings>) {
-    if settings.export.busy.is_some() {
-        return;
-    }
-    settings.export.busy = Some(format);
-    cx.notify();
-    let chosen = cx.prompt_for_paths(PathPromptOptions {
-        files: false,
-        directories: true,
-        multiple: false,
-        prompt: Some(cx.global::<I18n>().text(Text::SettingsExportPick).into()),
-    });
-    cx.spawn(async move |settings, cx| {
-        let folder = match chosen.await {
-            Ok(Ok(Some(paths))) => paths.into_iter().next(),
-            Ok(Ok(None)) | Err(_) => None,
-            Ok(Err(e)) => {
-                eprintln!("temps-de-jeu : sélecteur de dossier : {e}");
-                let Some(folder) = dirs::download_dir().or_else(dirs::home_dir) else {
-                    let _ = settings.update(cx, |settings, cx| {
-                        settings.export.said(Said::NoPicker, cx);
-                    });
-                    return;
-                };
-                Some(folder)
-            }
-        };
-        let Some(folder) = folder else {
-            let _ = settings.update(cx, |settings, cx| {
-                settings.export.busy = None;
-                cx.notify();
-            });
+    /// Demande un dossier, puis y écrit l'export ; un second clic pendant ce
+    /// temps ne fait rien.
+    fn start(&mut self, format: Format, cx: &mut Context<Settings>) {
+        if self.busy.is_some() {
             return;
-        };
-        let Ok(read) = settings.update(cx, |_, cx| {
-            let export = cx.global::<Database>().read(|store| store.export());
-            export.map(|export| (export, cx.global::<Clock>().zoned()))
-        }) else {
-            return;
-        };
-        let said = match read {
-            None => Said::Unreadable,
-            Some((export, now)) => {
-                let files = files(format, &export, &now);
-                let written = cx
-                    .background_executor()
-                    .spawn({
-                        let folder = folder.clone();
-                        async move { write_new(&folder, &files) }
-                    })
-                    .await;
-                match written {
-                    Ok(names) => Said::Done { folder, names },
-                    Err(e) => {
-                        eprintln!("temps-de-jeu : export dans {} : {e}", folder.display());
-                        Said::Failed { folder }
-                    }
+        }
+        self.busy = Some(format);
+        cx.notify();
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(cx.global::<I18n>().text(Text::SettingsExportPick).into()),
+        });
+        cx.spawn(async move |settings, cx| {
+            let folder = match chosen.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next().map(Some),
+                Ok(Ok(None)) | Err(_) => None,
+                Ok(Err(e)) => {
+                    eprintln!("temps-de-jeu : sélecteur de dossier : {e}");
+                    Some(without_picker())
                 }
-            }
-        };
-        let _ = settings.update(cx, |settings, cx| settings.export.said(said, cx));
-    })
-    .detach();
-}
+            };
+            let said = match folder {
+                None => None,
+                Some(None) => Some(Said::NoPicker),
+                Some(Some(folder)) => Some(export(&settings, format, folder, cx).await),
+            };
+            let _ = settings.update(cx, |settings, cx| settings.export.finish(said, cx));
+        })
+        .detach();
+    }
 
-/// Ce que dit le message, à la fin d'un export.
-enum Said {
-    Done { folder: PathBuf, names: Vec<String> },
-    Failed { folder: PathBuf },
-    Unreadable,
-    NoPicker,
-}
-
-impl Exporter {
-    fn said(&mut self, said: Said, cx: &mut Context<Settings>) {
+    /// Fin d'un export : le bouton se relâche, et le message dit le
+    /// résultat. Sans résultat, le sélecteur a été fermé sans choix.
+    fn finish(&mut self, said: Option<Said>, cx: &mut Context<Settings>) {
         self.busy = None;
         cx.notify();
+        let Some(said) = said else {
+            return;
+        };
         let i18n = cx.global::<I18n>();
         let text = match said {
-            Said::Done { folder, names } => {
-                let folder = folder_name(&folder);
-                match names.as_slice() {
-                    [_, _] => i18n.template(Template::SettingsExportDoneCsv { folder: &folder }),
-                    [file] => i18n.template(Template::SettingsExportDoneJson {
-                        folder: &folder,
-                        file,
-                    }),
-                    _ => unreachable!("un export écrit un ou deux fichiers"),
-                }
-            }
+            Said::Csv { folder } => i18n.template(Template::SettingsExportDoneCsv {
+                folder: &folder_name(&folder),
+            }),
+            Said::Json { folder, file } => i18n.template(Template::SettingsExportDoneJson {
+                folder: &folder_name(&folder),
+                file: &file,
+            }),
             Said::Failed { folder } => i18n.template(Template::SettingsExportFailed {
                 folder: &folder_name(&folder),
             }),
+            Said::Nothing => i18n.text(Text::SettingsExportNothing),
             Said::Unreadable => i18n.text(Text::SettingsExportUnreadable),
             Said::NoPicker => i18n.text(Text::SettingsExportNoPicker),
         };
@@ -236,18 +164,73 @@ impl Exporter {
     }
 }
 
-/// Les fichiers d'un export, nom et contenu.
-fn files(
+/// Ce que dit le message, à la fin d'un export.
+enum Said {
+    Csv {
+        folder: PathBuf,
+    },
+    Json {
+        folder: PathBuf,
+        file: String,
+    },
+    Failed {
+        folder: PathBuf,
+    },
+    /// Plus aucun jeu quand l'export a été lu (tout effacé entre-temps).
+    Nothing,
+    Unreadable,
+    NoPicker,
+}
+
+/// Le dossier d'un export sans sélecteur : sous Linux sans portail, les
+/// téléchargements, sinon le dossier personnel. Ailleurs, le sélecteur du
+/// système ne manque pas : son échec reste un échec.
+fn without_picker() -> Option<PathBuf> {
+    if cfg!(target_os = "linux") {
+        dirs::download_dir().or_else(dirs::home_dir)
+    } else {
+        None
+    }
+}
+
+/// Lit l'export, puis le met en forme et l'écrit hors du fil de l'interface.
+async fn export(
+    settings: &WeakEntity<Settings>,
     format: Format,
-    export: &tdj_store::Export,
-    now: &ZonedDateTime,
-) -> Vec<(&'static str, String)> {
-    match format {
-        Format::Csv => vec![
-            (SESSIONS_CSV_FILE, export.sessions_csv()),
-            (PRIOR_TIME_CSV_FILE, export.prior_time_csv(now.time_zone())),
-        ],
-        Format::Json => vec![(JSON_FILE, export.json(now))],
+    folder: PathBuf,
+    cx: &mut AsyncApp,
+) -> Said {
+    let Ok(read) = settings.update(cx, |_, cx| {
+        let export = cx.global::<Database>().read(|store| store.export());
+        export.map(|export| (export, cx.global::<Clock>().zoned()))
+    }) else {
+        return Said::Unreadable;
+    };
+    let Some((export, now)) = read else {
+        return Said::Unreadable;
+    };
+    if export.is_empty() {
+        return Said::Nothing;
+    }
+    let written = cx
+        .background_executor()
+        .spawn({
+            let folder = folder.clone();
+            async move { write_new(&folder, &export.files(format, &now)) }
+        })
+        .await;
+    match written {
+        Ok(mut names) => match format {
+            Format::Csv => Said::Csv { folder },
+            Format::Json => Said::Json {
+                folder,
+                file: names.remove(0),
+            },
+        },
+        Err(e) => {
+            eprintln!("temps-de-jeu : export dans {} : {e}", folder.display());
+            Said::Failed { folder }
+        }
     }
 }
 
@@ -270,8 +253,8 @@ const FOLDER_NAME_MAX: usize = 32;
 
 /// Écrit `files` dans `folder` sans rien remplacer : si l'un des noms est
 /// pris, tous prennent le numéro suivant, pour que les fichiers d'un même
-/// export restent ensemble. Un fichier à moitié écrit est retiré. Renvoie
-/// les noms écrits.
+/// export restent ensemble. Un échec retire ce que cet export a créé.
+/// Renvoie les noms écrits.
 fn write_new(folder: &Path, files: &[(&str, String)]) -> io::Result<Vec<String>> {
     for number in 1..=MAX_NUMBER {
         let names: Vec<String> = files
@@ -289,8 +272,7 @@ fn write_new(folder: &Path, files: &[(&str, String)]) -> io::Result<Vec<String>>
                 let path = folder.join(name);
                 let mut file = File::create_new(&path)?;
                 created.push(path);
-                file.write_all(content.as_bytes())?;
-                file.sync_all()
+                file.write_all(content.as_bytes())
             });
         match outcome {
             Ok(()) => return Ok(names),

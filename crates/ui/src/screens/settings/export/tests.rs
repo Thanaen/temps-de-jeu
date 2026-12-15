@@ -2,8 +2,8 @@ use super::*;
 
 #[test]
 fn a_taken_name_gets_the_next_number() {
-    assert_eq!(numbered(JSON_FILE, 1), "temps-de-jeu.json");
-    assert_eq!(numbered(JSON_FILE, 2), "temps-de-jeu (2).json");
+    assert_eq!(numbered("temps-de-jeu.json", 1), "temps-de-jeu.json");
+    assert_eq!(numbered("temps-de-jeu.json", 2), "temps-de-jeu (2).json");
     assert_eq!(numbered("sans-extension", 3), "sans-extension (3)");
 }
 

@@ -413,11 +413,11 @@ impl Render for MessageArea {
                 scope.label(cx.global::<I18n>()),
                 &self.button_focus,
                 colors.bg_raised,
-                &colors,
-                cx.listener(|area, _: &gpui::ClickEvent, _, cx| {
-                    area.undo(cx);
-                }),
             )
+            .on_click(cx.listener(|area, _: &gpui::ClickEvent, _, cx| {
+                area.undo(cx);
+            }))
+            .element(&colors)
         });
         let with_button = button.is_some();
         div()

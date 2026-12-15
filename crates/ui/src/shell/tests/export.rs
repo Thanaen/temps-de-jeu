@@ -3,19 +3,13 @@
 use std::fs;
 
 use super::*;
-use crate::screens::settings::export::Format;
+use tdj_store::Format;
 
 fn open_settings(fixture: &Fixture, cx: &mut VisualTestContext) {
     fixture.shell.update_in(cx, |shell, window, cx| {
         shell.select(Tab::Settings, window, cx)
     });
     cx.run_until_parked();
-}
-
-fn available(fixture: &Fixture, cx: &mut VisualTestContext) -> bool {
-    fixture.shell.read_with(cx, |shell, cx| {
-        shell.settings.read(cx).exporter().available()
-    })
 }
 
 /// Tab jusqu'au bouton du format, au plus 12 fois.
@@ -69,7 +63,6 @@ fn names(folder: &Path) -> Vec<String> {
 fn without_a_game_there_is_nothing_to_export(cx: &mut TestAppContext) {
     let (fixture, cx) = open(cx, SATURDAY_EVENING);
     open_settings(&fixture, cx);
-    assert!(!available(&fixture, cx));
     // Ni au clavier : les boutons sortent de l'ordre de tabulation…
     assert!(!reach(&fixture, cx, Format::Csv));
     // … ni à la souris.
@@ -83,10 +76,10 @@ fn without_a_game_there_is_nothing_to_export(cx: &mut TestAppContext) {
 fn the_buttons_wake_up_once_a_game_is_there(cx: &mut TestAppContext) {
     let (mut fixture, cx) = open(cx, SATURDAY_EVENING);
     open_settings(&fixture, cx);
-    assert!(!available(&fixture, cx));
+    assert!(!reach(&fixture, cx, Format::Json));
     fixture.play("Astérie", "2026-12-05", 3_600_000);
     fixture.send(cx, FeedEvent::DataChanged);
-    assert!(available(&fixture, cx));
+    assert!(reach(&fixture, cx, Format::Json));
 }
 
 #[gpui::test]
@@ -166,26 +159,17 @@ fn a_closed_picker_leaves_nothing_behind(cx: &mut TestAppContext) {
     assert!(cx.did_prompt_for_paths());
 }
 
-/// Le sélecteur ouvert, son bouton reste enfoncé et un second appui n'en
-/// ouvre pas un autre.
+/// Le sélecteur ouvert, un second appui n'en ouvre pas un autre.
 #[gpui::test]
 fn one_picker_at_a_time(cx: &mut TestAppContext) {
     let (mut fixture, cx) = open(cx, SATURDAY_EVENING);
     fixture.play("Astérie", "2026-12-05", 3_600_000);
     open_settings(&fixture, cx);
     press_export(&fixture, cx, Format::Json);
-    assert_eq!(busy(&fixture, cx), Some(Format::Json));
     press(cx, "enter");
     cx.run_until_parked();
     choose(cx, None);
     assert!(!cx.did_prompt_for_paths());
-    assert_eq!(busy(&fixture, cx), None);
-}
-
-fn busy(fixture: &Fixture, cx: &mut VisualTestContext) -> Option<Format> {
-    fixture
-        .shell
-        .read_with(cx, |shell, cx| shell.settings.read(cx).exporter().busy())
 }
 
 #[gpui::test]
@@ -201,5 +185,27 @@ fn a_folder_that_refuses_the_files_is_named(cx: &mut TestAppContext) {
     assert_eq!(
         message(&fixture, cx).as_deref(),
         Some("L’historique n’a pas pu être écrit dans Disparu\u{a0}: rien n’a été exporté.")
+    );
+}
+
+/// Tout effacé pendant que le sélecteur était ouvert : rien n'est écrit, et
+/// le message le dit au lieu d'annoncer des fichiers vides.
+#[gpui::test]
+fn what_was_erased_meanwhile_is_not_exported(cx: &mut TestAppContext) {
+    let (mut fixture, cx) = open(cx, SATURDAY_EVENING);
+    fixture.play("Astérie", "2026-12-05", 3_600_000);
+    open_settings(&fixture, cx);
+    let folder = tempfile::tempdir().unwrap();
+    press_export(&fixture, cx, Format::Json);
+    fixture
+        .store
+        .connection()
+        .execute("UPDATE game SET purge_after = 1", [])
+        .unwrap();
+    choose(cx, Some(folder.path()));
+    assert!(names(folder.path()).is_empty());
+    assert_eq!(
+        message(&fixture, cx).as_deref(),
+        Some("Rien à exporter pour l’instant.")
     );
 }
