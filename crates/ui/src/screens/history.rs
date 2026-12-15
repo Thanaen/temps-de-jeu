@@ -24,9 +24,11 @@ mod tests;
 use std::rc::Rc;
 use std::time::Instant;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Task, Window, div, px,
+    IntoElement, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Task, Window, div, px,
 };
 use jiff::civil::{Date, DateTime};
 use tdj_core::model::SessionId;
@@ -54,7 +56,7 @@ use crate::theme::{Colors, size, space};
 
 use calendar::{Calendar, OnDay, calendar, legend};
 use model::{HistoryView, Range, View, neighbor};
-use parts::{period_total, session_list};
+use parts::{ROW_BLEED, period_total, session_rows};
 
 /// Les jeux montrés pour une année.
 const TOP_GAMES: usize = 5;
@@ -79,7 +81,11 @@ pub struct History {
     /// aujourd'hui s'il l'était.
     today: Date,
     loaded: Option<Loaded>,
-    scroll: ScrollArea,
+    /// La colonne de gauche : fixe, elle ne défile que si la fenêtre est
+    /// plus basse qu'elle.
+    left_scroll: ScrollArea,
+    /// Les sessions du jour ou les jeux de l'année, seuls à défiler.
+    list_scroll: ScrollArea,
     previous_focus: FocusHandle,
     next_focus: FocusHandle,
     view_focus: [FocusHandle; 3],
@@ -120,7 +126,8 @@ impl History {
             selected: today,
             today,
             loaded: None,
-            scroll: ScrollArea::new("screen-history"),
+            left_scroll: ScrollArea::new("history-left"),
+            list_scroll: ScrollArea::new("history-list"),
             previous_focus: cx.focus_handle().tab_stop(true),
             next_focus: cx.focus_handle().tab_stop(true),
             view_focus: View::ALL.map(|_| cx.focus_handle().tab_stop(true)),
@@ -150,7 +157,8 @@ impl History {
 
     /// Chaque onglet s'ouvre en haut.
     pub fn scroll_to_top(&self) {
-        self.scroll.scroll_to_top();
+        self.left_scroll.scroll_to_top();
+        self.list_scroll.scroll_to_top();
     }
 
     /// L'onglet choisi dans la barre, et non le retour d'une fiche.
@@ -178,7 +186,7 @@ impl History {
 
     #[cfg(test)]
     pub fn scroll_to(&self, y: gpui::Pixels) {
-        self.scroll.scroll_to(y);
+        self.list_scroll.scroll_to(y);
     }
 
     #[cfg(test)]
@@ -188,7 +196,7 @@ impl History {
 
     #[cfg(test)]
     pub fn scroll_y(&self) -> gpui::Pixels {
-        self.scroll.offset_y()
+        self.list_scroll.offset_y()
     }
 
     fn first_weekday(cx: &App) -> Weekday {
@@ -249,6 +257,7 @@ impl History {
         if self.selected != day {
             self.selected = day;
             self.expanded = false;
+            self.list_scroll.scroll_to_top();
             self.refresh(cx);
             cx.notify();
         }
@@ -258,6 +267,7 @@ impl History {
         if self.view != view {
             self.view = view;
             self.expanded = false;
+            self.scroll_to_top();
             self.refresh(cx);
             cx.notify();
         }
@@ -480,43 +490,42 @@ impl History {
                     .children(since.map(|since| small(since, colors.text_secondary)))
             }
         };
-        let style = column.style();
-        style.flex_grow = Some(1.2);
-        style.flex_shrink = Some(1.);
-        style.flex_basis = Some(px(360.).into());
         column
     }
 
+    /// La colonne de droite : son en-tête, fixe, et ce qui défile dessous.
     fn right(
         &self,
         view: &HistoryView<'_>,
         period: &HistoryPeriod,
         i18n: &I18n,
         colors: &Colors,
+        window: &Window,
         cx: &Context<History>,
-    ) -> Div {
-        let mut column = div().min_w_0().flex().flex_col().gap(space::S3);
-        column = match self.view {
+    ) -> (Div, Body) {
+        let header = div().flex().flex_col().gap(space::S3);
+        match self.view {
             View::Year => {
-                let column = column.child(label("history-top", i18n.text(Text::HomeTop), colors));
-                if view.games.is_empty() {
+                let header = header.child(label("history-top", i18n.text(Text::HomeTop), colors));
+                let body = if view.games.is_empty() {
                     let year = period.first.year().to_string();
                     let text = if period.last >= self.today {
                         Template::HistoryNoGamesYearCurrent { year: &year }
                     } else {
                         Template::HistoryNoGamesYear { year: &year }
                     };
-                    column.child(notice(
+                    Body::Notice(notice(
                         "history-no-games",
                         i18n.template(text),
                         colors.text_secondary,
                     ))
                 } else {
-                    self.top_games(&view.games, period.first, i18n, colors, cx)
-                }
+                    Body::Block(self.top_games(&view.games, period.first, i18n, colors, cx))
+                };
+                (header, body)
             }
             View::Week | View::Month => {
-                let column = column
+                let header = header
                     .child(label(
                         "history-day",
                         capitalized(&i18n.date_long(self.selected)),
@@ -534,43 +543,55 @@ impl History {
                     } else {
                         Text::HistoryNoSessionDay
                     };
-                    column.child(notice(
+                    let body = Body::Notice(notice(
                         "history-no-session",
                         i18n.text(text),
                         colors.text_secondary,
-                    ))
-                } else {
-                    let opened: Vec<_> = view
-                        .rows
-                        .iter()
-                        .map(|row| (row.session.id, row.session.game))
-                        .collect();
-                    let entity = cx.entity().downgrade();
-                    column.child(session_list(
-                        &view.rows,
-                        &self.row_focus,
-                        i18n,
-                        colors,
-                        cx.global::<Covers>(),
-                        move |index, _, cx| {
-                            let (session, game) = opened[index];
-                            entity
-                                .update(cx, |history, cx| {
-                                    history.opened = Some(session);
-                                    cx.emit(Screen::Game(game, Tab::History));
-                                })
-                                .ok();
-                        },
-                    ))
+                    ));
+                    return (header, body);
                 }
+                let opened: Vec<_> = view
+                    .rows
+                    .iter()
+                    .map(|row| (row.session.id, row.session.game))
+                    .collect();
+                // La ligne qui a le focus, et une clé qui la suit : la liste
+                // défile pour la montrer quand il y arrive.
+                let focused = self.row_focus[..view.rows.len()]
+                    .iter()
+                    .position(|focus| focus.is_focused(window))
+                    .map(|index| (index, opened[index].0.0 as u64));
+                let entity = cx.entity().downgrade();
+                let rows = session_rows(
+                    &view.rows,
+                    &self.row_focus,
+                    i18n,
+                    colors,
+                    cx.global::<Covers>(),
+                    move |index, _, cx| {
+                        let (session, game) = opened[index];
+                        entity
+                            .update(cx, |history, cx| {
+                                history.opened = Some(session);
+                                cx.emit(Screen::Game(game, Tab::History));
+                            })
+                            .ok();
+                    },
+                );
+                (header, Body::Rows(rows, focused))
             }
-        };
-        let style = column.style();
-        style.flex_grow = Some(1.);
-        style.flex_shrink = Some(1.);
-        style.flex_basis = Some(px(320.).into());
-        column
+        }
     }
+}
+
+/// Ce qui suit l'en-tête de la colonne de droite.
+enum Body {
+    /// Une phrase : rien ne défile.
+    Notice(gpui::Stateful<Div>),
+    /// Les jeux de l'année, qui défilent d'un bloc.
+    Block(Div),
+    /// Les sessions du jour, une à une, et celle qui a le focus.
+    Rows(Vec<gpui::Stateful<Div>>, Option<(usize, u64)>),
 }
 
 impl History {
@@ -612,12 +633,11 @@ impl History {
                     self.expanded,
                     &self.expander_focus,
                     colors,
+                    // Rien à faire pour le défilement : repliée, la liste
+                    // s'arrête sur sa nouvelle fin, et le bouton, qui garde
+                    // le focus, reste en vue.
                     cx.listener(|history, _: &ClickEvent, _, cx| {
                         history.expanded = !history.expanded;
-                        if !history.expanded {
-                            // La liste se replie : la page revient pour que le bouton reste visible.
-                            history.scroll.scroll_to_top();
-                        }
                         cx.notify();
                     }),
                 )
@@ -628,7 +648,7 @@ impl History {
 }
 
 impl Render for History {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<History>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<History>) -> impl IntoElement {
         let colors = Appearance::colors(cx);
         let now = self.feed.read(cx).now(Instant::now(), cx.global::<Clock>());
         let shown = self.view.period(self.selected, Self::first_weekday(cx));
@@ -646,27 +666,109 @@ impl Render for History {
         }
         let view = HistoryView::compose(period, now.live(), self.view, self.selected, self.today);
         let i18n = cx.global::<I18n>();
-        let content = div()
-            .w_full()
-            .max_w(size::CONTENT_MAX_WIDTH)
-            .mx_auto()
-            .px(size::PAGE_MARGIN)
-            .pt(space::S6)
-            .pb(size::PAGE_MARGIN)
+        let header = self.header(shown.first, i18n, &colors, cx);
+        let left = self.left(&view, period, i18n, &colors, cx);
+        let (right_header, body) = self.right(&view, period, i18n, &colors, window, cx);
+
+        // L'en-tête de l'écran (flèches, période, sélecteur), la colonne de
+        // gauche et l'en-tête de la colonne de droite restent fixes ; seule la
+        // liste de droite défile (design-system.md, « Défilement »). Si la
+        // fenêtre est plus basse que la colonne de gauche (un mois de six
+        // semaines près de la hauteur minimale), celle-ci défile elle aussi :
+        // sa barre se pose au milieu de la gouttière, et un filet marque son
+        // bord haut dès qu'elle a défilé. Sa marge basse, plus courte que
+        // celle des listes, évite que la colonne défile pour une simple marge
+        // vide.
+        let half_gutter = size::COLUMN_GUTTER / 2.;
+        let bar_half = size::SCROLLBAR_HIT / 2.;
+        let left = div()
+            .relative()
             .flex()
             .flex_col()
-            .gap(space::S6)
-            .child(self.header(shown.first, i18n, &colors, cx))
+            .min_h_0()
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_start()
-                    .gap_x(size::COLUMN_GUTTER)
-                    .gap_y(space::S8)
-                    .child(self.left(&view, period, i18n, &colors, cx))
-                    .child(self.right(&view, period, i18n, &colors, cx)),
-            );
-        self.scroll.render(&colors, content)
+                self.left_scroll
+                    .render(
+                        &colors,
+                        left.pl(ROW_BLEED).pr(half_gutter + bar_half).pb(space::S4),
+                    )
+                    .ml(-ROW_BLEED)
+                    .mr(-bar_half),
+            )
+            .when(self.left_scroll.is_scrolled(), |left| {
+                left.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right(half_gutter)
+                        .h(px(1.))
+                        .bg(colors.border_subtle),
+                )
+            });
+        // La liste déborde de la colonne : à gauche pour le fond du survol
+        // des lignes, à droite jusqu'au bord de la page, où se pose sa barre
+        // comme sur les autres écrans. Son contenu reste dans la colonne.
+        let bleed = |list: Div| list.ml(-ROW_BLEED).mr(-size::PAGE_MARGIN);
+        let inset =
+            |content: gpui::AnyElement| div().pl(ROW_BLEED).pr(size::PAGE_MARGIN).child(content);
+        // Un filet sous l'en-tête de la colonne de droite marque le bord sous
+        // lequel la liste passe ; la phrase d'une liste vide (Body::Notice)
+        // n'en a pas et ne défile pas.
+        let filet = || div().flex_none().h(px(1.)).bg(colors.border_subtle);
+        let right = div()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .pl(half_gutter)
+            .child(right_header.pb(space::S3));
+        let right = match body {
+            Body::Notice(notice) => right.child(notice),
+            Body::Block(block) => right.child(filet()).child(bleed(self.list_scroll.render(
+                &colors,
+                inset(block.pb(size::PAGE_MARGIN).into_any_element()),
+            ))),
+            Body::Rows(rows, focused) => right.child(filet()).child(
+                bleed(self.list_scroll.render_rows(
+                    &colors,
+                    rows.into_iter().map(|row| inset(row.into_any_element())),
+                    size::PAGE_MARGIN,
+                    focused,
+                ))
+                .id("history-sessions")
+                .role(Role::List)
+                .aria_label(SharedString::from(i18n.text(Text::GameSessions))),
+            ),
+        };
+        let (left, right) = (
+            sized(left, 1.2, px(360.) + half_gutter),
+            sized(right, 1., px(320.) + half_gutter),
+        );
+        div().flex_1().min_h_0().flex().flex_col().child(
+            div()
+                .w_full()
+                .max_w(size::CONTENT_MAX_WIDTH)
+                .mx_auto()
+                .px(size::PAGE_MARGIN)
+                .pt(space::S6)
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .gap(space::S6)
+                .child(header)
+                .child(div().flex_1().min_h_0().flex().child(left).child(right)),
+        )
     }
+}
+
+/// Une colonne qui grandit de `grow` à partir de `basis`, comme les deux
+/// colonnes de l'accueil.
+fn sized(column: Div, grow: f32, basis: gpui::Pixels) -> Div {
+    let mut column = column;
+    let style = column.style();
+    style.flex_grow = Some(grow);
+    style.flex_shrink = Some(1.);
+    style.flex_basis = Some(basis.into());
+    column
 }

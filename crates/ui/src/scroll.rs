@@ -66,6 +66,11 @@ impl ScrollArea {
         self.handle.offset().y
     }
 
+    /// Le contenu a défilé : quelque chose passe sous le bord du haut.
+    pub fn is_scrolled(&self) -> bool {
+        self.handle.offset().y < px(0.)
+    }
+
     /// La zone prend la place qu'on lui laisse (`flex_1`) ; `content` prend
     /// sa largeur.
     pub fn render(&self, colors: &Colors, content: impl IntoElement) -> Div {
