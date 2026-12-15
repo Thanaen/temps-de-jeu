@@ -237,7 +237,7 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 ### L27 · Banc de sobriété de l'agent (issue #68)
 
-- [ ] T074 Banc reproductible dans `benches/agent_idle.rs` : une heure de jeu simulée, CPU, mémoire résidente, réveils par minute, écritures en base ; garde-fous par comptage en CI ; résultats dans `docs/perf/` (SC-006)
+- [x] T074 Banc reproductible dans `benches/agent_idle.rs` : une heure de jeu simulée, CPU, mémoire résidente, réveils par minute, écritures en base ; garde-fous par comptage en CI ; résultats dans `docs/perf/` (SC-006)
 
 ### L28 · Mesure du panel de détection (issue #69)
 
