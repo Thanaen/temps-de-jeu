@@ -48,6 +48,8 @@ pub enum Subject {
     Game,
     /// Le résultat d'un export de l'historique.
     Export,
+    /// Le résultat de « Tout effacer ».
+    Wipe,
 }
 
 /// Ce que défait le bouton d'un message.
@@ -82,6 +84,13 @@ pub enum Notice {
     /// Retire le message de ce sujet, affiché ou en attente : ce qu'il
     /// disait n'est plus vrai.
     Withdraw(Subject),
+    /// Montre `text`, sans bouton, à la place de tout message affiché ou en
+    /// attente : après « Tout effacer », ce qu'ils disaient ou défaisaient
+    /// n'existe plus.
+    Supersede {
+        subject: Subject,
+        text: SharedString,
+    },
 }
 
 impl Notice {
@@ -230,6 +239,17 @@ impl MessageArea {
                 if self.visible().is_some_and(|s| s.subject == *subject) {
                     self.leave(false, cx);
                 }
+            }
+            Notice::Supersede { subject, text } => {
+                self.waiting.clear();
+                self.show(
+                    Waiting {
+                        subject: *subject,
+                        text: text.clone(),
+                        undo: None,
+                    },
+                    cx,
+                );
             }
         }
     }

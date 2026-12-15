@@ -29,6 +29,7 @@ pub struct Colors {
     pub danger: Rgba,
     pub focus_ring: Rgba,
     pub shadow: Rgba,
+    pub veil: Rgba,
 }
 
 impl Colors {
@@ -58,6 +59,7 @@ impl Colors {
             danger: rgb(0xFF7B6E),
             focus_ring: rgb(0xF3F5F6),
             shadow: rgba(0x00000073),
+            veil: rgba(0x00000099),
         }
     }
 
@@ -87,6 +89,7 @@ impl Colors {
             danger: rgb(0xC6281C),
             focus_ring: rgb(0x101316),
             shadow: rgba(0x10131624),
+            veil: rgba(0x10131666),
         }
     }
 

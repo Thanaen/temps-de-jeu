@@ -228,8 +228,8 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 ### L26 · Tout effacer (issue #67)
 
-- [ ] T072 [P] [US7] Test : après effacement, plus aucune donnée hors `setting` et `app_state`, cache de jaquettes vidé (FR-026)
-- [ ] T073 [US7] Commande `wipe_all`, seule fenêtre de confirmation de l'app et écran d'après, dans `crates/agent/src/commands.rs` et `crates/ui/src/screens/settings.rs`
+- [x] T072 [P] [US7] Test : après effacement, plus aucune donnée hors `setting` et `app_state`, cache de jaquettes vidé (FR-026)
+- [x] T073 [US7] Commande `wipe_all`, seule fenêtre de confirmation de l'app et écran d'après, dans `crates/agent/src/commands.rs` et `crates/ui/src/screens/settings.rs`
 
 ---
 

@@ -66,6 +66,9 @@ fn open<'a>(cx: &'a mut TestAppContext, at: &str) -> (Fixture, &'a mut VisualTes
                 };
                 agent.lock().unwrap().set_internet_access(on).unwrap();
             }
+            if let (Ok(Outcome::Done { .. }), UiMessage::WipeAll { .. }) = (&answer, &message) {
+                agent.lock().unwrap().wipe_all().unwrap();
+            }
             asked.lock().unwrap().push(message);
             answer
         }))
@@ -1044,3 +1047,4 @@ fn the_cover_file_follows_the_data(cx: &mut TestAppContext) {
 }
 
 mod export;
+mod wipe;

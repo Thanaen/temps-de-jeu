@@ -1,6 +1,7 @@
 //! Corrections demandées par l'interface (T063, T066, contracts/ipc.md) :
 //! `mark_not_game`, `mark_game`, `restore_dismissed`, `rename_game`,
-//! `merge_games`, `split_game`, `delete_session`, `delete_game` et `undo`.
+//! `merge_games`, `split_game`, `delete_session`, `delete_game` et `undo`,
+//! puis `wipe_all`, qui ne s'annule pas.
 //!
 //! La base fait l'écriture (`tdj_store::corrections`). L'agent garde les
 //! jetons d'annulation, purge à l'échéance que la base retient (FR-020,
@@ -228,6 +229,28 @@ where
                 Some(now + PURGE_RETRY_MS)
             }
         };
+    }
+
+    /// « Tout effacer » (FR-026) : la base est vidée, et l'agent oublie ce
+    /// qu'il en avait conclu, effacements annulables compris. Le suivi
+    /// continue : un jeu qui tourne est détecté de nouveau au sondage
+    /// suivant, et sa session repart de zéro.
+    pub fn wipe_all(&mut self) -> Outcome {
+        if let Err(e) = self.store.wipe_all() {
+            report(format!("tout effacer : {e}"));
+            return Outcome::Failed(ErrorCode::Internal);
+        }
+        self.recognizer.forget_all();
+        self.tracker.forget_all();
+        self.open.clear();
+        self.unopened.clear();
+        self.leads.clear();
+        self.names.clear();
+        self.grouping.clear();
+        self.undos.pending.clear();
+        self.next_purge = None;
+        self.corrected = true;
+        Outcome::Done { undo: None }
     }
 
     /// La purge a effacé le programme `key`, avec son jeu (FR-026) : l'agent

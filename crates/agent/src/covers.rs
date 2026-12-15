@@ -135,6 +135,16 @@ impl Covers {
         named
     }
 
+    /// « Tout effacer » (FR-026) : la réponse attendue est abandonnée, car
+    /// l'identifiant de son jeu peut être repris par un autre. Le dossier
+    /// perd tout ce que la base ne cite plus, donc tout, et les jeux
+    /// détectés ensuite sont demandés sans attendre.
+    pub fn wiped(&mut self, store: &Store) {
+        self.pending = None;
+        self.idle_until = i64::MIN;
+        self.sweep(store);
+    }
+
     fn ask_next(&mut self, store: &Store, now_ms: i64) {
         let next = store
             .next_metadata_request(now_ms, &SOURCES)

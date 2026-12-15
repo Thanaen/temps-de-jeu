@@ -16,6 +16,7 @@ use crate::run::tests::{TestAgent, name, play, start_games};
 
 mod games;
 mod programs;
+mod wipe;
 
 /// La valeur que rend `sql`, une ligne et une colonne, sur la base de
 /// l'agent.

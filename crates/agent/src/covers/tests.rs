@@ -297,6 +297,36 @@ fn a_game_deleted_during_the_request_leaves_no_file() {
     assert!(setup.files().is_empty());
 }
 
+/// « Tout effacer » (FR-026) : les jaquettes partent, et la réponse attendue
+/// pour un jeu effacé ne va pas au jeu qui reprend son identifiant.
+#[test]
+fn a_wipe_removes_every_cover_and_drops_the_answer_under_way() {
+    let mut setup = Setup::new();
+    let hades = setup.game("Hades", Launcher::Steam, "1");
+    let gate = Arc::new(Mutex::new(()));
+    let held = gate.lock().unwrap();
+    let waiting = Arc::clone(&gate);
+    let fetch: Fetch = Arc::new(move |request: &MetadataRequest, _: &dyn Fn() -> bool| {
+        drop(waiting.lock().unwrap());
+        found(&format!("Nom {}", request.external_id), true)
+    });
+    let mut covers = Covers::new(&setup.store, setup.covers_dir(), fetch);
+    assert!(!covers.poll(&setup.store, 0, true));
+    std::fs::create_dir_all(setup.covers_dir()).unwrap();
+    std::fs::write(setup.covers_dir().join(format!("{}-0.jpg", hades.0)), JPEG).unwrap();
+
+    setup.store.wipe_all().unwrap();
+    covers.wiped(&setup.store);
+    assert!(setup.files().is_empty());
+
+    let brume = setup.game("Brume", Launcher::Steam, "3");
+    assert_eq!(brume, hades, "l'identifiant est repris");
+    drop(held);
+    assert!(settle(&mut covers, &setup.store, 0));
+    assert_eq!(setup.name(brume), "Nom 3");
+    assert_eq!(setup.files(), [format!("{}-0.jpg", brume.0)]);
+}
+
 /// Lutris et Heroic : la jaquette vient de leur cache sur la machine, après
 /// les jeux des boutiques ; accès coupé, comme pour elles, rien n'est pris.
 #[test]

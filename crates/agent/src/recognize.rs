@@ -133,6 +133,12 @@ impl Recognizer {
         self.stale.remove(identity);
     }
 
+    /// Oublie toutes les décisions : la base a été vidée (FR-026).
+    pub fn forget_all(&mut self) {
+        self.cache.clear();
+        self.stale.clear();
+    }
+
     pub fn tracked(&self, key: &str) -> Option<&Tracked> {
         match self.cache.get(key) {
             Some(Decision::Track(tracked)) => Some(tracked),

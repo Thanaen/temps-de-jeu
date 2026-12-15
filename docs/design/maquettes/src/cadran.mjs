@@ -562,7 +562,7 @@ export const eraseAllDialog = (T) => confirmDialog(T, {
 // Le reste de l'app est voilé, sans flou ; la fenêtre est centrée, à 24 px au moins des bords.
 export function withDialog(T, screen, dialog) {
   return h('div', { position: 'relative' }, screen,
-    h('div', { position: 'absolute', inset: 0, boxSizing: 'border-box', padding: T.space[6], display: 'flex', alignItems: 'center', justifyContent: 'center', background: T.mode === 'dark' ? 'rgba(0,0,0,0.6)' : 'rgba(16,19,22,0.4)' }, dialog));
+    h('div', { position: 'absolute', inset: 0, boxSizing: 'border-box', padding: T.space[6], display: 'flex', alignItems: 'center', justifyContent: 'center', background: T.color.veil }, dialog));
 }
 
 // ── Zone de notification / barre des menus ────────────────────────────────

@@ -281,6 +281,12 @@ impl Tracker {
         self.sessions.remove(key);
     }
 
+    /// Abandonne toutes les sessions sans les clore (« Tout effacer »,
+    /// FR-026).
+    pub fn forget_all(&mut self) {
+        self.sessions.clear();
+    }
+
     /// Une session est ouverte : l'écoute des manettes doit l'être aussi.
     pub fn is_tracking(&self) -> bool {
         !self.sessions.is_empty()
