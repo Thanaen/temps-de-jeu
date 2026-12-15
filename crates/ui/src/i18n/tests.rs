@@ -180,6 +180,16 @@ fn templates() -> Vec<Template<'static>> {
         Template::SettingsDismissedAria {
             count: "3\u{a0}programmes",
         },
+        Template::SettingsExportDoneJson {
+            folder: "Documents",
+            file: "temps-de-jeu.json",
+        },
+        Template::SettingsExportDoneCsv {
+            folder: "Documents",
+        },
+        Template::SettingsExportFailed {
+            folder: "Documents",
+        },
         Template::GameCorrectAria { name: "Astérie" },
         Template::GameRenameAria { name: "Astérie" },
         Template::GameSplit {

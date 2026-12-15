@@ -12,6 +12,7 @@ use rusqlite_migration::{M, Migrations};
 
 mod corrections;
 mod counted;
+mod export;
 mod game_detail;
 mod history;
 mod library;
@@ -28,6 +29,7 @@ mod test_history;
 mod write;
 
 pub use corrections::{Erasure, Refused};
+pub use export::{Export, Format};
 pub use game_detail::{GameDetail, GameSession, PriorTime};
 pub use history::{DaySession, HistoryDetail, HistoryPeriod};
 pub use library::{AbsorbedGame, LastSession, LibraryGame, LibraryOrder};

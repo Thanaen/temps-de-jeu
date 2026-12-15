@@ -11,8 +11,7 @@ pub mod unrecognized;
 
 use gpui::{
     App, ClickEvent, Div, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Window, div, px, relative,
+    ParentElement as _, Pixels, Stateful, Styled as _, Window, div, px, relative,
 };
 
 use crate::button::secondary_button;
@@ -148,20 +147,15 @@ fn row_button(
     colors: &Colors,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    secondary_button(
-        (name, key),
-        label,
-        focus,
-        colors.bg_app,
-        colors,
-        move |event, window, cx| {
+    secondary_button((name, key), label, focus, colors.bg_app)
+        .aria(aria)
+        .on_click(move |event, window, cx| {
             if event.click_count() == 1 {
                 on_click(event, window, cx);
             }
-        },
-    )
-    .aria_label(SharedString::from(aria))
-    .debug_selector(move || format!("{name}-{key}"))
+        })
+        .element(colors)
+        .debug_selector(move || format!("{name}-{key}"))
 }
 
 /// Le pavé de 40 px qui tient lieu de jaquette : un programme n'en a pas.

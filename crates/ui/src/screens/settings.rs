@@ -1,7 +1,8 @@
 //! Écran Réglages (T057, design-system.md, planche « Réglages ») : pour
 //! l'instant « Accès à Internet » (FR-036), avec ce qu'il permet et ce que
 //! voient les services interrogés (FR-034), puis les programmes écartés
-//! (FR-024), dont le lien ouvre la liste, et la version de l'app.
+//! (FR-024), dont le lien ouvre la liste, l'export de l'historique
+//! (FR-031) et la version de l'app.
 //!
 //! La bascule change d'état au clic et l'agent écrit le réglage. Une fois
 //! toutes les réponses arrivées, ou quand l'agent dit avoir écrit, elle
@@ -32,6 +33,7 @@ use crate::text::{exposed, page_title};
 use crate::theme::{Colors, size, space, type_size};
 use crate::toggle::{Toggle, ToggleState};
 
+pub(crate) mod export;
 mod feedback;
 
 /// La colonne des réglages : la fenêtre minimale moins ses marges, pour
@@ -60,6 +62,7 @@ pub struct Settings {
     /// Les programmes écartés, à la dernière lecture réussie de la base.
     dismissed: u32,
     dismissed_focus: FocusHandle,
+    export: export::Exporter,
     /// Build perso : « Envoyer un retour ».
     feedback: feedback::Feedback,
 }
@@ -73,6 +76,7 @@ impl Settings {
             if version != settings.data_version {
                 settings.data_version = version;
                 settings.count_dismissed(cx);
+                settings.export.refresh(cx);
                 if let Some(stored) = settings.sync(cx)
                     && stored == settings.wanted
                 {
@@ -93,6 +97,7 @@ impl Settings {
             internet_focus: cx.focus_handle().tab_stop(true),
             dismissed: 0,
             dismissed_focus: cx.focus_handle().tab_stop(true),
+            export: export::Exporter::new(cx),
             feedback: feedback::Feedback::new(cx),
         };
         settings.count_dismissed(cx);
@@ -104,6 +109,7 @@ impl Settings {
         self.scroll.scroll_to_top();
         self.internet.reset(stored_internet_access(cx));
         self.count_dismissed(cx);
+        self.export.refresh(cx);
     }
 
     /// Au retour des programmes écartés : le focus revient sur leur lien,
@@ -182,6 +188,11 @@ impl Settings {
         )
         .aria_label(SharedString::from(aria))
         .into_any_element()
+    }
+
+    #[cfg(test)]
+    pub fn exporter(&self) -> &export::Exporter {
+        &self.export
     }
 
     #[cfg(test)]
@@ -267,6 +278,7 @@ impl Render for Settings {
         let colors = Appearance::colors(cx);
         let feedback = self.feedback.element(&colors, window, cx);
         let dismissed = self.dismissed_control(&colors, cx);
+        let export = self.export.control(&colors, cx);
         let i18n = cx.global::<I18n>();
         let reduce_motion = cx.global::<Env>().reduce_motion;
         let use_text = i18n.text(Text::SettingsInternetUse);
@@ -314,6 +326,12 @@ impl Render for Settings {
                                 i18n.text(Text::SettingsInternet),
                                 vec![use_text, privacy],
                                 internet,
+                                &colors,
+                            ))
+                            .child(item(
+                                i18n.text(Text::SettingsExport),
+                                vec![self.export.description(i18n)],
+                                export,
                                 &colors,
                             ))
                             .child(item(

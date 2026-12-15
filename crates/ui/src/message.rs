@@ -46,6 +46,8 @@ pub enum Subject {
     /// Ce qui vient d'être corrigé d'un jeu ou de ses sessions, et qui se
     /// défait peut-être (menu Corriger de la fiche).
     Game,
+    /// Le résultat d'un export de l'historique.
+    Export,
 }
 
 /// Ce que défait le bouton d'un message.
@@ -411,11 +413,11 @@ impl Render for MessageArea {
                 scope.label(cx.global::<I18n>()),
                 &self.button_focus,
                 colors.bg_raised,
-                &colors,
-                cx.listener(|area, _: &gpui::ClickEvent, _, cx| {
-                    area.undo(cx);
-                }),
             )
+            .on_click(cx.listener(|area, _: &gpui::ClickEvent, _, cx| {
+                area.undo(cx);
+            }))
+            .element(&colors)
         });
         let with_button = button.is_some();
         div()

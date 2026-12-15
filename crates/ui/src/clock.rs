@@ -5,9 +5,9 @@
 use std::time::Duration;
 
 use gpui::Global;
-use jiff::Timestamp;
 use jiff::civil::{Date, DateTime};
 use jiff::tz::TimeZone;
+use jiff::{Timestamp, ZonedDateTime};
 
 enum Source {
     System,
@@ -85,6 +85,11 @@ impl Clock {
                 *at + jiff::SignedDuration::try_from(elapsed).expect("durée de test")
             }
         }
+    }
+
+    /// L'instant présent, dans le fuseau local.
+    pub fn zoned(&self) -> ZonedDateTime {
+        self.timestamp().to_zoned_datetime(self.tz.clone())
     }
 
     /// L'heure murale locale.

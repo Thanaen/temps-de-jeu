@@ -1,8 +1,8 @@
 //! Bouton secondaire (design-system.md, section 4) : 32 px de haut, fond
 //! `bg_raised`, contour `border_strong`, texte de 13 px en 500, `bg_hover`
 //! au survol. Entrée et Espace y deviennent un clic (GPUI). Un bouton
-//! d'icône est carré, son nom en infobulle ; désactivé, il passe à 45 %
-//! d'opacité, ne se clique plus et sort de l'ordre de tabulation.
+//! d'icône est carré, son nom en infobulle. Désactivé, un bouton passe à
+//! 45 % d'opacité, ne se clique plus et sort de l'ordre de tabulation.
 
 use gpui::{
     App, ClickEvent, Div, ElementId, FocusHandle, FontWeight, InteractiveElement as _,
@@ -15,41 +15,125 @@ use crate::icon::Icon;
 use crate::theme::{Colors, radius, size, space, type_size};
 use crate::tooltip::{Anchor, with_tooltip};
 
-/// `background` est le fond sur lequel le bouton pose, pour la marge de
+/// Un bouton secondaire : son texte, une icône devant s'il en a une, un nom
+/// lu plus précis s'il le faut. Sans [`SecondaryButton::on_click`], il est
+/// désactivé. `background` est le fond sur lequel il pose, pour la marge de
 /// l'anneau de focus.
+pub struct SecondaryButton {
+    id: ElementId,
+    label: String,
+    aria: Option<String>,
+    icon: Option<Icon>,
+    open: bool,
+    focus: FocusHandle,
+    background: Rgba,
+    on_click: Option<OnClick>,
+}
+
 pub fn secondary_button(
     id: impl Into<ElementId>,
     label: String,
     focus: &FocusHandle,
     background: Rgba,
-    colors: &Colors,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    let ring = focus_ring(colors, background);
-    let label = SharedString::from(label);
-    div()
-        .id(id)
-        .track_focus(focus)
-        .role(Role::Button)
-        .aria_label(label.clone())
-        .flex_none()
-        .h(size::CONTROL_HEIGHT)
-        .px(space::S3)
-        .flex()
-        .items_center()
-        .rounded(radius::MD)
-        .border_1()
-        .border_color(colors.border_strong)
-        .bg(colors.bg_raised)
-        .hover(|style| style.bg(colors.bg_hover))
-        .focus_visible(move |style| style.shadow(ring))
-        .cursor_pointer()
-        .whitespace_nowrap()
-        .text_size(type_size::SMALL)
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(colors.text_primary)
-        .on_click(on_click)
-        .child(label)
+) -> SecondaryButton {
+    SecondaryButton {
+        id: id.into(),
+        label,
+        aria: None,
+        icon: None,
+        open: false,
+        focus: focus.clone(),
+        background,
+        on_click: None,
+    }
+}
+
+impl SecondaryButton {
+    /// L'icône de 16 px devant le texte, à 8 px.
+    pub fn icon(mut self, icon: Icon) -> SecondaryButton {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// Le nom lu, plus précis que le texte : « Exporter en CSV ».
+    pub fn aria(mut self, aria: String) -> SecondaryButton {
+        self.aria = Some(aria);
+        self
+    }
+
+    /// Ce qu'il a ouvert est encore là (un sélecteur de fichiers) : il reste
+    /// enfoncé, comme le bouton dont le menu est ouvert (design-system.md,
+    /// section 4).
+    pub fn open(mut self, open: bool) -> SecondaryButton {
+        self.open = open;
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> SecondaryButton {
+        self.on_click = Some(Box::new(on_click));
+        self
+    }
+
+    pub fn element(self, colors: &Colors) -> Stateful<Div> {
+        let SecondaryButton {
+            id,
+            label,
+            aria,
+            icon,
+            open,
+            focus,
+            background,
+            on_click,
+        } = self;
+        let selector = id.to_string();
+        let ring = focus_ring(colors, background);
+        let label = SharedString::from(label);
+        let aria = aria.map_or_else(|| label.clone(), SharedString::from);
+        let focus = focus.tab_stop(on_click.is_some());
+        let button = div()
+            .id(id)
+            .debug_selector(move || selector.clone())
+            .track_focus(&focus)
+            .role(Role::Button)
+            .aria_label(aria)
+            .flex_none()
+            .h(size::CONTROL_HEIGHT)
+            .px(space::S3)
+            .flex()
+            .items_center()
+            .gap(space::S2)
+            .rounded(radius::MD)
+            .border_1()
+            .border_color(colors.border_strong)
+            .bg(if open {
+                colors.bg_hover
+            } else {
+                colors.bg_raised
+            })
+            .focus_visible(move |style| style.shadow(ring))
+            .whitespace_nowrap()
+            .text_size(type_size::SMALL)
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(colors.text_primary)
+            .children(icon.map(|icon| icon.element(gpui::px(16.), colors.text_primary)))
+            .child(label);
+        clickable(button, on_click, colors)
+    }
+}
+
+/// Le clic d'un bouton, ou, sans clic, son allure désactivée
+/// (design-system.md, section 4) : 45 % d'opacité, sans survol.
+fn clickable(button: Stateful<Div>, on_click: Option<OnClick>, colors: &Colors) -> Stateful<Div> {
+    match on_click {
+        Some(on_click) => button
+            .cursor_pointer()
+            .hover(|style| style.bg(colors.bg_hover))
+            .on_click(on_click),
+        None => button.opacity(0.45),
+    }
 }
 
 /// L'allure d'un bouton d'icône (design-system.md, « Boutons à icône ») :
@@ -175,13 +259,7 @@ impl IconButton {
         } else {
             button
         };
-        let button = match on_click {
-            Some(on_click) => button
-                .cursor_pointer()
-                .hover(|style| style.bg(colors.bg_hover))
-                .on_click(on_click),
-            None => button.opacity(0.45),
-        };
+        let button = clickable(button, on_click, colors);
         with_tooltip(button, Anchor::start(), move |_, _| {
             (!open).then(|| label.clone())
         })

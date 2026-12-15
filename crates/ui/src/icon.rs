@@ -23,6 +23,7 @@ pub enum Icon {
     Split,
     Ban,
     Trash,
+    Download,
 }
 
 impl Icon {
@@ -46,6 +47,7 @@ impl Icon {
             Icon::Split => include_bytes!("../assets/icons/split.svg"),
             Icon::Ban => include_bytes!("../assets/icons/ban.svg"),
             Icon::Trash => include_bytes!("../assets/icons/trash.svg"),
+            Icon::Download => include_bytes!("../assets/icons/download.svg"),
         }
     }
 

@@ -114,7 +114,7 @@ impl Shell {
                 Subject::Game => shell.game.update(cx, |sheet, cx| {
                     sheet.message_event(*event, window, cx);
                 }),
-                Subject::InternetAccess => {}
+                Subject::InternetAccess | Subject::Export => {}
             },
         )
         .detach();

@@ -1042,3 +1042,5 @@ fn the_cover_file_follows_the_data(cx: &mut TestAppContext) {
     let covers = tdj_store::covers_dir(&fixture.dir.path().join("t.db"));
     assert_eq!(file(cx), Some(covers.join("1-1000.jpg")));
 }
+
+mod export;
