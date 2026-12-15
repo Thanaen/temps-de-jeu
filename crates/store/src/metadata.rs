@@ -208,6 +208,31 @@ impl ReadStore {
             .query_map([], |row| Ok((GameId(row.get(0)?), row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?)
     }
+
+    /// La teinte de la jaquette de chaque jeu qui en a une colorée (#115),
+    /// sous son identifiant et sous celui de chaque jeu fusionné dans le
+    /// sien, comme [`ReadStore::covers`]. Un jeu sans jaquette, à jaquette
+    /// neutre ou pas encore lue n'y est pas.
+    pub fn cover_tints(&self) -> Result<Vec<(GameId, CoverTint)>> {
+        Ok(self
+            .conn
+            .prepare(
+                "SELECT g.id, md.cover_hue, md.cover_chroma
+                 FROM game g
+                 JOIN game_metadata md ON md.game_id = COALESCE(g.merged_into, g.id)
+                 WHERE md.cover_file IS NOT NULL AND md.cover_hue IS NOT NULL",
+            )?
+            .query_map([], |row| {
+                Ok((
+                    GameId(row.get(0)?),
+                    CoverTint {
+                        hue: row.get(1)?,
+                        chroma: row.get(2)?,
+                    },
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
 }
 
 #[cfg(test)]

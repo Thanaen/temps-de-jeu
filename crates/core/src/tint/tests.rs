@@ -61,3 +61,46 @@ fn a_colour_across_hue_bins_or_zero_stays_one() {
     .unwrap();
     assert!(!(20.0..340.0).contains(&tint.hue), "{tint:?}");
 }
+
+#[test]
+fn oklch_goes_to_srgb_and_back() {
+    for rgb in [
+        [255, 0, 0],
+        [40, 70, 140],
+        [200, 200, 200],
+        [0, 0, 0],
+        [255, 255, 255],
+    ] {
+        assert_eq!(Oklch::from_srgb(rgb).to_srgb(), rgb);
+    }
+}
+
+/// Une chroma que l'écran ne peut pas montrer baisse ; la teinte reste.
+#[test]
+fn an_out_of_gamut_colour_loses_chroma_not_hue() {
+    let wanted = Oklch {
+        l: 0.72,
+        c: 0.4,
+        h: 150.0,
+    };
+    let shown = Oklch::from_srgb(wanted.to_srgb());
+    assert!(shown.c < 0.4 && shown.c > 0.1, "{shown:?}");
+    assert!(
+        (shown.h - 150.0).abs() < 2.0 && (shown.l - 0.72).abs() < 0.01,
+        "{shown:?}"
+    );
+}
+
+#[test]
+fn the_distance_is_zero_for_the_same_colour_and_grows_with_hue() {
+    let a = Oklch {
+        l: 0.7,
+        c: 0.1,
+        h: 30.0,
+    };
+    assert_eq!(a.distance(a), 0.0);
+    let near = Oklch { h: 40.0, ..a };
+    let far = Oklch { h: 210.0, ..a };
+    assert!(a.distance(near) < a.distance(far));
+    assert!((a.distance(far) - 0.2).abs() < 1e-9);
+}

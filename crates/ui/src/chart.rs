@@ -9,36 +9,47 @@
 //! venir n'a ni barre ni valeur (règle 14) ; une période à 0 min a un simple
 //! trait.
 //!
+//! Sur l'accueil, chaque barre se découpe par jeu (#115, design-system.md,
+//! section 4, « Barres par jeu ») : un morceau par jeu de la liste « Les
+//! plus joués », à sa couleur, du plus joué de la semaine en bas ; les
+//! autres jeux du jour se réunissent en un morceau gris, en haut.
+//! Aujourd'hui y est marqué d'un trait d'accent sous sa barre plutôt que
+//! par sa couleur, que les jeux ont prise.
+//!
 //! Dans l'Historique, une barre se choisit : le jour affiché est cerclé comme
 //! dans le calendrier (règle 9), et au clavier la sélection suit le focus
 //! (règle 10) : un seul arrêt de tabulation, sur la barre choisie, et les
 //! flèches gauche et droite passent à la voisine.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, Div, FocusHandle, FontWeight, InteractiveElement as _, KeyDownEvent, ParentElement as _,
-    Pixels, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Toggled,
-    Window, div, px, relative,
+    Pixels, Rgba, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Toggled, Window, div, px, relative,
 };
 use jiff::civil::Date;
+use tdj_store::{GameId, GameTotal};
 
 use crate::duration::{DurationStyle, duration, rounded_hours};
 use crate::focus::focus_ring;
-use crate::i18n::{I18n, Template, Text};
+use crate::i18n::{Counted, I18n, Template, Text};
 use crate::text::small;
 use crate::theme::{Colors, radius, size, space, type_size};
-use crate::tooltip::{Anchor, with_tooltip};
+use crate::tooltip::{Align, Anchor, BoundsCell, measure, with_tooltip};
 
 /// Un jour du graphique.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChartDay {
     pub date: Date,
     /// `None` : à venir, ou d'avant le début du suivi.
     pub active: Option<Duration>,
     pub today: bool,
+    /// Le temps de chaque jeu joué ce jour, du plus joué au moins joué.
+    pub games: Vec<(GameId, Duration)>,
 }
 
 /// Ce que représente une colonne.
@@ -64,6 +75,21 @@ pub struct ChartColumn {
     pub current: bool,
     /// Le jour affiché, cerclé.
     pub selected: bool,
+    /// Les morceaux de la barre, de bas en haut ; vide pour une barre d'un
+    /// seul tenant.
+    pub parts: Vec<BarPart>,
+}
+
+/// Un morceau de barre (#115) : un jeu de la liste, ou les autres jeux du
+/// jour réunis.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BarPart {
+    /// `None` : les jeux hors de la liste, en gris.
+    pub game: Option<GameId>,
+    /// Dans l'infobulle et le texte lu : le nom du jeu, ou « 3 autres
+    /// jeux ».
+    pub name: String,
+    pub active: Duration,
 }
 
 impl ChartColumn {
@@ -76,6 +102,7 @@ impl ChartColumn {
             active,
             current: today,
             selected: false,
+            parts: Vec::new(),
         }
     }
 }
@@ -100,7 +127,22 @@ pub struct Chart<'a> {
     pub bar_max_width: Pixels,
     /// `None` : un graphique qui se lit seulement.
     pub select: Option<Select<'a>>,
+    /// La couleur des jeux des barres découpées.
+    pub tints: Option<&'a HashMap<GameId, Rgba>>,
 }
+
+/// L'écart entre deux morceaux d'une barre.
+const PART_GAP: f32 = 2.;
+/// La hauteur d'un morceau, au moins, pour qu'il se voie.
+const PART_MIN: f32 = 3.;
+/// L'épaisseur du trait d'aujourd'hui sous une barre découpée…
+const TODAY_MARK: f32 = 3.;
+/// … et son écart avec l'axe, qui prend 1 px sous la barre.
+const TODAY_MARK_GAP: f32 = 2.;
+/// Le groupe de survol des morceaux d'une barre.
+const BAR_GROUP: &str = "chart-bar";
+/// L'opacité des autres morceaux quand un morceau est survolé.
+const PART_DIMMED: f32 = 0.4;
 
 /// Espace sous la barre la plus haute pour la valeur écrite au-dessus.
 const VALUE_ROOM: f32 = 24.;
@@ -122,6 +164,29 @@ fn bar_height(value: Duration, scale: Duration, height: f32) -> f32 {
     ((value.as_secs_f64() / scale.as_secs_f64()) as f32 * height)
         .round()
         .max(3.)
+}
+
+/// La hauteur de chaque morceau d'une barre de `height` px : au moins
+/// [`PART_MIN`] chacun, le reste au prorata, arrondi au plus fort reste pour
+/// que les morceaux et leurs écarts fassent la barre au pixel près. Une
+/// barre trop courte pour ses morceaux grandit jusqu'à les contenir.
+fn part_heights(parts: &[BarPart], height: f32) -> Vec<f32> {
+    let n = parts.len() as f32;
+    let room = height.max(PART_MIN * n + PART_GAP * (n - 1.)) - PART_GAP * (n - 1.);
+    let free = room - PART_MIN * n;
+    let total: f64 = parts.iter().map(|p| p.active.as_secs_f64()).sum();
+    let shares: Vec<f32> = parts
+        .iter()
+        .map(|p| (p.active.as_secs_f64() / total.max(f64::MIN_POSITIVE)) as f32 * free)
+        .collect();
+    let mut heights: Vec<f32> = shares.iter().map(|share| share.floor()).collect();
+    let mut order: Vec<usize> = (0..parts.len()).collect();
+    order.sort_by(|&a, &b| (shares[b] - heights[b]).total_cmp(&(shares[a] - heights[a])));
+    let left = (free - heights.iter().sum::<f32>()).round() as usize;
+    for &i in order.iter().take(left) {
+        heights[i] += 1.;
+    }
+    heights.iter().map(|h| h + PART_MIN).collect()
 }
 
 /// L'échelle : la plus haute barre, au moins une heure.
@@ -195,11 +260,44 @@ fn column_text(
         i18n.duration(active)
     };
     let duration = duration.as_str();
-    i18n.template(match (column.current, period) {
+    let day = i18n.template(match (column.current, period) {
         (false, _) => Template::ChartDay { date, duration },
         (true, Period::Day) => Template::ChartDayToday { date, duration },
         (true, Period::Week) => Template::ChartWeekCurrent { date, duration },
         (true, Period::Month) => Template::ChartMonthCurrent { date, duration },
+    });
+    if column.parts.is_empty() {
+        return day;
+    }
+    // Un seul morceau a le temps du jour : il n'est dit qu'une fois.
+    if let [only] = column.parts.as_slice() {
+        return i18n.template(Template::ChartDayOne {
+            day: &day,
+            name: &only.name,
+        });
+    }
+    let parts: Vec<String> = column
+        .parts
+        .iter()
+        .map(|part| part_text(part, i18n, spoken))
+        .collect();
+    let parts = i18n.list(&parts);
+    i18n.template(Template::ChartDayParts {
+        day: &day,
+        parts: &parts,
+    })
+}
+
+/// « Astérie : 2 h 46 », dans l'infobulle d'un morceau et le texte lu.
+fn part_text(part: &BarPart, i18n: &I18n, spoken: bool) -> String {
+    let duration = if spoken {
+        i18n.duration_spoken(part.active)
+    } else {
+        i18n.duration(part.active)
+    };
+    i18n.template(Template::NamedDuration {
+        name: &part.name,
+        duration: &duration,
     })
 }
 
@@ -247,6 +345,64 @@ fn bar(slot: &ChartColumn, active: Duration, height: f32, colors: &Colors) -> Di
         )
 }
 
+/// Une barre découpée par jeu, de bas en haut, chaque morceau à la couleur
+/// de son jeu. Le morceau survolé garde sa couleur, les autres pâlissent, et
+/// son infobulle se pose à `anchor` (sous la colonne, pour ne cacher aucune
+/// valeur). Aujourd'hui, un trait d'accent sous l'axe.
+fn split_bar(
+    index: usize,
+    slot: &ChartColumn,
+    height: f32,
+    anchor: &Anchor,
+    tints: Option<&HashMap<GameId, Rgba>>,
+    i18n: &I18n,
+    colors: &Colors,
+) -> Div {
+    let heights = part_heights(&slot.parts, height);
+    let top = slot.parts.len() - 1;
+    let parts = slot
+        .parts
+        .iter()
+        .zip(heights)
+        .enumerate()
+        .map(|(k, (part, h))| {
+            let fill = part
+                .game
+                .and_then(|game| tints?.get(&game).copied())
+                .unwrap_or(colors.data_bar);
+            let tip = SharedString::from(part_text(part, i18n, false));
+            let piece = div()
+                .id(("chart-part", index * 64 + k))
+                .flex_none()
+                .h(px(h))
+                .bg(fill)
+                .group_hover(BAR_GROUP, |piece| piece.opacity(PART_DIMMED))
+                .hover(|piece| piece.opacity(1.))
+                .when(k == top, |piece| {
+                    piece.rounded_tl(radius::SM).rounded_tr(radius::SM)
+                });
+            with_tooltip(piece, anchor.clone(), move |_, _| Some(tip.clone()))
+        });
+    div()
+        .group(BAR_GROUP)
+        .relative()
+        .flex()
+        .flex_col_reverse()
+        .gap(px(PART_GAP))
+        .children(parts)
+        .when(slot.current, |bar| {
+            bar.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom(px(-(1. + TODAY_MARK_GAP + TODAY_MARK)))
+                    .h(px(TODAY_MARK))
+                    .bg(colors.accent),
+            )
+        })
+}
+
 /// Une colonne : sa barre et son nom, et l'infobulle de l'un et de l'autre.
 /// Une colonne qui se choisit porte le clic ; son nom porte le focus et son
 /// anneau.
@@ -290,6 +446,8 @@ fn column(
         .justify_end()
         .items_center()
         .gap(space::S1);
+    // Les infobulles des morceaux passent sous la colonne.
+    let floor = BoundsCell::default();
     let mut column = div()
         .id(("chart-day", index))
         .debug_selector({
@@ -301,15 +459,33 @@ fn column(
         .flex()
         .flex_col()
         .items_center()
-        .gap(space::S1);
+        .gap(space::S1)
+        .relative()
+        .child(measure(&floor));
     if let Some(active) = slot.active {
         plot = plot
             .child(value(slot, active, rounded, i18n, colors, index))
-            .child(
-                bar(slot, active, bar_height(active, scale, height), colors)
-                    .w_full()
-                    .max_w(chart.bar_max_width),
-            );
+            .child({
+                let h = bar_height(active, scale, height);
+                if slot.parts.is_empty() {
+                    bar(slot, active, h, colors)
+                } else {
+                    // Sous la colonne, du côté du milieu du graphique pour
+                    // ne pas en sortir.
+                    let anchor = Anchor {
+                        align: if 2 * index + 1 > chart.columns.len() {
+                            Align::End
+                        } else {
+                            Align::Start
+                        },
+                        below: Some(Rc::clone(&floor)),
+                        beside: None,
+                    };
+                    split_bar(index, slot, h, &anchor, chart.tints, i18n, colors)
+                }
+                .w_full()
+                .max_w(chart.bar_max_width)
+            });
         let tip = SharedString::from(column_text(slot, chart.period, active, i18n, false));
         column = with_tooltip(column, Anchor::start(), move |_, _| Some(tip.clone()));
         if let Some(select) = &chart.select {
@@ -347,11 +523,73 @@ fn column(
     column.child(plot).child(label)
 }
 
-/// Le graphique des sept jours de la semaine de l'accueil.
-pub fn week_chart(days: &[ChartDay], i18n: &I18n, colors: &Colors) -> Div {
+/// Les morceaux de la barre d'un jour de l'accueil : un par jeu de la
+/// liste (`week[..shown]`, du plus joué de la semaine en bas), puis les
+/// autres jeux du jour en un seul morceau, nommé par le jeu s'il est seul.
+pub fn split_by_game(
+    games: &[(GameId, Duration)],
+    week: &[GameTotal],
+    shown: usize,
+    i18n: &I18n,
+) -> Vec<BarPart> {
+    let listed = &week[..shown.min(week.len())];
+    let time = |id: GameId| games.iter().find(|(g, _)| *g == id).map(|(_, t)| *t);
+    let mut parts: Vec<BarPart> = listed
+        .iter()
+        .filter_map(|game| {
+            let active = time(game.id).filter(|t| !t.is_zero())?;
+            Some(BarPart {
+                game: Some(game.id),
+                name: game.name.clone(),
+                active,
+            })
+        })
+        .collect();
+    let folded: Vec<&(GameId, Duration)> = games
+        .iter()
+        .filter(|(id, t)| !t.is_zero() && !listed.iter().any(|g| g.id == *id))
+        .collect();
+    let name = match folded.as_slice() {
+        [] => return parts,
+        [(id, _)] => week
+            .iter()
+            .find(|g| g.id == *id)
+            .map(|g| g.name.clone())
+            .unwrap_or_else(|| {
+                let counted = if parts.is_empty() {
+                    Counted::GamesCount
+                } else {
+                    Counted::ChartOthers
+                };
+                i18n.count(counted, 1)
+            }),
+        many if parts.is_empty() => i18n.count(Counted::GamesCount, many.len() as u64),
+        many => i18n.count(Counted::ChartOthers, many.len() as u64),
+    };
+    parts.push(BarPart {
+        game: None,
+        name,
+        active: folded.iter().map(|(_, t)| *t).sum(),
+    });
+    parts
+}
+
+/// Le graphique des sept jours de la semaine de l'accueil, chaque barre
+/// découpée par jeu à la couleur de `tints`.
+pub fn week_chart(
+    days: &[ChartDay],
+    week: &[GameTotal],
+    shown: usize,
+    tints: &HashMap<GameId, Rgba>,
+    i18n: &I18n,
+    colors: &Colors,
+) -> Div {
     let columns: Vec<ChartColumn> = days
         .iter()
-        .map(|day| ChartColumn::day(day.date, day.active, day.today, i18n))
+        .map(|day| ChartColumn {
+            parts: split_by_game(&day.games, week, shown, i18n),
+            ..ChartColumn::day(day.date, day.active, day.today, i18n)
+        })
         .collect();
     bar_chart(
         &Chart {
@@ -361,6 +599,7 @@ pub fn week_chart(days: &[ChartDay], i18n: &I18n, colors: &Colors) -> Div {
             columns: &columns,
             bar_max_width: size::CHART_BAR_MAX_WIDTH,
             select: None,
+            tints: Some(tints),
         },
         i18n,
         colors,
@@ -379,7 +618,8 @@ pub fn bar_chart(chart: &Chart<'_>, i18n: &I18n, colors: &Colors) -> Div {
                 .map(|a| column_text(c, chart.period, a, i18n, true))
         })
         .collect();
-    let description = format!("{}. {}", chart.title, spoken.join(", "));
+    // Chaque jour a ses virgules : les jours se séparent d'un point-virgule.
+    let description = format!("{}. {}", chart.title, i18n.list_semicolon(&spoken));
     // La ligne « en heures » prend la place de la marge au-dessus du
     // graphique : rien ne descend quand une colonne atteint 100 h (DESIGN.md,
     // règle 1).
@@ -475,6 +715,7 @@ mod tests {
             active,
             current: today,
             selected: false,
+            parts: Vec::new(),
         }
     }
 
@@ -543,6 +784,156 @@ mod tests {
         assert_eq!(
             column_text(&today, Period::Day, Duration::from_secs(20), &en, true).replace(NBSP, "~"),
             "Friday, December 4: less than a minute (today)"
+        );
+    }
+
+    fn part(game: Option<i64>, name: &str, m: u64) -> BarPart {
+        BarPart {
+            game: game.map(GameId),
+            name: name.into(),
+            active: ONE_MINUTE * m as u32,
+        }
+    }
+
+    /// Les morceaux font la barre au pixel près, 3 px au moins chacun, avec
+    /// 2 px entre eux ; une barre courte grandit pour les contenir.
+    #[test]
+    fn parts_fill_their_bar_to_the_pixel() {
+        let parts = [
+            part(Some(1), "A", 166),
+            part(Some(2), "B", 85),
+            part(None, "C", 29),
+        ];
+        let heights = part_heights(&parts, 140.);
+        assert_eq!(heights.iter().sum::<f32>() + 2. * PART_GAP, 140.);
+        assert!(heights.iter().all(|h| *h >= PART_MIN && h.fract() == 0.));
+        assert_eq!(heights, [78., 42., 16.]);
+        let short = part_heights(&parts, 5.);
+        assert_eq!(short, [3., 3., 3.]);
+    }
+
+    /// Un morceau par jeu de la liste, du plus joué de la semaine en bas ;
+    /// les autres réunis, nommés par le jeu s'il est seul.
+    #[test]
+    fn a_day_splits_into_listed_games_then_the_others() {
+        let fr = I18n::new(Lang::Fr);
+        let week = [
+            GameTotal {
+                id: GameId(1),
+                name: "Astérie".into(),
+                active: ONE_MINUTE * 300,
+            },
+            GameTotal {
+                id: GameId(2),
+                name: "Rouille & Braise".into(),
+                active: ONE_MINUTE * 200,
+            },
+            GameTotal {
+                id: GameId(3),
+                name: "Orbite basse".into(),
+                active: ONE_MINUTE * 100,
+            },
+            GameTotal {
+                id: GameId(4),
+                name: "Le Dernier Phare".into(),
+                active: ONE_MINUTE * 50,
+            },
+        ];
+        let m = |n: u32| ONE_MINUTE * n;
+        let day = [(GameId(3), m(40)), (GameId(1), m(30)), (GameId(4), m(20))];
+        let names = |shown| -> Vec<(String, u64)> {
+            split_by_game(&day, &week, shown, &fr)
+                .into_iter()
+                .map(|p| (p.name.replace(NBSP, "~"), p.active.as_secs() / 60))
+                .collect()
+        };
+        assert_eq!(
+            names(3),
+            [
+                ("Astérie".into(), 30),
+                ("Orbite basse".into(), 40),
+                ("Le Dernier Phare".into(), 20)
+            ]
+        );
+        assert_eq!(
+            names(2),
+            [("Astérie".into(), 30), ("2~autres jeux".into(), 60)]
+        );
+        assert_eq!(names(0), [("3~jeux".into(), 90)]);
+        assert_eq!(
+            split_by_game(&day, &week, 4, &fr)[2],
+            part(Some(4), "Le Dernier Phare", 20)
+        );
+        assert!(split_by_game(&[], &week, 2, &fr).is_empty());
+        // Un jeu replié absent de la semaine n'a pas de nom à lui.
+        let unknown = [(GameId(1), m(30)), (GameId(9), m(5))];
+        let last = |day: &[(GameId, Duration)]| {
+            let part = split_by_game(day, &week, 1, &fr).pop().unwrap();
+            part.name.replace(NBSP, "~")
+        };
+        assert_eq!(last(&unknown), "1~autre jeu");
+        assert_eq!(last(&unknown[1..]), "1~jeu");
+    }
+
+    /// Lu : le jour et son total, puis chaque morceau.
+    #[test]
+    fn a_split_bar_is_read_with_each_game() {
+        let fr = I18n::new(Lang::Fr);
+        let column = ChartColumn {
+            parts: vec![
+                part(Some(1), "Astérie", 166),
+                part(Some(2), "Rouille & Braise", 85),
+                part(None, "Orbite basse", 29),
+            ],
+            ..day(None, true)
+        };
+        assert_eq!(
+            column_text(&column, Period::Day, ONE_MINUTE * 280, &fr, false).replace(NBSP, "~"),
+            "vendredi 4~décembre~: 4~h~40 (aujourd’hui), dont Astérie~: 2~h~46, \
+             Rouille & Braise~: 1~h~25 et Orbite basse~: 29~min"
+        );
+    }
+
+    /// Un jour d'un seul morceau ne dit pas deux fois son temps.
+    #[test]
+    fn a_bar_of_one_part_names_it_once() {
+        let fr = I18n::new(Lang::Fr);
+        let read = |part: BarPart| {
+            let column = ChartColumn {
+                parts: vec![part],
+                ..day(None, false)
+            };
+            column_text(&column, Period::Day, ONE_MINUTE * 75, &fr, false).replace(NBSP, "~")
+        };
+        assert_eq!(
+            read(part(Some(1), "Astérie", 75)),
+            "vendredi 4~décembre~: 1~h~15, sur Astérie"
+        );
+        assert_eq!(
+            read(part(None, "3 jeux", 75)),
+            "vendredi 4~décembre~: 1~h~15, sur 3 jeux"
+        );
+    }
+
+    /// Dans la description du graphique, les jours se séparent d'un
+    /// point-virgule : chacun a déjà ses virgules.
+    #[test]
+    fn days_are_told_apart_by_a_semicolon() {
+        let fr = [
+            "lundi : 1 h, sur Astérie".to_owned(),
+            "mardi : 20 min".to_owned(),
+        ];
+        assert_eq!(
+            I18n::new(Lang::Fr).list_semicolon(&fr).replace(NBSP, "~"),
+            "lundi : 1 h, sur Astérie~; mardi : 20 min"
+        );
+        let en = [
+            "Monday, November 30: 1 h, on Astérie".to_owned(),
+            "Tuesday, December 1: 20 min".to_owned(),
+        ];
+        assert_eq!(
+            I18n::new(Lang::En).list_semicolon(&en),
+            "Monday, November 30: 1 h, on Astérie; Tuesday, December 1: 20 min"
         );
     }
 }

@@ -39,9 +39,10 @@ export const now = {
     { d: 'jeu.', min: null }, { d: 'ven.', min: null }, { d: 'sam.', min: null }, { d: 'dim.', min: null },
   ],
   weekByGame: [
-    { game: 'alderia', min: 1904, days: [] }, { game: 'donau', min: 301, days: [] }, { game: 'colonie', min: 122, days: [] },
-    { game: 'hyper', min: 60, days: [] }, { game: 'tsuki', min: 41, days: [] }, { game: 'n', min: 15, days: [] },
-    { game: 'sept', min: 4, days: [] }, { game: 'ue', min: 1, days: [] }, { game: 'bang', min: 1, days: [] },
+    // Mercredi : neuf jeux le même jour, dont quatre de quelques minutes (segments de 3 px et morceau « autres jeux »).
+    { game: 'alderia', min: 1904, days: [700, 420, 784] }, { game: 'donau', min: 301, days: [200, 101, 0] }, { game: 'colonie', min: 122, days: [40, 40, 42] },
+    { game: 'hyper', min: 60, days: [20, 20, 20] }, { game: 'tsuki', min: 41, days: [5, 31, 5] }, { game: 'n', min: 15, days: [0, 0, 15] },
+    { game: 'sept', min: 4, days: [0, 0, 4] }, { game: 'ue', min: 1, days: [0, 0, 1] }, { game: 'bang', min: 1, days: [0, 0, 1] },
   ],
   unknownCount: 14,
 };

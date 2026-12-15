@@ -217,6 +217,17 @@ chart-day-today = { $date } : { $duration } (aujourd’hui)
 # Le signe de « moins de 1 min » dans le graphique, où « moins de » ne tient pas.
 chart-less-than = <
 named-duration = { $name } : { $duration }
+# Barre découpée par jeu : « vendredi 4 décembre : 4 h 40, dont Astérie : 2 h 46 et
+# Orbite basse : 1 h 54 » ; « 3 autres jeux » pour le morceau gris.
+chart-day-parts = { $day }, dont { $parts }
+chart-day-one = { $day }, sur { $name }
+list-and = { $items } et { $last }
+list-semicolon = { $items } ; { $next }
+chart-others =
+    { $count ->
+        [one] { $number } autre jeu
+       *[other] { $number } autres jeux
+    }
 
 # Écran des programmes non reconnus (FR-021).
 unrecognized-title = Programmes non reconnus

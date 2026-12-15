@@ -336,3 +336,40 @@ fn the_home_screen_does_not_read_the_whole_history() {
         "{short} pas sur 200 jours, {long} sur 2 000"
     );
 }
+
+/// Chaque barre se découpe par jeu, du plus joué au moins joué, et ses
+/// morceaux font le total du jour (#115, DESIGN.md, règle 16).
+#[test]
+fn each_day_splits_by_game_and_adds_up_to_the_day() {
+    let history = history();
+    let week = this_week();
+    let games = history
+        .read
+        .daily_game_totals(week.first(), week.last())
+        .unwrap();
+    let parts: Vec<_> = games
+        .iter()
+        .map(|g| (g.date.to_string(), g.id, half_hours(g.active)))
+        .collect();
+    assert_eq!(
+        parts,
+        [
+            ("2026-11-30".to_owned(), history.asterie, 2),
+            ("2026-12-03".to_owned(), history.prototype, 1),
+            ("2026-12-04".to_owned(), history.asterie, 4),
+            ("2026-12-04".to_owned(), history.orbite, 2),
+        ]
+    );
+    for day in history
+        .read
+        .daily_totals(week.first(), week.last())
+        .unwrap()
+    {
+        let sum: Duration = games
+            .iter()
+            .filter(|g| g.date == day.date)
+            .map(|g| g.active)
+            .sum();
+        assert_eq!(sum, day.active, "{}", day.date);
+    }
+}

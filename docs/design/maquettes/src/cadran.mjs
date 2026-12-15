@@ -87,6 +87,64 @@ export function toggle(T, on, ariaLabel, opts = false) {
 }
 
 const gameCover = (T, id, w) => (games[id].noCover ? monogram(T, games[id].name, w) : cover(id, w, T.radius.cover, T.color.borderSubtle));
+// #115 : teinte d'un jeu. L'app la calcule une fois, au téléchargement de la jaquette : couleur la plus chromatique pondérée par sa surface
+// (ici : fond c1 ≈ 75 %, motif c2 ≈ 25 %) ; sous 0,04 de chroma, la jaquette est neutre. Le thème la ramène ensuite à une même clarté
+// (OKLCH L 0,72 en sombre, 0,60 en clair), chroma entre 0,06 et 0,15. Garde de l'accent : une teinte à moins de 25° de l'orange
+// est ramenée à 0,07 de chroma et assombrie (brun rouille), jamais orange vif. Jeu sans jaquette ou jaquette neutre : palette fixe sans orange,
+// choisie par l'identifiant du jeu. Deux jeux trop proches (ΔE < 0,08) : le moins joué change de clarté. Le gris reste à « autres jeux ».
+const lin = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+const unlin = (c) => (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055);
+function oklch(hex) {
+  const [r, g, b] = [1, 3, 5].map((i) => lin(parseInt(hex.slice(i, i + 2), 16) / 255));
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b), m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b), q = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  const L = 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * q, A = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * q, B = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * q;
+  return { L, C: Math.hypot(A, B), H: ((Math.atan2(B, A) * 180) / Math.PI + 360) % 360 };
+}
+function toRgb({ L, C, H }) {
+  const a = C * Math.cos((H * Math.PI) / 180), b = C * Math.sin((H * Math.PI) / 180);
+  const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3, m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3, q = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
+  return [4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * q, -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * q, -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * q];
+}
+function hexOf(c) {
+  let k = { ...c };
+  while (toRgb(k).some((v) => v < 0 || v > 1) && k.C > 0.005) k = { ...k, C: k.C - 0.005 };
+  return '#' + toRgb(k).map((v) => Math.round(unlin(Math.min(1, Math.max(0, v))) * 255).toString(16).padStart(2, '0')).join('');
+}
+const dE = (x, y) => { const p = (c) => [c.L, c.C * Math.cos((c.H * Math.PI) / 180), c.C * Math.sin((c.H * Math.PI) / 180)]; const [a, b] = [p(x), p(y)]; return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); };
+const FALLBACK_H = [200, 265, 350, 150, 320, 235];
+// Vu par un deutéranope (Machado, Oliveira et Fernandes, 2009, sévérité 1).
+const DEUTAN = [[0.367322, 0.860646, -0.227968], [0.280085, 0.672501, 0.047413], [-0.01182, 0.04294, 0.968881]];
+const deutan = (hex) => { const v = [1, 3, 5].map((i) => lin(parseInt(hex.slice(i, i + 2), 16) / 255)); return '#' + DEUTAN.map((r) => Math.round(unlin(Math.min(1, Math.max(0, r[0] * v[0] + r[1] * v[1] + r[2] * v[2]))) * 255).toString(16).padStart(2, '0')).join(''); };
+// Deux jeux restent distincts sur la couleur affichée (ΔE OKLab ≥ 0,08), et pour un deutéranope (≥ 0,05).
+const apart = (hex, taken) => taken.every((t) => dE(oklch(t), oklch(hex)) >= 0.08 && dE(oklch(deutan(t)), oklch(deutan(hex))) >= 0.05);
+export function coverColor(id) {
+  const g = games[id];
+  if (!g || g.noCover) return null;
+  const best = [[g.c1, 0.75], [g.c2, 0.25]].map(([c, w]) => ({ ...oklch(c), w })).sort((x, y) => y.C * y.w - x.C * x.w)[0];
+  return best.C < 0.04 ? null : best;
+}
+export function assignTints(T, ids) {
+  const dark = contrast(T.color.bgApp, '#000000') < contrast(T.color.bgApp, '#FFFFFF');
+  const accentH = oklch(T.color.accent).H;
+  const L = dark ? 0.72 : 0.59, out = {}, taken = [];
+  for (const id of ids) {
+    const src = coverColor(id);
+    const hash = [...id].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) >>> 0, 7);
+    // Palette de repli : on part de la teinte donnée par l'identifiant (stable d'une semaine à l'autre).
+    const fall = FALLBACK_H.map((_, k) => ({ L, C: 0.11, H: FALLBACK_H[(hash + k) % FALLBACK_H.length] }));
+    const shifted = (c) => [0, -0.12, 0.12].map((dl) => ({ ...c, L: c.L + dl }));
+    // Jaquette assez colorée (chroma 0,07 au moins) : sa teinte, chroma ramenée entre 0,07 et 0,11.
+    let own = src && src.C >= 0.07 ? { L, C: Math.min(0.11, Math.max(0.07, src.C)), H: src.H } : null;
+    // Près de l'orange : chroma 0,07 et un peu plus sombre, pour une terre cuite plutôt qu'un orange.
+    if (own && Math.min(Math.abs(own.H - accentH), 360 - Math.abs(own.H - accentH)) < 25) own = { ...own, C: Math.min(own.C, 0.07), L: own.L - 0.04 };
+    // Sa couleur, plus claire ou plus sombre, puis la palette ; sans couleur à lui, la palette, puis sa teinte plus claire ou plus sombre.
+    const candidates = (own ? [...shifted(own), ...fall] : [...fall, ...shifted(fall[0])]).map(hexOf);
+    const hex = candidates.find((x) => apart(x, taken)) || candidates[0];
+    taken.push(hex);
+    out[id] = hex;
+  }
+  return out;
+}
 const gameName = (T, id, size = 'lead', weight = 500) => h('span', { $: { title: games[id].name }, ...text(T, size, { fontWeight: weight, color: T.color.textPrimary, ...ellipsis }) }, t(games[id].name));
 
 // ── Structure commune ─────────────────────────────────────────────────────
@@ -143,7 +201,40 @@ const FULL_DAY = { 'lun.': 'lundi', 'mar.': 'mardi', 'mer.': 'mercredi', 'jeu.':
 // Dès qu'une colonne atteint 100 h, les valeurs s'écrivent en heures arrondies, sans unité, comme sur le graphique des douze mois ; sinon, au-dessus d'une barre de moins d'une minute : « < 1 min ».
 // `caption` (« Par jour, en heures ») est alors écrit au-dessus du graphique, à la place de la marge : rien ne se décale (voir `roundedHours`).
 export const roundedHours = (items, compact = false) => compact || items.some((d) => (d.min || 0) >= 6000);
-export function bars(T, items, { height = 140, ariaLabel, maxBarW = 64, compact = false, slots = 0, padStart = false, caption = '' } = {}) {
+// split (#115) : { byGame: [{ game, days }], tints } découpe chaque barre par jeu, du plus joué de la semaine (en bas) au moins joué,
+// chaque segment à la teinte de son jeu. L'orange quitte les barres : aujourd'hui est marqué par un trait orange de 3 px, 2 px sous l'axe.
+const SEG_GAP = 2;
+// Segments d'un jour : chaque jeu de la liste visible (« Les plus joués ») a le sien, d'au moins 3 px ; les jeux hors de la liste
+// se regroupent en un seul segment gris, en haut : le gris veut dire « et N autres jeux », rien d'autre.
+export function daySegments(d, i, split) {
+  const all = split.byGame.map((g) => ({ game: g.game, min: g.days[i] || 0 })).filter((p) => p.min > 0);
+  const own = all.filter((p) => split.tints[p.game]);
+  const folded = all.filter((p) => !own.includes(p));
+  const rest = folded.length ? d.min - own.reduce((a, p) => a + p.min, 0) : 0;
+  return { own, folded, rest };
+}
+const restName = (folded, alone) => (folded.length === 1 ? games[folded[0].game].name : alone ? plural(folded.length, 'jeu', 'jeux') : others(folded.length));
+function splitBar(T, d, i, split, capW, barH, hot) {
+  const C = T.color;
+  const { own, folded, rest } = daySegments(d, i, split);
+  const parts = [...own.map((p) => ({ ...p, title: `${games[p.game].name}${NB}: ${dur(p.min)}` })), ...(rest > 0.5 ? [{ game: null, min: rest, title: `${restName(folded, own.length === 0)}${NB}: ${dur(rest)}` }] : [])];
+  // 3 px par segment d'abord, puis le reste au prorata (plus forts restes) : les segments font exactement la barre, jamais plus.
+  const room = barH - SEG_GAP * (parts.length - 1);
+  const free = room - 3 * parts.length;
+  const share = parts.map((p) => (p.min / d.min) * free);
+  const px = share.map(Math.floor);
+  const order = share.map((v, k) => [v - px[k], k]).sort((a, b) => b[0] - a[0]);
+  for (let k = 0; k < free - px.reduce((a, v) => a + v, 0); k++) px[order[k][1]] += 1;
+  const segs = parts.map((p, k) => ({ ...p, px: 3 + px[k] }));
+  const color = (p) => {
+    const tint = p.game && split.tints[p.game];
+    return tint || C.dataBar;
+  };
+  const n = segs.length;
+  return h('div', { $: { class: 'bar' }, ...capW, height: barH, display: 'flex', flexDirection: 'column-reverse', gap: SEG_GAP },
+    ...segs.map((p, k) => h('div', { $: { title: p.title }, height: p.px, flex: 'none', background: color(p), borderRadius: k === n - 1 ? `${T.radius.sm}px ${T.radius.sm}px 0 0` : 0 })));
+}
+export function bars(T, items, { height = 140, ariaLabel, maxBarW = 64, compact = false, slots = 0, padStart = false, caption = '', split = null } = {}) {
   const C = T.color;
   const rounded = roundedHours(items, compact);
   const max = Math.max(60, ...items.map((d) => d.min || 0));
@@ -153,7 +244,9 @@ export function bars(T, items, { height = 140, ariaLabel, maxBarW = 64, compact 
   const pad = Array.from({ length: Math.max(0, slots - items.length) }, () => h('span', colStyle));
   const name = (d) => d.full || FULL_DAY[d.d] || d.d || d.w;
   const top = `${T.radius.sm}px ${T.radius.sm}px 0 0`;
-  const cells = items.map((d) => {
+  // Une journée courte à plusieurs jeux grandit juste assez pour 3 px par segment : la valeur reste au-dessus.
+  const segCount = (d, i) => { const { own, rest } = daySegments(d, i, split); return own.length + (rest > 0.5 ? 1 : 0); };
+  const cells = items.map((d, i) => {
     const hot = d.today || d.current;
     const val = d.min === null ? '' : !rounded ? (d.min > 0 && d.min < 1 ? `<${NB}1${NB}min` : dur(d.min)) : d.min === 0 ? '0' : d.min < 30 ? `<${NB}1` : grp(Math.round(d.min / 60));
     const fill = hot ? C.accent : C.dataBar;
@@ -163,14 +256,27 @@ export function bars(T, items, { height = 140, ariaLabel, maxBarW = 64, compact 
       ? h('div', { ...capW, height: 2, background: hot ? C.accent : C.dataBarMuted })
       : d.selected
         ? h('div', { ...capW, height: (barH || 2) + 3, boxSizing: 'border-box', display: 'flex', padding: '1px 1px 0', border: `2px solid ${C.textPrimary}`, borderBottom: 'none', borderRadius: `${T.radius.sm + 3}px ${T.radius.sm + 3}px 0 0` }, h('div', { $: { class: 'bar' }, flex: 1, background: d.min === 0 && !hot ? C.dataBarMuted : fill, borderRadius: top }))
+        : split && d.min > 0 ? splitBar(T, d, i, split, capW, Math.max(barH, segCount(d, i) * 3 + (segCount(d, i) - 1) * SEG_GAP), hot)
         : h('div', { $: { class: 'bar' }, ...capW, height: barH, background: fill, borderRadius: top });
     return col({ ...(d.min === null ? {} : { $: { title: `${name(d)} : ${dur(d.min)}` } }), ...colStyle, alignSelf: 'stretch', justifyContent: 'flex-end', alignItems: 'stretch', gap: T.space[1], ...(d.hover ? { background: C.bgHover, borderRadius: top } : {}) },
       h('span', { display: 'flex', justifyContent: 'center', minHeight: 16, whiteSpace: 'nowrap', ...text(T, 'caption', { lineHeight: 1.3, fontWeight: hot || d.selected ? 600 : 400, color: hot || d.selected ? C.textPrimary : C.textSecondary, fontVariantNumeric: 'tabular-nums' }) }, t(val)),
       bar);
   });
-  const labels = items.map((d) => { const strong = d.today || d.current || d.selected; return h('span', { ...colStyle, display: 'flex', justifyContent: 'center' },
+  const mark = !!split;
+  const labels = items.map((d) => { const strong = d.today || d.current || d.selected; return h('span', { ...colStyle, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 },
+    mark && h('span', { $: { 'aria-hidden': 'true' }, ...capW, height: 3, marginTop: 2, background: d.today ? C.accent : 'transparent', borderRadius: 1 }),
     h('span', { whiteSpace: 'nowrap', padding: '2px 4px', borderRadius: T.radius.sm, ...(d.focus ? { boxShadow: focusRing(T) } : {}), ...text(T, 'caption', { fontWeight: strong ? 600 : 400, color: strong ? C.textPrimary : C.textTertiary }) }, t(d.d || d.w))); });
-  const spoken = items.filter((d) => d.min !== null).map((d) => `${name(d)} : ${durAria(d.min)}${d.today ? ' (aujourd’hui)' : ''}${d.selected ? ' (jour affiché)' : ''}`).join(', ');
+  // Lu à voix haute : jour, total, puis les jeux du plus joué au moins joué ce jour-là, comme les segments (« dont A : 1 heure et B : 30 minutes »).
+  const andList = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} et ${xs[xs.length - 1]}`);
+  const parts = (d, i) => {
+    const { own, folded, rest } = daySegments(d, i, split);
+    if (own.length === 0 && folded.length > 1) return `, sur ${plural(folded.length, 'jeu', 'jeux')}`;
+    const named = own.map((p) => ({ s: `${games[p.game].name}${NB}: ${durAria(p.min)}`, min: p.min }));
+    if (rest > 0.5) named.push({ s: `${restName(folded, own.length === 0)}${NB}: ${durAria(rest)}`, min: rest, last: true });
+    const one = own.length + folded.length === 1;
+    return one ? `, sur ${games[(own[0] || folded[0]).game].name}` : `, dont ${andList(named.sort((a, b) => (a.last ? 1 : b.last ? -1 : b.min - a.min)).map((x) => x.s))}`;
+  };
+  const spoken = items.map((d, i) => [d, i]).filter(([d]) => d.min !== null).map(([d, i]) => `${name(d)}${NB}: ${durAria(d.min)}${d.today ? ' (aujourd’hui)' : ''}${d.selected ? ' (jour affiché)' : ''}${split && d.min > 0 ? parts(d, i) : ''}`).join(split ? `${NB}; ` : ', ');
   return col({ gap: T.space[1] },
     rounded && !compact && caption && h('span', { minHeight: 16, marginBottom: T.space[2], ...text(T, 'caption', { color: C.textTertiary }) }, t(caption)),
     h('div', { $: { role: 'img', 'aria-label': `${ariaLabel}. ${spoken}` }, display: 'flex', alignItems: 'flex-end', gap, height: height + 24, borderBottom: `1px solid ${C.borderStrong}` }, ...(padStart ? [...pad, ...cells] : [...cells, ...pad])),
@@ -183,7 +289,7 @@ export function bars(T, items, { height = 140, ariaLabel, maxBarW = 64, compact 
 export const moreSlot = (T, shown, name) => h('span', { $: shown ? {} : { 'aria-hidden': 'true' }, display: 'flex', alignItems: 'center', width: 32, height: 0, flex: 'none' }, shown && button(T, 'ghost', '', { ic: 'more', aria: name ? `Corriger ${name}` : 'Corriger', tip: 'Corriger' }));
 // « et N autres jeux » déplie la liste sur place (la page s'allonge) ; « Réduire la liste » la referme. Pas de nouvel écran.
 const expander = (T, s, open) => h('button', { $: { type: 'button', 'aria-expanded': String(open) }, alignSelf: 'flex-start', display: 'inline-flex', alignItems: 'center', gap: T.space[1], minHeight: 32, padding: 0, border: 'none', background: 'transparent', cursor: 'pointer', whiteSpace: 'nowrap', ...text(T, 'small', { fontWeight: 500, color: T.color.textSecondary }) }, t(s), icon(open ? 'chevronUp' : 'chevronDown', 14));
-function rankList(T, all, top, period = 'cette semaine', expanded = false) {
+function rankList(T, all, top, period = 'cette semaine', expanded = false, split = null) {
   const C = T.color;
   const list = expanded ? all : all.slice(0, top);
   const rest = all.length - Math.min(top, all.length);
@@ -195,7 +301,7 @@ function rankList(T, all, top, period = 'cette semaine', expanded = false) {
         col({ gap: T.space[2], flex: 1, minWidth: 0 },
           row({ gap: T.space[2], alignItems: 'baseline' }, h('span', { flex: 1, minWidth: 0, display: 'flex' }, gameName(T, it.game)), moreSlot(T), D(T, it.min, T.type.lead)),
           h('div', { $: { 'aria-hidden': 'true' }, height: 4, background: C.dataTrack, borderRadius: T.radius.sm },
-            h('div', { $: { class: 'share' }, width: `${Math.round((it.min / max) * 100)}%`, minWidth: 2, height: 4, background: C.dataBar, borderRadius: T.radius.sm }))))))),
+            h('div', { $: { class: 'share' }, width: `${Math.round((it.min / max) * 100)}%`, minWidth: 2, height: 4, background: (split && split.tints[it.game]) || C.dataBar, borderRadius: T.radius.sm }))))))),
     rest > 0 && h('div', { marginTop: T.space[1], display: 'flex' }, expander(T, expanded ? 'Réduire la liste' : `et ${others(rest)} ${period}`, expanded)));
 }
 
@@ -221,7 +327,9 @@ export function readyCard(T, waiting = 0) {
     h('div', { display: 'flex', alignItems: 'center', gap: T.space[2], paddingTop: T.space[3], borderTop: `1px solid ${C.borderSubtle}`, ...text(T, 'caption', { color: C.textTertiary }) }, icon('lock', 14), h('span', {}, t('Les temps de jeu restent sur cet ordinateur.'))));
 }
 // top : 5 jeux, 4 quand la fenêtre fait moins de 740 px de haut, pour que le lien reste visible sans défiler.
-export function home(T, { playing = now.playing, empty = library.length === 0, top = 5, expanded = false, waiting = 0 } = {}) {
+export function home(T, { playing = now.playing, empty = library.length === 0, top = 5, expanded = false, waiting = 0, split: splitBars = true } = {}) {
+  const shownGames = now.weekByGame.slice(0, expanded ? undefined : top);
+  const split = splitBars && { byGame: now.weekByGame, tints: assignTints(T, shownGames.map((g) => g.game)) };
   const C = T.color;
   const cmp = compare(now.weekMin, now.lastWeekMin, 'que la semaine dernière à ce stade');
   const shown = now.todayGames.slice(0, 2);
@@ -242,7 +350,7 @@ export function home(T, { playing = now.playing, empty = library.length === 0, t
     : [label(T, 'Aujourd’hui'), D(T, now.todayMin, T.type.hero, { optical: true }),
        // Trois lignes réservées : le graphique ne descend pas quand le premier jeu du jour arrive.
        h('div', { minHeight: 57 }, todayLines),
-       h('div', { marginTop: roundedHours(now.weekDays) ? 0 : T.space[6] }, bars(T, now.weekDays, { ariaLabel: 'Temps de jeu par jour cette semaine', caption: 'Par jour, en heures' }))];
+       h('div', { marginTop: roundedHours(now.weekDays) ? 0 : T.space[6] }, bars(T, now.weekDays, { ariaLabel: split ? 'Temps de jeu par jour et par jeu, cette semaine' : 'Temps de jeu par jour cette semaine', caption: 'Par jour, en heures', split }))];
   const right = empty
     ? [label(T, 'Cette semaine'), D(T, 0, T.type.display, { optical: true }),
        h('div', { minHeight: 18 }),
@@ -250,7 +358,7 @@ export function home(T, { playing = now.playing, empty = library.length === 0, t
     : [label(T, 'Cette semaine'), D(T, now.weekMin, T.type.display, { optical: true }),
        h('div', { minHeight: 18, ...text(T, 'small', { color: C.textSecondary }) }, cmp ? t(cmp) : ''),
        h('div', { marginTop: T.space[4] }, label(T, 'Les plus joués', { fontSize: T.type.small, marginBottom: T.space[1] }),
-         now.weekByGame.length ? rankList(T, now.weekByGame, top, 'cette semaine', expanded) : h('div', { paddingTop: T.space[2] }, emptyNote(T, 'Aucun jeu lancé cette semaine pour l’instant.')))];
+         now.weekByGame.length ? rankList(T, now.weekByGame, top, 'cette semaine', expanded, split) : h('div', { paddingTop: T.space[2] }, emptyNote(T, 'Aucun jeu lancé cette semaine pour l’instant.')))];
   return shell(T, 'Accueil', playing, { topBar: empty ? { unknownCount: waiting } : undefined },
     h('main', container(`${T.space[8]}px ${T.space[8]}px ${T.space[5]}px`),
       twoCols(T, col({ ...LEFT, gap: T.space[3] }, ...left), col({ ...RIGHT, gap: T.space[3] }, ...right))));

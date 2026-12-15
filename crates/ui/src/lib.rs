@@ -44,6 +44,7 @@ mod shell;
 mod strip;
 mod tab;
 mod text;
+mod tint;
 mod toggle;
 mod tooltip;
 

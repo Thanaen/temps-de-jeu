@@ -428,6 +428,7 @@ impl History {
                         active: slot.active,
                         current: slot.current,
                         selected: slot.selected,
+                        parts: Vec::new(),
                     })
                     .collect();
                 let select = Self::on_select(cx);
@@ -445,6 +446,7 @@ impl History {
                                 select(dates[index], window, cx);
                             }),
                         }),
+                        tints: None,
                     },
                     i18n,
                     colors,
@@ -460,6 +462,7 @@ impl History {
                         active: slot.active,
                         current: slot.current,
                         selected: false,
+                        parts: Vec::new(),
                     })
                     .collect();
                 // Le suivi a commencé cette année : les mois d'avant n'ont
@@ -484,6 +487,7 @@ impl History {
                             columns: &columns,
                             bar_max_width: size::CHART_BAR_MAX_WIDTH_HISTORY,
                             select: None,
+                            tints: None,
                         },
                         i18n,
                         colors,
@@ -614,6 +618,7 @@ impl History {
         };
         let list = div().flex().flex_col().child(rank_list(
             &games[..shown],
+            None,
             i18n,
             colors,
             cx.global::<Covers>(),

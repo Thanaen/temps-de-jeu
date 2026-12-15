@@ -1,12 +1,14 @@
 //! La liste des jeux les plus joués, sur l'accueil et dans l'Historique :
 //! jaquette, nom, durée et barre de part, du plus joué au moins joué.
 
+use std::collections::HashMap;
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Div, FontWeight, InteractiveElement as _, ParentElement as _, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, div, px, relative,
+    Div, FontWeight, InteractiveElement as _, ParentElement as _, Rgba, Role, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, div, px, relative,
 };
-use tdj_store::GameTotal;
+use tdj_store::{GameId, GameTotal};
 
 use crate::cover::Covers;
 use crate::duration::{DurationStyle, duration};
@@ -28,6 +30,7 @@ fn rank_row(
     index: usize,
     game: &GameTotal,
     top: std::time::Duration,
+    tint: Option<Rgba>,
     i18n: &I18n,
     colors: &Colors,
     covers: &Covers,
@@ -87,15 +90,18 @@ fn rank_row(
                                 .w(relative(share.clamp(0., 1.)))
                                 .min_w(px(2.))
                                 .rounded(radius::SM)
-                                .bg(colors.data_bar),
+                                .bg(tint.unwrap_or(colors.data_bar)),
                         ),
                 ),
         )
 }
 
-/// La liste des jeux les plus joués, du plus joué au moins joué.
+/// La liste des jeux les plus joués, du plus joué au moins joué. Sur
+/// l'accueil, la barre de part de chaque jeu est à sa couleur (`tints`) :
+/// la liste sert de légende aux barres de la semaine (#115).
 pub fn rank_list(
     games: &[GameTotal],
+    tints: Option<&HashMap<GameId, Rgba>>,
     i18n: &I18n,
     colors: &Colors,
     covers: &Covers,
@@ -109,10 +115,8 @@ pub fn rank_list(
         .aria_label(SharedString::from(i18n.text(Text::HomeTop)))
         .flex()
         .flex_col()
-        .children(
-            games
-                .iter()
-                .enumerate()
-                .map(|(i, game)| rank_row(i, game, top, i18n, colors, covers)),
-        )
+        .children(games.iter().enumerate().map(|(i, game)| {
+            let tint = tints.and_then(|tints| tints.get(&game.id).copied());
+            rank_row(i, game, top, tint, i18n, colors, covers)
+        }))
 }

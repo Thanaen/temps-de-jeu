@@ -204,6 +204,16 @@ fn a_merged_game_shows_the_cover_of_the_game_that_absorbed_it() {
             (copy, "1-1000.jpg".to_owned())
         ]
     );
+    // Neutre : pas de teinte ; colorée : sous le jeu et sa copie fusionnée.
+    assert!(read.cover_tints().unwrap().is_empty());
+    let red = CoverTint {
+        hue: 29.0,
+        chroma: 0.25,
+    };
+    store.set_cover_tint("1-1000.jpg", Some(red)).unwrap();
+    let mut tints = read.cover_tints().unwrap();
+    tints.sort_by_key(|(game, _)| *game);
+    assert_eq!(tints, [(hades, red), (copy, red)]);
 }
 
 #[test]

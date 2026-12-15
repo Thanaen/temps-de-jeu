@@ -61,6 +61,22 @@ fn templates() -> Vec<Template<'static>> {
             date: "lundi 30 novembre",
             duration: "1 h 00",
         },
+        Template::ChartDayParts {
+            day: "lundi 30 novembre : 1 h 00",
+            parts: "Astérie : 40 min et Orbite basse : 20 min",
+        },
+        Template::ChartDayOne {
+            day: "lundi 30 novembre : 1 h 00",
+            name: "Astérie",
+        },
+        Template::ListAnd {
+            items: "Astérie, Orbite basse",
+            last: "2 autres jeux",
+        },
+        Template::ListSemicolon {
+            items: "lundi 30 novembre : 1 h 00, sur Astérie",
+            next: "mardi 1 décembre : 20 min",
+        },
         Template::NamedDuration {
             name: "Astérie",
             duration: "1 h 00",
