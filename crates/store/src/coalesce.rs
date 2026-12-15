@@ -8,9 +8,13 @@
 //! Un jeu fermé puis relancé presque aussitôt (mise à jour, plantage,
 //! lanceur qui redémarre le client) reste aussi une seule session : deux
 //! sessions séparées de moins de [`RELAUNCH_GAP`] n'en font qu'une.
-//! La fusion donne le même résultat à chaque passage, et le même qu'on la
-//! fasse en une fois ou une clôture après l'autre : l'agent la lance à
-//! chaque démarrage, et pour le jeu d'une session chaque fois qu'il la clôt.
+//! La fusion donne le même résultat à chaque passage. L'agent la lance à
+//! chaque démarrage, et pour le jeu d'une session chaque fois qu'il la clôt :
+//! les temps sont alors ceux d'une fusion en une fois, tant qu'aucune ligne
+//! ne chevauche une session déjà fusionnée. Sinon (un non reconnu promu jeu
+//! qui tournait à côté), la session fusionnée compte comme une seule ligne
+//! et ses écarts de relance, moins de 2 minutes chacun, peuvent revenir
+//! dans le temps lancé.
 
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use tdj_core::model::{Precision, SessionId};
