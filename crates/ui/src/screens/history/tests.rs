@@ -807,3 +807,74 @@ fn a_period_that_ends_is_compared_with_the_whole_one_before(cx: &mut TestAppCont
     // Tout novembre : 29 + 96 minutes.
     assert_eq!(visible(&december.compare), "Autant qu’en novembre");
 }
+
+/// Un samedi chargé : vingt sessions, plus qu'il n'en tient à la hauteur
+/// minimale de la fenêtre, après une soirée de vendredi.
+fn a_busy_saturday(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
+    let starts: Vec<String> = (0..20)
+        .map(|n| format!("2026-12-05T{:02}:{:02}:00", n / 2, (n % 2) * 30))
+        .collect();
+    let mut sessions: Vec<_> = starts
+        .iter()
+        .map(|start| ("Astérie", start.as_str(), 20))
+        .collect();
+    sessions.push(("Orbite basse", "2026-12-04T21:30:00", 88));
+    let (fixture, cx) = open(cx, SATURDAY_EVENING, &sessions);
+    cx.simulate_resize(gpui::size(gpui::px(820.), gpui::px(660.)));
+    cx.run_until_parked();
+    (fixture, cx)
+}
+
+fn scroll_list(cx: &mut VisualTestContext) {
+    let list = cx
+        .debug_bounds("history-session-0")
+        .expect("la liste est à l'écran");
+    cx.simulate_event(gpui::ScrollEvent {
+        position: list.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-300.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn only_the_session_list_scrolls(cx: &mut TestAppContext) {
+    let (fixture, cx) = a_busy_saturday(cx);
+    let day = cx.debug_bounds("history-day-1").unwrap();
+    let first = cx.debug_bounds("history-session-0").unwrap();
+    scroll_list(cx);
+    let offset = fixture
+        .history
+        .read_with(cx, |history, _| history.scroll_y());
+    assert!(offset < gpui::px(0.), "la liste n'a pas défilé");
+    // Le calendrier n'a pas bougé ; la première session est montée.
+    assert_eq!(cx.debug_bounds("history-day-1").unwrap(), day);
+    let moved = cx.debug_bounds("history-session-0").unwrap();
+    assert_eq!(moved.origin.y, first.origin.y + offset);
+}
+
+#[gpui::test]
+fn choosing_another_day_brings_the_list_back_to_the_top(cx: &mut TestAppContext) {
+    let (fixture, cx) = a_busy_saturday(cx);
+    scroll_list(cx);
+    let offset = |cx: &mut VisualTestContext| {
+        fixture
+            .history
+            .read_with(cx, |history, _| history.scroll_y())
+    };
+    assert!(offset(cx) < gpui::px(0.));
+    click(cx, "history-day-4");
+    assert_eq!(shown_screen(&fixture, cx).selected, date(2026, 12, 4));
+    assert_eq!(offset(cx), gpui::px(0.));
+}
+
+#[gpui::test]
+fn the_week_bars_leave_the_list_where_the_calendar_left_it(cx: &mut TestAppContext) {
+    let (fixture, cx) = a_busy_saturday(cx);
+    let month = cx.debug_bounds("history-session-0").unwrap();
+    fixture
+        .history
+        .update(cx, |history, cx| history.show(View::Week, cx));
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("history-session-0").unwrap(), month);
+}

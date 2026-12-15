@@ -1,4 +1,4 @@
-//! Les morceaux de l'Historique : le total de la période et la liste des
+//! Les morceaux de l'Historique : le total de la période et les lignes des
 //! sessions du jour choisi.
 
 use gpui::prelude::FluentBuilder as _;
@@ -21,7 +21,7 @@ use crate::theme::{Colors, radius, size, space, type_size};
 
 /// Le fond du survol d'une ligne déborde de 12 px de chaque côté ; le contenu
 /// ne bouge pas.
-const ROW_BLEED: gpui::Pixels = px(12.);
+pub(super) const ROW_BLEED: gpui::Pixels = px(12.);
 
 /// Place du bouton « … » d'une session, réservée (DESIGN.md, règle 1).
 const MORE_WIDTH: gpui::Pixels = px(32.);
@@ -157,24 +157,19 @@ fn session_row(
         )
 }
 
-/// Les sessions du jour, dans l'ordre où elles ont commencé. `on_open`
-/// reçoit le rang de la ligne cliquée.
-pub fn session_list(
+/// Les lignes des sessions du jour, dans l'ordre où elles ont commencé.
+/// `on_open` reçoit le rang de la ligne cliquée.
+pub fn session_rows(
     rows: &[Row<'_>],
     focus: &[FocusHandle],
     i18n: &I18n,
     colors: &Colors,
     covers: &Covers,
     on_open: impl Fn(usize, &mut Window, &mut App) + Clone + 'static,
-) -> Stateful<Div> {
-    div()
-        .id("history-sessions")
-        .role(Role::List)
-        .aria_label(SharedString::from(i18n.text(Text::GameSessions)))
-        .mt(space::S1)
-        .flex()
-        .flex_col()
-        .children(rows.iter().enumerate().map(|(index, row)| {
+) -> Vec<Stateful<Div>> {
+    rows.iter()
+        .enumerate()
+        .map(|(index, row)| {
             let on_open = on_open.clone();
             session_row(
                 index,
@@ -185,5 +180,6 @@ pub fn session_list(
                 covers,
                 move |_, window, cx| on_open(index, window, cx),
             )
-        }))
+        })
+        .collect()
 }
