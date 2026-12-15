@@ -75,6 +75,25 @@ pub(super) fn saved(dir: &Path, files: &[String]) {
 /// en-tête : plus large que [`COVER_SAVED_WIDTH`] une fois tournée selon
 /// ses EXIF, fixe, et de taille raisonnable.
 fn wide_decoder<'a, R: BufRead + Seek + 'a>(
+    reader: R,
+    format: ImageFormat,
+) -> Option<Box<dyn ImageDecoder + 'a>> {
+    let mut decoder = decoder(reader, format)?;
+    let (width, height) = decoder.dimensions();
+    let turned = matches!(
+        decoder.orientation().ok()?,
+        Orientation::Rotate90
+            | Orientation::Rotate270
+            | Orientation::Rotate90FlipH
+            | Orientation::Rotate270FlipH
+    );
+    let shown_width = if turned { height } else { width };
+    (shown_width > COVER_SAVED_WIDTH).then_some(decoder)
+}
+
+/// Le décodeur de l'image, après lecture de son seul en-tête, si elle est
+/// fixe et de taille raisonnable.
+pub(super) fn decoder<'a, R: BufRead + Seek + 'a>(
     mut reader: R,
     format: ImageFormat,
 ) -> Option<Box<dyn ImageDecoder + 'a>> {
@@ -99,20 +118,8 @@ fn wide_decoder<'a, R: BufRead + Seek + 'a>(
     limits.max_alloc = Some(MAX_DECODED);
     let mut reader = ImageReader::with_format(reader, format);
     reader.limits(limits);
-    let mut decoder = reader.into_decoder().ok()?;
-    if decoder.total_bytes() > MAX_DECODED {
-        return None;
-    }
-    let (width, height) = decoder.dimensions();
-    let turned = matches!(
-        decoder.orientation().ok()?,
-        Orientation::Rotate90
-            | Orientation::Rotate270
-            | Orientation::Rotate90FlipH
-            | Orientation::Rotate270FlipH
-    );
-    let shown_width = if turned { height } else { width };
-    (shown_width > COVER_SAVED_WIDTH).then(|| Box::new(decoder) as Box<dyn ImageDecoder + 'a>)
+    let decoder = reader.into_decoder().ok()?;
+    (decoder.total_bytes() <= MAX_DECODED).then(|| Box::new(decoder) as Box<dyn ImageDecoder + 'a>)
 }
 
 /// Vérifie les blocs du fichier WebP avant de le confier au décodeur, qui

@@ -414,7 +414,8 @@ fn merged(f: &mut Fixture) -> Merged {
         .connection()
         .execute_batch(&format!(
             "INSERT INTO prior_time VALUES ({a}, 'steam', 3600000, 0);
-             INSERT INTO game_metadata VALUES ({a}, 'Astérie', NULL, 'fetched', 0);",
+             INSERT INTO game_metadata (game_id, official_name, cover_file, status, last_attempt_at)
+                 VALUES ({a}, 'Astérie', NULL, 'fetched', 0);",
             a = asterie.0
         ))
         .unwrap();

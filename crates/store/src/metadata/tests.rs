@@ -228,3 +228,54 @@ fn only_the_given_launchers_are_asked_in_their_order() {
     );
     assert_eq!(asked(&store, 0, &[]), None);
 }
+
+fn tints(store: &Store) -> Vec<(Option<String>, Option<f64>, Option<f64>)> {
+    store
+        .connection()
+        .prepare("SELECT cover_file, cover_hue, cover_chroma FROM game_metadata ORDER BY game_id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+/// La teinte suit la jaquette : calculée une fois, gardée tant que le
+/// fichier reste, oubliée quand il change.
+#[test]
+fn a_cover_tint_is_kept_until_the_cover_changes() {
+    let (_dir, mut store) = store();
+    let hades = game(&mut store, "Hades", steam(), "1");
+    let trap = game(&mut store, "Trap", steam(), "2");
+    store
+        .set_metadata(hades, &fetched("Hades", Some("1.jpg")), 0)
+        .unwrap();
+    store.set_metadata(trap, &fetched("Trap", None), 0).unwrap();
+    assert_eq!(store.untinted_covers().unwrap(), ["1.jpg"]);
+
+    let red = CoverTint {
+        hue: 29.0,
+        chroma: 0.25,
+    };
+    store.set_cover_tint("1.jpg", red).unwrap();
+    // Une jaquette que la base ne cite plus n'est pas écrite.
+    store.set_cover_tint("0.jpg", CoverTint::NEUTRAL).unwrap();
+    assert!(store.untinted_covers().unwrap().is_empty());
+    assert_eq!(
+        tints(&store),
+        [
+            (Some("1.jpg".into()), Some(29.0), Some(0.25)),
+            (None, None, None),
+        ]
+    );
+
+    // La même jaquette redonnée garde sa teinte ; une autre la perd.
+    store
+        .set_metadata(hades, &fetched("Hades", Some("1.jpg")), 1)
+        .unwrap();
+    assert!(store.untinted_covers().unwrap().is_empty());
+    store
+        .set_metadata(hades, &fetched("Hades", Some("1-2.jpg")), 2)
+        .unwrap();
+    assert_eq!(store.untinted_covers().unwrap(), ["1-2.jpg"]);
+}

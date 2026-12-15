@@ -19,6 +19,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
 use tdj_core::model::{GameId, Launcher};
+use tdj_core::tint::CoverTint;
 use tdj_launchers::heroic::Heroic;
 use tdj_launchers::lutris::Lutris;
 use tdj_net::metadata::{Cover, Fetched, ImageFormat, Metadata, Shop};
@@ -27,6 +28,7 @@ use tdj_store::{MetadataOutcome, MetadataRequest, Store};
 use crate::report;
 
 mod shrink;
+mod tint;
 
 /// Âge sous lequel un fichier temporaire est celui d'une écriture en cours.
 const WRITING: Duration = Duration::from_secs(60);
@@ -57,25 +59,29 @@ pub struct Covers {
     idle_until: i64,
     /// « Accès à Internet », partagé avec la requête en cours (FR-036).
     online: Arc<AtomicBool>,
+    /// Les teintes des jaquettes (#115), calculées sur un fil à part.
+    tints: Option<Receiver<(String, CoverTint)>>,
+    /// Une jaquette est arrivée pendant ce calcul : à reprendre ensuite.
+    retint: bool,
 }
 
 impl Covers {
     /// Retire du dossier les jaquettes que la base ne cite plus : celles des
     /// jeux supprimés depuis.
     pub fn new(store: &Store, dir: PathBuf, fetch: Fetch) -> Covers {
-        let covers = Covers {
+        let mut covers = Covers {
             dir,
             fetch,
             pending: None,
             idle_until: i64::MIN,
             online: Arc::new(AtomicBool::new(false)),
+            tints: None,
+            retint: false,
         };
         // Jaquettes d'une version d'avant, encore à leur taille d'origine :
-        // réduites une fois, à côté du suivi.
-        if let Some(files) = covers.sweep(store) {
-            let dir = covers.dir.clone();
-            std::thread::spawn(move || shrink::saved(&dir, &files));
-        }
+        // réduites une fois, à côté du suivi, avant d'en lire la teinte.
+        let saved = covers.sweep(store);
+        covers.tint(store, saved);
         covers
     }
 
@@ -108,19 +114,22 @@ impl Covers {
     }
 
     /// À chaque sondage : range la réponse arrivée, puis, si l'accès à
-    /// Internet est ouvert, demande le jeu suivant. Rend `true` si un nom ou
-    /// une jaquette vient d'arriver.
+    /// Internet est ouvert, demande le jeu suivant. Rend `true` si un nom,
+    /// une jaquette ou la teinte d'une jaquette vient d'arriver.
     pub fn poll(&mut self, store: &Store, now_ms: i64, online: bool) -> bool {
         self.set_online(online);
-        let mut named = false;
+        let mut named = self.keep_tints(store);
         if let Some((request, pending)) = &self.pending {
             match pending.try_recv() {
                 Ok(answer) => {
                     let request = request.clone();
                     self.pending = None;
-                    named = self.keep(store, &request, answer, now_ms);
+                    if self.keep(store, &request, answer, now_ms) {
+                        named = true;
+                        self.tint(store, None);
+                    }
                 }
-                Err(TryRecvError::Empty) => return false,
+                Err(TryRecvError::Empty) => return named,
                 Err(TryRecvError::Disconnected) => {
                     self.pending = None;
                     report("jaquette : requête interrompue");
@@ -143,6 +152,61 @@ impl Covers {
         self.pending = None;
         self.idle_until = i64::MIN;
         self.sweep(store);
+    }
+
+    /// Sur un fil à part, réduit les jaquettes `to_shrink`, puis lit la
+    /// teinte de celles qui n'en ont pas. Si ce fil tourne déjà, il
+    /// reprendra une fois fini.
+    fn tint(&mut self, store: &Store, to_shrink: Option<Vec<String>>) {
+        if self.tints.is_some() {
+            self.retint = true;
+            return;
+        }
+        let files = store
+            .untinted_covers()
+            .inspect_err(|e| report(format!("jaquette : {e}")))
+            .unwrap_or_default();
+        if files.is_empty() && to_shrink.is_none() {
+            return;
+        }
+        let (send, tints) = mpsc::channel();
+        let dir = self.dir.clone();
+        std::thread::spawn(move || {
+            if let Some(saved) = to_shrink {
+                shrink::saved(&dir, &saved);
+            }
+            for file in files {
+                let tint = tint::of_file(&dir.join(&file));
+                if send.send((file, tint)).is_err() {
+                    return;
+                }
+            }
+        });
+        self.tints = Some(tints);
+    }
+
+    /// Range les teintes arrivées ; vrai s'il y en a.
+    fn keep_tints(&mut self, store: &Store) -> bool {
+        let Some(tints) = &self.tints else {
+            return false;
+        };
+        let mut kept = false;
+        loop {
+            match tints.try_recv() {
+                Ok((file, tint)) => match store.set_cover_tint(&file, tint) {
+                    Ok(()) => kept = true,
+                    Err(e) => report(format!("jaquette : {e}")),
+                },
+                Err(TryRecvError::Empty) => return kept,
+                Err(TryRecvError::Disconnected) => {
+                    self.tints = None;
+                    if std::mem::take(&mut self.retint) {
+                        self.tint(store, None);
+                    }
+                    return kept;
+                }
+            }
+        }
     }
 
     fn ask_next(&mut self, store: &Store, now_ms: i64) {

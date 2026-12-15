@@ -226,7 +226,8 @@ mod tests {
         f.sql(&format!(
             "UPDATE game SET merged_into = {g} WHERE id = {m};
              INSERT INTO prior_time VALUES ({g}, 'steam', 3600000, 0);
-             INSERT INTO game_metadata VALUES ({g}, 'Hades', NULL, 'fetched', 0);
+             INSERT INTO game_metadata (game_id, official_name, cover_file, status, last_attempt_at)
+                 VALUES ({g}, 'Hades', NULL, 'fetched', 0);
              UPDATE game SET purge_after = 10 WHERE id = {g};
              UPDATE program SET purge_after = 10 WHERE game_id = {g};
              UPDATE session SET purge_after = 10 WHERE program_id = {p};",

@@ -52,8 +52,12 @@ pub const DATA_DIR_ENV: &str = "TDJ_DATA_DIR";
 /// la nomme (contracts/ipc.md).
 const INTERNET_ACCESS: &str = "internet_access";
 
-static MIGRATIONS: LazyLock<Migrations<'static>> =
-    LazyLock::new(|| Migrations::new(vec![M::up(include_str!("migrations/0001_initial.sql"))]));
+static MIGRATIONS: LazyLock<Migrations<'static>> = LazyLock::new(|| {
+    Migrations::new(vec![
+        M::up(include_str!("migrations/0001_initial.sql")),
+        M::up(include_str!("migrations/0002_cover_tint.sql")),
+    ])
+});
 
 #[derive(Debug)]
 pub enum Error {

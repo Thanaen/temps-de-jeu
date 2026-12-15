@@ -3,6 +3,7 @@
 
 use rusqlite::{OptionalExtension as _, params};
 use tdj_core::model::Launcher;
+use tdj_core::tint::CoverTint;
 
 use crate::{GameId, ReadStore, Result, Store};
 
@@ -127,11 +128,37 @@ impl Store {
              ON CONFLICT (game_id) DO UPDATE
                  SET official_name = excluded.official_name,
                      cover_file = excluded.cover_file,
+                     cover_hue = CASE WHEN cover_file IS excluded.cover_file THEN cover_hue END,
+                     cover_chroma = CASE WHEN cover_file IS excluded.cover_file THEN cover_chroma END,
                      status = excluded.status,
                      last_attempt_at = excluded.last_attempt_at",
             params![game.0, official_name, cover_file, status, now_ms],
         )?;
         Ok(changed > 0)
+    }
+
+    /// Les jaquettes dont la teinte reste à calculer (#115), par nom de
+    /// fichier.
+    pub fn untinted_covers(&self) -> Result<Vec<String>> {
+        Ok(self
+            .conn
+            .prepare(
+                "SELECT cover_file FROM game_metadata
+                 WHERE cover_file IS NOT NULL AND cover_chroma IS NULL
+                 ORDER BY game_id",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Range la teinte de la jaquette `file`. Sans effet si la base ne la
+    /// cite plus : le jeu a disparu ou changé de jaquette entre-temps.
+    pub fn set_cover_tint(&self, file: &str, tint: CoverTint) -> Result<()> {
+        self.conn.execute(
+            "UPDATE game_metadata SET cover_hue = ?2, cover_chroma = ?3 WHERE cover_file = ?1",
+            params![file, f64::from(tint.hue), f64::from(tint.chroma)],
+        )?;
+        Ok(())
     }
 
     /// Les fichiers de jaquette que la base cite encore.
