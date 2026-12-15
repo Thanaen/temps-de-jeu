@@ -89,9 +89,10 @@ export function toggle(T, on, ariaLabel, opts = false) {
 const gameCover = (T, id, w) => (games[id].noCover ? monogram(T, games[id].name, w) : cover(id, w, T.radius.cover, T.color.borderSubtle));
 // #115 : teinte d'un jeu. L'app la calcule une fois, au téléchargement de la jaquette : couleur la plus chromatique pondérée par sa surface
 // (ici : fond c1 ≈ 75 %, motif c2 ≈ 25 %) ; sous 0,04 de chroma, la jaquette est neutre. Le thème la ramène ensuite à une même clarté
-// (OKLCH L 0,72 en sombre, 0,60 en clair), chroma entre 0,06 et 0,15. Garde de l'accent : une teinte à moins de 25° de l'orange
-// est ramenée à 0,07 de chroma et assombrie (brun rouille), jamais orange vif. Jeu sans jaquette ou jaquette neutre : palette fixe sans orange,
-// choisie par l'identifiant du jeu. Deux jeux trop proches (ΔE < 0,08) : le moins joué change de clarté. Le gris reste à « autres jeux ».
+// (OKLCH L 0,72 en sombre, 0,59 en clair), chroma entre 0,07 et 0,11. Garde de l'accent : une teinte à moins de 25° de l'orange
+// est ramenée à 0,07 de chroma et assombrie (brun rouille), jamais orange vif. Jeu sans jaquette ou jaquette sous 0,07 de chroma : palette fixe
+// sans orange ni jaune, choisie par l'identifiant du jeu. Deux jeux trop proches (ΔE < 0,08 sur la couleur affichée, < 0,05 pour un deutéranope,
+// gris compris) : le moins joué change de clarté, puis prend la palette. Le gris reste à « autres jeux ». Règles : crates/ui/src/tint.rs.
 const lin = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
 const unlin = (c) => (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055);
 function oklch(hex) {
