@@ -2,7 +2,7 @@
 //! l'instant « Accès à Internet » (FR-036), avec ce qu'il permet et ce que
 //! voient les services interrogés (FR-034), puis les programmes écartés
 //! (FR-024), dont le lien ouvre la liste, l'export de l'historique
-//! (FR-031) et la version de l'app.
+//! (FR-031), « Effacer toutes les données » (FR-026) et la version de l'app.
 //!
 //! La bascule change d'état au clic et l'agent écrit le réglage. Une fois
 //! toutes les réponses arrivées, ou quand l'agent dit avoir écrit, elle
@@ -35,6 +35,7 @@ use crate::toggle::{Toggle, ToggleState};
 
 pub(crate) mod export;
 mod feedback;
+pub(crate) mod wipe;
 
 /// La colonne des réglages : la fenêtre minimale moins ses marges, pour
 /// qu'elle s'aligne sur l'icône Réglages.
@@ -63,6 +64,7 @@ pub struct Settings {
     dismissed: u32,
     dismissed_focus: FocusHandle,
     export: export::Exporter,
+    wipe: wipe::Wiper,
     /// Build perso : « Envoyer un retour ».
     feedback: feedback::Feedback,
 }
@@ -75,8 +77,7 @@ impl Settings {
             let version = feed.read(cx).data_version();
             if version != settings.data_version {
                 settings.data_version = version;
-                settings.count_dismissed(cx);
-                settings.export.refresh(cx);
+                settings.reread(cx);
                 if let Some(stored) = settings.sync(cx)
                     && stored == settings.wanted
                 {
@@ -98,6 +99,7 @@ impl Settings {
             dismissed: 0,
             dismissed_focus: cx.focus_handle().tab_stop(true),
             export: export::Exporter::new(cx),
+            wipe: wipe::Wiper::new(cx),
             feedback: feedback::Feedback::new(cx),
         };
         settings.count_dismissed(cx);
@@ -108,8 +110,15 @@ impl Settings {
     pub fn enter(&mut self, cx: &mut Context<Settings>) {
         self.scroll.scroll_to_top();
         self.internet.reset(stored_internet_access(cx));
+        self.reread(cx);
+        self.wipe.close();
+    }
+
+    /// Ce que les réglages lisent de la base, relu.
+    fn reread(&mut self, cx: &mut Context<Settings>) {
         self.count_dismissed(cx);
         self.export.refresh(cx);
+        self.wipe.refresh(cx);
     }
 
     /// Au retour des programmes écartés : le focus revient sur leur lien,
@@ -196,6 +205,11 @@ impl Settings {
     }
 
     #[cfg(test)]
+    pub fn wiper(&self) -> &wipe::Wiper {
+        &self.wipe
+    }
+
+    #[cfg(test)]
     pub fn internet_access(&self) -> bool {
         self.internet.on()
     }
@@ -279,6 +293,8 @@ impl Render for Settings {
         let feedback = self.feedback.element(&colors, window, cx);
         let dismissed = self.dismissed_control(&colors, cx);
         let export = self.export.control(&colors, cx);
+        let wipe = self.wipe.control(&colors, cx);
+        let dialog = self.wipe.dialog(&colors, window, cx);
         let i18n = cx.global::<I18n>();
         let reduce_motion = cx.global::<Env>().reduce_motion;
         let use_text = i18n.text(Text::SettingsInternetUse);
@@ -339,10 +355,17 @@ impl Render for Settings {
                                 vec![i18n.text(Text::SettingsDismissed)],
                                 dismissed,
                                 &colors,
+                            ))
+                            .child(item(
+                                i18n.text(Text::SettingsWipe),
+                                self.wipe.description(i18n),
+                                wipe,
+                                &colors,
                             )),
                     )
                     .children(feedback)
-                    .child(footer_line(footer, &colors)),
+                    .child(footer_line(footer, &colors))
+                    .children(dialog),
             );
         self.scroll.render(&colors, content)
     }

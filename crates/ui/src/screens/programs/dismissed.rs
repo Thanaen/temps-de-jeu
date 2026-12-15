@@ -127,8 +127,10 @@ impl Dismissed {
     /// Le message de l'écran est parti de lui-même : ce qui l'attendait se
     /// dit, s'il est encore vrai. Il n'a pas de bouton à défaire.
     pub fn message_event(&mut self, event: MessageEvent, cx: &mut Context<Dismissed>) {
-        if let MessageEvent::Ended(_) = event {
-            self.teller.ended(&|id| self.rows.listing(id), cx);
+        match event {
+            MessageEvent::Ended(_) => self.teller.ended(&|id| self.rows.listing(id), cx),
+            MessageEvent::Superseded(_) => self.teller.forget(),
+            MessageEvent::Undo(_) => {}
         }
     }
 

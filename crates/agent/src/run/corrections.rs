@@ -1,6 +1,7 @@
 //! Corrections demandées par l'interface (T063, T066, contracts/ipc.md) :
 //! `mark_not_game`, `mark_game`, `restore_dismissed`, `rename_game`,
-//! `merge_games`, `split_game`, `delete_session`, `delete_game` et `undo`.
+//! `merge_games`, `split_game`, `delete_session`, `delete_game` et `undo`,
+//! puis `wipe_all`, qui ne s'annule pas.
 //!
 //! La base fait l'écriture (`tdj_store::corrections`). L'agent garde les
 //! jetons d'annulation, purge à l'échéance que la base retient (FR-020,
@@ -228,6 +229,52 @@ where
                 Some(now + PURGE_RETRY_MS)
             }
         };
+    }
+
+    /// « Tout effacer » (FR-026) : la base est vidée, et l'agent oublie ce
+    /// qu'il en avait conclu, effacements annulables compris. Le suivi
+    /// continue : un jeu qui tourne est détecté de nouveau au sondage
+    /// suivant, et sa session repart de zéro.
+    pub fn wipe_all(&mut self) -> tdj_store::Result<()> {
+        // Chaque champ est nommé : un champ ajouté à l'agent oblige à dire
+        // s'il survit à l'effacement. Ce qui décrit le système reste ;
+        // `today` et `unrecognized` sont relus au sondage, `corrected` levé.
+        let Agent {
+            probe: _,
+            autostart: _,
+            fullscreen: _,
+            foreground: _,
+            degraded: _,
+            today: _,
+            reread: _,
+            unrecognized: _,
+            store,
+            tracker,
+            recognizer,
+            open,
+            unopened,
+            leads,
+            names,
+            grouping,
+            undos,
+            next_purge,
+            corrected,
+        } = self;
+        store.wipe_all()?;
+        if let Err(e) = store.scrub() {
+            report(format!("tout effacer, nettoyage du fichier : {e}"));
+        }
+        recognizer.forget_all();
+        tracker.forget_all();
+        open.clear();
+        unopened.clear();
+        leads.clear();
+        names.clear();
+        grouping.clear();
+        undos.pending.clear();
+        *next_purge = None;
+        *corrected = true;
+        Ok(())
     }
 
     /// La purge a effacé le programme `key`, avec son jeu (FR-026) : l'agent

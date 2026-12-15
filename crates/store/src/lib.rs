@@ -26,6 +26,7 @@ mod purge;
 mod stats;
 #[cfg(test)]
 mod test_history;
+mod wipe;
 mod write;
 
 pub use corrections::{Erasure, Refused};

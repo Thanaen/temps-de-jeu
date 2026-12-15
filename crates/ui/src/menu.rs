@@ -283,7 +283,7 @@ pub fn under_button(trigger: Pixels, menu: impl IntoElement) -> impl IntoElement
     )
 }
 
-fn step(focus: &[FocusHandle], by: isize, window: &mut Window, cx: &mut App) {
+pub(crate) fn step(focus: &[FocusHandle], by: isize, window: &mut Window, cx: &mut App) {
     if focus.is_empty() {
         return;
     }

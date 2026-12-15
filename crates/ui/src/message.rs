@@ -48,6 +48,8 @@ pub enum Subject {
     Game,
     /// Le résultat d'un export de l'historique.
     Export,
+    /// Le résultat de « Tout effacer ».
+    Wipe,
 }
 
 /// Ce que défait le bouton d'un message.
@@ -82,6 +84,13 @@ pub enum Notice {
     /// Retire le message de ce sujet, affiché ou en attente : ce qu'il
     /// disait n'est plus vrai.
     Withdraw(Subject),
+    /// Montre `text`, sans bouton, à la place de tout message affiché ou en
+    /// attente : après « Tout effacer », ce qu'ils disaient ou défaisaient
+    /// n'existe plus.
+    Supersede {
+        subject: Subject,
+        text: SharedString,
+    },
 }
 
 impl Notice {
@@ -113,12 +122,18 @@ pub enum MessageEvent {
     /// remplacé par celui d'un autre sujet. Retiré ou défait, l'écran le
     /// sait déjà, et il a pu montrer un nouveau message depuis.
     Ended(Subject),
+    /// Le message de ce sujet, affiché ou en attente, a été remplacé par
+    /// celui de « Tout effacer » : ce qu'il disait ou défaisait n'existe
+    /// plus, et rien de ce que l'écran gardait à dire ne vaut encore.
+    Superseded(Subject),
 }
 
 impl MessageEvent {
     pub fn subject(self) -> Subject {
         match self {
-            MessageEvent::Undo(subject) | MessageEvent::Ended(subject) => subject,
+            MessageEvent::Undo(subject)
+            | MessageEvent::Ended(subject)
+            | MessageEvent::Superseded(subject) => subject,
         }
     }
 }
@@ -230,6 +245,28 @@ impl MessageArea {
                 if self.visible().is_some_and(|s| s.subject == *subject) {
                     self.leave(false, cx);
                 }
+            }
+            Notice::Supersede { subject, text } => {
+                let shown = self.visible().map(|shown| shown.subject);
+                let waiting = self.waiting.drain(..).map(|waiting| waiting.subject);
+                let gone: Vec<Subject> = shown
+                    .into_iter()
+                    .chain(waiting)
+                    .filter(|gone| gone != subject)
+                    .collect();
+                // Remplacé ici, pas par `show`, qui le dirait terminé.
+                self.shown = None;
+                for gone in gone {
+                    cx.emit(MessageEvent::Superseded(gone));
+                }
+                self.show(
+                    Waiting {
+                        subject: *subject,
+                        text: text.clone(),
+                        undo: None,
+                    },
+                    cx,
+                );
             }
         }
     }

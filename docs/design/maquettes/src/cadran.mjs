@@ -545,7 +545,7 @@ export function settings(T, { autostartOff = false, erased = false, idle = false
 // Une seule action en ouvre une, parce qu'elle est définitive : effacer toutes les données. Tout le reste se défait par le message d'annulation.
 export function confirmDialog(T, { title, body, final, confirm }) {
   const C = T.color;
-  return col({ $: { role: 'alertdialog', 'aria-modal': 'true', 'aria-labelledby': 'dlg-titre', 'aria-describedby': 'dlg-texte' }, width: 420, maxWidth: '100%', boxSizing: 'border-box', padding: T.space[6], gap: T.space[5], background: C.bgRaised, border: `1px solid ${C.borderStrong}`, borderRadius: T.radius.lg, boxShadow: `0 12px 32px ${T.mode === 'dark' ? 'rgba(0,0,0,0.5)' : 'rgba(16,19,22,0.16)'}` },
+  return col({ $: { role: 'alertdialog', 'aria-modal': 'true', 'aria-labelledby': 'dlg-titre', 'aria-describedby': 'dlg-texte' }, width: 420, maxWidth: '100%', boxSizing: 'border-box', padding: T.space[6], gap: T.space[5], background: C.bgRaised, border: `1px solid ${C.borderStrong}`, borderRadius: T.radius.lg, boxShadow: `0 8px 24px ${C.shadow}` },
     col({ gap: T.space[2] },
       h('h2', { $: { id: 'dlg-titre' }, margin: '-4px 0 0', overflowWrap: 'anywhere', ...text(T, 'lead', { fontWeight: 600, lineHeight: 1.3, color: C.textPrimary }) }, t(title)),
       // La phrase qui dit que c'est définitif a sa propre ligne, en text_primary : sa coupe ne dépend d'aucun nom ni d'aucun nombre.
@@ -562,7 +562,7 @@ export const eraseAllDialog = (T) => confirmDialog(T, {
 // Le reste de l'app est voilé, sans flou ; la fenêtre est centrée, à 24 px au moins des bords.
 export function withDialog(T, screen, dialog) {
   return h('div', { position: 'relative' }, screen,
-    h('div', { position: 'absolute', inset: 0, boxSizing: 'border-box', padding: T.space[6], display: 'flex', alignItems: 'center', justifyContent: 'center', background: T.mode === 'dark' ? 'rgba(0,0,0,0.6)' : 'rgba(16,19,22,0.4)' }, dialog));
+    h('div', { position: 'absolute', inset: 0, boxSizing: 'border-box', padding: T.space[6], display: 'flex', alignItems: 'center', justifyContent: 'center', background: T.color.veil }, dialog));
 }
 
 // ── Zone de notification / barre des menus ────────────────────────────────

@@ -41,7 +41,7 @@ const sizeConsts = Object.entries(tokens.size).flatMap(([k, v]) => {
 // Rust compilé par tdj-ui : le fichier écrit est mis en forme par rustfmt (cargo fmt) après l'export.
 const hex = (c) => `${c.length === 9 ? 'rgba' : 'rgb'}(0x${c.slice(1).toUpperCase()})`;
 const fields = Object.keys(colors(D));
-const block = (T) => Object.entries(colors(T)).map(([k, v]) => `        ${k}: ${hex(v)},`).join('\n');
+const block = (T) => Object.entries(colors(T)).map(([k, v]) => `            ${k}: ${hex(v)},`).join('\n');
 const rs = `//! Thème « Cadran » de Temps de Jeu.
 //! Généré par export-tokens.mjs depuis les tokens des maquettes : ne pas modifier à la main.
 //! Compilé tel quel par le crate \`tdj-ui\` (module \`theme\`) : les deux restent un seul fichier.
@@ -68,7 +68,13 @@ ${block(L)}
     /// Teinte du calendrier : 0 = aucun temps de jeu (case creuse), 1 à 4 = quatre paliers égaux
     /// jusqu'à la plus grosse journée de la période, avec une échelle d'au moins 2 h.
     pub fn heat(&self, level: usize) -> Rgba {
-        [self.heat_0, self.heat_1, self.heat_2, self.heat_3, self.heat_4][level.min(4)]
+        [
+            self.heat_0,
+            self.heat_1,
+            self.heat_2,
+            self.heat_3,
+            self.heat_4,
+        ][level.min(4)]
     }
 }
 

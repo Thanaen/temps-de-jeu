@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use jiff::tz::TimeZone;
 use tdj_core::format::Lang;
-use tdj_core::protocol::{AgentMessage, Outcome, UiMessage};
+use tdj_core::protocol::{AgentMessage, CommandResult, ErrorCode, Outcome, UiMessage};
 use tdj_platform::ipc::{BindError, Endpoint, Server};
 use tdj_store::Store;
 
@@ -228,15 +228,21 @@ impl Running {
     fn handle(&mut self, input: Input) -> Flow {
         let quit = match input {
             Input::Command(command) => {
-                if let Some(result) = self.agent.correct(&command.message) {
-                    let done = matches!(result.outcome, Outcome::Done { .. });
-                    self.service
-                        .reply(command.from, AgentMessage::Result(result));
-                    if done {
+                let result = match &command.message {
+                    UiMessage::WipeAll { request_id, .. } => Some(CommandResult {
+                        request_id: *request_id,
+                        outcome: self.wipe_all(),
+                    }),
+                    message => self.agent.correct(message),
+                };
+                if let Some(result) = result {
+                    if matches!(result.outcome, Outcome::Done { .. }) {
                         // Le sondage, avancé, ouvre ou clôt les sessions et
                         // dit aux écrans de relire la base.
                         self.due = Instant::now();
                     }
+                    self.service
+                        .reply(command.from, AgentMessage::Result(result));
                 } else if let Some(reply) = commands::answer(&command.message, self.agent.store()) {
                     self.service.reply(command.from, reply);
                 }
@@ -253,6 +259,18 @@ impl Running {
         } else {
             Flow::Continue
         }
+    }
+
+    /// « Tout effacer » : la base, puis les jaquettes qu'elle ne cite plus.
+    fn wipe_all(&mut self) -> Outcome {
+        if let Err(e) = self.agent.wipe_all() {
+            report(format!("tout effacer : {e}"));
+            return Outcome::Failed(ErrorCode::Internal);
+        }
+        if let Some(covers) = &mut self.covers {
+            covers.wiped(self.agent.store());
+        }
+        Outcome::Done { undo: None }
     }
 
     /// Build perso : une nouvelle version attend et aucune session n'est

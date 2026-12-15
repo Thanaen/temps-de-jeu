@@ -267,3 +267,29 @@ fn the_delay_stops_while_the_button_has_focus(cx: &mut TestAppContext) {
     wait(SHOWN_FOR, cx);
     assert_eq!(shown(&area, cx), None);
 }
+
+/// « Tout effacer » : son message prend la place de celui qui défait, et de
+/// ceux qui attendaient ; l'écran du message remplacé l'apprend.
+#[gpui::test]
+fn a_superseding_message_drops_the_undo_and_the_waiting_ones(cx: &mut TestAppContext) {
+    let (area, cx) = area(cx);
+    let events = events(&area, cx);
+    offer(&area, "Un", cx);
+    show(&area, "Deux", cx);
+    let wiped = Notice::Supersede {
+        subject: Subject::Wipe,
+        text: "Effacé".into(),
+    };
+    area.update(cx, |area, cx| area.notice(&wiped, cx));
+    assert_eq!(shown(&area, cx).as_deref(), Some("Effacé"));
+    assert_eq!(
+        *events.borrow(),
+        [
+            MessageEvent::Superseded(Subject::Programs),
+            MessageEvent::Superseded(SUBJECT),
+        ]
+    );
+    assert!(!area.read_with(cx, |area, _| area.shows_button()));
+    wait(SHOWN_FOR + motion::FAST, cx);
+    assert_eq!(shown(&area, cx), None, "« Deux » n'attendait plus");
+}

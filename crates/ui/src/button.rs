@@ -25,6 +25,7 @@ pub struct SecondaryButton {
     aria: Option<String>,
     icon: Option<Icon>,
     open: bool,
+    danger: bool,
     focus: FocusHandle,
     background: Rgba,
     on_click: Option<OnClick>,
@@ -42,6 +43,7 @@ pub fn secondary_button(
         aria: None,
         icon: None,
         open: false,
+        danger: false,
         focus: focus.clone(),
         background,
         on_click: None,
@@ -69,6 +71,14 @@ impl SecondaryButton {
         self
     }
 
+    /// Ce qui supprime : texte `danger`, sans fond au repos. Désactivé, il
+    /// prend le texte du bouton secondaire : le rouge à 45 % serait le texte
+    /// le plus pâle de l'écran (design-system.md, section 4).
+    pub fn danger(mut self) -> SecondaryButton {
+        self.danger = true;
+        self
+    }
+
     pub fn on_click(
         mut self,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -84,10 +94,23 @@ impl SecondaryButton {
             aria,
             icon,
             open,
+            danger,
             focus,
             background,
             on_click,
         } = self;
+        let fill = if open {
+            colors.bg_hover
+        } else if danger {
+            gpui::transparent_black().into()
+        } else {
+            colors.bg_raised
+        };
+        let text = if danger && on_click.is_some() {
+            colors.danger
+        } else {
+            colors.text_primary
+        };
         let selector = id.to_string();
         let ring = focus_ring(colors, background);
         let label = SharedString::from(label);
@@ -108,17 +131,13 @@ impl SecondaryButton {
             .rounded(radius::MD)
             .border_1()
             .border_color(colors.border_strong)
-            .bg(if open {
-                colors.bg_hover
-            } else {
-                colors.bg_raised
-            })
+            .bg(fill)
             .focus_visible(move |style| style.shadow(ring))
             .whitespace_nowrap()
             .text_size(type_size::SMALL)
             .font_weight(FontWeight::MEDIUM)
-            .text_color(colors.text_primary)
-            .children(icon.map(|icon| icon.element(gpui::px(16.), colors.text_primary)))
+            .text_color(text)
+            .children(icon.map(|icon| icon.element(gpui::px(16.), text)))
             .child(label);
         clickable(button, on_click, colors)
     }
