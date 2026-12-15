@@ -49,8 +49,7 @@ tempfile.workspace = true
 blocking.workspace = true
 futures-lite.workspace = true
 
-# Banc de sobriété (docs/perf/sobriete.md) : un programme, pas le harnais de
-# test.
+# Banc de sobriété : docs/perf/sobriete.md.
 [[bench]]
 name = "agent_idle"
 harness = false

@@ -5,15 +5,18 @@
 //! vraie base dans un dossier jetable. Le temps est simulé : chaque sondage
 //! fait avancer le monde de l'intervalle que l'agent demande, si bien qu'une
 //! heure se joue en une fraction de seconde. Ce qui se compte (sondages,
-//! écritures, trames du journal) est exact ; le processeur est celui que
-//! l'agent dépense pour ses sondages, hors lecture réelle du système
-//! (`scripts/bench-agent.sh` la mesure sous Linux).
+//! écritures, trames du journal, relectures des catalogues) est exact. Le
+//! processeur mesuré est celui du fil qui sonde, sources factices comprises
+//! mais sans lecture réelle du système ni les autres fils de l'agent :
+//! `scripts/bench-agent.sh` mesure le vrai agent (docs/perf/sobriete.md).
 
 // Les garde-fous ne lisent que les comptages ; le banc lit tout.
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 use jiff::tz::TimeZone;
 use tdj_agent::Agent;
@@ -53,23 +56,27 @@ impl Scenario {
 
 /// Ce que l'agent a fait pendant l'heure mesurée.
 #[derive(Debug, Clone, Copy)]
-pub struct Hour {
-    /// Sondages, donc réveils de la boucle de suivi.
+pub struct Report {
+    /// Sondages de la boucle de suivi : ses réveils.
     pub polls: u32,
     /// Sondages qui ont changé au moins une ligne de la base.
     pub writing_polls: u32,
-    /// Trames ajoutées au journal de la base (une page de 4 Kio chacune).
+    /// Trames ajoutées au journal de la base (une page chacune).
     pub wal_frames: i64,
-    /// Temps passé sur un cœur par le fil qui sonde.
-    pub cpu: Duration,
-    /// Mémoire résidente du processus du banc gagnée pendant l'heure, en
-    /// kibioctets (Linux seulement).
+    /// Relectures des catalogues des launchers, le travail périodique le plus
+    /// cher (docs/perf/classement.md).
+    pub catalog_reads: u32,
+    /// Temps passé sur un cœur par le fil qui sonde (Linux seulement).
+    pub cpu: Option<Duration>,
+    /// Mémoire résidente du processus gagnée pendant l'heure, en kibioctets
+    /// (Linux seulement).
     pub rss_growth_kib: Option<i64>,
 }
 
-/// Steam avec le jeu du banc installé.
+/// Steam avec le jeu du banc installé ; compte ses relectures.
 struct FakeSteam {
     dir: PathBuf,
+    reads: Arc<AtomicU32>,
 }
 
 impl LauncherCatalog for FakeSteam {
@@ -78,6 +85,7 @@ impl LauncherCatalog for FakeSteam {
     }
 
     fn installed_games(&self) -> Result<Vec<InstalledGame>, CatalogError> {
+        self.reads.fetch_add(1, Ordering::Relaxed);
         Ok(vec![InstalledGame {
             launcher: Launcher::Steam,
             external_id: APP_ID.to_string(),
@@ -94,7 +102,7 @@ impl LauncherCatalog for FakeSteam {
 
 /// Joue une heure de `scenario` avec `background` processus qui ne sont pas
 /// des jeux, pour approcher un bureau réel.
-pub fn simulate(scenario: Scenario, background: u32) -> Hour {
+pub fn play(scenario: Scenario, background: u32) -> Report {
     let data = tempfile::tempdir().unwrap();
     let games = tempfile::tempdir().unwrap();
     let game_dir = games.path().join("steamapps/common/Banc");
@@ -106,13 +114,17 @@ pub fn simulate(scenario: Scenario, background: u32) -> Hour {
         world.apply(Event::Start(process(1000 + pid, &path)));
     }
     if scenario == Scenario::Game {
-        let mut game = process(GAME_PID, &text(&game_dir.join("banc")));
+        let mut game = process(GAME_PID, game_dir.join("banc").to_str().unwrap());
         game.steam_app_id = Some(APP_ID);
         world.apply(Event::Start(game));
         world.apply(Event::Foreground(Foreground::Process(GAME_PID)));
     }
 
-    let steam = FakeSteam { dir: game_dir };
+    let reads = Arc::new(AtomicU32::new(0));
+    let steam = FakeSteam {
+        dir: game_dir,
+        reads: Arc::clone(&reads),
+    };
     let store = Store::open(&database).unwrap();
     let mut agent = Agent::start(
         world.probe(),
@@ -123,32 +135,38 @@ pub fn simulate(scenario: Scenario, background: u32) -> Hour {
     )
     .unwrap();
 
+    // Un sondage qui ne rendrait plus la main (intervalle nul) ferait
+    // tourner le test sans fin : c'est une régression à signaler.
+    let mut polls = 0;
     let mut poll = |world: &mut World| {
+        polls += 1;
+        assert!(polls < 10_000, "l'agent sonde sans s'arrêter");
         if scenario == Scenario::Game {
             world.apply(Event::Input);
         }
         let tick = agent.tick();
         world.advance(tick.next);
-        (tick.next, tick.wrote)
+        tick
     };
 
     let mut elapsed = Duration::ZERO;
     while elapsed < WARMUP {
-        elapsed += poll(&mut world).0;
+        elapsed += poll(&mut world).next;
     }
-    assert_eq!(wal_checkpoint(&database, "TRUNCATE"), (0, 0, 0));
+    truncate_wal(&database);
+    reads.store(0, Ordering::Relaxed);
 
     let rss = rss_kib();
-    let cpu = ThreadCpu::now();
-    let (mut polls, mut writing_polls) = (0, 0);
+    let cpu = thread_cpu();
+    let (mut measured, mut writing_polls) = (0, 0);
     let mut elapsed = Duration::ZERO;
     while elapsed < HOUR {
-        let (next, wrote) = poll(&mut world);
-        elapsed += next;
-        polls += 1;
-        writing_polls += u32::from(wrote);
+        let tick = poll(&mut world);
+        elapsed += tick.next;
+        measured += 1;
+        writing_polls += u32::from(tick.wrote);
     }
-    let cpu = cpu.elapsed();
+    let cpu = cpu.zip(thread_cpu()).map(|(before, after)| after - before);
     let rss_growth_kib = rss.zip(rss_kib()).map(|(before, after)| after - before);
 
     if scenario == Scenario::Game {
@@ -157,59 +175,40 @@ pub fn simulate(scenario: Scenario, background: u32) -> Hour {
             "le jeu du banc n'a pas été reconnu"
         );
     }
-    let wal_frames = wal_checkpoint(&database, "PASSIVE").1;
-    Hour {
-        polls,
+    Report {
+        polls: measured,
         writing_polls,
-        wal_frames,
+        wal_frames: wal_frames(&database),
+        catalog_reads: reads.load(Ordering::Relaxed),
         cpu,
         rss_growth_kib,
     }
 }
 
-fn text(path: &Path) -> String {
-    path.to_str().unwrap().to_owned()
-}
-
-/// (bloqué, trames dans le journal, trames recopiées dans la base).
-fn wal_checkpoint(database: &Path, mode: &str) -> (i64, i64, i64) {
-    rusqlite::Connection::open(database)
+/// Vide le journal : la mesure ne compte que ce que l'heure y ajoute.
+fn truncate_wal(database: &Path) {
+    let (busy, frames, _): (i64, i64, i64) = rusqlite::Connection::open(database)
         .unwrap()
-        .query_row(&format!("PRAGMA wal_checkpoint({mode})"), [], |r| {
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })
+        .unwrap();
+    assert_eq!((busy, frames), (0, 0), "journal non vidé");
+}
+
+/// Trames dans le journal, sans le recopier dans la base.
+fn wal_frames(database: &Path) -> i64 {
+    rusqlite::Connection::open(database)
+        .unwrap()
+        .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| r.get(1))
         .unwrap()
 }
 
-/// Temps de processeur du fil courant : `schedstat` sous Linux, à la
-/// nanoseconde ; ailleurs le temps écoulé, qui le majore (le sondage ne
-/// rend la main qu'aux `fsync` des commits).
-enum ThreadCpu {
-    Schedstat(u64),
-    Wall(Instant),
-}
-
-impl ThreadCpu {
-    fn now() -> ThreadCpu {
-        match schedstat_ns() {
-            Some(ns) => ThreadCpu::Schedstat(ns),
-            None => ThreadCpu::Wall(Instant::now()),
-        }
-    }
-
-    fn elapsed(&self) -> Duration {
-        match self {
-            ThreadCpu::Schedstat(before) => {
-                Duration::from_nanos(schedstat_ns().unwrap().saturating_sub(*before))
-            }
-            ThreadCpu::Wall(start) => start.elapsed(),
-        }
-    }
-}
-
-fn schedstat_ns() -> Option<u64> {
+/// Temps de processeur du fil courant, à la nanoseconde.
+fn thread_cpu() -> Option<Duration> {
     let text = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
-    text.split_whitespace().next()?.parse().ok()
+    let ns = text.split_whitespace().next()?.parse().ok()?;
+    Some(Duration::from_nanos(ns))
 }
 
 fn rss_kib() -> Option<i64> {

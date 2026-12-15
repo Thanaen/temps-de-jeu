@@ -3,17 +3,16 @@
 //!
 //! `cargo bench -p tdj-agent --bench agent_idle -- [exécutions] [processus]`
 //!
-//! Pour chaque scénario : médiane, minimum et maximum des exécutions. Les
-//! comptages (sondages, écritures, trames) sont les mêmes à chaque
-//! exécution ; `tests/sobriety.rs` les garde en CI.
+//! Les comptages sont les mêmes à chaque exécution (`tests/sobriety.rs` les
+//! garde en CI) ; le processeur, lu dans `/proc`, n'est mesuré que sous
+//! Linux : médiane, minimum et maximum.
 
 #[path = "../tests/hour/mod.rs"]
 mod hour;
 
-use hour::{Hour, Scenario};
+use std::time::Duration;
 
-/// Une ligne du tableau : ce qu'on lit d'une heure.
-type Measure = fn(&Hour) -> f64;
+use hour::{Report, Scenario};
 
 fn main() {
     // `cargo bench` passe `--bench` au programme : seuls les nombres comptent.
@@ -27,46 +26,61 @@ fn main() {
         "Une heure simulée par exécution, {runs} exécutions, {background} processus en plus du jeu"
     );
     for scenario in [Scenario::Game, Scenario::Idle] {
-        let hours: Vec<Hour> = (0..runs)
-            .map(|_| hour::simulate(scenario, background))
+        let reports: Vec<Report> = (0..runs)
+            .map(|_| hour::play(scenario, background))
             .collect();
+        let first = reports[0];
+        let counts = |r: &Report| (r.polls, r.writing_polls, r.wal_frames, r.catalog_reads);
+        assert!(
+            reports.iter().all(|r| counts(r) == counts(&first)),
+            "comptages différents d'une exécution à l'autre : {reports:?}"
+        );
+
         println!("\nscénario {}", scenario.name());
         println!(
-            "{:<44} {:>10} {:>10} {:>10}",
-            "mesure", "médiane", "min", "max"
+            "sondages {} ({} par minute), sondages qui écrivent {}, trames du journal {}, relectures des catalogues {}",
+            first.polls,
+            first.polls / 60,
+            first.writing_polls,
+            first.wal_frames,
+            first.catalog_reads
         );
-        let rows: [(&str, Measure); 6] = [
-            ("CPU du sondage (% d'un cœur)", |h| {
-                100.0 * h.cpu.as_secs_f64() / 3600.0
-            }),
-            ("CPU par sondage (µs)", |h| {
-                h.cpu.as_secs_f64() * 1e6 / f64::from(h.polls)
-            }),
-            ("réveils de la boucle par minute", |h| {
-                f64::from(h.polls) / 60.0
-            }),
-            ("sondages qui écrivent en base", |h| {
-                f64::from(h.writing_polls)
-            }),
-            ("trames du journal de la base", |h| h.wal_frames as f64),
-            ("mémoire résidente gagnée (Kio)", |h| {
-                h.rss_growth_kib.map_or(f64::NAN, |k| k as f64)
-            }),
-        ];
-        for (name, measure) in rows {
-            let mut values: Vec<f64> = hours.iter().map(measure).collect();
-            values.sort_by(f64::total_cmp);
-            let n = values.len();
-            let median = if n % 2 == 1 {
-                values[n / 2]
-            } else {
-                (values[n / 2 - 1] + values[n / 2]) / 2.0
-            };
-            println!(
-                "{name:<44} {median:>10.4} {:>10.4} {:>10.4}",
-                values[0],
-                values[n - 1]
-            );
+        // La mémoire gagnée n'a de sens qu'à la première heure : les
+        // suivantes reprennent ce que la précédente a rendu.
+        match first.rss_growth_kib {
+            Some(kib) => println!("mémoire résidente gagnée pendant la première heure : {kib} Kio"),
+            None => println!("mémoire résidente : non mesurée hors Linux"),
         }
+        let Some(mut cpu) = reports
+            .iter()
+            .map(|r| r.cpu)
+            .collect::<Option<Vec<Duration>>>()
+        else {
+            println!("processeur : non mesuré hors Linux");
+            continue;
+        };
+        cpu.sort();
+        let n = cpu.len();
+        let median = (cpu[(n - 1) / 2] + cpu[n / 2]) / 2;
+        let percent = |d: Duration| 100.0 * d.as_secs_f64() / 3600.0;
+        let per_poll = |d: Duration| d.as_secs_f64() * 1e6 / f64::from(first.polls);
+        println!(
+            "{:<34} {:>10} {:>10} {:>10}",
+            "processeur du sondage", "médiane", "min", "max"
+        );
+        println!(
+            "{:<34} {:>10.4} {:>10.4} {:>10.4}",
+            "% d'un cœur",
+            percent(median),
+            percent(cpu[0]),
+            percent(cpu[n - 1])
+        );
+        println!(
+            "{:<34} {:>10.1} {:>10.1} {:>10.1}",
+            "µs par sondage",
+            per_poll(median),
+            per_poll(cpu[0]),
+            per_poll(cpu[n - 1])
+        );
     }
 }
