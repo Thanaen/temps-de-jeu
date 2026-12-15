@@ -14,6 +14,9 @@ use crate::agent_client;
 /// Temps laissé à l'agent pour répondre : il sert les commandes entre deux
 /// sondages.
 const WAIT: Duration = Duration::from_secs(2);
+/// « Tout effacer » récrit la base entière : une réponse tardive dirait
+/// « rien n'a été effacé » d'un effacement fait.
+const WIPE_WAIT: Duration = Duration::from_secs(30);
 
 /// Envoie une commande et rend la réponse de l'agent.
 pub type Ask = Arc<dyn Fn(UiMessage) -> Result<Outcome, String> + Send + Sync>;
@@ -52,7 +55,11 @@ impl Commands {
             ask: Arc::new(move |message| {
                 let dir = tdj_store::data_dir().map_err(|e| e.to_string())?;
                 let endpoint = Endpoint::for_current_user(&dir);
-                agent_client::ask(&endpoint, app_version, message, WAIT).map_err(|e| e.to_string())
+                let wait = match message {
+                    UiMessage::WipeAll { .. } => WIPE_WAIT,
+                    _ => WAIT,
+                };
+                agent_client::ask(&endpoint, app_version, message, wait).map_err(|e| e.to_string())
             }),
             #[cfg(test)]
             latency: None,

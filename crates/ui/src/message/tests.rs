@@ -282,7 +282,13 @@ fn a_superseding_message_drops_the_undo_and_the_waiting_ones(cx: &mut TestAppCon
     };
     area.update(cx, |area, cx| area.notice(&wiped, cx));
     assert_eq!(shown(&area, cx).as_deref(), Some("Effacé"));
-    assert_eq!(*events.borrow(), [MessageEvent::Ended(Subject::Programs)]);
+    assert_eq!(
+        *events.borrow(),
+        [
+            MessageEvent::Superseded(Subject::Programs),
+            MessageEvent::Superseded(SUBJECT),
+        ]
+    );
     assert!(!area.read_with(cx, |area, _| area.shows_button()));
     wait(SHOWN_FOR + motion::FAST, cx);
     assert_eq!(shown(&area, cx), None, "« Deux » n'attendait plus");

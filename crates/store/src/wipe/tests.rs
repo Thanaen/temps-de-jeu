@@ -57,6 +57,7 @@ fn nothing_but_settings_and_app_state_survives() {
     assert!(h.read.has_data().unwrap());
 
     h.store.wipe_all().unwrap();
+    h.store.scrub().unwrap();
 
     let conn = h.store.connection();
     for table in tables(conn) {
@@ -73,16 +74,31 @@ fn nothing_but_settings_and_app_state_survives() {
 }
 
 /// « Il ne reste sur la machine aucune donnée » (US 7, scénario 3) : ni
-/// dans les pages libérées de la base, ni dans son journal.
+/// dans la base, même ce qui avait été renommé ou effacé avant, ni dans son
+/// journal.
 #[test]
 fn erased_names_are_gone_from_the_files() {
     let mut h = history();
+    h.sql(
+        "UPDATE game SET detected_name = 'Nom remplace' WHERE id = ?1",
+        params![h.orbite.0],
+    );
+    h.store
+        .find_or_create_program("c:/secret/ancien.exe", "Ancien", None)
+        .unwrap();
+    h.sql(
+        "DELETE FROM program WHERE identity = 'c:/secret/ancien.exe'",
+        [],
+    );
     let path = h.store.connection().path().unwrap().to_owned();
     h.store.wipe_all().unwrap();
+    h.store.scrub().unwrap();
     for file in [path.clone(), format!("{path}-wal")] {
         let bytes = std::fs::read(&file).unwrap_or_default();
-        let found = bytes.windows(12).any(|w| w == b"Orbite basse");
-        assert!(!found, "{file}");
+        for name in ["Orbite basse", "c:/secret/ancien.exe", "Astérie"] {
+            let found = bytes.windows(name.len()).any(|w| w == name.as_bytes());
+            assert!(!found, "{file} : {name}");
+        }
     }
 }
 

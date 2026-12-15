@@ -23,10 +23,8 @@ fn handles(fixture: &Fixture, cx: &mut VisualTestContext) -> [FocusHandle; 3] {
     })
 }
 
-fn is_open(fixture: &Fixture, cx: &mut VisualTestContext) -> bool {
-    fixture
-        .shell
-        .read_with(cx, |shell, cx| shell.settings.read(cx).wiper().is_open())
+fn is_open(cx: &mut VisualTestContext) -> bool {
+    cx.debug_bounds("wipe-dialog").is_some()
 }
 
 /// Tab jusqu'à « Tout effacer… », au plus 20 fois.
@@ -50,7 +48,7 @@ fn open_dialog(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
     assert!(reach_button(&fixture, cx), "Tab atteint « Tout effacer… »");
     press(cx, "enter");
     cx.run_until_parked();
-    assert!(is_open(&fixture, cx));
+    assert!(is_open(cx));
     (fixture, cx)
 }
 
@@ -70,7 +68,7 @@ fn without_data_there_is_nothing_to_erase(cx: &mut TestAppContext) {
     let button = cx.debug_bounds("settings-wipe").unwrap();
     cx.simulate_click(button.center(), Modifiers::none());
     cx.run_until_parked();
-    assert!(!is_open(&fixture, cx));
+    assert!(!is_open(cx));
 }
 
 /// Le focus arrive sur « Annuler », Tab tourne entre les deux boutons, et
@@ -88,7 +86,7 @@ fn the_dialog_keeps_the_focus_and_escape_cancels(cx: &mut TestAppContext) {
     assert!(focused(&confirm, cx));
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
-    assert!(!is_open(&fixture, cx));
+    assert!(!is_open(cx));
     assert!(focused(&button, cx));
     assert!(fixture.asked.lock().unwrap().is_empty());
     assert_eq!(games(&fixture), 1);
@@ -101,11 +99,11 @@ fn a_click_on_the_veil_cancels(cx: &mut TestAppContext) {
     let dialog = cx.debug_bounds("wipe-dialog").unwrap();
     cx.simulate_click(dialog.origin + point(px(12.), px(12.)), Modifiers::none());
     cx.run_until_parked();
-    assert!(is_open(&fixture, cx));
+    assert!(is_open(cx));
     // Sur le voile, au-dessus des onglets : ils ne reçoivent pas le clic.
     cx.simulate_click(point(px(40.), px(20.)), Modifiers::none());
     cx.run_until_parked();
-    assert!(!is_open(&fixture, cx));
+    assert!(!is_open(cx));
     assert_eq!(screen(&fixture, cx), Screen::Tab(Tab::Settings));
     assert!(fixture.asked.lock().unwrap().is_empty());
 }
@@ -116,7 +114,7 @@ fn cancel_gives_the_focus_back(cx: &mut TestAppContext) {
     let [button, ..] = handles(&fixture, cx);
     press(cx, "enter");
     cx.run_until_parked();
-    assert!(!is_open(&fixture, cx));
+    assert!(!is_open(cx));
     assert!(focused(&button, cx));
     assert_eq!(games(&fixture), 1);
 }
@@ -129,7 +127,7 @@ fn confirming_erases_everything_and_says_so(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("tab");
     press(cx, "enter");
     cx.run_until_parked();
-    assert!(!is_open(&fixture, cx));
+    assert!(!is_open(cx));
     assert!(matches!(
         fixture.asked.lock().unwrap().as_slice(),
         [UiMessage::WipeAll { .. }]
@@ -176,6 +174,6 @@ fn undo_does_not_reach_behind_the_dialog(cx: &mut TestAppContext) {
     });
     cx.simulate_keystrokes(UNDO_KEY);
     cx.run_until_parked();
-    assert!(is_open(&fixture, cx));
+    assert!(is_open(cx));
     assert_eq!(message(&fixture, cx).as_deref(), Some("Écarté."));
 }

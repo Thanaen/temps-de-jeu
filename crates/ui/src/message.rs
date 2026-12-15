@@ -122,12 +122,18 @@ pub enum MessageEvent {
     /// remplacé par celui d'un autre sujet. Retiré ou défait, l'écran le
     /// sait déjà, et il a pu montrer un nouveau message depuis.
     Ended(Subject),
+    /// Le message de ce sujet, affiché ou en attente, a été remplacé par
+    /// celui de « Tout effacer » : ce qu'il disait ou défaisait n'existe
+    /// plus, et rien de ce que l'écran gardait à dire ne vaut encore.
+    Superseded(Subject),
 }
 
 impl MessageEvent {
     pub fn subject(self) -> Subject {
         match self {
-            MessageEvent::Undo(subject) | MessageEvent::Ended(subject) => subject,
+            MessageEvent::Undo(subject)
+            | MessageEvent::Ended(subject)
+            | MessageEvent::Superseded(subject) => subject,
         }
     }
 }
@@ -241,7 +247,18 @@ impl MessageArea {
                 }
             }
             Notice::Supersede { subject, text } => {
-                self.waiting.clear();
+                let shown = self.visible().map(|shown| shown.subject);
+                let waiting = self.waiting.drain(..).map(|waiting| waiting.subject);
+                let gone: Vec<Subject> = shown
+                    .into_iter()
+                    .chain(waiting)
+                    .filter(|gone| gone != subject)
+                    .collect();
+                // Remplacé ici, pas par `show`, qui le dirait terminé.
+                self.shown = None;
+                for gone in gone {
+                    cx.emit(MessageEvent::Superseded(gone));
+                }
                 self.show(
                     Waiting {
                         subject: *subject,

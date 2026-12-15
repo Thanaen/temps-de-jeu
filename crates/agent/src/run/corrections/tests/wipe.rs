@@ -20,7 +20,7 @@ fn a_wipe_restarts_running_games_from_zero_and_voids_pending_undos() {
     let token = undo_of(outcome(&mut agent, deleted)).token;
     let wiped_at = world.clock().now().0;
 
-    assert_eq!(agent.wipe_all(), Outcome::Done { undo: None });
+    agent.wipe_all().unwrap();
     assert_eq!(games(&agent), 0);
     assert!(agent.tick().wrote, "les écrans relisent la base");
 

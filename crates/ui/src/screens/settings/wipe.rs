@@ -19,20 +19,28 @@ use crate::button::secondary_button;
 use crate::commands::{Commands, log};
 use crate::data::Database;
 use crate::i18n::{I18n, Text};
-use crate::menu::panel;
+use crate::menu::{panel, step};
 use crate::message::{Notice, Subject};
 use crate::shell::{FocusNext, FocusPrevious, FocusSearch, Undo};
 use crate::theme::{Colors, space, type_size};
 
 const DIALOG_MAX_WIDTH: f32 = 420.;
 
+/// Où en est « Tout effacer… ».
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Idle,
+    /// La fenêtre de confirmation est ouverte.
+    Asking,
+    /// La demande est partie, sans réponse encore : le bouton est
+    /// désactivé.
+    Sending,
+}
+
 pub struct Wiper {
     /// Un jeu ou un programme en base, à la dernière lecture réussie.
     available: bool,
-    open: bool,
-    /// La demande est partie, sans réponse encore : le bouton est
-    /// désactivé.
-    busy: bool,
+    step: Step,
     /// « Tout effacer… », qui reprend le focus après « Annuler ».
     button: FocusHandle,
     /// « Annuler » et « Tout effacer », dans l'ordre de Tab.
@@ -43,8 +51,7 @@ impl Wiper {
     pub fn new(cx: &mut Context<Settings>) -> Wiper {
         let mut wiper = Wiper {
             available: false,
-            open: false,
-            busy: false,
+            step: Step::Idle,
             button: cx.focus_handle(),
             dialog: [
                 cx.focus_handle().tab_stop(true),
@@ -68,12 +75,9 @@ impl Wiper {
     /// Revenu aux Réglages par un autre chemin, l'écran n'a pas de fenêtre
     /// ouverte.
     pub fn close(&mut self) {
-        self.open = false;
-    }
-
-    #[cfg(test)]
-    pub fn is_open(&self) -> bool {
-        self.open
+        if self.step == Step::Asking {
+            self.step = Step::Idle;
+        }
     }
 
     #[cfg(test)]
@@ -102,9 +106,9 @@ impl Wiper {
     pub fn control(&self, colors: &Colors, cx: &mut Context<Settings>) -> AnyElement {
         let label = cx.global::<I18n>().text(Text::SettingsWipeButton);
         let button = secondary_button("settings-wipe", label, &self.button, colors.bg_app).danger();
-        if self.available && !self.busy {
+        if self.available && self.step == Step::Idle {
             button.on_click(cx.listener(|settings, _: &ClickEvent, window, cx| {
-                settings.wipe.open = true;
+                settings.wipe.step = Step::Asking;
                 window.focus(&settings.wipe.dialog[0], cx);
                 cx.notify();
             }))
@@ -117,15 +121,14 @@ impl Wiper {
     }
 
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
-        self.open = false;
+        self.step = Step::Idle;
         window.focus(&self.button, cx);
         cx.notify();
     }
 
     /// Envoie la demande ; la réponse dit le message.
     fn confirm(&mut self, cx: &mut Context<Settings>) {
-        self.open = false;
-        self.busy = true;
+        self.step = Step::Sending;
         cx.notify();
         let sent = cx.global::<Commands>().send(
             UiMessage::WipeAll {
@@ -144,7 +147,7 @@ impl Wiper {
     /// Effacé, le message remplace tout autre : ce qu'il disait ou
     /// défaisait n'existe plus.
     fn answered(&mut self, outcome: Result<Outcome, String>, cx: &mut Context<Settings>) {
-        self.busy = false;
+        self.step = Step::Idle;
         self.refresh(cx);
         cx.notify();
         log("tout effacer", &outcome);
@@ -168,7 +171,7 @@ impl Wiper {
         window: &Window,
         cx: &mut Context<Settings>,
     ) -> Option<AnyElement> {
-        if !self.open {
+        if self.step != Step::Asking {
             return None;
         }
         let i18n = cx.global::<I18n>();
@@ -263,14 +266,15 @@ impl Wiper {
             )
             // Tab tourne entre les deux boutons sans sortir de la fenêtre.
             .capture_action(cx.listener(|settings, _: &FocusNext, window, cx| {
-                settings.wipe.step(window, cx);
+                step(&settings.wipe.dialog, 1, window, cx);
                 cx.stop_propagation();
             }))
             .capture_action(cx.listener(|settings, _: &FocusPrevious, window, cx| {
-                settings.wipe.step(window, cx);
+                step(&settings.wipe.dialog, -1, window, cx);
                 cx.stop_propagation();
             }))
-            // Rien d'autre ne se déclenche derrière elle.
+            // Rien d'autre ne se déclenche derrière elle : les actions de la
+            // coquille (`actions!` de shell.rs) sont toutes retenues ici.
             .capture_action(|_: &Undo, _, cx| cx.stop_propagation())
             .capture_action(|_: &FocusSearch, _, cx| cx.stop_propagation())
             .on_key_down(cx.listener(|settings, event: &KeyDownEvent, window, cx| {
@@ -292,15 +296,4 @@ impl Wiper {
                 .into_any_element(),
         )
     }
-
-    /// Deux boutons : Tab et Maj+Tab passent à l'autre.
-    fn step(&self, window: &mut Window, cx: &mut Context<Settings>) {
-        let next = if self.dialog[0].is_focused(window) {
-            &self.dialog[1]
-        } else {
-            &self.dialog[0]
-        };
-        window.focus(next, cx);
-    }
 }
-

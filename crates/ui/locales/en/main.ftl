@@ -494,8 +494,8 @@ settings-wipe-nothing = Nothing to erase yet.
 settings-wipe-button = Erase all…
 # The app’s only confirmation dialog (FR-026).
 wipe-title = Erase all data?
-wipe-what = To be erased: every game with its history (time from before tracking included) and its corrections, unrecognized programs and the list of dismissed programs.
-wipe-kept = Settings are kept. Tracking continues; a running game’s session starts over from zero.
+wipe-what = This erases every game with its history (including time from before tracking) and its corrections, plus unrecognized programs and the list of dismissed programs.
+wipe-kept = Settings are kept. Tracking continues; a running game’s session restarts from zero.
 wipe-final = This can’t be undone.
 wipe-cancel = Cancel
 wipe-confirm = Erase all

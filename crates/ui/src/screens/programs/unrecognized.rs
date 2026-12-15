@@ -296,7 +296,11 @@ impl Unrecognized {
             self.undo_offered(window, cx, Unrecognized::undone);
         }
         self.offer.clear();
-        self.teller.ended(&|id| self.rows.listing(id), cx);
+        if let MessageEvent::Superseded(_) = event {
+            self.teller.forget();
+        } else {
+            self.teller.ended(&|id| self.rows.listing(id), cx);
+        }
     }
 
     /// Les noms des lignes affichées, dans l'ordre.

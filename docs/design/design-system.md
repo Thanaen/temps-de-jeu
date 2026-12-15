@@ -47,7 +47,7 @@ Valeurs exactes dans `tokens.json`.
 | `heat_0` à `heat_4` | voir tokens | voir tokens | Calendrier ; `heat_0` est la couleur du fond (case creuse) |
 | `danger` | #FF7B6E | #C6281C | Suppression seulement : une session, un jeu, toutes les données |
 | `focus_ring` | #F3F5F6 | #101316 | Anneau de focus clavier |
-| `shadow` | #00000073 | #10131624 | Ombre portée de ce qui flotte : infobulle, message d'annulation |
+| `shadow` | #00000073 | #10131624 | Ombre portée de ce qui flotte : menus, popover, fenêtre de confirmation, infobulle, message d'annulation |
 | `veil` | #00000099 | #10131666 | Voile sous la fenêtre de confirmation : le reste de l'app, sans flou |
 
 Contrastes contrôlés à chaque génération (WCAG AA) : texte 4,5:1 au moins sur les quatre fonds, éléments graphiques 3:1. Dernier contrôle : 0 défaut.

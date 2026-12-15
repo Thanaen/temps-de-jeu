@@ -107,6 +107,14 @@ impl<T: Told> Teller<T> {
         }
     }
 
+    /// « Tout effacer » a remplacé le message : rien de ce qui attendait ne
+    /// se dit plus.
+    pub(crate) fn forget(&mut self) {
+        self.held = false;
+        self.said = None;
+        self.waiting.clear();
+    }
+
     /// La liste a changé : le message affiché dit ce qui reste vrai, ou se
     /// retire.
     pub(crate) fn refresh<S: EventEmitter<Notice>>(

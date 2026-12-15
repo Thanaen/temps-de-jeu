@@ -1,8 +1,8 @@
 //! « Tout effacer » (FR-026, data-model.md « Opérations et leurs effets ») :
 //! toutes les tables sauf `setting` et `app_state`, sans délai d'annulation.
 //!
-//! Les pages libérées sont mises à zéro et le journal WAL vidé : les données
-//! effacées ne restent pas lisibles dans les fichiers de la base.
+//! La base est ensuite récrite et son journal WAL vidé : les données
+//! effacées ne restent pas lisibles dans ses fichiers.
 
 use crate::{ReadStore, Result, Store};
 
@@ -20,25 +20,24 @@ impl Store {
     /// Efface toutes les données hors réglages et état interne, dans une
     /// transaction. Les effacements en attente disparaissent avec le reste.
     pub fn wipe_all(&mut self) -> Result<()> {
-        self.conn.pragma_update(None, "secure_delete", true)?;
-        let wiped = self.wipe_tables();
-        self.conn.pragma_update(None, "secure_delete", false)?;
-        wiped?;
-        // Le point de contrôle recopie les pages mises à zéro dans la base
-        // et vide le journal, qui gardait les anciennes. Une lecture en cours
-        // de l'interface peut l'empêcher d'aller au bout : les points de
-        // contrôle suivants le feront.
-        self.conn
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
-        Ok(())
-    }
-
-    fn wipe_tables(&mut self) -> Result<()> {
         let tx = self.conn.transaction()?;
         for table in WIPED {
             tx.execute(&format!("DELETE FROM {table}"), [])?;
         }
         tx.commit()?;
+        Ok(())
+    }
+
+    /// Après [`Store::wipe_all`] : récrit la base sans ses pages libres, où
+    /// restaient des données effacées ou remplacées bien avant, puis vide le
+    /// journal, qui gardait les anciennes pages. Un échec ne défait pas
+    /// l'effacement, déjà écrit.
+    pub fn scrub(&mut self) -> Result<()> {
+        self.conn.execute_batch("VACUUM")?;
+        // Une lecture en cours de l'interface peut l'empêcher de vider le
+        // journal : il le sera au prochain effacement.
+        self.conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
         Ok(())
     }
 }

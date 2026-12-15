@@ -54,20 +54,23 @@ fn open<'a>(cx: &'a mut TestAppContext, at: &str) -> (Fixture, &'a mut VisualTes
     let answer = Arc::new(Mutex::new(Ok(Outcome::Done { undo: None })));
     let commands = {
         let (asked, answer) = (Arc::clone(&asked), Arc::clone(&answer));
-        // L'agent écrit le réglage quand il répond qu'il l'a fait.
+        // L'agent écrit le réglage, ou efface tout, quand il répond qu'il l'a
+        // fait.
         let agent = Mutex::new(Store::open(&path).unwrap());
         Commands::new(Arc::new(move |message| {
             let answer = answer.lock().unwrap().clone();
-            if let (Ok(Outcome::Done { .. }), UiMessage::SetSetting { key, value, .. }) =
-                (&answer, &message)
-            {
-                let Some(Setting::InternetAccess(on)) = Setting::parse(key, value) else {
-                    panic!("réglage inconnu : {key}");
-                };
-                agent.lock().unwrap().set_internet_access(on).unwrap();
-            }
-            if let (Ok(Outcome::Done { .. }), UiMessage::WipeAll { .. }) = (&answer, &message) {
-                agent.lock().unwrap().wipe_all().unwrap();
+            if let Ok(Outcome::Done { .. }) = &answer {
+                let mut agent = agent.lock().unwrap();
+                match &message {
+                    UiMessage::SetSetting { key, value, .. } => {
+                        let Some(Setting::InternetAccess(on)) = Setting::parse(key, value) else {
+                            panic!("réglage inconnu : {key}");
+                        };
+                        agent.set_internet_access(on).unwrap();
+                    }
+                    UiMessage::WipeAll { .. } => agent.wipe_all().unwrap(),
+                    _ => {}
+                }
             }
             asked.lock().unwrap().push(message);
             answer

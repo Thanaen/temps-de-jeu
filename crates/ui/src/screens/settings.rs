@@ -77,9 +77,7 @@ impl Settings {
             let version = feed.read(cx).data_version();
             if version != settings.data_version {
                 settings.data_version = version;
-                settings.count_dismissed(cx);
-                settings.export.refresh(cx);
-                settings.wipe.refresh(cx);
+                settings.reread(cx);
                 if let Some(stored) = settings.sync(cx)
                     && stored == settings.wanted
                 {
@@ -112,10 +110,15 @@ impl Settings {
     pub fn enter(&mut self, cx: &mut Context<Settings>) {
         self.scroll.scroll_to_top();
         self.internet.reset(stored_internet_access(cx));
+        self.reread(cx);
+        self.wipe.close();
+    }
+
+    /// Ce que les réglages lisent de la base, relu.
+    fn reread(&mut self, cx: &mut Context<Settings>) {
         self.count_dismissed(cx);
         self.export.refresh(cx);
         self.wipe.refresh(cx);
-        self.wipe.close();
     }
 
     /// Au retour des programmes écartés : le focus revient sur leur lien,

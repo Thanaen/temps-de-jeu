@@ -819,7 +819,11 @@ impl GameSheet {
             self.undo_offered(window, cx, GameSheet::undone);
         }
         self.offer.clear();
-        self.teller.ended_unlisted(cx);
+        if let MessageEvent::Superseded(_) = event {
+            self.teller.forget();
+        } else {
+            self.teller.ended_unlisted(cx);
+        }
     }
 
     /// Les réponses arrivées, ce que la base disait après chacune : ce qui
