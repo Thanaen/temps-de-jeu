@@ -38,6 +38,10 @@ pub const POLL_IDLE: Duration = Duration::from_secs(10);
 pub const CHECKPOINT_EVERY: Duration = Duration::from_secs(60);
 /// Inactivité au-delà de laquelle le temps actif s'arrête (FR-050).
 pub const INACTIVITY: Duration = Duration::from_secs(5 * 60);
+/// Deux sessions d'un même jeu séparées de moins de cet écart n'en font
+/// qu'une : le jeu s'est fermé et relancé presque aussitôt (FR-006, choix
+/// du mainteneur).
+pub const RELAUNCH_GAP: Duration = Duration::from_secs(2 * 60);
 
 /// Écart en dessous duquel deux heures de dernière action rendues par le
 /// système désignent la même action (voir le contrat `ActivitySource`).

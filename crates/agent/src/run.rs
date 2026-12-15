@@ -120,8 +120,9 @@ where
 {
     /// Clôt les sessions restées ouvertes par un arrêt brutal, purge les
     /// échéances passées (FR-007), oublie les non reconnus désormais
-    /// exclus et fusionne les sessions d'un jeu qui se chevauchent, puis inscrit le démarrage automatique au
-    /// premier lancement (FR-001) et le réécrit tant qu'il est actif, pour
+    /// exclus et fusionne les sessions d'un jeu qui se chevauchent ou se
+    /// suivent de près, puis inscrit le démarrage automatique au premier
+    /// lancement (FR-001) et le réécrit tant qu'il est actif, pour
     /// qu'il suive l'app déplacée. Au premier lancement aussi, importe le
     /// temps déjà connu des launchers (FR-032).
     pub fn start(
@@ -140,7 +141,7 @@ where
             report(e);
         }
         // Sessions d'un même jeu qui se chevauchent ou se suivent de près (#110).
-        if let Err(e) = store.merge_split_sessions() {
+        if let Err(e) = store.coalesce_sessions() {
             report(e);
         }
         ensure_autostart(&autostart, &store, now);
@@ -302,10 +303,15 @@ where
                     };
                     if let Err(e) = self.store.close_session(open.id, &progress(&measure)) {
                         report(e);
-                    } else if let Err(e) = self.store.merge_split_sessions_of(open.id) {
-                        // Une relance à moins de 2 minutes rejoint la
-                        // session d'avant (#110) ; un échec sera rattrapé
-                        // au prochain démarrage.
+                        continue;
+                    }
+                    if open.game.is_none() {
+                        continue;
+                    }
+                    // Une relance à moins de 2 minutes rejoint la session
+                    // d'avant (#110) ; un échec sera rattrapé au prochain
+                    // démarrage.
+                    if let Err(e) = self.store.coalesce_sessions_after(open.id) {
                         report(e);
                     }
                 }

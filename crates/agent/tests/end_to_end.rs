@@ -366,7 +366,7 @@ fn a_crash_loses_less_than_a_minute_and_the_next_agent_starts_clean() {
 /// plantage) : une seule session à sa clôture (#110). Relancé 3 minutes
 /// après, il en ouvre une nouvelle.
 #[test]
-fn a_relaunch_within_two_minutes_stays_one_session() {
+fn only_a_relaunch_within_two_minutes_continues_the_session() {
     let mut machine = machine();
     machine
         .world

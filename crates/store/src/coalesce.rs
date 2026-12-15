@@ -7,19 +7,16 @@
 //! promu jeu peut encore en amener (ses sessions rejoignent celles du jeu).
 //! Un jeu fermé puis relancé presque aussitôt (mise à jour, plantage,
 //! lanceur qui redémarre le client) reste aussi une seule session : deux
-//! sessions séparées de moins de [`RELAUNCH_GAP_MS`] n'en font qu'une.
-//! La fusion donne le même résultat à chaque passage : l'agent la lance à
-//! chaque démarrage, et pour le jeu d'une session à chaque fois qu'il la clôt.
+//! sessions séparées de moins de [`RELAUNCH_GAP`] n'en font qu'une.
+//! La fusion donne le même résultat à chaque passage, et le même qu'on la
+//! fasse en une fois ou une clôture après l'autre : l'agent la lance à
+//! chaque démarrage, et pour le jeu d'une session chaque fois qu'il la clôt.
 
-use rusqlite::{TransactionBehavior, params};
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use tdj_core::model::{Precision, SessionId};
+use tdj_core::tracker::RELAUNCH_GAP;
 
 use crate::{Result, Store};
-
-/// Écart sous lequel deux sessions d'un même jeu n'en font qu'une : moins
-/// de 2 minutes entre la fin de l'une et le début de la suivante (choix du
-/// mainteneur, FR-006).
-pub const RELAUNCH_GAP_MS: i64 = 2 * 60_000;
 
 /// Une session close, telle que la fusion la lit et l'écrit.
 #[derive(Debug, Clone)]
@@ -35,6 +32,22 @@ struct Row {
     utc_offset_min: i64,
 }
 
+/// Les suites de lignes (par début croissant) dont chacune commence moins
+/// de `gap` ms après la plus tardive des fins d'avant ; avec un écart nul,
+/// les grappes de lignes qui se chevauchent.
+fn runs(rows: &[Row], gap: i64) -> impl Iterator<Item = &[Row]> {
+    let mut end = rows.first().map_or(i64::MIN, |row| row.ended_at);
+    rows.chunk_by(move |_, next| {
+        let joins = next.started_at < end.saturating_add(gap);
+        end = if joins {
+            end.max(next.ended_at)
+        } else {
+            next.ended_at
+        };
+        joins
+    })
+}
+
 /// La session qui réunit `group` (au moins deux lignes, par début croissant).
 ///
 /// Elle garde la ligne qui a mesuré le plus de temps actif (le client du jeu
@@ -48,23 +61,17 @@ fn merge(group: &[Row]) -> Row {
     let kept = group
         .iter()
         .min_by_key(|row| std::cmp::Reverse(row.active_ms))
-        .unwrap_or(first);
-    let ended_at = group
-        .iter()
-        .map(|row| row.ended_at)
-        .max()
-        .unwrap_or(first.ended_at);
-    let (active_ms, launched_ms) = clusters(group)
-        .map(cluster_times)
-        .fold((0, 0), |(a, l), (ca, cl)| (a + ca, l + cl));
+        .expect("un groupe a au moins une ligne");
+    let ended_at = group.iter().map(|row| row.ended_at).max().expect("idem");
+    let times: Vec<Times> = runs(group, 0).map(cluster_times).collect();
     let degraded = group.iter().any(|row| row.precision == Precision::Degraded);
     Row {
         id: kept.id,
         game: first.game,
         started_at: first.started_at,
         ended_at,
-        active_ms,
-        launched_ms,
+        active_ms: times.iter().map(|t| t.active_ms).sum(),
+        launched_ms: times.iter().map(|t| t.launched_ms).sum(),
         precision: if degraded {
             Precision::Degraded
         } else {
@@ -75,37 +82,26 @@ fn merge(group: &[Row]) -> Row {
     }
 }
 
-/// Les grappes de lignes qui se chevauchent, dans l'ordre.
-fn clusters(group: &[Row]) -> impl Iterator<Item = &[Row]> {
-    let mut bounds = Vec::new();
-    let (mut from, mut end) = (0, i64::MIN);
-    for (index, row) in group.iter().enumerate() {
-        if index > 0 && row.started_at >= end {
-            bounds.push(from..index);
-            from = index;
-        }
-        end = if index == from {
-            row.ended_at
-        } else {
-            end.max(row.ended_at)
-        };
-    }
-    bounds.push(from..group.len());
-    bounds.into_iter().map(|range| &group[range])
+struct Times {
+    active_ms: i64,
+    launched_ms: i64,
 }
 
-/// Temps actif et temps lancé d'une grappe de lignes qui se chevauchent.
-/// Quand le premier plan est connu, il n'appartient qu'à un programme à la
-/// fois : les temps actifs s'additionnent. Mesure dégradée : chaque
-/// programme a pu compter le même temps comme actif, seul le plus grand est
-/// gardé.
-fn cluster_times(cluster: &[Row]) -> (i64, i64) {
+/// Temps d'une grappe de lignes qui se chevauchent. Une ligne seule garde
+/// les siens : déjà fusionnée, elle couvre une relance que son temps lancé
+/// ne compte pas. Quand le premier plan est connu, il n'appartient qu'à un
+/// programme à la fois : les temps actifs s'additionnent. Mesure dégradée :
+/// chaque programme a pu compter le même temps comme actif, seul le plus
+/// grand est gardé.
+fn cluster_times(cluster: &[Row]) -> Times {
+    if let [only] = cluster {
+        return Times {
+            active_ms: only.active_ms,
+            launched_ms: only.launched_ms,
+        };
+    }
     let first = &cluster[0];
-    let ended_at = cluster
-        .iter()
-        .map(|row| row.ended_at)
-        .max()
-        .unwrap_or(first.ended_at);
+    let ended_at = cluster.iter().map(|row| row.ended_at).max().expect("idem");
     // L'horloge murale a pu reculer pendant une session : le temps lancé
     // vient d'une horloge monotone et peut dépasser l'écart des instants.
     let launched_ms = cluster
@@ -116,7 +112,7 @@ fn cluster_times(cluster: &[Row]) -> (i64, i64) {
         .iter()
         .any(|row| row.precision == Precision::Degraded)
     {
-        cluster.iter().map(|row| row.active_ms).max().unwrap_or(0)
+        cluster.iter().map(|row| row.active_ms).max().expect("idem")
     } else {
         cluster
             .iter()
@@ -124,26 +120,42 @@ fn cluster_times(cluster: &[Row]) -> (i64, i64) {
             .sum::<i64>()
             .min(launched_ms)
     };
-    (active_ms, launched_ms)
+    Times {
+        active_ms,
+        launched_ms,
+    }
 }
 
 impl Store {
     /// Fusionne les sessions closes d'un même jeu d'origine qui se
-    /// chevauchent ou que sépare moins de [`RELAUNCH_GAP_MS`]. Celles de
-    /// deux jeux fusionnés restent à part : « Séparer » rend à chacun les
-    /// siennes (FR-025). Les sessions en attente de suppression et celles
-    /// des programmes non reconnus (sans jeu) ne sont pas touchées.
-    pub fn merge_split_sessions(&mut self) -> Result<()> {
-        self.merge_sessions_of(None)
+    /// chevauchent ou que sépare moins de [`RELAUNCH_GAP`]. Celles de deux
+    /// jeux fusionnés restent à part : « Séparer » rend à chacun les siennes
+    /// (FR-025). Les sessions en attente de suppression et celles des
+    /// programmes non reconnus (sans jeu) ne sont pas touchées.
+    pub fn coalesce_sessions(&mut self) -> Result<()> {
+        self.coalesce(None)
     }
 
-    /// La même fusion, pour le seul jeu de `session` : l'agent la lance
-    /// quand il clôt une session, une relance rejoint alors la précédente.
-    pub fn merge_split_sessions_of(&mut self, session: SessionId) -> Result<()> {
-        self.merge_sessions_of(Some(session))
+    /// La même fusion, pour le seul jeu d'origine de `session` : l'agent la
+    /// lance à chaque clôture, une relance rejoint alors la session d'avant.
+    /// Limitée à ce jeu pour rester légère à chaque fermeture d'un jeu.
+    pub fn coalesce_sessions_after(&mut self, session: SessionId) -> Result<()> {
+        let game: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT origin_game_id FROM session WHERE id = ?1",
+                [session.0],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        match game {
+            Some(game) => self.coalesce(Some(game)),
+            None => Ok(()),
+        }
     }
 
-    fn merge_sessions_of(&mut self, session: Option<SessionId>) -> Result<()> {
+    fn coalesce(&mut self, game: Option<i64>) -> Result<()> {
         // Écriture réservée dès le début : la lecture qui précède ne peut
         // pas être périmée par un commit de l'interface entre-temps.
         let tx = self
@@ -155,11 +167,10 @@ impl Store {
                         precision, local_date, utc_offset_min
                  FROM session
                  WHERE origin_game_id IS NOT NULL AND is_open = 0 AND purge_after IS NULL
-                   AND (?1 IS NULL
-                        OR origin_game_id = (SELECT origin_game_id FROM session WHERE id = ?1))
+                   AND origin_game_id = COALESCE(?1, origin_game_id)
                  ORDER BY origin_game_id, started_at, id",
             )?
-            .query_map([session.map(|id| id.0)], |row| {
+            .query_map([game], |row| {
                 let precision: String = row.get(6)?;
                 Ok(Row {
                     id: row.get(0)?,
@@ -175,25 +186,11 @@ impl Store {
             })?
             .collect::<rusqlite::Result<_>>()?;
 
-        let mut groups: Vec<Vec<Row>> = Vec::new();
-        let mut group_end = i64::MIN;
-        for row in rows {
-            match groups.last_mut() {
-                Some(group)
-                    if group[0].game == row.game
-                        && row.started_at < group_end + RELAUNCH_GAP_MS =>
-                {
-                    group_end = group_end.max(row.ended_at);
-                    group.push(row);
-                }
-                _ => {
-                    group_end = row.ended_at;
-                    groups.push(vec![row]);
-                }
-            }
-        }
-
-        for group in groups.iter().filter(|group| group.len() > 1) {
+        let gap = i64::try_from(RELAUNCH_GAP.as_millis()).unwrap_or(i64::MAX);
+        let groups = rows
+            .chunk_by(|a, b| a.game == b.game)
+            .flat_map(|game| runs(game, gap));
+        for group in groups.filter(|group| group.len() > 1) {
             let merged = merge(group);
             for row in group.iter().filter(|row| row.id != merged.id) {
                 tx.execute("DELETE FROM session WHERE id = ?1", [row.id])?;

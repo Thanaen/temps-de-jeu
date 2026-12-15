@@ -126,7 +126,7 @@ fn the_executables_of_one_game_become_one_session() {
         ],
     );
 
-    f.store.merge_split_sessions().unwrap();
+    f.store.coalesce_sessions().unwrap();
     let merged = row(
         "client",
         0,
@@ -137,7 +137,7 @@ fn the_executables_of_one_game_become_one_session() {
     );
     assert_eq!(f.stored(), std::slice::from_ref(&merged));
     // Un second passage ne change plus rien.
-    f.store.merge_split_sessions().unwrap();
+    f.store.coalesce_sessions().unwrap();
     assert_eq!(f.stored(), [merged]);
 }
 
@@ -157,7 +157,7 @@ fn sessions_two_minutes_apart_or_of_other_games_stay_apart() {
     f.sessions(trap, &[("trap", 5 * MIN, 15 * MIN, 5 * MIN, "2026-12-11")]);
     let before = f.stored();
 
-    f.store.merge_split_sessions().unwrap();
+    f.store.coalesce_sessions().unwrap();
     assert_eq!(f.stored(), before);
 }
 
@@ -174,7 +174,7 @@ fn a_session_that_starts_before_midnight_keeps_its_day_and_worst_precision() {
     );
     f.degrade("launcher");
 
-    f.store.merge_split_sessions().unwrap();
+    f.store.coalesce_sessions().unwrap();
     assert_eq!(
         f.stored(),
         [row(
@@ -204,7 +204,7 @@ fn a_degraded_measure_keeps_the_largest_active_time() {
     f.degrade("client");
     f.degrade("crashpad_handler");
 
-    f.store.merge_split_sessions().unwrap();
+    f.store.coalesce_sessions().unwrap();
     assert_eq!(
         f.stored(),
         [row(
@@ -235,7 +235,7 @@ fn sessions_waiting_for_their_deletion_are_left_alone() {
         .unwrap();
     let before = f.stored();
 
-    f.store.merge_split_sessions().unwrap();
+    f.store.coalesce_sessions().unwrap();
     assert_eq!(f.stored(), before);
 }
 
@@ -255,7 +255,7 @@ fn a_relaunch_within_two_minutes_continues_the_session() {
         ],
     );
 
-    f.store.merge_split_sessions().unwrap();
+    f.store.coalesce_sessions().unwrap();
     let merged = (
         "lumen".to_string(),
         0,
@@ -266,7 +266,7 @@ fn a_relaunch_within_two_minutes_continues_the_session() {
         "2026-12-11".to_string(),
     );
     assert_eq!(f.stored(), std::slice::from_ref(&merged));
-    f.store.merge_split_sessions().unwrap();
+    f.store.coalesce_sessions().unwrap();
     assert_eq!(f.stored(), [merged]);
 }
 
@@ -286,7 +286,7 @@ fn duplicates_then_a_relaunch_count_each_part_once() {
     );
     f.degrade("crashpad_handler");
 
-    f.store.merge_split_sessions().unwrap();
+    f.store.coalesce_sessions().unwrap();
     assert_eq!(
         f.stored(),
         [(
@@ -328,8 +328,53 @@ fn merging_after_a_close_touches_only_that_game() {
         .unwrap();
 
     f.store
-        .merge_split_sessions_of(SessionId(last_trap))
+        .coalesce_sessions_after(SessionId(last_trap))
         .unwrap();
     let games: Vec<String> = f.stored().into_iter().map(|s| s.0).collect();
     assert_eq!(games, ["lumen", "lumen", "trap"]);
+}
+
+/// L'agent fusionne une clôture après l'autre : chaque relance rejoint une
+/// session déjà fusionnée. Le résultat est celui d'une fusion en une fois,
+/// sans que les écarts d'avant reviennent dans le temps lancé.
+#[test]
+fn merging_one_close_at_a_time_matches_a_single_pass() {
+    let lumen: [Session; 4] = [
+        ("client", 0, 30 * MIN, 25 * MIN, "2026-12-11"),
+        ("client", 31 * MIN, 50 * MIN, 15 * MIN, "2026-12-11"),
+        ("client", 51 * MIN, 70 * MIN, 12 * MIN, "2026-12-11"),
+        ("client", 71 * MIN + 30_000, 80 * MIN, 6 * MIN, "2026-12-11"),
+    ];
+
+    let mut once = Fixture::new();
+    let game = once.game("Lumen");
+    once.sessions(game, &lumen);
+    once.store.coalesce_sessions().unwrap();
+
+    let mut each = Fixture::new();
+    let game = each.game("Lumen");
+    for session in &lumen {
+        each.sessions(game, std::slice::from_ref(session));
+        let closed: i64 = each
+            .store
+            .connection()
+            .query_row("SELECT MAX(id) FROM session", [], |r| r.get(0))
+            .unwrap();
+        each.store
+            .coalesce_sessions_after(SessionId(closed))
+            .unwrap();
+    }
+
+    let gaps = MIN + MIN + (MIN + 30_000);
+    let merged = (
+        "client".to_string(),
+        0,
+        80 * MIN,
+        58 * MIN,
+        80 * MIN - gaps,
+        "full".to_string(),
+        "2026-12-11".to_string(),
+    );
+    assert_eq!(once.stored(), std::slice::from_ref(&merged));
+    assert_eq!(each.stored(), [merged]);
 }

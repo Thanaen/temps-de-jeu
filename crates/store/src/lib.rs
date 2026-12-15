@@ -10,6 +10,7 @@ use std::sync::LazyLock;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use rusqlite_migration::{M, Migrations};
 
+mod coalesce;
 mod corrections;
 mod counted;
 mod export;
@@ -18,7 +19,6 @@ mod history;
 mod library;
 mod live;
 mod metadata;
-mod overlaps;
 #[cfg(feature = "perso")]
 pub mod perso;
 mod programs;
