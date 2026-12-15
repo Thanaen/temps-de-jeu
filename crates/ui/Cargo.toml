@@ -24,6 +24,7 @@ gpui_platform.workspace = true
 fluent-bundle.workspace = true
 unic-langid.workspace = true
 jiff.workspace = true
+dirs.workspace = true
 async-channel.workspace = true
 image = { workspace = true, optional = true }
 
@@ -35,6 +36,7 @@ gpui = { workspace = true, features = ["test-support"] }
 fluent-syntax.workspace = true
 tempfile.workspace = true
 rusqlite.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

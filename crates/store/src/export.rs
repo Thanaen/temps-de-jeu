@@ -74,6 +74,21 @@ pub struct ExportedPriorTime {
 }
 
 impl ReadStore {
+    /// Il y a quelque chose à exporter : au moins un jeu visible. Les
+    /// sessions et les temps d'avant le suivi appartiennent toujours à un
+    /// jeu.
+    pub fn has_export(&self) -> Result<bool> {
+        Ok(self.conn.query_row(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM game t
+                                WHERE t.merged_into IS NULL AND NOT {ERASING})",
+                ERASING = awaits_erasure!("t")
+            ),
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
     /// L'historique à exporter.
     pub fn export(&self) -> Result<Export> {
         let snapshot = self.conn.unchecked_transaction()?;

@@ -25,32 +25,126 @@ pub fn secondary_button(
     colors: &Colors,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let ring = focus_ring(colors, background);
-    let label = SharedString::from(label);
-    div()
-        .id(id)
-        .track_focus(focus)
-        .role(Role::Button)
-        .aria_label(label.clone())
-        .flex_none()
-        .h(size::CONTROL_HEIGHT)
-        .px(space::S3)
-        .flex()
-        .items_center()
-        .rounded(radius::MD)
-        .border_1()
-        .border_color(colors.border_strong)
-        .bg(colors.bg_raised)
-        .hover(|style| style.bg(colors.bg_hover))
-        .focus_visible(move |style| style.shadow(ring))
-        .cursor_pointer()
-        .whitespace_nowrap()
-        .text_size(type_size::SMALL)
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(colors.text_primary)
+    secondary(id, label, focus, background)
         .on_click(on_click)
-        .child(label)
+        .element(colors)
 }
+
+/// Un bouton secondaire à régler : une icône devant son texte, un nom lu
+/// plus précis, désactivé sans [`SecondaryButton::on_click`].
+pub struct SecondaryButton {
+    id: ElementId,
+    label: String,
+    aria: Option<String>,
+    icon: Option<Icon>,
+    pressed: bool,
+    focus: FocusHandle,
+    background: Rgba,
+    on_click: Option<OnClick>,
+}
+
+pub fn secondary(
+    id: impl Into<ElementId>,
+    label: String,
+    focus: &FocusHandle,
+    background: Rgba,
+) -> SecondaryButton {
+    SecondaryButton {
+        id: id.into(),
+        label,
+        aria: None,
+        icon: None,
+        pressed: false,
+        focus: focus.clone(),
+        background,
+        on_click: None,
+    }
+}
+
+impl SecondaryButton {
+    /// L'icône de 16 px devant le texte, à 8 px.
+    pub fn icon(mut self, icon: Icon) -> SecondaryButton {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// Le nom lu, plus précis que le texte : « Exporter en CSV ».
+    pub fn aria(mut self, aria: String) -> SecondaryButton {
+        self.aria = Some(aria);
+        self
+    }
+
+    /// Ce qu'il a ouvert est encore là (un sélecteur de fichiers) : il reste
+    /// enfoncé, comme le bouton dont le menu est ouvert (design-system.md,
+    /// section 4).
+    pub fn pressed(mut self, pressed: bool) -> SecondaryButton {
+        self.pressed = pressed;
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> SecondaryButton {
+        self.on_click = Some(Box::new(on_click));
+        self
+    }
+
+    pub fn element(self, colors: &Colors) -> Stateful<Div> {
+        let SecondaryButton {
+            id,
+            label,
+            aria,
+            icon,
+            pressed,
+            focus,
+            background,
+            on_click,
+        } = self;
+        let selector = id.to_string();
+        let ring = focus_ring(colors, background);
+        let label = SharedString::from(label);
+        let aria = aria.map_or_else(|| label.clone(), SharedString::from);
+        let focus = focus.tab_stop(on_click.is_some());
+        let button = div()
+            .id(id)
+            .debug_selector(move || selector.clone())
+            .track_focus(&focus)
+            .role(Role::Button)
+            .aria_label(aria)
+            .flex_none()
+            .h(size::CONTROL_HEIGHT)
+            .px(space::S3)
+            .flex()
+            .items_center()
+            .gap(space::S2)
+            .rounded(radius::MD)
+            .border_1()
+            .border_color(colors.border_strong)
+            .bg(if pressed {
+                colors.bg_hover
+            } else {
+                colors.bg_raised
+            })
+            .focus_visible(move |style| style.shadow(ring))
+            .whitespace_nowrap()
+            .text_size(type_size::SMALL)
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(colors.text_primary)
+            .children(icon.map(|icon| icon.element(gpui::px(16.), colors.text_primary)))
+            .child(label);
+        match on_click {
+            Some(on_click) => button
+                .cursor_pointer()
+                .hover(|style| style.bg(colors.bg_hover))
+                .on_click(on_click),
+            None => button.opacity(DISABLED_OPACITY),
+        }
+    }
+}
+
+/// Un bouton désactivé (design-system.md, section 4).
+const DISABLED_OPACITY: f32 = 0.45;
 
 /// L'allure d'un bouton d'icône (design-system.md, « Boutons à icône ») :
 /// secondaire, ou ghost, sans fond ni contour au repos, comme le crayon de
@@ -180,7 +274,7 @@ impl IconButton {
                 .cursor_pointer()
                 .hover(|style| style.bg(colors.bg_hover))
                 .on_click(on_click),
-            None => button.opacity(0.45),
+            None => button.opacity(DISABLED_OPACITY),
         };
         with_tooltip(button, Anchor::start(), move |_, _| {
             (!open).then(|| label.clone())

@@ -223,8 +223,8 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 
 ### L25 · Export CSV et JSON (issue #66)
 
-- [ ] T070 [P] [US7] Tests : export relu et comparé à la base, jeu résolu après fusion, sessions en attente d'effacement exclues (contracts/export.md)
-- [ ] T071 [US7] Export dans `crates/store/src/export.rs` et bouton « Exporter » des Réglages (FR-031)
+- [x] T070 [P] [US7] Tests : export relu et comparé à la base, jeu résolu après fusion, sessions en attente d'effacement exclues (contracts/export.md)
+- [x] T071 [US7] Export dans `crates/store/src/export.rs` et bouton « Exporter » des Réglages (FR-031)
 
 ### L26 · Tout effacer (issue #67)
 

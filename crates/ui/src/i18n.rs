@@ -185,6 +185,14 @@ message_ids! {
         SettingsInternetPrivacy => "settings-internet-privacy",
         SettingsInternetStillOn => "settings-internet-still-on",
         SettingsInternetStillOff => "settings-internet-still-off",
+        SettingsExport => "settings-export",
+        SettingsExportUse => "settings-export-use",
+        SettingsExportNothing => "settings-export-nothing",
+        SettingsExportCsvAria => "settings-export-csv-aria",
+        SettingsExportJsonAria => "settings-export-json-aria",
+        SettingsExportPick => "settings-export-pick",
+        SettingsExportUnreadable => "settings-export-unreadable",
+        SettingsExportNoPicker => "settings-export-no-picker",
         SettingsDismissed => "settings-dismissed",
         SettingsDismissedNone => "settings-dismissed-none",
         HistoryPeriodLabel => "history-period-label",
@@ -394,6 +402,11 @@ templates! {
         /// Le lien du réglage « Programmes écartés », lu : `count` est son
         /// texte, « 3 programmes ».
         SettingsDismissedAria { count } => "settings-dismissed-aria",
+        /// Après un export : `folder` est le nom du dossier choisi, `file`
+        /// celui du fichier écrit.
+        SettingsExportDoneJson { folder, file } => "settings-export-done-json",
+        SettingsExportDoneCsv { folder } => "settings-export-done-csv",
+        SettingsExportFailed { folder } => "settings-export-failed",
         /// « Corriger Astérie » : le « … » de la fiche, lu (DESIGN.md, règle 21).
         GameCorrectAria { name } => "game-correct-aria",
         GameRenameAria { name } => "game-rename-aria",

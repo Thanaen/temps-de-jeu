@@ -245,10 +245,23 @@ fn an_empty_database_has_nothing_to_export() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("t.db");
     drop(crate::Store::open(&path).unwrap());
-    let export = ReadStore::open(&path).unwrap().export().unwrap();
+    let read = ReadStore::open(&path).unwrap();
+    assert!(!read.has_export().unwrap());
+    let export = read.export().unwrap();
     assert!(export.is_empty());
     assert_eq!(
         export.sessions_csv(),
         "\u{feff}game,start,end,local_date,active_seconds,launched_seconds,detection,precision\r\n"
     );
+}
+
+#[test]
+fn there_is_something_to_export_while_a_game_is_visible() {
+    let mut history = history();
+    assert!(history.read.has_export().unwrap());
+    for game in [history.asterie, history.orbite, history.prototype] {
+        history.store.delete_game(game, SATURDAY).unwrap();
+    }
+    assert!(!history.read.has_export().unwrap());
+    assert!(history.read.export().unwrap().is_empty());
 }
