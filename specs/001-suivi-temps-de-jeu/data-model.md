@@ -126,10 +126,10 @@ Jamais compté dans le calendrier ni dans les totaux par période (US 6, scénar
 | `cover_file` | TEXT NULL | nom du fichier dans le dossier `covers` des données (`<id du jeu>-<heure d'arrivée en ms>.jpg`, `.png` ou `.webp`) ; l'heure rend le nom unique, pour qu'un identifiant repris après « Tout effacer » ne montre pas l'image restée dans le cache de l'interface |
 | `status` | TEXT NOT NULL | `fetched`, `failed`, `unavailable` |
 | `last_attempt_at` | INTEGER NOT NULL | un échec est retenté au plus une fois par jour (FR-035) |
-| `cover_hue` | REAL NULL | teinte OKLCH de la jaquette, en degrés de 0 à 360 exclu (#115) |
-| `cover_chroma` | REAL NULL | chroma OKLCH de la jaquette, ≥ 0 ; 0 pour une jaquette neutre ou illisible |
+| `cover_hue` | REAL NULL | teinte OKLCH de la jaquette, en degrés de 0 à 360 exclu (#115) ; NULL pour une jaquette neutre |
+| `cover_chroma` | REAL NULL | chroma OKLCH de la jaquette ; 0 pour une jaquette neutre (grise ou illisible), NULL tant qu'elle n'a pas été lue |
 
-La teinte de la jaquette est la couleur la plus chromatique de l'image, pondérée par la surface qu'elle couvre. L'agent la calcule une fois, sur un fil à part, après avoir enregistré la jaquette ; au démarrage, il la calcule pour les jaquettes qui n'en ont pas encore. Elle est oubliée (`NULL`) quand le fichier de la jaquette change. L'accueil la ramène à la clarté de son thème pour colorer les barres de chaque jeu (migration `0002_cover_tint`).
+La teinte de la jaquette est la couleur la plus chromatique de l'image, pondérée par la surface qu'elle couvre. L'agent la lit sur le fil de la requête, avant d'enregistrer la jaquette, et l'enregistre avec elle ; au démarrage, il lit celle des jaquettes d'une version d'avant. L'accueil la ramène à la clarté de son thème pour colorer les barres de chaque jeu (migration `0002_cover_tint`).
 
 ### setting
 

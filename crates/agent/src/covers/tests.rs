@@ -116,7 +116,6 @@ fn a_steam_game_gets_its_name_and_cover_once() {
     assert_eq!(std::fs::read(setup.covers_dir().join(&file)).unwrap(), JPEG);
     // SC-008 : jamais redemandé, même après un redémarrage, des jours plus
     // tard.
-    tinted(&mut covers, &setup.store);
     let mut restarted = setup.covers(&fake);
     assert!(!settle(&mut restarted, &setup.store, 30 * DAY_MS));
     assert_eq!(
@@ -443,7 +442,10 @@ fn covers_saved_by_an_older_version_are_shrunk_at_start() {
     std::fs::write(setup.covers_dir().join(&name), shop_jpeg()).unwrap();
     let outcome = MetadataOutcome::Fetched {
         official_name: None,
-        cover_file: Some(name.clone()),
+        cover: Some(SavedCover {
+            file: name.clone(),
+            tint: None,
+        }),
     };
     setup.store.set_metadata(game, &outcome, 5).unwrap();
     let _covers = setup.covers(&fake(Ok(Fetched::Unknown)));
@@ -469,19 +471,7 @@ fn plain_jpeg(rgb: [u8; 3]) -> Vec<u8> {
     bytes
 }
 
-/// Sonde jusqu'à ce que toutes les jaquettes aient leur teinte.
-fn tinted(covers: &mut Covers, store: &Store) -> bool {
-    let start = Instant::now();
-    let mut changed = false;
-    while !store.untinted_covers().unwrap().is_empty() {
-        assert!(start.elapsed() < Duration::from_secs(5), "pas de teinte");
-        std::thread::sleep(Duration::from_millis(5));
-        changed |= covers.poll(store, 0, false);
-    }
-    changed
-}
-
-fn tint_of(store: &Store, game: GameId) -> (f64, f64) {
+fn tint_of(store: &Store, game: GameId) -> (Option<f64>, Option<f64>) {
     store
         .connection()
         .query_row(
@@ -492,8 +482,9 @@ fn tint_of(store: &Store, game: GameId) -> (f64, f64) {
         .unwrap()
 }
 
+/// Bleu (OKLCH H ≈ 265°, C ≈ 0,14) : la teinte arrive avec la jaquette.
 #[test]
-fn a_new_cover_gets_its_tint_and_the_screens_are_told() {
+fn a_new_cover_comes_with_its_tint() {
     let mut setup = Setup::new();
     let game = setup.game("Brume", Launcher::Steam, "10");
     let fake = fake(Ok(Fetched::Found(Metadata {
@@ -504,17 +495,14 @@ fn a_new_cover_gets_its_tint_and_the_screens_are_told() {
         }),
     })));
     let mut covers = setup.covers(&fake);
-    settle(&mut covers, &setup.store, DAY_MS);
-    assert!(tinted(&mut covers, &setup.store));
+    assert!(settle(&mut covers, &setup.store, DAY_MS));
     let (hue, chroma) = tint_of(&setup.store, game);
-    let blue = tdj_core::tint::CoverTint::of_pixels([[40, 70, 160]]);
-    assert!((hue - f64::from(blue.hue)).abs() < 2.0, "{hue} {blue:?}");
-    assert!(
-        (chroma - f64::from(blue.chroma)).abs() < 0.01,
-        "{chroma} {blue:?}"
-    );
+    assert!(hue.is_some_and(|h| (255.0..275.0).contains(&h)), "{hue:?}");
+    assert!(chroma.is_some_and(|c| c > 0.1), "{chroma:?}");
 }
 
+/// Les jaquettes d'une version d'avant prennent leur teinte au démarrage ;
+/// une illisible est neutre, et n'est pas relue au démarrage suivant.
 #[test]
 fn covers_saved_by_an_older_version_get_their_tint_at_start() {
     let mut setup = Setup::new();
@@ -524,19 +512,27 @@ fn covers_saved_by_an_older_version_get_their_tint_at_start() {
     for (game, bytes) in [(red, plain_jpeg([200, 40, 40])), (broken, JPEG.to_vec())] {
         let name = format!("{}-5.jpg", game.0);
         std::fs::write(setup.covers_dir().join(&name), bytes).unwrap();
-        let outcome = MetadataOutcome::Fetched {
-            official_name: None,
-            cover_file: Some(name),
-        };
-        setup.store.set_metadata(game, &outcome, 5).unwrap();
+        setup
+            .store
+            .connection()
+            .execute(
+                "INSERT INTO game_metadata (game_id, cover_file, status, last_attempt_at)
+                 VALUES (?1, ?2, 'fetched', 5)",
+                rusqlite::params![game.0, name],
+            )
+            .unwrap();
     }
     let mut covers = setup.covers(&fake(Ok(Fetched::Unknown)));
-    assert!(tinted(&mut covers, &setup.store));
+    let start = Instant::now();
+    let mut changed = false;
+    while !setup.store.untinted_covers().unwrap().is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(5), "pas de teinte");
+        std::thread::sleep(Duration::from_millis(5));
+        changed |= covers.poll(&setup.store, 0, false);
+    }
+    assert!(changed, "les écrans relisent la base");
     let (hue, chroma) = tint_of(&setup.store, red);
-    assert!(
-        (15.0..40.0).contains(&hue) && chroma > 0.15,
-        "{hue} {chroma}"
-    );
-    // Illisible : neutre, et pas relue au démarrage suivant.
-    assert_eq!(tint_of(&setup.store, broken), (0.0, 0.0));
+    assert!(hue.is_some_and(|h| (15.0..40.0).contains(&h)), "{hue:?}");
+    assert!(chroma.is_some_and(|c| c > 0.15), "{chroma:?}");
+    assert_eq!(tint_of(&setup.store, broken), (None, Some(0.0)));
 }

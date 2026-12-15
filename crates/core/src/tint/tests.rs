@@ -7,60 +7,57 @@ fn image(parts: &[([u8; 3], usize)]) -> Vec<[u8; 3]> {
         .collect()
 }
 
-fn close(tint: CoverTint, hue: f32, chroma: f32) -> bool {
+/// La teinte de `pixels`, à 1° près, et sa chroma, à 0,005 près.
+fn tint_near(pixels: Vec<[u8; 3]>, hue: f64, chroma: f64) {
+    let tint = CoverTint::of_pixels(pixels).expect("une couleur");
     let turn = (tint.hue - hue).rem_euclid(360.0);
-    turn.min(360.0 - turn) < 1.0 && (tint.chroma - chroma).abs() < 0.005
+    assert!(
+        turn.min(360.0 - turn) < 1.0 && (tint.chroma - chroma).abs() < 0.005,
+        "{tint:?}, attendu H {hue} C {chroma}"
+    );
 }
 
-/// Valeurs de référence d'OKLCH : rouge sRGB pur, L 0,628, C 0,258, H 29,2.
+/// Valeurs de référence d'OKLab pour le rouge sRGB pur : L 0,628,
+/// a 0,225, b 0,126 (OKLCH C 0,258, H 29,2).
 #[test]
 fn pure_red_reads_as_its_reference_oklch() {
     let [l, a, b] = oklab([255, 0, 0]);
-    assert!((l - 0.628).abs() < 0.001, "{l}");
-    let tint = CoverTint::of_pixels([[255, 0, 0]]);
-    assert!(close(tint, 29.23, 0.2577), "{tint:?} {a} {b}");
+    assert!((l - 0.627_955).abs() < 1e-4, "{l}");
+    assert!((a - 0.224_863).abs() < 1e-4, "{a}");
+    assert!((b - 0.125_846).abs() < 1e-4, "{b}");
+    tint_near(vec![[255, 0, 0]], 29.23, 0.2577);
 }
 
 #[test]
 fn a_grey_or_empty_cover_is_neutral() {
     assert_eq!(
         CoverTint::of_pixels(image(&[([20, 20, 20], 50), ([200, 200, 200], 50)])),
-        CoverTint::NEUTRAL
+        None
     );
-    assert_eq!(CoverTint::of_pixels([]), CoverTint::NEUTRAL);
-    assert!(CoverTint::NEUTRAL.is_neutral());
+    assert_eq!(CoverTint::of_pixels([]), None);
 }
 
-/// La surface compte : un fond bleu sur les trois quarts de l'image bat un
-/// motif rouge plus vif sur un quart, et un petit motif vif bat un fond
-/// presque gris.
+/// La surface compte : un fond bleu marine (H ≈ 264°, C ≈ 0,12) sur les
+/// trois quarts de l'image bat un motif rouge plus vif sur un quart, et
+/// un petit motif rouge (H ≈ 26°, C ≈ 0,22) bat un fond presque gris.
 #[test]
 fn the_colour_covering_the_most_wins_weighted_by_its_chroma() {
     let navy = [40, 70, 140];
     let red = [220, 30, 40];
-    let blue = CoverTint::of_pixels([navy]);
-    let tint = CoverTint::of_pixels(image(&[(navy, 75), (red, 25)]));
-    assert!(close(tint, blue.hue, blue.chroma), "{tint:?} {blue:?}");
-
-    let greyish = [120, 125, 130];
-    let tint = CoverTint::of_pixels(image(&[(greyish, 90), (red, 10)]));
-    let vivid = CoverTint::of_pixels([red]);
-    assert!(close(tint, vivid.hue, vivid.chroma), "{tint:?} {vivid:?}");
+    tint_near(image(&[(navy, 75), (red, 25)]), 264.3, 0.122);
+    tint_near(image(&[([120, 125, 130], 90), (red, 10)]), 26.0, 0.219);
 }
 
 /// Une couleur à cheval sur deux cases de teinte, ou sur 0°, reste une
 /// seule couleur.
 #[test]
-fn a_colour_across_two_hue_bins_stays_one() {
-    // Deux roses de part et d'autre de 0° (OKLCH H ≈ 355° et ≈ 5°).
-    let tint = CoverTint::of_pixels(image(&[([200, 60, 120], 50), ([210, 70, 100], 50)]));
-    let turn = tint.hue.rem_euclid(360.0);
-    assert!(!(20.0..340.0).contains(&turn), "{tint:?}");
-    // Un peu de vert ne gagne pas contre la moitié rose.
+fn a_colour_across_hue_bins_or_zero_stays_one() {
+    // Deux roses de part et d'autre de 0°, plus un peu de vert.
     let tint = CoverTint::of_pixels(image(&[
         ([200, 60, 120], 35),
         ([210, 70, 100], 35),
         ([60, 160, 80], 30),
-    ]));
+    ]))
+    .unwrap();
     assert!(!(20.0..340.0).contains(&tint.hue), "{tint:?}");
 }

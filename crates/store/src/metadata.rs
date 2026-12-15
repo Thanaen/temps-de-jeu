@@ -18,14 +18,22 @@ pub struct MetadataRequest {
     pub external_id: String,
 }
 
+/// Une jaquette enregistrée dans le dossier `covers`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SavedCover {
+    pub file: String,
+    /// Sa teinte (#115) ; `None` pour une jaquette neutre.
+    pub tint: Option<CoverTint>,
+}
+
 /// L'issue d'une demande.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum MetadataOutcome {
     /// La boutique a répondu ; nom et jaquette peuvent manquer. Jamais
     /// redemandé (SC-008).
     Fetched {
         official_name: Option<String>,
-        cover_file: Option<String>,
+        cover: Option<SavedCover>,
     },
     /// La boutique ne connaît pas le jeu. Jamais redemandé.
     Unavailable,
@@ -115,30 +123,33 @@ impl Store {
         outcome: &MetadataOutcome,
         now_ms: i64,
     ) -> Result<bool> {
-        let (status, official_name, cover_file) = match outcome {
+        let (status, official_name, cover) = match outcome {
             MetadataOutcome::Fetched {
                 official_name,
-                cover_file,
-            } => ("fetched", official_name.as_deref(), cover_file.as_deref()),
+                cover,
+            } => ("fetched", official_name.as_deref(), cover.as_ref()),
             MetadataOutcome::Unavailable => ("unavailable", None, None),
         };
+        let file = cover.map(|cover| cover.file.as_str());
+        let (hue, chroma) = cover.map_or((None, None), |cover| tint_columns(cover.tint));
         let changed = self.conn.execute(
-            "INSERT INTO game_metadata (game_id, official_name, cover_file, status, last_attempt_at)
-             SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (SELECT 1 FROM game WHERE id = ?1)
+            "INSERT INTO game_metadata (game_id, official_name, cover_file, cover_hue, cover_chroma,
+                                        status, last_attempt_at)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE EXISTS (SELECT 1 FROM game WHERE id = ?1)
              ON CONFLICT (game_id) DO UPDATE
                  SET official_name = excluded.official_name,
                      cover_file = excluded.cover_file,
-                     cover_hue = CASE WHEN cover_file IS excluded.cover_file THEN cover_hue END,
-                     cover_chroma = CASE WHEN cover_file IS excluded.cover_file THEN cover_chroma END,
+                     cover_hue = excluded.cover_hue,
+                     cover_chroma = excluded.cover_chroma,
                      status = excluded.status,
                      last_attempt_at = excluded.last_attempt_at",
-            params![game.0, official_name, cover_file, status, now_ms],
+            params![game.0, official_name, file, hue, chroma, status, now_ms],
         )?;
         Ok(changed > 0)
     }
 
-    /// Les jaquettes dont la teinte reste à calculer (#115), par nom de
-    /// fichier.
+    /// Les jaquettes enregistrées par une version d'avant #115, dont la
+    /// teinte reste à lire, par nom de fichier.
     pub fn untinted_covers(&self) -> Result<Vec<String>> {
         Ok(self
             .conn
@@ -153,10 +164,11 @@ impl Store {
 
     /// Range la teinte de la jaquette `file`. Sans effet si la base ne la
     /// cite plus : le jeu a disparu ou changé de jaquette entre-temps.
-    pub fn set_cover_tint(&self, file: &str, tint: CoverTint) -> Result<()> {
+    pub fn set_cover_tint(&self, file: &str, tint: Option<CoverTint>) -> Result<()> {
+        let (hue, chroma) = tint_columns(tint);
         self.conn.execute(
             "UPDATE game_metadata SET cover_hue = ?2, cover_chroma = ?3 WHERE cover_file = ?1",
-            params![file, f64::from(tint.hue), f64::from(tint.chroma)],
+            params![file, hue, chroma],
         )?;
         Ok(())
     }
@@ -168,6 +180,15 @@ impl Store {
             .prepare("SELECT cover_file FROM game_metadata WHERE cover_file IS NOT NULL")?
             .query_map([], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+/// `cover_hue` et `cover_chroma` d'une teinte lue : une jaquette neutre a
+/// une chroma nulle et pas de teinte.
+fn tint_columns(tint: Option<CoverTint>) -> (Option<f64>, Option<f64>) {
+    match tint {
+        Some(tint) => (Some(tint.hue), Some(tint.chroma)),
+        None => (None, Some(0.0)),
     }
 }
 

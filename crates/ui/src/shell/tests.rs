@@ -14,7 +14,7 @@ use tdj_core::identity::Title;
 use tdj_core::model::{Detection, GameId, Launcher, Precision, SourceKind};
 use tdj_core::platform::{AutostartState, HourCycle, Weekday};
 use tdj_core::protocol::{CurrentSession, ErrorCode, Live, Outcome, Setting, UiMessage};
-use tdj_store::{MetadataOutcome, NewSession, Store};
+use tdj_store::{MetadataOutcome, NewSession, SavedCover, Store};
 
 use super::*;
 use crate::Env;
@@ -1039,7 +1039,10 @@ fn the_cover_file_follows_the_data(cx: &mut TestAppContext) {
             game,
             &MetadataOutcome::Fetched {
                 official_name: None,
-                cover_file: Some("1-1000.jpg".into()),
+                cover: Some(SavedCover {
+                    file: "1-1000.jpg".into(),
+                    tint: None,
+                }),
             },
             1_000,
         )

@@ -46,7 +46,10 @@ fn asked(store: &Store, now_ms: i64, launchers: &[Launcher]) -> Option<(GameId, 
 fn fetched(name: &str, cover: Option<&str>) -> MetadataOutcome {
     MetadataOutcome::Fetched {
         official_name: Some(name.into()),
-        cover_file: cover.map(str::to_owned),
+        cover: cover.map(|file| SavedCover {
+            file: file.into(),
+            tint: None,
+        }),
     }
 }
 
@@ -240,42 +243,52 @@ fn tints(store: &Store) -> Vec<(Option<String>, Option<f64>, Option<f64>)> {
         .unwrap()
 }
 
-/// La teinte suit la jaquette : calculée une fois, gardée tant que le
-/// fichier reste, oubliée quand il change.
+/// Une jaquette arrive avec sa teinte ; celles d'une version d'avant
+/// attendent la leur, que l'agent range ensuite.
 #[test]
-fn a_cover_tint_is_kept_until_the_cover_changes() {
+fn a_cover_comes_with_its_tint_and_older_ones_get_theirs_later() {
     let (_dir, mut store) = store();
     let hades = game(&mut store, "Hades", steam(), "1");
     let trap = game(&mut store, "Trap", steam(), "2");
-    store
-        .set_metadata(hades, &fetched("Hades", Some("1.jpg")), 0)
-        .unwrap();
-    store.set_metadata(trap, &fetched("Trap", None), 0).unwrap();
-    assert_eq!(store.untinted_covers().unwrap(), ["1.jpg"]);
-
     let red = CoverTint {
         hue: 29.0,
         chroma: 0.25,
     };
-    store.set_cover_tint("1.jpg", red).unwrap();
-    // Une jaquette que la base ne cite plus n'est pas écrite.
-    store.set_cover_tint("0.jpg", CoverTint::NEUTRAL).unwrap();
+    let outcome = MetadataOutcome::Fetched {
+        official_name: None,
+        cover: Some(SavedCover {
+            file: "1.jpg".into(),
+            tint: Some(red),
+        }),
+    };
+    store.set_metadata(hades, &outcome, 0).unwrap();
+    store
+        .set_metadata(trap, &fetched("Trap", Some("2.jpg")), 0)
+        .unwrap();
     assert!(store.untinted_covers().unwrap().is_empty());
     assert_eq!(
         tints(&store),
         [
             (Some("1.jpg".into()), Some(29.0), Some(0.25)),
-            (None, None, None),
+            (Some("2.jpg".into()), None, Some(0.0)),
         ]
     );
 
-    // La même jaquette redonnée garde sa teinte ; une autre la perd.
     store
-        .set_metadata(hades, &fetched("Hades", Some("1.jpg")), 1)
+        .connection()
+        .execute_batch("UPDATE game_metadata SET cover_hue = NULL, cover_chroma = NULL")
         .unwrap();
+    assert_eq!(store.untinted_covers().unwrap(), ["1.jpg", "2.jpg"]);
+    store.set_cover_tint("1.jpg", Some(red)).unwrap();
+    store.set_cover_tint("2.jpg", None).unwrap();
+    // Une jaquette que la base ne cite plus n'est pas écrite.
+    store.set_cover_tint("0.jpg", None).unwrap();
     assert!(store.untinted_covers().unwrap().is_empty());
-    store
-        .set_metadata(hades, &fetched("Hades", Some("1-2.jpg")), 2)
-        .unwrap();
-    assert_eq!(store.untinted_covers().unwrap(), ["1-2.jpg"]);
+    assert_eq!(
+        tints(&store),
+        [
+            (Some("1.jpg".into()), Some(29.0), Some(0.25)),
+            (Some("2.jpg".into()), None, Some(0.0)),
+        ]
+    );
 }
