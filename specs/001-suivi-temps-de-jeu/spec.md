@@ -50,6 +50,10 @@ Questions soulevées par la conception du design system.
 
 - Q : Les requêtes réseau révèlent-elles à quels jeux joue l'utilisateur ? → R : Oui, au service interrogé, avec l'adresse IP. Elles passent donc par un relais du projet, sans journal, qui seul voit l'adresse IP ; les boutiques et GitHub ne voient que le relais (FR-034, FR-038).
 
+### Session 2026-12-15
+
+- Q : Un jeu fermé puis relancé presque aussitôt fait-il deux sessions ? → R : Non : deux sessions d'un même jeu séparées de moins de 2 minutes n'en font qu'une, sans compter l'écart (FR-006).
+
 ## Scénarios utilisateur et tests *(obligatoire)*
 
 ### User Story 1 : Le suivi se fait tout seul (Priorité : P1)
@@ -208,7 +212,7 @@ Chaque cas renvoie à l'exigence qui le tranche.
 - **FR-003** : Le système DOIT associer chaque session au nom lisible du jeu, et regrouper sous un même jeu ses différents exécutables et ses différentes sources.
 - **FR-004** : Le système NE DOIT PAS compter comme jeu un logiciel qui n'en est pas un (navigateur, outil de développement, bureautique, lecteur vidéo, launcher sans jeu en cours), même en plein écran.
 - **FR-005** : Le début d'une session DOIT correspondre au lancement réel du jeu et sa fin à sa fermeture réelle. La session DOIT apparaître dans l'app au plus 30 secondes après le lancement, et se clore au plus 30 secondes après la fermeture.
-- **FR-006** : Le système DOIT enregistrer pour chaque session les champs de l'entité Session. Une session de moins d'une minute DOIT être enregistrée, comptée et affichée comme les autres.
+- **FR-006** : Le système DOIT enregistrer pour chaque session les champs de l'entité Session. Une session de moins d'une minute DOIT être enregistrée, comptée et affichée comme les autres. Deux sessions d'un même jeu séparées de moins de 2 minutes (le jeu se ferme et se relance presque aussitôt) DOIVENT n'en faire qu'une dès la clôture de la seconde, du premier début à la dernière fin ; l'écart n'est compté ni en temps actif ni en temps lancé.
 - **FR-007** : Le système DOIT enregistrer les sessions au fil de l'eau ; un arrêt brutal de l'app ou de la machine NE DOIT PAS faire perdre plus d'une minute de la session en cours, ni aucune session terminée.
 - **FR-008** : En cas de doute sur un programme, le système NE DOIT PAS le compter dans les stats. Il DOIT le ranger parmi les programmes non reconnus, avec le temps observé, jusqu'à ce que l'utilisateur tranche.
 - **FR-009** : Le système NE DOIT PAS interrompre l'utilisateur au sujet d'un programme non reconnu.
@@ -275,7 +279,7 @@ Exclu de la v1 :
 
 - **Jeu** : un titre identifié de façon unique (nom affiché, nom officiel, jaquette éventuelle, sources connues), quels que soient le launcher et l'exécutable.
 - **Programme** : un exécutable dans l'un de trois états : rattaché à un jeu, non reconnu, ou écarté.
-- **Session** : une période continue pendant laquelle un jeu tourne. Champs : jeu, début, fin, temps actif, temps lancé, origine de la détection.
+- **Session** : une période pendant laquelle un jeu tourne, sans coupure de 2 minutes ou plus. Champs : jeu, début, fin, temps actif, temps lancé, origine de la détection.
 - **Temps antérieur** : un total par jeu et par launcher, importé, sans détail de session.
 - **Correction utilisateur** : une décision de l'utilisateur (pas un jeu, c'est un jeu, renommage, fusion) que le système applique ensuite.
 - **Métadonnées de jeu** : nom officiel et jaquette récupérés en ligne, conservés sur la machine.

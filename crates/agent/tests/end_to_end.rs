@@ -361,3 +361,41 @@ fn a_crash_loses_less_than_a_minute_and_the_next_agent_starts_clean() {
     let rows = sessions(&db);
     assert!(rows.iter().all(|r| !r.is_open));
 }
+
+/// Le jeu se ferme et se relance une minute plus tard (mise à jour,
+/// plantage) : une seule session à sa clôture (#110). Relancé 3 minutes
+/// après, il en ouvre une nouvelle.
+#[test]
+fn only_a_relaunch_within_two_minutes_continues_the_session() {
+    let mut machine = machine();
+    machine
+        .world
+        .at(secs(0), Event::Start(process(1, "C:/Jeux/Hades/Hades.exe")))
+        .at(secs(0), Event::Foreground(Foreground::Process(1)))
+        .at(secs(300), Event::Stop(1))
+        .at(
+            secs(360),
+            Event::Start(process(2, "C:/Jeux/Hades/Hades.exe")),
+        )
+        .at(secs(360), Event::Foreground(Foreground::Process(2)))
+        .at(secs(600), Event::Stop(2))
+        .at(
+            secs(780),
+            Event::Start(process(3, "C:/Jeux/Hades/Hades.exe")),
+        )
+        .at(secs(780), Event::Foreground(Foreground::Process(3)))
+        .at(secs(900), Event::Stop(3));
+    let mut world = machine.world.clone();
+    let db = machine.database();
+
+    let mut agent = machine.agent();
+    play(&mut agent, &mut world, 960, |_| {});
+    let rows = sessions(&db);
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(rows.iter().all(|r| !r.is_open));
+    // La première couvre la coupure, sans la compter.
+    near(rows[0].ended_at - rows[0].started_at, 600);
+    near(rows[0].launched_ms, 540);
+    near(rows[0].active_ms, 540);
+    near(rows[1].launched_ms, 120);
+}
