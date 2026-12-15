@@ -126,7 +126,7 @@ fn the_executables_of_one_game_become_one_session() {
         ],
     );
 
-    f.store.merge_overlapping_sessions().unwrap();
+    f.store.merge_split_sessions().unwrap();
     let merged = row(
         "client",
         0,
@@ -137,12 +137,12 @@ fn the_executables_of_one_game_become_one_session() {
     );
     assert_eq!(f.stored(), std::slice::from_ref(&merged));
     // Un second passage ne change plus rien.
-    f.store.merge_overlapping_sessions().unwrap();
+    f.store.merge_split_sessions().unwrap();
     assert_eq!(f.stored(), [merged]);
 }
 
 #[test]
-fn sessions_that_only_follow_each_other_or_belong_to_other_games_stay_apart() {
+fn sessions_two_minutes_apart_or_of_other_games_stay_apart() {
     let mut f = Fixture::new();
     let lumen = f.game("Lumen");
     let trap = f.game("Trap");
@@ -150,14 +150,14 @@ fn sessions_that_only_follow_each_other_or_belong_to_other_games_stay_apart() {
         lumen,
         &[
             ("lumen", 0, 10 * MIN, 5 * MIN, "2026-12-11"),
-            // Relance juste à la fin : c'est une micro-coupure, pas un doublon.
-            ("lumen", 10 * MIN, 20 * MIN, 5 * MIN, "2026-12-11"),
+            // Relance 2 minutes après la fin : une nouvelle session.
+            ("lumen", 12 * MIN, 20 * MIN, 5 * MIN, "2026-12-11"),
         ],
     );
     f.sessions(trap, &[("trap", 5 * MIN, 15 * MIN, 5 * MIN, "2026-12-11")]);
     let before = f.stored();
 
-    f.store.merge_overlapping_sessions().unwrap();
+    f.store.merge_split_sessions().unwrap();
     assert_eq!(f.stored(), before);
 }
 
@@ -174,7 +174,7 @@ fn a_session_that_starts_before_midnight_keeps_its_day_and_worst_precision() {
     );
     f.degrade("launcher");
 
-    f.store.merge_overlapping_sessions().unwrap();
+    f.store.merge_split_sessions().unwrap();
     assert_eq!(
         f.stored(),
         [row(
@@ -204,7 +204,7 @@ fn a_degraded_measure_keeps_the_largest_active_time() {
     f.degrade("client");
     f.degrade("crashpad_handler");
 
-    f.store.merge_overlapping_sessions().unwrap();
+    f.store.merge_split_sessions().unwrap();
     assert_eq!(
         f.stored(),
         [row(
@@ -235,6 +235,101 @@ fn sessions_waiting_for_their_deletion_are_left_alone() {
         .unwrap();
     let before = f.stored();
 
-    f.store.merge_overlapping_sessions().unwrap();
+    f.store.merge_split_sessions().unwrap();
     assert_eq!(f.stored(), before);
+}
+
+/// Le jeu se ferme et se relance aussitôt (mise à jour, plantage) : une
+/// seule session, sans l'écart, ni lancé ni actif.
+#[test]
+fn a_relaunch_within_two_minutes_continues_the_session() {
+    let mut f = Fixture::new();
+    let game = f.game("Lumen");
+    f.sessions(
+        game,
+        &[
+            ("lumen", 0, 10 * MIN, 8 * MIN, "2026-12-11"),
+            ("lumen", 10 * MIN + 30_000, 30 * MIN, 15 * MIN, "2026-12-11"),
+            // Juste sous les 2 minutes après la fin de la précédente.
+            ("lumen", 32 * MIN - 1, 40 * MIN, 6 * MIN, "2026-12-11"),
+        ],
+    );
+
+    f.store.merge_split_sessions().unwrap();
+    let merged = (
+        "lumen".to_string(),
+        0,
+        40 * MIN,
+        29 * MIN,
+        10 * MIN + (20 * MIN - 30_000) + (8 * MIN + 1),
+        "full".to_string(),
+        "2026-12-11".to_string(),
+    );
+    assert_eq!(f.stored(), std::slice::from_ref(&merged));
+    f.store.merge_split_sessions().unwrap();
+    assert_eq!(f.stored(), [merged]);
+}
+
+/// Des doublons d'avant #93 puis une relance : chaque grappe compte ses
+/// temps à sa façon, puis les grappes s'additionnent.
+#[test]
+fn duplicates_then_a_relaunch_count_each_part_once() {
+    let mut f = Fixture::new();
+    let game = f.game("Lumen");
+    f.sessions(
+        game,
+        &[
+            ("client", 0, 60 * MIN, 50 * MIN, "2026-12-11"),
+            ("crashpad_handler", MIN, 60 * MIN, 48 * MIN, "2026-12-11"),
+            ("client", 61 * MIN, 91 * MIN, 25 * MIN, "2026-12-11"),
+        ],
+    );
+    f.degrade("crashpad_handler");
+
+    f.store.merge_split_sessions().unwrap();
+    assert_eq!(
+        f.stored(),
+        [(
+            "client".to_string(),
+            0,
+            91 * MIN,
+            50 * MIN + 25 * MIN,
+            60 * MIN + 30 * MIN,
+            "degraded".to_string(),
+            "2026-12-11".to_string(),
+        )]
+    );
+}
+
+/// À la clôture d'une session, l'agent ne fusionne que son jeu.
+#[test]
+fn merging_after_a_close_touches_only_that_game() {
+    let mut f = Fixture::new();
+    let lumen = f.game("Lumen");
+    let trap = f.game("Trap");
+    f.sessions(
+        lumen,
+        &[
+            ("lumen", 0, 10 * MIN, 5 * MIN, "2026-12-11"),
+            ("lumen", 11 * MIN, 20 * MIN, 5 * MIN, "2026-12-11"),
+        ],
+    );
+    f.sessions(
+        trap,
+        &[
+            ("trap", 0, 10 * MIN, 5 * MIN, "2026-12-11"),
+            ("trap", 11 * MIN, 20 * MIN, 5 * MIN, "2026-12-11"),
+        ],
+    );
+    let last_trap: i64 = f
+        .store
+        .connection()
+        .query_row("SELECT MAX(id) FROM session", [], |r| r.get(0))
+        .unwrap();
+
+    f.store
+        .merge_split_sessions_of(SessionId(last_trap))
+        .unwrap();
+    let games: Vec<String> = f.stored().into_iter().map(|s| s.0).collect();
+    assert_eq!(games, ["lumen", "lumen", "trap"]);
 }

@@ -139,8 +139,8 @@ where
         if let Err(e) = store.forget_excluded(|identity| Lists::embedded().excludes(identity)) {
             report(e);
         }
-        // Sessions d'un même jeu qui se chevauchent (#110).
-        if let Err(e) = store.merge_overlapping_sessions() {
+        // Sessions d'un même jeu qui se chevauchent ou se suivent de près (#110).
+        if let Err(e) = store.merge_split_sessions() {
             report(e);
         }
         ensure_autostart(&autostart, &store, now);
@@ -301,6 +301,11 @@ where
                         continue;
                     };
                     if let Err(e) = self.store.close_session(open.id, &progress(&measure)) {
+                        report(e);
+                    } else if let Err(e) = self.store.merge_split_sessions_of(open.id) {
+                        // Une relance à moins de 2 minutes rejoint la
+                        // session d'avant (#110) ; un échec sera rattrapé
+                        // au prochain démarrage.
                         report(e);
                     }
                 }
