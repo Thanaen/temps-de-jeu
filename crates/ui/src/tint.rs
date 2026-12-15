@@ -20,7 +20,7 @@
 use std::collections::HashMap;
 
 use gpui::Rgba;
-use tdj_core::tint::{CoverTint, Oklch};
+use tdj_core::tint::{CoverTint, Oklch, to_linear, to_srgb};
 use tdj_store::GameId;
 
 use crate::theme::Colors;
@@ -60,7 +60,8 @@ pub fn game_tints(
         LIGHTNESS_LIGHT
     };
     let accent = Oklch::from_srgb(bytes(colors.accent)).h;
-    let mut taken: Vec<[u8; 3]> = Vec::with_capacity(ranked.len());
+    // Le gris des autres jeux compte comme une couleur prise.
+    let mut taken: Vec<[u8; 3]> = vec![bytes(colors.data_bar)];
     ranked
         .iter()
         .map(|&game| {
@@ -147,23 +148,8 @@ fn deuteranopia(rgb: [u8; 3]) -> [u8; 3] {
         [0.280_085, 0.672_501, 0.047_413],
         [-0.011_820, 0.042_940, 0.968_881],
     ];
-    let linear = rgb.map(|c| {
-        let c = f64::from(c) / 255.0;
-        if c <= 0.040_45 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    });
-    MATRIX.map(|row| {
-        let v = (row[0] * linear[0] + row[1] * linear[1] + row[2] * linear[2]).clamp(0.0, 1.0);
-        let v = if v <= 0.003_130_8 {
-            12.92 * v
-        } else {
-            1.055 * v.powf(1.0 / 2.4) - 0.055
-        };
-        (v * 255.0).round() as u8
-    })
+    let linear = to_linear(rgb);
+    to_srgb(MATRIX.map(|row| row.iter().zip(linear).map(|(m, v)| m * v).sum()))
 }
 
 /// L'angle entre deux teintes, de 0 à 180°.

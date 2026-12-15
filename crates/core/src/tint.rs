@@ -88,15 +88,7 @@ impl Oklch {
         loop {
             let linear = linear_rgb(Oklch { c, ..self });
             if linear.iter().all(|v| (-1e-4..=1.0 + 1e-4).contains(v)) || c <= 0.0 {
-                return linear.map(|v| {
-                    let v = v.clamp(0.0, 1.0);
-                    let v = if v <= 0.003_130_8 {
-                        12.92 * v
-                    } else {
-                        1.055 * v.powf(1.0 / 2.4) - 0.055
-                    };
-                    (v * 255.0).round() as u8
-                });
+                return to_srgb(linear);
             }
             c = (c - 0.005).max(0.0);
         }
@@ -157,15 +149,8 @@ fn degrees(radians: f64) -> f64 {
 
 /// Une couleur sRGB en OKLab (L, a, b), d'après la définition de
 /// Björn Ottosson.
-fn oklab([r, g, b]: [u8; 3]) -> [f64; 3] {
-    let [r, g, b] = [r, g, b].map(|c| {
-        let c = f64::from(c) / 255.0;
-        if c <= 0.04045 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    });
+fn oklab(rgb: [u8; 3]) -> [f64; 3] {
+    let [r, g, b] = to_linear(rgb);
     let l = (0.412_221_470_8 * r + 0.536_332_536_3 * g + 0.051_445_992_9 * b).cbrt();
     let m = (0.211_903_498_2 * r + 0.680_699_545_1 * g + 0.107_396_956_6 * b).cbrt();
     let s = (0.088_302_461_9 * r + 0.281_718_837_6 * g + 0.629_978_700_5 * b).cbrt();
@@ -174,6 +159,31 @@ fn oklab([r, g, b]: [u8; 3]) -> [f64; 3] {
         1.977_998_495_1 * l - 2.428_592_205_0 * m + 0.450_593_709_9 * s,
         0.025_904_037_1 * l + 0.782_771_766_2 * m - 0.808_675_766_0 * s,
     ]
+}
+
+/// Une couleur sRGB en lumière linéaire, de 0 à 1.
+pub fn to_linear(rgb: [u8; 3]) -> [f64; 3] {
+    rgb.map(|c| {
+        let c = f64::from(c) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    })
+}
+
+/// L'inverse de [`to_linear`], hors de 0 à 1 ramené au bord.
+pub fn to_srgb(linear: [f64; 3]) -> [u8; 3] {
+    linear.map(|v| {
+        let v = v.clamp(0.0, 1.0);
+        let v = if v <= 0.003_130_8 {
+            12.92 * v
+        } else {
+            1.055 * v.powf(1.0 / 2.4) - 0.055
+        };
+        (v * 255.0).round() as u8
+    })
 }
 
 #[cfg(test)]

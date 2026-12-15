@@ -147,3 +147,18 @@ fn a_demo_week_stays_apart_for_everyone() {
         }
     }
 }
+
+/// Le gris est réservé aux jeux hors de la liste : aucun jeu ne s'en
+/// approche, même à jaquette grisâtre bleutée, en clair comme en sombre.
+#[test]
+fn no_game_looks_like_the_grey_of_the_others() {
+    for colors in [Colors::dark(), Colors::light()] {
+        let grey = bytes(colors.data_bar);
+        for hue in (200..=270).step_by(10) {
+            let covers = covers(&[(1, f64::from(hue), 0.07)]);
+            let tint = bytes(game_tints(&[GameId(1)], &covers, &colors)[&GameId(1)]);
+            let seen = Oklch::from_srgb(tint).distance(Oklch::from_srgb(grey));
+            assert!(seen >= DISTINCT, "{hue} {seen}");
+        }
+    }
+}

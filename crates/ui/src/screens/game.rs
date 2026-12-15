@@ -469,7 +469,6 @@ impl GameSheet {
                     columns: &columns,
                     bar_max_width: size::CHART_BAR_MAX_WIDTH_HISTORY,
                     select: None,
-                    tints: None,
                 },
                 i18n,
                 colors,

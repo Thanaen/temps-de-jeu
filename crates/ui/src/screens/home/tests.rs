@@ -175,6 +175,20 @@ fn the_session_in_progress_is_added_where_the_base_is_behind() {
     assert_eq!(view.week_games[0].active, minutes(316));
     let by_game: Duration = view.week_games.iter().map(|g| g.active).sum();
     assert_eq!(by_game, view.week);
+    // Chaque barre se découpe en jeux qui font son total, la session en
+    // cours comprise aujourd'hui.
+    assert_eq!(
+        view.days[0].games,
+        [(GameId(1), minutes(60)), (GameId(2), minutes(30))]
+    );
+    assert_eq!(
+        view.days[5].games,
+        [(GameId(1), minutes(90)), (GameId(3), minutes(41))]
+    );
+    for day in &view.days {
+        let parts: Duration = day.games.iter().map(|(_, t)| *t).sum();
+        assert_eq!(parts, day.active.unwrap_or_default(), "{day:?}");
+    }
     // Sans session, le direct ne change rien : la base est juste.
     let mut idle = playing(1, "Astérie", 140);
     idle.current = None;

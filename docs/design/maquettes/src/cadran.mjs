@@ -218,6 +218,9 @@ function splitBar(T, d, i, split, capW, barH, hot) {
   const C = T.color;
   const { own, folded, rest } = daySegments(d, i, split);
   const parts = [...own.map((p) => ({ ...p, title: `${games[p.game].name}${NB}: ${dur(p.min)}` })), ...(rest > 0.5 ? [{ game: null, min: rest, title: `${restName(folded, own.length === 0)}${NB}: ${dur(rest)}` }] : [])];
+  // Une barre courte ne grandit pas : elle garde ses premiers jeux et réunit les suivants en un segment gris, sans infobulle à lui.
+  const fit = Math.max(1, Math.floor((barH + SEG_GAP) / (3 + SEG_GAP)));
+  if (parts.length > fit) { const rest = parts.splice(fit - 1); parts.push({ game: null, min: rest.reduce((a, p) => a + p.min, 0), title: '' }); }
   // 3 px par segment d'abord, puis le reste au prorata (plus forts restes) : les segments font exactement la barre, jamais plus.
   const room = barH - SEG_GAP * (parts.length - 1);
   const free = room - 3 * parts.length;
@@ -232,7 +235,7 @@ function splitBar(T, d, i, split, capW, barH, hot) {
   };
   const n = segs.length;
   return h('div', { $: { class: 'bar' }, ...capW, height: barH, display: 'flex', flexDirection: 'column-reverse', gap: SEG_GAP },
-    ...segs.map((p, k) => h('div', { $: { title: p.title }, height: p.px, flex: 'none', background: color(p), borderRadius: k === n - 1 ? `${T.radius.sm}px ${T.radius.sm}px 0 0` : 0 })));
+    ...segs.map((p, k) => h('div', { $: p.title ? { title: p.title } : {}, height: p.px, flex: 'none', background: color(p), borderRadius: k === n - 1 ? `${T.radius.sm}px ${T.radius.sm}px 0 0` : 0 })));
 }
 export function bars(T, items, { height = 140, ariaLabel, maxBarW = 64, compact = false, slots = 0, padStart = false, caption = '', split = null } = {}) {
   const C = T.color;
@@ -244,8 +247,6 @@ export function bars(T, items, { height = 140, ariaLabel, maxBarW = 64, compact 
   const pad = Array.from({ length: Math.max(0, slots - items.length) }, () => h('span', colStyle));
   const name = (d) => d.full || FULL_DAY[d.d] || d.d || d.w;
   const top = `${T.radius.sm}px ${T.radius.sm}px 0 0`;
-  // Une journée courte à plusieurs jeux grandit juste assez pour 3 px par segment : la valeur reste au-dessus.
-  const segCount = (d, i) => { const { own, rest } = daySegments(d, i, split); return own.length + (rest > 0.5 ? 1 : 0); };
   const cells = items.map((d, i) => {
     const hot = d.today || d.current;
     const val = d.min === null ? '' : !rounded ? (d.min > 0 && d.min < 1 ? `<${NB}1${NB}min` : dur(d.min)) : d.min === 0 ? '0' : d.min < 30 ? `<${NB}1` : grp(Math.round(d.min / 60));
@@ -256,7 +257,7 @@ export function bars(T, items, { height = 140, ariaLabel, maxBarW = 64, compact 
       ? h('div', { ...capW, height: 2, background: hot ? C.accent : C.dataBarMuted })
       : d.selected
         ? h('div', { ...capW, height: (barH || 2) + 3, boxSizing: 'border-box', display: 'flex', padding: '1px 1px 0', border: `2px solid ${C.textPrimary}`, borderBottom: 'none', borderRadius: `${T.radius.sm + 3}px ${T.radius.sm + 3}px 0 0` }, h('div', { $: { class: 'bar' }, flex: 1, background: d.min === 0 && !hot ? C.dataBarMuted : fill, borderRadius: top }))
-        : split && d.min > 0 ? splitBar(T, d, i, split, capW, Math.max(barH, segCount(d, i) * 3 + (segCount(d, i) - 1) * SEG_GAP), hot)
+        : split && d.min > 0 ? splitBar(T, d, i, split, capW, barH, hot)
         : h('div', { $: { class: 'bar' }, ...capW, height: barH, background: fill, borderRadius: top });
     return col({ ...(d.min === null ? {} : { $: { title: `${name(d)} : ${dur(d.min)}` } }), ...colStyle, alignSelf: 'stretch', justifyContent: 'flex-end', alignItems: 'stretch', gap: T.space[1], ...(d.hover ? { background: C.bgHover, borderRadius: top } : {}) },
       h('span', { display: 'flex', justifyContent: 'center', minHeight: 16, whiteSpace: 'nowrap', ...text(T, 'caption', { lineHeight: 1.3, fontWeight: hot || d.selected ? 600 : 400, color: hot || d.selected ? C.textPrimary : C.textSecondary, fontVariantNumeric: 'tabular-nums' }) }, t(val)),

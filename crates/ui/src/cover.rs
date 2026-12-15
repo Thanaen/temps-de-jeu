@@ -70,8 +70,10 @@ impl Covers {
         let Some(dir) = &self.dir else {
             return;
         };
+        // Une base que l'agent n'a pas encore migrée n'a pas de teintes : les
+        // jaquettes s'affichent quand même, les barres restent grises.
         if let Some((covers, tints)) =
-            database.read(|store| Ok((store.covers()?, store.cover_tints()?)))
+            database.read(|store| Ok((store.covers()?, store.cover_tints().unwrap_or_default())))
         {
             self.files = covers
                 .into_iter()
