@@ -15,6 +15,7 @@ pub mod protocol;
 pub mod stats;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod tint;
 pub mod tracker;
 pub mod undo;
 pub mod week;

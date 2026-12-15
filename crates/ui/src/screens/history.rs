@@ -428,6 +428,7 @@ impl History {
                         active: slot.active,
                         current: slot.current,
                         selected: slot.selected,
+                        parts: Vec::new(),
                     })
                     .collect();
                 let select = Self::on_select(cx);
@@ -460,6 +461,7 @@ impl History {
                         active: slot.active,
                         current: slot.current,
                         selected: false,
+                        parts: Vec::new(),
                     })
                     .collect();
                 // Le suivi a commencé cette année : les mois d'avant n'ont
@@ -614,6 +616,7 @@ impl History {
         };
         let list = div().flex().flex_col().child(rank_list(
             &games[..shown],
+            None,
             i18n,
             colors,
             cx.global::<Covers>(),

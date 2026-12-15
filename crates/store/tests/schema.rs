@@ -63,7 +63,7 @@ fn created_from_scratch_then_reopened_without_loss() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 1);
+    assert_eq!(version, 2);
     let mode: String = conn
         .pragma_query_value(None, "journal_mode", |r| r.get(0))
         .unwrap();
@@ -291,4 +291,31 @@ fn schema_accepts_every_model_value() {
             .unwrap();
         }
     }
+}
+
+/// Une base de la première version (avant #115) passe à la suivante sans
+/// rien perdre : ses jaquettes attendent leur teinte.
+#[test]
+fn a_first_version_database_gains_cover_tints() {
+    let (_dir, path) = new_db();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(include_str!("../src/migrations/0001_initial.sql"))
+            .unwrap();
+        conn.execute_batch(
+            "PRAGMA user_version = 1;
+             INSERT INTO game (id, detected_name, created_at) VALUES (1, 'Hades', 0);
+             INSERT INTO game_metadata (game_id, official_name, cover_file, status, last_attempt_at)
+                 VALUES (1, 'Hades', '1-5.jpg', 'fetched', 5);",
+        )
+        .unwrap();
+    }
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.untinted_covers().unwrap(), ["1-5.jpg"]);
+    let refused = store.connection().execute(
+        "UPDATE game_metadata SET cover_hue = 360, cover_chroma = 0.1",
+        [],
+    );
+    assert!(is_constraint(refused.unwrap_err()));
 }

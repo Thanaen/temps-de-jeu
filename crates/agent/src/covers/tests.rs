@@ -442,7 +442,10 @@ fn covers_saved_by_an_older_version_are_shrunk_at_start() {
     std::fs::write(setup.covers_dir().join(&name), shop_jpeg()).unwrap();
     let outcome = MetadataOutcome::Fetched {
         official_name: None,
-        cover_file: Some(name.clone()),
+        cover: Some(SavedCover {
+            file: name.clone(),
+            tint: None,
+        }),
     };
     setup.store.set_metadata(game, &outcome, 5).unwrap();
     let _covers = setup.covers(&fake(Ok(Fetched::Unknown)));
@@ -455,4 +458,81 @@ fn covers_saved_by_an_older_version_are_shrunk_at_start() {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// Une jaquette JPEG unie de 600 × 900.
+fn plain_jpeg(rgb: [u8; 3]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    image::RgbImage::from_pixel(600, 900, image::Rgb(rgb))
+        .write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(
+            &mut bytes, 90,
+        ))
+        .unwrap();
+    bytes
+}
+
+fn tint_of(store: &Store, game: GameId) -> (Option<f64>, Option<f64>) {
+    store
+        .connection()
+        .query_row(
+            "SELECT cover_hue, cover_chroma FROM game_metadata WHERE game_id = ?1",
+            [game.0],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+}
+
+/// Bleu (OKLCH H ≈ 265°, C ≈ 0,14) : la teinte arrive avec la jaquette.
+#[test]
+fn a_new_cover_comes_with_its_tint() {
+    let mut setup = Setup::new();
+    let game = setup.game("Brume", Launcher::Steam, "10");
+    let fake = fake(Ok(Fetched::Found(Metadata {
+        official_name: None,
+        cover: Some(Cover {
+            bytes: plain_jpeg([40, 70, 160]),
+            format: ImageFormat::Jpeg,
+        }),
+    })));
+    let mut covers = setup.covers(&fake);
+    assert!(settle(&mut covers, &setup.store, DAY_MS));
+    let (hue, chroma) = tint_of(&setup.store, game);
+    assert!(hue.is_some_and(|h| (255.0..275.0).contains(&h)), "{hue:?}");
+    assert!(chroma.is_some_and(|c| c > 0.1), "{chroma:?}");
+}
+
+/// Les jaquettes d'une version d'avant prennent leur teinte au démarrage ;
+/// une illisible est neutre, et n'est pas relue au démarrage suivant.
+#[test]
+fn covers_saved_by_an_older_version_get_their_tint_at_start() {
+    let mut setup = Setup::new();
+    let red = setup.game("Brume", Launcher::Steam, "10");
+    let broken = setup.game("Trap", Launcher::Steam, "11");
+    std::fs::create_dir_all(setup.covers_dir()).unwrap();
+    for (game, bytes) in [(red, plain_jpeg([200, 40, 40])), (broken, JPEG.to_vec())] {
+        let name = format!("{}-5.jpg", game.0);
+        std::fs::write(setup.covers_dir().join(&name), bytes).unwrap();
+        setup
+            .store
+            .connection()
+            .execute(
+                "INSERT INTO game_metadata (game_id, cover_file, status, last_attempt_at)
+                 VALUES (?1, ?2, 'fetched', 5)",
+                rusqlite::params![game.0, name],
+            )
+            .unwrap();
+    }
+    let mut covers = setup.covers(&fake(Ok(Fetched::Unknown)));
+    let start = Instant::now();
+    let mut changed = false;
+    while !setup.store.untinted_covers().unwrap().is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(5), "pas de teinte");
+        std::thread::sleep(Duration::from_millis(5));
+        changed |= covers.poll(&setup.store, 0, false);
+    }
+    assert!(changed, "les écrans relisent la base");
+    let (hue, chroma) = tint_of(&setup.store, red);
+    assert!(hue.is_some_and(|h| (15.0..40.0).contains(&h)), "{hue:?}");
+    assert!(chroma.is_some_and(|c| c > 0.15), "{chroma:?}");
+    assert_eq!(tint_of(&setup.store, broken), (None, Some(0.0)));
 }

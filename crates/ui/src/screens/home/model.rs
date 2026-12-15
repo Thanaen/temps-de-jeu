@@ -82,6 +82,7 @@ impl HomeView {
         let by = ahead.as_ref().map_or(Duration::ZERO, |a| a.by);
         let week_store: Duration = stats.week_games.iter().map(|g| g.active).sum();
         let week = week_store + by;
+        let today_games = Ahead::credit(ahead.as_ref(), &stats.today_games);
         let days = stats
             .week
             .days()
@@ -100,10 +101,23 @@ impl HomeView {
                 } else {
                     measured.then(|| day_total(stats, date))
                 };
+                // Les jeux du jour : ceux de la base, et la session en cours
+                // aujourd'hui.
+                let games = if is_today {
+                    today_games.iter().map(|g| (g.id, g.active)).collect()
+                } else {
+                    stats
+                        .day_games
+                        .iter()
+                        .filter(|g| g.date == date)
+                        .map(|g| (g.id, g.active))
+                        .collect()
+                };
                 ChartDay {
                     date,
                     active,
                     today: is_today,
+                    games,
                 }
             })
             .collect();
@@ -112,7 +126,7 @@ impl HomeView {
             today: store_today + by,
             week,
             days,
-            today_games: Ahead::credit(ahead.as_ref(), &stats.today_games),
+            today_games,
             week_games: Ahead::credit(ahead.as_ref(), &stats.week_games),
             compare: stats.previous.and_then(|previous| previous.gap(week)),
         }

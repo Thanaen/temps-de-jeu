@@ -208,6 +208,7 @@ pub fn week_columns(
                     active: None,
                     current: false,
                     selected: false,
+                    parts: Vec::new(),
                 };
             }
             let label = if previous_month == Some(first.month()) {
@@ -224,6 +225,7 @@ pub fn week_columns(
                 active: Some(view.played(first, week.last())),
                 current: back == 0,
                 selected: false,
+                parts: Vec::new(),
             }
         })
         .collect()

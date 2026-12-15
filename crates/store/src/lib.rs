@@ -35,10 +35,10 @@ pub use game_detail::{GameDetail, GameSession, PriorTime};
 pub use history::{DaySession, HistoryDetail, HistoryPeriod};
 pub use library::{AbsorbedGame, LastSession, LibraryGame, LibraryOrder};
 pub use live::GameName;
-pub use metadata::{MetadataOutcome, MetadataRequest, RETRY_AFTER_MS};
+pub use metadata::{MetadataOutcome, MetadataRequest, RETRY_AFTER_MS, SavedCover};
 pub use programs::{DismissedProgram, UnrecognizedProgram};
 pub use purge::PurgeReport;
-pub use stats::{DayTotal, GameTotal, WeekStats};
+pub use stats::{DayGame, DayTotal, GameTotal, WeekStats};
 pub use tdj_core::model::{GameId, ProgramId, SessionId};
 pub use write::{NewSession, Program, SessionProgress};
 
@@ -52,8 +52,12 @@ pub const DATA_DIR_ENV: &str = "TDJ_DATA_DIR";
 /// la nomme (contracts/ipc.md).
 const INTERNET_ACCESS: &str = "internet_access";
 
-static MIGRATIONS: LazyLock<Migrations<'static>> =
-    LazyLock::new(|| Migrations::new(vec![M::up(include_str!("migrations/0001_initial.sql"))]));
+static MIGRATIONS: LazyLock<Migrations<'static>> = LazyLock::new(|| {
+    Migrations::new(vec![
+        M::up(include_str!("migrations/0001_initial.sql")),
+        M::up(include_str!("migrations/0002_cover_tint.sql")),
+    ])
+});
 
 #[derive(Debug)]
 pub enum Error {

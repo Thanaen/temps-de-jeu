@@ -18,14 +18,15 @@ mod parts;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
 use std::time::Instant;
 
 use gpui::{
     ClickEvent, Context, Entity, EventEmitter, FocusHandle, IntoElement, ParentElement as _,
-    Render, Styled as _, Task, Window, div, px,
+    Render, Rgba, Styled as _, Task, Window, div, px,
 };
 use jiff::civil::DateTime;
-use tdj_store::WeekStats;
+use tdj_store::{GameId, WeekStats};
 
 use crate::appearance::Appearance;
 use crate::chart::week_chart;
@@ -42,6 +43,7 @@ use crate::scroll::ScrollArea;
 use crate::tab::Screen;
 use crate::text::{gap_line, label, notice};
 use crate::theme::{Colors, size, space, type_size};
+use crate::tint::game_tints;
 use crate::tooltip::{BoundsCell, measure};
 
 use model::HomeView;
@@ -150,7 +152,13 @@ impl Home {
         }
     }
 
-    fn left(view: &HomeView, i18n: &I18n, colors: &Colors) -> gpui::Div {
+    fn left(
+        view: &HomeView,
+        shown: usize,
+        tints: &HashMap<GameId, Rgba>,
+        i18n: &I18n,
+        colors: &Colors,
+    ) -> gpui::Div {
         // Les infobulles des noms coupés passent sous les trois lignes.
         let lines = BoundsCell::default();
         let mut column = div()
@@ -174,7 +182,14 @@ impl Home {
                     .child(today_lines(&view.today_games, &lines, i18n, colors))
                     .child(measure(&lines)),
             )
-            .child(week_chart(&view.days, i18n, colors));
+            .child(week_chart(
+                &view.days,
+                &view.week_games,
+                shown,
+                tints,
+                i18n,
+                colors,
+            ));
         let style = column.style();
         style.flex_grow = Some(1.2);
         style.flex_shrink = Some(1.);
@@ -204,21 +219,27 @@ impl Home {
         column
     }
 
+    /// Combien de jeux la liste montre : `top`, ou tous une fois dépliée.
+    fn shown(&self, view: &HomeView, top: usize) -> usize {
+        if self.expanded {
+            view.week_games.len()
+        } else {
+            view.week_games.len().min(top)
+        }
+    }
+
     fn top_games(
         &self,
         view: &HomeView,
         top: usize,
+        tints: &HashMap<GameId, Rgba>,
         i18n: &I18n,
         colors: &Colors,
         cx: &Context<Home>,
     ) -> gpui::Div {
         let games = &view.week_games;
         let collapsible = games.len() > top;
-        let shown = if self.expanded || !collapsible {
-            games.len()
-        } else {
-            top
-        };
+        let shown = self.shown(view, top);
         let block = div()
             .mt(space::S4)
             .flex()
@@ -238,6 +259,7 @@ impl Home {
         }
         let block = block.child(rank_list(
             &games[..shown],
+            Some(tints),
             i18n,
             colors,
             cx.global::<Covers>(),
@@ -285,6 +307,11 @@ impl Render for Home {
             5
         };
         let i18n = cx.global::<I18n>();
+        // Les barres se découpent par jeu de la liste visible, à leurs
+        // couleurs (#115).
+        let shown = self.shown(&view, top);
+        let ranked: Vec<GameId> = view.week_games[..shown].iter().map(|g| g.id).collect();
+        let tints = game_tints(&ranked, cx.global::<Covers>().tints(), &colors);
         let lower = if view.first_launch {
             ready_card(
                 now.unrecognized(),
@@ -294,7 +321,7 @@ impl Render for Home {
                 cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(Screen::Unrecognized)),
             )
         } else {
-            self.top_games(&view, top, i18n, &colors, cx)
+            self.top_games(&view, top, &tints, i18n, &colors, cx)
                 .into_any_element()
         };
         let content = div()
@@ -306,7 +333,7 @@ impl Render for Home {
             .pb(space::S5)
             .flex()
             .gap(size::COLUMN_GUTTER)
-            .child(Self::left(&view, i18n, &colors))
+            .child(Self::left(&view, shown, &tints, i18n, &colors))
             .child(Self::right(&view, lower, i18n, &colors));
         self.scroll.render(&colors, content)
     }

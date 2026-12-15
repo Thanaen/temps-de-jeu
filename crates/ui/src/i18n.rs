@@ -237,6 +237,7 @@ message_ids! {
         GamesCount => "games-count",
         OthersToday => "others-today",
         OthersWeek => "others-week",
+        ChartOthers => "chart-others",
         UnrecognizedPrograms => "unrecognized-programs",
         UnrecognizedWaiting => "unrecognized-waiting",
         SpokenHours => "duration-spoken-hours",
@@ -309,6 +310,7 @@ impl Counted {
     const fn variable(self) -> &'static str {
         match self {
             Counted::GamesCount
+            | Counted::ChartOthers
             | Counted::OthersToday
             | Counted::OthersWeek
             | Counted::UnrecognizedPrograms
@@ -352,6 +354,15 @@ templates! {
         UpdateAvailable { version } => "signal-update",
         ChartDay { date, duration } => "chart-day",
         ChartDayToday { date, duration } => "chart-day-today",
+        /// Une barre découpée par jeu (#115) : `day` vient de
+        /// [`Template::ChartDay`], `parts` de [`I18n::list`].
+        ChartDayParts { day, parts } => "chart-day-parts",
+        /// Une barre d'un seul morceau : « …, sur Astérie ».
+        ChartDayOne { day, name } => "chart-day-one",
+        /// Les deux derniers éléments d'une liste : « A et B ».
+        ListAnd { items, last } => "list-and",
+        /// Deux éléments qui ont chacun leurs virgules : « A ; B ».
+        ListSemicolon { items, next } => "list-semicolon",
         NamedDuration { name, duration } => "named-duration",
         /// Le jeu en cours dans le menu de la zone de notification (lu aussi par
         /// l'agent) et le popover.
@@ -488,6 +499,27 @@ impl I18n {
 
     pub fn template(&self, message: Template) -> String {
         self.format(message.id(), Some(&message.args()))
+    }
+
+    /// Une liste écrite : « A, B et C ».
+    pub fn list(&self, items: &[String]) -> String {
+        match items {
+            [] => String::new(),
+            [only] => only.clone(),
+            [first @ .., last] => self.template(Template::ListAnd {
+                items: &first.join(", "),
+                last,
+            }),
+        }
+    }
+
+    /// Une suite d'éléments qui ont chacun leurs virgules : « A ; B ; C ».
+    pub fn list_semicolon(&self, items: &[String]) -> String {
+        let mut items = items.iter();
+        let first = items.next().cloned().unwrap_or_default();
+        items.fold(first, |done, next| {
+            self.template(Template::ListSemicolon { items: &done, next })
+        })
     }
 
     pub fn lang(&self) -> Lang {

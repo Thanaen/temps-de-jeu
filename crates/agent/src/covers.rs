@@ -19,14 +19,17 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
 use tdj_core::model::{GameId, Launcher};
+use tdj_core::tint::CoverTint;
 use tdj_launchers::heroic::Heroic;
 use tdj_launchers::lutris::Lutris;
 use tdj_net::metadata::{Cover, Fetched, ImageFormat, Metadata, Shop};
-use tdj_store::{MetadataOutcome, MetadataRequest, Store};
+use tdj_store::{MetadataOutcome, MetadataRequest, SavedCover, Store};
 
 use crate::report;
 
+mod decode;
 mod shrink;
+mod tint;
 
 /// Âge sous lequel un fichier temporaire est celui d'une écriture en cours.
 const WRITING: Duration = Duration::from_secs(60);
@@ -52,29 +55,54 @@ pub type Fetch =
 pub struct Covers {
     dir: PathBuf,
     fetch: Fetch,
-    pending: Option<(MetadataRequest, Receiver<Result<Fetched, String>>)>,
+    pending: Option<(MetadataRequest, Receiver<Answer>)>,
     /// Rien à demander avant cette heure, en millisecondes.
     idle_until: i64,
     /// « Accès à Internet », partagé avec la requête en cours (FR-036).
     online: Arc<AtomicBool>,
+    /// Teintes des jaquettes d'une version d'avant #115, lues au démarrage
+    /// sur un fil à part.
+    catch_up: Option<Receiver<(String, Option<CoverTint>)>>,
 }
+
+/// La réponse d'une requête et la teinte de sa jaquette, lue sur le fil de
+/// la requête (#115).
+type Answer = Result<(Fetched, Option<CoverTint>), String>;
 
 impl Covers {
     /// Retire du dossier les jaquettes que la base ne cite plus : celles des
     /// jeux supprimés depuis.
     pub fn new(store: &Store, dir: PathBuf, fetch: Fetch) -> Covers {
-        let covers = Covers {
+        let mut covers = Covers {
             dir,
             fetch,
             pending: None,
             idle_until: i64::MIN,
             online: Arc::new(AtomicBool::new(false)),
+            catch_up: None,
         };
-        // Jaquettes d'une version d'avant, encore à leur taille d'origine :
-        // réduites une fois, à côté du suivi.
-        if let Some(files) = covers.sweep(store) {
+        // Jaquettes d'une version d'avant, encore à leur taille d'origine
+        // ou sans teinte : réduites une fois, à côté du suivi, puis lues.
+        let saved = covers.sweep(store);
+        let untinted = store
+            .untinted_covers()
+            .inspect_err(|e| report(format!("jaquette : {e}")))
+            .unwrap_or_default();
+        if saved.is_some() || !untinted.is_empty() {
+            let (send, tints) = mpsc::channel();
             let dir = covers.dir.clone();
-            std::thread::spawn(move || shrink::saved(&dir, &files));
+            std::thread::spawn(move || {
+                if let Some(saved) = saved {
+                    shrink::saved(&dir, &saved);
+                }
+                for file in untinted {
+                    let tint = tint::of_file(&dir.join(&file));
+                    if send.send((file, tint)).is_err() {
+                        return;
+                    }
+                }
+            });
+            covers.catch_up = Some(tints);
         }
         covers
     }
@@ -108,19 +136,19 @@ impl Covers {
     }
 
     /// À chaque sondage : range la réponse arrivée, puis, si l'accès à
-    /// Internet est ouvert, demande le jeu suivant. Rend `true` si un nom ou
-    /// une jaquette vient d'arriver.
+    /// Internet est ouvert, demande le jeu suivant. Rend `true` si un nom,
+    /// une jaquette ou la teinte d'une jaquette vient d'arriver.
     pub fn poll(&mut self, store: &Store, now_ms: i64, online: bool) -> bool {
         self.set_online(online);
-        let mut named = false;
+        let mut changed = self.keep_caught_up(store);
         if let Some((request, pending)) = &self.pending {
             match pending.try_recv() {
                 Ok(answer) => {
                     let request = request.clone();
                     self.pending = None;
-                    named = self.keep(store, &request, answer, now_ms);
+                    changed |= self.keep(store, &request, answer, now_ms);
                 }
-                Err(TryRecvError::Empty) => return false,
+                Err(TryRecvError::Empty) => return changed,
                 Err(TryRecvError::Disconnected) => {
                     self.pending = None;
                     report("jaquette : requête interrompue");
@@ -132,7 +160,7 @@ impl Covers {
         if online && now_ms >= self.idle_until {
             self.ask_next(store, now_ms);
         }
-        named
+        changed
     }
 
     /// « Tout effacer » (FR-026) : la réponse attendue est abandonnée, car
@@ -143,6 +171,27 @@ impl Covers {
         self.pending = None;
         self.idle_until = i64::MIN;
         self.sweep(store);
+    }
+
+    /// Range les teintes lues au démarrage ; vrai s'il y en a.
+    fn keep_caught_up(&mut self, store: &Store) -> bool {
+        let Some(tints) = &self.catch_up else {
+            return false;
+        };
+        let mut kept = false;
+        loop {
+            match tints.try_recv() {
+                Ok((file, tint)) => match store.set_cover_tint(&file, tint) {
+                    Ok(()) => kept = true,
+                    Err(e) => report(format!("jaquette : {e}")),
+                },
+                Err(TryRecvError::Empty) => return kept,
+                Err(TryRecvError::Disconnected) => {
+                    self.catch_up = None;
+                    return kept;
+                }
+            }
+        }
     }
 
     fn ask_next(&mut self, store: &Store, now_ms: i64) {
@@ -167,39 +216,40 @@ impl Covers {
         let (fetch, online) = (Arc::clone(&self.fetch), Arc::clone(&self.online));
         let asked = request.clone();
         std::thread::spawn(move || {
-            let mut fetched = fetch(&asked, &|| online.load(Ordering::SeqCst));
-            // Réduite ici, pas sur le fil du suivi.
-            if let Ok(Fetched::Found(Metadata {
-                cover: Some(cover), ..
-            })) = &mut fetched
-            {
-                shrink::cover(cover);
-            }
-            let _ = answer.send(fetched);
+            let answer_with_tint =
+                fetch(&asked, &|| online.load(Ordering::SeqCst)).map(|mut fetched| {
+                    // Réduite et lue ici, pas sur le fil du suivi.
+                    let mut tint = None;
+                    if let Fetched::Found(Metadata {
+                        cover: Some(cover), ..
+                    }) = &mut fetched
+                    {
+                        shrink::cover(cover);
+                        tint = tint::of_cover(cover);
+                    }
+                    (fetched, tint)
+                });
+            let _ = answer.send(answer_with_tint);
         });
         self.pending = Some((request, pending));
     }
 
-    fn keep(
-        &self,
-        store: &Store,
-        request: &MetadataRequest,
-        answer: Result<Fetched, String>,
-        now_ms: i64,
-    ) -> bool {
+    fn keep(&self, store: &Store, request: &MetadataRequest, answer: Answer, now_ms: i64) -> bool {
         let outcome = match answer {
-            Ok(Fetched::Unknown) => MetadataOutcome::Unavailable,
-            Ok(Fetched::Found(found)) => match self.save_cover(request.game, found.cover, now_ms) {
-                Ok(cover_file) => MetadataOutcome::Fetched {
-                    official_name: found.official_name,
-                    cover_file,
-                },
-                // Retenté demain, comme une requête ratée.
-                Err(e) => {
-                    report(format!("jaquette : {e}"));
-                    return false;
+            Ok((Fetched::Unknown, _)) => MetadataOutcome::Unavailable,
+            Ok((Fetched::Found(found), tint)) => {
+                match self.save_cover(request.game, found.cover, now_ms) {
+                    Ok(file) => MetadataOutcome::Fetched {
+                        official_name: found.official_name,
+                        cover: file.map(|file| SavedCover { file, tint }),
+                    },
+                    // Retenté demain, comme une requête ratée.
+                    Err(e) => {
+                        report(format!("jaquette : {e}"));
+                        return false;
+                    }
                 }
-            },
+            }
             Err(e) => {
                 report(format!("jaquette : {e}"));
                 return false;

@@ -46,7 +46,10 @@ fn asked(store: &Store, now_ms: i64, launchers: &[Launcher]) -> Option<(GameId, 
 fn fetched(name: &str, cover: Option<&str>) -> MetadataOutcome {
     MetadataOutcome::Fetched {
         official_name: Some(name.into()),
-        cover_file: cover.map(str::to_owned),
+        cover: cover.map(|file| SavedCover {
+            file: file.into(),
+            tint: None,
+        }),
     }
 }
 
@@ -201,6 +204,16 @@ fn a_merged_game_shows_the_cover_of_the_game_that_absorbed_it() {
             (copy, "1-1000.jpg".to_owned())
         ]
     );
+    // Neutre : pas de teinte ; colorée : sous le jeu et sa copie fusionnée.
+    assert!(read.cover_tints().unwrap().is_empty());
+    let red = CoverTint {
+        hue: 29.0,
+        chroma: 0.25,
+    };
+    store.set_cover_tint("1-1000.jpg", Some(red)).unwrap();
+    let mut tints = read.cover_tints().unwrap();
+    tints.sort_by_key(|(game, _)| *game);
+    assert_eq!(tints, [(hades, red), (copy, red)]);
 }
 
 #[test]
@@ -227,4 +240,65 @@ fn only_the_given_launchers_are_asked_in_their_order() {
         Some((brume, Launcher::Lutris, "brume".to_owned()))
     );
     assert_eq!(asked(&store, 0, &[]), None);
+}
+
+fn tints(store: &Store) -> Vec<(Option<String>, Option<f64>, Option<f64>)> {
+    store
+        .connection()
+        .prepare("SELECT cover_file, cover_hue, cover_chroma FROM game_metadata ORDER BY game_id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+/// Une jaquette arrive avec sa teinte ; celles d'une version d'avant
+/// attendent la leur, que l'agent range ensuite.
+#[test]
+fn a_cover_comes_with_its_tint_and_older_ones_get_theirs_later() {
+    let (_dir, mut store) = store();
+    let hades = game(&mut store, "Hades", steam(), "1");
+    let trap = game(&mut store, "Trap", steam(), "2");
+    let red = CoverTint {
+        hue: 29.0,
+        chroma: 0.25,
+    };
+    let outcome = MetadataOutcome::Fetched {
+        official_name: None,
+        cover: Some(SavedCover {
+            file: "1.jpg".into(),
+            tint: Some(red),
+        }),
+    };
+    store.set_metadata(hades, &outcome, 0).unwrap();
+    store
+        .set_metadata(trap, &fetched("Trap", Some("2.jpg")), 0)
+        .unwrap();
+    assert!(store.untinted_covers().unwrap().is_empty());
+    assert_eq!(
+        tints(&store),
+        [
+            (Some("1.jpg".into()), Some(29.0), Some(0.25)),
+            (Some("2.jpg".into()), None, Some(0.0)),
+        ]
+    );
+
+    store
+        .connection()
+        .execute_batch("UPDATE game_metadata SET cover_hue = NULL, cover_chroma = NULL")
+        .unwrap();
+    assert_eq!(store.untinted_covers().unwrap(), ["1.jpg", "2.jpg"]);
+    store.set_cover_tint("1.jpg", Some(red)).unwrap();
+    store.set_cover_tint("2.jpg", None).unwrap();
+    // Une jaquette que la base ne cite plus n'est pas écrite.
+    store.set_cover_tint("0.jpg", None).unwrap();
+    assert!(store.untinted_covers().unwrap().is_empty());
+    assert_eq!(
+        tints(&store),
+        [
+            (Some("1.jpg".into()), Some(29.0), Some(0.25)),
+            (Some("2.jpg".into()), None, Some(0.0)),
+        ]
+    );
 }

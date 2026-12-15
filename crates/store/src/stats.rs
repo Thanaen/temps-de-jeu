@@ -32,6 +32,16 @@ pub struct DayTotal {
     pub active: Duration,
 }
 
+/// Temps actif d'un jeu un jour donné : un morceau de la barre de ce jour
+/// sur l'accueil (#115).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DayGame {
+    pub date: Date,
+    /// Le jeu pour les stats (la cible d'une fusion, s'il y en a une).
+    pub id: GameId,
+    pub active: Duration,
+}
+
 /// Temps actif d'un jeu sur une période.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GameTotal {
@@ -62,6 +72,10 @@ pub struct WeekStats {
     pub tracking_start: Option<DateTime>,
     /// Un jour sans session n'a pas de ligne.
     pub days: Vec<DayTotal>,
+    /// Le temps de chaque jeu, jour par jour : ce qui fait chaque barre. Par
+    /// jour, puis du plus joué au moins joué ; un jeu sans temps actif ce
+    /// jour-là n'y est pas.
+    pub day_games: Vec<DayGame>,
     pub today_games: Vec<GameTotal>,
     pub week_games: Vec<GameTotal>,
     /// Temps de la semaine d'avant, arrêté au même jour et à la même heure
@@ -77,6 +91,7 @@ impl WeekStats {
             week: Week::containing(now.date(), first_weekday),
             tracking_start: None,
             days: Vec::new(),
+            day_games: Vec::new(),
             today_games: Vec::new(),
             week_games: Vec::new(),
             previous: None,
@@ -99,6 +114,7 @@ impl ReadStore {
             week,
             tracking_start,
             days: self.daily_totals(week.first(), week.last())?,
+            day_games: self.daily_game_totals(week.first(), week.last())?,
             today_games: self.game_totals(today, today)?,
             week_games: self.game_totals(week.first(), week.last())?,
             previous,
@@ -119,6 +135,26 @@ impl ReadStore {
             Ok(DayTotal {
                 date: date_column(row, 0)?,
                 active: millis(row.get(1)?),
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Temps actif de chaque jeu, chaque jour de `first` à `last` inclus :
+    /// par jour, puis du plus joué au moins joué (à égalité, par
+    /// identifiant).
+    pub(crate) fn daily_game_totals(&self, first: Date, last: Date) -> Result<Vec<DayGame>> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT s.local_date, t.id, SUM(s.active_ms) {COUNTED_FROM}
+               AND s.local_date BETWEEN ?1 AND ?2
+             GROUP BY s.local_date, t.id HAVING SUM(s.active_ms) > 0
+             ORDER BY s.local_date, SUM(s.active_ms) DESC, t.id"
+        ))?;
+        let rows = statement.query_map(params![first.to_string(), last.to_string()], |row| {
+            Ok(DayGame {
+                date: date_column(row, 0)?,
+                id: GameId(row.get(1)?),
+                active: millis(row.get(2)?),
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)

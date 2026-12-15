@@ -6,7 +6,7 @@ use tdj_core::platform::Weekday;
 use tdj_core::protocol::CurrentSession;
 use tdj_core::stats::{Baseline, Compare, Period, Previous};
 use tdj_core::week::Week;
-use tdj_store::{DayTotal, GameTotal, WeekStats};
+use tdj_store::{DayGame, DayTotal, GameTotal, WeekStats};
 
 use super::model::HomeView;
 use crate::feed::LiveNow;
@@ -60,6 +60,22 @@ fn week() -> WeekStats {
             day(date(2026, 12, 4), 280),
             day(SATURDAY, 125),
         ],
+        day_games: [
+            (date(2026, 11, 30), [(1, 60), (2, 30)].as_slice()),
+            (date(2026, 12, 2), &[(2, 100), (4, 30)]),
+            (date(2026, 12, 3), &[(3, 40), (4, 35)]),
+            (date(2026, 12, 4), &[(1, 166), (2, 85), (3, 29)]),
+            (SATURDAY, &[(1, 84), (3, 41)]),
+        ]
+        .into_iter()
+        .flat_map(|(date, games)| {
+            games.iter().map(move |&(id, n)| DayGame {
+                date,
+                id: GameId(id),
+                active: minutes(n),
+            })
+        })
+        .collect(),
         today_games: vec![game(1, "Astérie", 84), game(3, "Orbite basse", 41)],
         week_games: vec![
             game(1, "Astérie", 310),
@@ -159,6 +175,20 @@ fn the_session_in_progress_is_added_where_the_base_is_behind() {
     assert_eq!(view.week_games[0].active, minutes(316));
     let by_game: Duration = view.week_games.iter().map(|g| g.active).sum();
     assert_eq!(by_game, view.week);
+    // Chaque barre se découpe en jeux qui font son total, la session en
+    // cours comprise aujourd'hui.
+    assert_eq!(
+        view.days[0].games,
+        [(GameId(1), minutes(60)), (GameId(2), minutes(30))]
+    );
+    assert_eq!(
+        view.days[5].games,
+        [(GameId(1), minutes(90)), (GameId(3), minutes(41))]
+    );
+    for day in &view.days {
+        let parts: Duration = day.games.iter().map(|(_, t)| *t).sum();
+        assert_eq!(parts, day.active.unwrap_or_default(), "{day:?}");
+    }
     // Sans session, le direct ne change rien : la base est juste.
     let mut idle = playing(1, "Astérie", 140);
     idle.current = None;
@@ -209,6 +239,7 @@ fn a_session_started_today_moves_the_week_when_midnight_opens_it() {
         week: Week::containing(monday, Weekday::Monday),
         tracking_start: Some(date(2026, 10, 12).at(10, 0, 0, 0)),
         days: vec![],
+        day_games: vec![],
         today_games: vec![],
         week_games: vec![],
         previous: Some(previous(minutes(700))),

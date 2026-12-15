@@ -8,7 +8,7 @@ export const now = {
   weekMin: 1, lastWeekMin: null,
   // Le suivi a commencé aujourd'hui : rien n'est écrit pour les jours d'avant.
   weekDays: [{ d: 'lun.', min: null }, { d: 'mar.', min: null }, { d: 'mer.', min: null }, { d: 'jeu.', min: null }, { d: 'ven.', min: null }, { d: 'sam.', min: 1, today: true }, { d: 'dim.', min: null }],
-  weekByGame: [{ game: 'orbite', min: 1, days: [] }],
+  weekByGame: [{ game: 'orbite', min: 1, days: [0, 0, 0, 0, 0, 1, 0] }],
   unknownCount: 1,
 };
 export const library = [{ game: 'orbite', min: 1, last: 'aujourd’hui', before: 1 }];

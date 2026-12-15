@@ -17,6 +17,7 @@ use gpui::{
     ObjectFit, ParentElement as _, RenderOnce, Resource, SharedString, Styled as _,
     StyledImage as _, Window, div, img, px,
 };
+use tdj_core::tint::CoverTint;
 use tdj_store::GameId;
 
 use crate::data::Database;
@@ -29,6 +30,8 @@ pub struct Covers {
     /// Le dossier des jaquettes, à côté de la base ; `None` sans base.
     dir: Option<PathBuf>,
     files: HashMap<GameId, Arc<Path>>,
+    /// La teinte des jaquettes colorées (#115), pour les barres de l'accueil.
+    tints: HashMap<GameId, CoverTint>,
     /// La version des données lue en dernier ; `None` tant que la base n'a
     /// pas pu être lue.
     version: Option<u64>,
@@ -44,6 +47,7 @@ impl Covers {
         cx.set_global(Covers {
             dir: database.map(tdj_store::covers_dir),
             files: HashMap::new(),
+            tints: HashMap::new(),
             version: None,
             fades: Fades::default(),
         });
@@ -66,13 +70,23 @@ impl Covers {
         let Some(dir) = &self.dir else {
             return;
         };
-        if let Some(covers) = database.read(|store| store.covers()) {
+        // Une base que l'agent n'a pas encore migrée n'a pas de teintes : les
+        // jaquettes s'affichent quand même, les barres restent grises.
+        if let Some((covers, tints)) =
+            database.read(|store| Ok((store.covers()?, store.cover_tints().unwrap_or_default())))
+        {
             self.files = covers
                 .into_iter()
                 .map(|(game, file)| (game, Arc::from(dir.join(file))))
                 .collect();
+            self.tints = tints.into_iter().collect();
             self.version = Some(version);
         }
+    }
+
+    /// La teinte de la jaquette de chaque jeu qui en a une colorée.
+    pub fn tints(&self) -> &HashMap<GameId, CoverTint> {
+        &self.tints
     }
 
     /// Le fichier de jaquette que le visuel de `game` affiche.

@@ -1,6 +1,7 @@
-use image::{ImageBuffer, ImageEncoder, Rgb, RgbImage, Rgba, RgbaImage};
+use image::{ImageBuffer, ImageEncoder, ImageReader, Rgb, RgbImage, Rgba, RgbaImage};
 
 use super::*;
+use crate::covers::decode::{MAX_SIDE, webp_chunks_sound};
 
 mod bench;
 

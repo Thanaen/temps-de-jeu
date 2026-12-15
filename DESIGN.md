@@ -64,3 +64,8 @@ Ce fichier rassemble ce que cinq tours de relecture, puis quatre tours sur les a
 37. « Effacer » est réservé aux données ; un champ se « vide ». Deux entrées voisines qui effacent toutes deux disent chacune ce qu'elles effacent.
 38. Un état désactivé reste lisible : un bouton danger désactivé prend la couleur du bouton secondaire désactivé, une bascule inactive garde son contour.
 39. Dès qu'un réglage a une description, son contrôle s'aligne sur la ligne du titre. Centré sur sept lignes, il flottait loin de ce qu'il règle.
+
+## Couleurs des jeux
+
+40. La couleur d'un jeu vient de sa jaquette, ramenée à la clarté et à la chroma du thème : chaque jeu pèse autant, quel que soit son temps, sauf l'écart de clarté qui sépare deux jeux trop proches. L'orange n'est jamais celle d'un jeu, le gris est celle des jeux hors de la liste. L'écart entre deux jeux se mesure sur la couleur que l'écran montre, pas sur celle qu'on a demandée. Et il se mesure aussi pour un deutéranope : un bleu-vert et un rose, très différents pour la plupart, se confondaient.
+41. Une infobulle ne cache jamais une valeur : celle d'un morceau de barre passe sous la colonne, pas sur la barre voisine.
