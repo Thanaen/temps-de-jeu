@@ -15,13 +15,13 @@ use serde_json::json;
 use tdj_core::model::GameId;
 
 use crate::counted::{COUNTED_FROM, GAME_NAME, awaits_erasure};
+use crate::stats::timestamp;
+use crate::{ReadStore, Result};
 
 /// Le jeu `t` est visible : ni fusionné dans un autre, ni en attente
 /// d'effacement. Jeux, sessions et temps d'avant le suivi de l'export s'y
 /// rapportent tous, pour qu'aucune ligne ne cite un jeu absent.
 const VISIBLE: &str = concat!("t.merged_into IS NULL AND NOT ", awaits_erasure!("t"));
-use crate::stats::timestamp;
-use crate::{ReadStore, Result};
 
 /// Fichier JSON de l'export.
 const JSON_FILE: &str = "temps-de-jeu.json";

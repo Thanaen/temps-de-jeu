@@ -272,7 +272,11 @@ fn write_new(folder: &Path, files: &[(&str, String)]) -> io::Result<Vec<String>>
                 let path = folder.join(name);
                 let mut file = File::create_new(&path)?;
                 created.push(path);
-                file.write_all(content.as_bytes())
+                file.write_all(content.as_bytes())?;
+                // Certaines erreurs d'écriture n'arrivent qu'ici (disque
+                // plein, partage réseau) : sans elles, le message dirait
+                // exporté un fichier tronqué.
+                file.sync_all()
             });
         match outcome {
             Ok(()) => return Ok(names),
