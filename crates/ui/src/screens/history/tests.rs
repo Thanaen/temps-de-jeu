@@ -867,3 +867,14 @@ fn choosing_another_day_brings_the_list_back_to_the_top(cx: &mut TestAppContext)
     assert_eq!(shown_screen(&fixture, cx).selected, date(2026, 12, 4));
     assert_eq!(offset(cx), gpui::px(0.));
 }
+
+#[gpui::test]
+fn the_week_bars_leave_the_list_where_the_calendar_left_it(cx: &mut TestAppContext) {
+    let (fixture, cx) = a_busy_saturday(cx);
+    let month = cx.debug_bounds("history-session-0").unwrap();
+    fixture
+        .history
+        .update(cx, |history, cx| history.show(View::Week, cx));
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("history-session-0").unwrap(), month);
+}

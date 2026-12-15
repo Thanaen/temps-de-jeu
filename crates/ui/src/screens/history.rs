@@ -220,6 +220,7 @@ impl History {
             if self.selected == self.today {
                 self.selected = today;
                 self.expanded = false;
+                self.list_scroll.scroll_to_top();
             }
             self.today = today;
         }
@@ -678,13 +679,17 @@ impl Render for History {
         // sa barre se pose au milieu de la gouttière, et un filet marque son
         // bord haut dès qu'elle a défilé. Sa marge basse, plus courte que
         // celle des listes, évite que la colonne défile pour une simple marge
-        // vide.
+        // vide. Sa marge gauche laisse place aux anneaux de focus des jours et
+        // des barres, que le cadre du défilement couperait. La zone de sa barre
+        // (8 px de part et d'autre du milieu de la gouttière) et le débord de
+        // la liste (ROW_BLEED) tiennent ensemble dans la demi-gouttière.
         let half_gutter = size::COLUMN_GUTTER / 2.;
         let bar_half = size::SCROLLBAR_HIT / 2.;
         let left = div()
             .relative()
             .flex()
             .flex_col()
+            .min_w_0()
             .min_h_0()
             .child(
                 self.left_scroll
@@ -707,8 +712,8 @@ impl Render for History {
                 )
             });
         // La liste déborde de la colonne : à gauche pour le fond du survol
-        // des lignes, à droite jusqu'au bord de la page, où se pose sa barre
-        // comme sur les autres écrans. Son contenu reste dans la colonne.
+        // des lignes, à droite jusqu'au bord du contenu, où se pose sa barre.
+        // Son contenu reste dans la colonne.
         let bleed = |list: Div| list.ml(-ROW_BLEED).mr(-size::PAGE_MARGIN);
         let inset =
             |content: gpui::AnyElement| div().pl(ROW_BLEED).pr(size::PAGE_MARGIN).child(content);
@@ -719,6 +724,7 @@ impl Render for History {
         let right = div()
             .flex()
             .flex_col()
+            .min_w_0()
             .min_h_0()
             .pl(half_gutter)
             .child(right_header.pb(space::S3));
