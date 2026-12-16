@@ -4,45 +4,36 @@ Passage performance du 2026-12-16 (#132). Secteur : la mémoire résidente de l'
 
 ## Bancs
 
-- `scripts/bench-agent.sh jeu 3 120 300` : le vrai agent en release, un jeu Steam factice ouvert, 300 processus inactifs ajoutés, trois exécutions de 120 s. Il donne la mémoire résidente maximale de chaque exécution (voir [boucle-de-suivi.md](boucle-de-suivi.md)).
-- `crates/agent/examples/agent-only.rs` : le même agent, la même fonction `tdj_agent::run`, compilé seul, sans l'interface. `cargo build --release -p tdj-agent --example agent-only`, puis `TDJ_BENCH_BIN=target/release/examples/agent-only scripts/bench-agent.sh jeu 3 120 300`.
-- Répartition : agent lancé seul 25 s, au repos, dans un dossier jetable, puis lecture de `/proc/<pid>/smaps` (pages de l'exécutable par droits d'accès, bibliothèques, mémoire anonyme). Une fois sans bus D-Bus, une fois avec un bus de session (`dbus-launch`), qui fait vivre l'icône de la zone de notification (`ksni`).
+- `scripts/bench-agent.sh jeu 3 120 300` : le vrai agent en release, un jeu Steam factice ouvert, 300 processus inactifs ajoutés, trois exécutions de 120 s dans un dossier jetable (`TDJ_DATA_DIR`, `HOME` et `XDG_*` temporaires). Il donne la mémoire résidente maximale de chaque exécution et, depuis ce passage, sa répartition à la fin : code de l'exécutable, autres pages de l'exécutable (données en lecture seule, relogées au chargement, modifiables), bibliothèques partagées, mémoire anonyme (tas, piles). Les quatre parts ne se recouvrent pas et leur somme est la mémoire résidente du moment (`/proc/<pid>/smaps`).
+- `crates/agent/examples/agent-only.rs` : la même fonction `tdj_agent::run`, compilée seule, sans l'interface. `cargo build --release -p tdj-agent --example agent-only`, puis `TDJ_BENCH_BIN=target/release/examples/agent-only scripts/bench-agent.sh jeu 3 120 300`.
 
-Conditions : conteneur Linux, 4 cœurs Xeon à 2,1 GHz, release de main (bb900a7). Rien n'était compilé pendant les mesures. Exécutables : 67 Mo pour `temps-de-jeu`, 18 Mo pour `agent-only`.
+Conditions : conteneur Linux, 4 cœurs Xeon à 2,1 GHz, release de main (bb900a7), sans bus D-Bus de session (l'icône de la zone de notification n'est pas affichée). Rien n'était compilé pendant les mesures. Exécutables : 67 Mo pour `temps-de-jeu`, 18 Mo pour `agent-only`.
 
 ## Résultats
 
-Mémoire résidente maximale, `bench-agent.sh` (médiane, min – max de trois exécutions) :
-
-| Exécutable | Mémoire résidente |
-| --- | --- |
-| `temps-de-jeu --agent` | 19,5 Mo (19,0 – 20,0) |
-| `agent-only` | 13,8 Mo (13,7 – 13,8) |
-
-Processeur, réveils, lectures et écritures sont les mêmes pour les deux (0,022 % d'un cœur, 15 réveils par minute).
-
-Répartition au repos, en Mo :
+Deux séries de trois exécutions par exécutable, lancées l'une après l'autre. Médiane (min – max), en Mo.
 
 | | `temps-de-jeu --agent` | `agent-only` |
 | --- | --- | --- |
-| Code de l'exécutable (`r-xp`) | 7,6 | 7,5 |
-| Données en lecture seule (`r--p`) | 3,1 | 1,3 |
-| Données relogées au chargement (`r--p`, ex-RELRO) | 1,4 | 0,3 |
-| Bibliothèques (libc, libm, chargeur) | 3,0 | 2,5 |
-| Mémoire anonyme (tas, piles) | 2,9 | 1,7 |
-| **Total sans bus D-Bus** | **16,4** | **13,0** |
-| **Total avec bus D-Bus** | **18,0** | **13,4** |
+| Mémoire résidente max, série 1 | 19,5 (19,0 – 20,0) | 13,8 (13,7 – 13,8) |
+| Mémoire résidente max, série 2 | 17,3 (17,3 – 17,7) | 12,4 (12,1 – 12,4) |
+| À la fin de la série 2 : code de l'exécutable | 7,8 | 6,3 |
+| … autres pages de l'exécutable | 4,6 | 1,6 |
+| … bibliothèques partagées | 3,1 | 2,5 |
+| … mémoire anonyme | 1,9 | 1,9 |
+
+Le maximum varie de 2 Mo d'une série à l'autre pour le même exécutable, comme relevé dans [boucle-de-suivi.md](boucle-de-suivi.md). L'écart entre les deux exécutables, lui, reste de 5 à 6 Mo (28 à 29 %). Processeur, réveils, lectures et écritures sont les mêmes pour les deux (0,022 % d'un cœur, 15 réveils par minute).
 
 ## Ce qui limite
 
-- **Le code touché est celui de l'agent.** 7,5 Mo de code résident dans les deux cas : l'interface embarquée ne fait pas toucher plus de code. Ce sont des pages de l'agent et de ses dépendances, que le noyau ramène par blocs à la première exécution ; ce passage ne les a pas réparties par bibliothèque.
-- **L'écart vient des données de l'exécutable complet.** Données relogées au chargement (1,1 Mo de plus) : le chargeur d'un exécutable PIE les écrit toutes avant `main`, que l'interface serve ou non. Données en lecture seule (1,8 Mo de plus) : l'agent n'en lit qu'une partie, mais elles sont mêlées à celles de l'interface et ramenées par blocs. Et 1,2 Mo de mémoire anonyme, non détaillé.
-- Ces pages sont propres et adossées au fichier, sauf les données relogées : le système peut les reprendre sous pression mémoire sans écrire sur le disque. Le chiffre résident est donc un plafond.
-
-L'agent pèse 3 Mo de plus qu'au relevé du banc de sobriété du 15 décembre (16,6 Mo, [sobriete.md](sobriete.md)) ; l'agent a grandi depuis (teinte des jaquettes, nettoyage des sessions au démarrage). L'écart n'a pas été détaillé.
+- **Les pages de l'exécutable complet, surtout ses données** : 3 Mo de l'écart. Un exécutable PIE reloge toutes ses données à pointeurs au chargement, avant `main`, que l'interface serve ou non ; et les données en lecture seule de l'agent sont mêlées à celles de l'interface, ramenées par blocs avec elles.
+- **Le code** : 1,5 Mo de l'écart. Le code de l'agent est réparti parmi celui de l'interface ; chaque page touchée ramène ses voisines.
+- **Les bibliothèques** : 0,6 Mo, celles que l'interface fait lier en plus.
+- La mémoire anonyme est la même : l'interface embarquée n'alloue rien dans l'agent.
+- Hors données relogées, ces pages sont propres et adossées au fichier : le système peut les reprendre sous pression mémoire sans écrire sur le disque.
 
 ## Décision
 
-Aucun changement de code. Un exécutable d'agent séparé économiserait 5,7 Mo, soit 29 % : au-dessus du seuil de 20 %, mais loin du facteur 10 visé, pour un budget déjà tenu avec une marge de 2,5. Il défait le choix R2 du plan : deux fichiers à installer, à inscrire au démarrage, à mettre à jour ensemble, et un popover lancé depuis l'autre exécutable. À reconsidérer si les mesures sur Windows ou macOS (case SC-006 de l'epic #8) approchent le budget.
+Aucun changement de code. Un exécutable d'agent séparé économiserait 5 à 6 Mo, soit 28 à 29 % : au-dessus du seuil de 20 % de la méthode. Mais il défait le choix R2 du plan (deux fichiers à installer, à inscrire au démarrage, à mettre à jour ensemble, et le popover lancé depuis l'autre exécutable), pour un budget déjà tenu avec une marge de 2,5 au pire. À reconsidérer si les mesures sur Windows ou macOS (case SC-006 de l'epic #8) approchent le budget.
 
-`agent-only` reste dans le dépôt comme banc, pour refaire la comparaison.
+`agent-only` reste dans le dépôt pour refaire la comparaison, et la répartition reste dans `bench-agent.sh`.
