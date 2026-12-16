@@ -85,15 +85,19 @@ for run in $(seq "$RUNS"); do
     rss=$(awk '$1 == "VmHWM:" { print $2 }' /proc/"$agent"/status)
     # Mémoire résidente à la fin, répartie sans recouvrement (docs/perf/memoire-agent.md) :
     # code de l'exécutable, ses autres pages (données en lecture seule, relogées,
-    # modifiables), bibliothèques partagées, mémoire anonyme (tas, piles).
-    parts=$(awk -v exe="$(readlink -f "$BIN")" '
-        /^[0-9a-f]+-[0-9a-f]+ / { perm = $2; name = $6 }
+    # modifiables), autres fichiers (bibliothèques surtout), mémoire anonyme (tas, piles).
+    parts=$(awk -v exe="$(readlink -f "$(command -v "$BIN")")" '
+        /^[0-9a-f]+-[0-9a-f]+ / {
+            perm = $2; name = ""
+            if (index($0, "/")) { name = substr($0, index($0, "/")); sub(/ \(deleted\)$/, "", name) }
+        }
         $1 == "Rss:" {
             if (name == exe) { if (perm ~ /x/) code += $2; else data += $2 }
             else if (name ~ /^\//) libs += $2
             else anon += $2
         }
         END { print code + 0, data + 0, libs + 0, anon + 0 }' /proc/"$agent"/smaps)
+    [ "${parts%% *}" != 0 ] || { echo "exécutable introuvable dans /proc/$agent/smaps : $BIN" >&2; exit 1; }
     kill "$agent"
     wait "$agent" 2>/dev/null || true
     agent=
@@ -125,7 +129,7 @@ done
 echo "scénario $SCENARIO, $RUNS exécutions de $SECONDS_PER_RUN s, $EXTRA processus ajoutés, $(nproc) cœurs"
 printf '%-34s %12s %12s %12s\n' mesure médiane min max
 names=("CPU (% d'un cœur)" "réveils par minute" "mémoire résidente max (Mo)" "lectures (Kio/h)" "appels de lecture par heure" "écritures disque (Kio/h)" "appels d'écriture par heure"
-    "  à la fin : code de l'exécutable" "  à la fin : données de l'exécutable" "  à la fin : bibliothèques" "  à la fin : mémoire anonyme")
+    "fin : code de l'exécutable" "fin : autres pages de l'exécutable" "fin : autres fichiers" "fin : mémoire anonyme")
 for col in $(seq 11); do
     sort -g -k"$col","$col" "$RESULTS" | awk -v c="$col" -v name="${names[$((col - 1))]}" '
         { v[NR] = $c }
