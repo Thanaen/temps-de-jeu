@@ -53,8 +53,8 @@ use std::path::PathBuf;
 
 use async_channel::Receiver;
 use gpui::{
-    App, AppContext as _, Bounds, Size, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
-    WindowHandle, WindowKind, WindowOptions, px, size,
+    App, AppContext as _, Bounds, Global, Size, TitlebarOptions, WindowBackgroundAppearance,
+    WindowBounds, WindowHandle, WindowKind, WindowOptions, px, size,
 };
 
 use commands::Commands;
@@ -99,26 +99,23 @@ fn install(
 /// Ouvre la fenêtre principale de l'app. En parallèle, rejoint l'agent ou le
 /// lance avec `launch_agent` s'il ne tourne pas (T016) : ouvrir l'app relance
 /// le suivi même quand le démarrage automatique est coupé (FR-016). Si une
-/// autre interface tient déjà la fenêtre, lui demande de se montrer et rend
-/// la main aussitôt.
+/// autre interface tient déjà la fenêtre, elle la montre : celle-ci relance
+/// seulement l'agent s'il ne répond pas, et rend la main.
 pub fn run(launch_agent: impl FnOnce() -> std::io::Result<()> + Send + 'static) {
-    let shows = match tdj_store::data_dir() {
-        Ok(dir) => {
-            let endpoint = tdj_platform::ipc::Endpoint::for_current_user(&dir).window();
-            match instance::claim(&endpoint) {
-                instance::Claim::Open { shows } => shows,
-                instance::Claim::Shown => return,
-            }
-        }
-        // agent_client::run dira l'erreur, et l'app s'ouvre sans garde.
-        Err(_) => async_channel::bounded(1).1,
+    let instance::Claim::Open { shows } = instance::claim() else {
+        eprintln!("temps-de-jeu : fenêtre déjà ouverte, ramenée au premier plan");
+        agent_client::wake(launch_agent, VERSION);
+        return;
     };
     let (events_tx, events) = async_channel::unbounded();
     std::thread::spawn(move || {
         agent_client::run(launch_agent, VERSION, &events_tx);
     });
     let database = tdj_store::database_path().ok();
-    gpui_platform::application().run(move |cx: &mut App| {
+    let app = gpui_platform::application();
+    // macOS : clic sur l'icône du Dock, ou l'app rouverte depuis le Finder.
+    app.on_reopen(show_main_window);
+    app.run(move |cx: &mut App| {
         fonts::register(cx);
         install(
             cx,
@@ -127,24 +124,37 @@ pub fn run(launch_agent: impl FnOnce() -> std::io::Result<()> + Send + 'static) 
             database,
             Commands::agent(VERSION),
         );
-        let mut main = open_main_window(cx);
+        let main = open_main_window(cx);
+        cx.set_global(MainWindow(main));
         cx.activate(true);
         cx.spawn(async move |cx| {
-            while shows.recv().await.is_ok() {
-                cx.update(|cx| {
-                    // Fermée (macOS garde l'app sans fenêtre) : on la rouvre.
-                    if main
-                        .update(cx, |_, window, _| window.activate_window())
-                        .is_err()
-                    {
-                        main = open_main_window(cx);
-                    }
-                    cx.activate(true);
-                });
+            while let Ok(request) = shows.recv().await {
+                cx.update(show_main_window);
+                request.done();
             }
         })
         .detach();
     });
+}
+
+struct MainWindow(WindowHandle<Shell>);
+
+impl Global for MainWindow {}
+
+/// Ramène la fenêtre principale au premier plan, restaurée si elle était
+/// réduite, ou la rouvre si elle est fermée (macOS garde l'app sans fenêtre).
+fn show_main_window(cx: &mut App) {
+    let Some(main) = cx.try_global::<MainWindow>().map(|main| main.0) else {
+        return;
+    };
+    if main
+        .update(cx, |_, window, _| window.activate_window())
+        .is_err()
+    {
+        let main = open_main_window(cx);
+        cx.set_global(MainWindow(main));
+    }
+    cx.activate(true);
 }
 
 fn open_main_window(cx: &mut App) -> WindowHandle<Shell> {

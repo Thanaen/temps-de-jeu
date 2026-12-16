@@ -1,4 +1,5 @@
-//! Messages entre l'agent et l'interface (T014, contracts/ipc.md).
+//! Messages entre l'agent et l'interface (T014, contracts/ipc.md), et entre
+//! deux interfaces sur le socket de la fenêtre, hors version.
 //!
 //! Un message JSON par ligne. [`encode`] et [`decode`] font la mise en forme ;
 //! le transport vit dans l'agent et l'interface.
@@ -376,6 +377,8 @@ impl<'de> Deserialize<'de> for Confirmed {
 pub enum WindowMessage {
     /// Ramener la fenêtre au premier plan, ou la rouvrir.
     Show,
+    /// Réponse : la fenêtre est montrée.
+    Shown,
 }
 
 // ------------------------------------------------------------ mise en forme
@@ -413,10 +416,14 @@ mod tests {
     }
 
     #[test]
-    fn show_has_no_field() {
+    fn window_messages_have_no_field() {
         assert_eq!(
             round_trip::<WindowMessage>(json!({"type": "show"})),
             WindowMessage::Show
+        );
+        assert_eq!(
+            round_trip::<WindowMessage>(json!({"type": "shown"})),
+            WindowMessage::Shown
         );
     }
 

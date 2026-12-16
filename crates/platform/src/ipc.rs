@@ -5,7 +5,9 @@
 //! dans le dossier de données. Un message JSON par ligne.
 //!
 //! Le socket est aussi le verrou d'instance unique de l'agent : un second
-//! agent qui ne peut pas s'y lier, parce qu'un premier répond, s'arrête.
+//! agent qui ne peut pas s'y lier, parce qu'un premier répond, s'arrête. Le
+//! socket de la fenêtre principale ([`Endpoint::window`]) garde de même la
+//! fenêtre de l'interface.
 
 use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -66,6 +68,7 @@ impl Endpoint {
     /// (`temps-de-jeu-fenetre.sock`, `\\.\pipe\temps-de-jeu-<utilisateur>-fenetre`).
     pub fn window(&self) -> Endpoint {
         let path = Path::new(&self.0);
+        // Un tube nommé n'a pas d'extension, même avec un point dans son nom.
         if cfg!(unix)
             && let (Some(stem), Some(extension)) = (path.file_stem(), path.extension())
         {
@@ -100,7 +103,7 @@ impl Endpoint {
 
 #[derive(Debug)]
 pub enum BindError {
-    /// Un agent répond déjà sur ce socket.
+    /// Un autre processus tient déjà ce socket.
     AlreadyRunning,
     Io(io::Error),
 }
@@ -108,7 +111,7 @@ pub enum BindError {
 impl std::fmt::Display for BindError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            BindError::AlreadyRunning => f.write_str("un agent tourne déjà"),
+            BindError::AlreadyRunning => f.write_str("socket déjà tenu par un autre processus"),
             BindError::Io(e) => write!(f, "socket local : {e}"),
         }
     }
@@ -116,7 +119,8 @@ impl std::fmt::Display for BindError {
 
 impl std::error::Error for BindError {}
 
-/// Côté agent : le socket lié, qui accepte les connexions de l'interface.
+/// Le socket lié, qui accepte les connexions : celles de l'interface côté
+/// agent, celles des interfaces lancées ensuite côté fenêtre.
 pub struct Server {
     listener: Listener,
     /// Unix : fichier de socket, retiré par [`Server::release`].
@@ -376,6 +380,12 @@ mod tests {
             )
         };
         assert_eq!(Endpoint::new(agent).window(), Endpoint::new(window));
+        if cfg!(unix) {
+            assert_eq!(
+                Endpoint::new("/tmp/agent").window(),
+                Endpoint::new("/tmp/agent-fenetre")
+            );
+        }
     }
 
     #[test]
