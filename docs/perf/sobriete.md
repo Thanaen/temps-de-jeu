@@ -64,7 +64,7 @@ L'agent essaie aussi de joindre le relais de l'app (jaquettes, mise à jour), re
 
 ## Verdict
 
-SC-006 est tenu sous Linux avec une large marge : 0,022 % d'un cœur pour un budget de 1 % (45 fois moins), 16,6 Mo pour 50 Mo (3 fois moins). La mémoire est surtout faite des pages de l'exécutable, qui contient aussi l'interface ([boucle-de-suivi.md](boucle-de-suivi.md)).
+SC-006 est tenu sous Linux avec une large marge : 0,022 % d'un cœur pour un budget de 1 % (45 fois moins), 16,6 Mo pour 50 Mo (3 fois moins). La mémoire est surtout faite des pages de l'exécutable, qui contient aussi l'interface : sans elle, dans les conditions de ce banc, l'agent pèserait 28 % de moins ([memoire-agent.md](memoire-agent.md)).
 
 Windows et macOS restent à mesurer sur matériel (case « Budget du suivi en arrière-plan mesuré sur les trois OS » de l'epic #8). Le banc simulé y tourne aussi, mais sans processeur ni mémoire : ils se lisent dans `/proc`.
 

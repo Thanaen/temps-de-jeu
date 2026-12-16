@@ -8,7 +8,9 @@
 # mémoire résidente et les entrées-sorties, puis donne la médiane et les
 # extrêmes. Linux seulement : tout est lu dans /proc.
 #
-# Usage : scripts/bench-agent.sh [repos|jeu] [exécutions] [secondes] [processus]
+# Usage : [TDJ_BENCH_BIN=exécutable] scripts/bench-agent.sh [repos|jeu] [exécutions] [secondes] [processus]
+#   TDJ_BENCH_BIN  exécutable lancé avec --agent, sans compiler (par défaut :
+#              target/release/temps-de-jeu, compilé d'abord)
 #   repos      aucun jeu ouvert (sondage toutes les 10 s)
 #   jeu        un jeu Steam factice ouvert (sondage toutes les 5 s, points de
 #              contrôle en base)
@@ -81,6 +83,21 @@ for run in $(seq "$RUNS"); do
     sleep "$SECONDS_PER_RUN"
     read -r cpu1 wake1 rchar1 syscr1 wbytes1 syscw1 < <(sample "$agent")
     rss=$(awk '$1 == "VmHWM:" { print $2 }' /proc/"$agent"/status)
+    # Mémoire résidente à la fin, répartie sans recouvrement (docs/perf/memoire-agent.md) :
+    # code de l'exécutable, ses autres pages (données en lecture seule, relogées,
+    # modifiables), autres fichiers (bibliothèques surtout), mémoire anonyme (tas, piles).
+    parts=$(awk -v exe="$(readlink -f "$(command -v "$BIN")")" '
+        /^[0-9a-f]+-[0-9a-f]+ / {
+            perm = $2; name = ""
+            if (index($0, "/")) { name = substr($0, index($0, "/")); sub(/ \(deleted\)$/, "", name) }
+        }
+        $1 == "Rss:" {
+            if (name == exe) { if (perm ~ /x/) code += $2; else data += $2 }
+            else if (name ~ /^\//) libs += $2
+            else anon += $2
+        }
+        END { print code + 0, data + 0, libs + 0, anon + 0 }' /proc/"$agent"/smaps)
+    [ "${parts%% *}" != 0 ] || { echo "exécutable introuvable dans /proc/$agent/smaps : $BIN" >&2; exit 1; }
     kill "$agent"
     wait "$agent" 2>/dev/null || true
     agent=
@@ -98,19 +115,22 @@ for run in $(seq "$RUNS"); do
 
     awk -v c0="$cpu0" -v c1="$cpu1" -v w0="$wake0" -v w1="$wake1" -v r0="$rchar0" -v r1="$rchar1" \
         -v sr0="$syscr0" -v sr1="$syscr1" -v b0="$wbytes0" -v b1="$wbytes1" -v sw0="$syscw0" -v sw1="$syscw1" \
-        -v rss="$rss" -v t="$SECONDS_PER_RUN" 'BEGIN {
+        -v rss="$rss" -v parts="$parts" -v t="$SECONDS_PER_RUN" 'BEGIN {
+            split(parts, p, " ")
             h = 3600 / t
-            printf "%.4f %.1f %.1f %.0f %.0f %.0f %.0f\n",
+            printf "%.4f %.1f %.1f %.0f %.0f %.0f %.0f %.1f %.1f %.1f %.1f\n",
                 100 * (c1 - c0) / 1e9 / t, (w1 - w0) * 60 / t, rss / 1024,
-                (r1 - r0) * h / 1024, (sr1 - sr0) * h, (b1 - b0) * h / 1024, (sw1 - sw0) * h
+                (r1 - r0) * h / 1024, (sr1 - sr0) * h, (b1 - b0) * h / 1024, (sw1 - sw0) * h,
+                p[1] / 1024, p[2] / 1024, p[3] / 1024, p[4] / 1024
         }' >> "$RESULTS"
     echo "exécution $run/$RUNS : $(tail -1 "$RESULTS") (sessions en base : $sessions, lignes d'erreur de l'agent : $errors)" >&2
 done
 
 echo "scénario $SCENARIO, $RUNS exécutions de $SECONDS_PER_RUN s, $EXTRA processus ajoutés, $(nproc) cœurs"
 printf '%-34s %12s %12s %12s\n' mesure médiane min max
-names=("CPU (% d'un cœur)" "réveils par minute" "mémoire résidente max (Mo)" "lectures (Kio/h)" "appels de lecture par heure" "écritures disque (Kio/h)" "appels d'écriture par heure")
-for col in $(seq 7); do
+names=("CPU (% d'un cœur)" "réveils par minute" "mémoire résidente max (Mo)" "lectures (Kio/h)" "appels de lecture par heure" "écritures disque (Kio/h)" "appels d'écriture par heure"
+    "fin : code de l'exécutable" "fin : autres pages de l'exécutable" "fin : autres fichiers" "fin : mémoire anonyme")
+for col in $(seq 11); do
     sort -g -k"$col","$col" "$RESULTS" | awk -v c="$col" -v name="${names[$((col - 1))]}" '
         { v[NR] = $c }
         END {

@@ -77,7 +77,7 @@ Lectures et écritures ne changent pas : l'agent écrit les mêmes sessions.
 
 Garde-fou : `idle_blocking_threads_exit` (`crates/agent/tests/blocking_pool.rs`, Linux) lance une tâche sur le pool, puis vérifie qu'aucun fil `blocking-*` ne reste après 2 s. Il échoue avec 1.7.0 et passe avec 1.6.2.
 
-Mémoire, relevée au passage : 16 à 18 Mo résidents au maximum selon les séries, contre 11,5 Mo le 2026-12-09. Le maximum varie de 2 Mo d'une série à l'autre. Deux agents lancés côte à côte, avant et après ce changement, ont la même mémoire : 2,6 Mo de données et 12,9 Mo de pages de l'exécutable. La hausse depuis #46 vient de ces pages de code (icône, catalogues, mise à jour) : le binaire contient aussi l'interface. C'est le prochain secteur, « Mémoire résidente du suivi fenêtre fermée ».
+Mémoire, relevée au passage : 16 à 18 Mo résidents au maximum selon les séries, contre 11,5 Mo le 2026-12-09. Le maximum varie de 2 Mo d'une série à l'autre. Deux agents lancés côte à côte, avant et après ce changement, ont la même mémoire : 2,6 Mo de données et 12,9 Mo de pages de l'exécutable. La hausse depuis #46 vient de ces pages adossées à des fichiers (`RssFile`, bibliothèques comprises) ; l'exécutable contient aussi l'interface. Répartition et comparaison avec un agent compilé seul : [memoire-agent.md](memoire-agent.md).
 
 ## À mesurer ailleurs
 
