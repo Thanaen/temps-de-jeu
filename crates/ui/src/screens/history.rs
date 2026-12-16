@@ -523,7 +523,9 @@ impl History {
                         colors.text_secondary,
                     ))
                 } else {
-                    Body::Block(self.top_games(&view.games, period.first, i18n, colors, cx))
+                    let (parts, focused) =
+                        self.top_games(&view.games, period.first, i18n, colors, window, cx);
+                    Body::Block(parts, focused)
                 };
                 (header, body)
             }
@@ -591,23 +593,26 @@ impl History {
 enum Body {
     /// Une phrase : rien ne défile.
     Notice(gpui::Stateful<Div>),
-    /// Les jeux de l'année, qui défilent d'un bloc.
-    Block(Div),
+    /// Les jeux de l'année et le bouton qui déplie les autres, et celui-ci
+    /// s'il a le focus : la liste défile pour le montrer quand il y arrive.
+    Block(Vec<Div>, Option<(usize, u64)>),
     /// Les sessions du jour, une à une, et celle qui a le focus.
     Rows(Vec<gpui::Stateful<Div>>, Option<(usize, u64)>),
 }
 
 impl History {
     /// Les cinq jeux les plus joués de l'année, puis un bouton qui déplie
-    /// les autres, comme sur l'accueil.
+    /// les autres, comme sur l'accueil ; et le rang du bouton s'il a le
+    /// focus.
     fn top_games(
         &self,
         games: &[GameTotal],
         first: Date,
         i18n: &I18n,
         colors: &Colors,
+        window: &Window,
         cx: &Context<History>,
-    ) -> Div {
+    ) -> (Vec<Div>, Option<(usize, u64)>) {
         let collapsible = games.len() > TOP_GAMES;
         let shown = if self.expanded || !collapsible {
             games.len()
@@ -622,32 +627,32 @@ impl History {
             cx.global::<Covers>(),
         ));
         if !collapsible {
-            return list;
+            return (vec![list], None);
         }
         let text = if self.expanded {
             i18n.text(Text::HomeCollapse)
         } else {
             i18n.count_in_year((games.len() - shown) as u64, first.year())
         };
-        list.child(
-            div().mt(space::S1).flex().child(
-                expander(
-                    "history-expander",
-                    text,
-                    self.expanded,
-                    &self.expander_focus,
-                    colors,
-                    // Rien à faire pour le défilement : repliée, la liste
-                    // s'arrête sur sa nouvelle fin, et le bouton, qui garde
-                    // le focus, reste en vue.
-                    cx.listener(|history, _: &ClickEvent, _, cx| {
-                        history.expanded = !history.expanded;
-                        cx.notify();
-                    }),
-                )
-                .debug_selector(|| "history-expander".into()),
-            ),
-        )
+        let focused = self.expander_focus.is_focused(window).then_some((1, 0));
+        let button = div().mt(space::S1).flex().child(
+            expander(
+                "history-expander",
+                text,
+                self.expanded,
+                &self.expander_focus,
+                colors,
+                // Rien à faire pour le défilement : repliée, la liste
+                // s'arrête sur sa nouvelle fin, et le bouton, qui garde
+                // le focus, reste en vue.
+                cx.listener(|history, _: &ClickEvent, _, cx| {
+                    history.expanded = !history.expanded;
+                    cx.notify();
+                }),
+            )
+            .debug_selector(|| "history-expander".into()),
+        );
+        (vec![list, button], focused)
     }
 }
 
@@ -733,10 +738,16 @@ impl Render for History {
             .child(right_header.pb(space::S3));
         let right = match body {
             Body::Notice(notice) => right.child(notice),
-            Body::Block(block) => right.child(filet()).child(bleed(self.list_scroll.render(
-                &colors,
-                inset(block.pb(size::PAGE_MARGIN).into_any_element()),
-            ))),
+            Body::Block(parts, focused) => {
+                right
+                    .child(filet())
+                    .child(bleed(self.list_scroll.render_rows(
+                        &colors,
+                        parts.into_iter().map(|part| inset(part.into_any_element())),
+                        size::PAGE_MARGIN,
+                        focused,
+                    )))
+            }
             Body::Rows(rows, focused) => right.child(filet()).child(
                 bleed(self.list_scroll.render_rows(
                     &colors,

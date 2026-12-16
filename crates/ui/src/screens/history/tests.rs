@@ -878,3 +878,36 @@ fn the_week_bars_leave_the_list_where_the_calendar_left_it(cx: &mut TestAppConte
     cx.run_until_parked();
     assert_eq!(cx.debug_bounds("history-session-0").unwrap(), month);
 }
+
+/// L'année dépliée dépasse la fenêtre : Tab jusqu'au bouton « Réduire »
+/// fait défiler la liste pour le montrer.
+#[gpui::test]
+fn tab_to_the_year_expander_brings_it_into_view(cx: &mut TestAppContext) {
+    let sessions: Vec<(String, i64)> = (0..30)
+        .map(|n| (format!("Jeu {n:02}"), 90 - n as i64))
+        .collect();
+    let sessions: Vec<_> = sessions
+        .iter()
+        .map(|(name, minutes)| (name.as_str(), "2026-11-20T18:00:00", *minutes))
+        .collect();
+    let (fixture, cx) = open(cx, SATURDAY_EVENING, &sessions);
+    cx.simulate_resize(gpui::size(gpui::px(820.), gpui::px(660.)));
+    fixture
+        .history
+        .update(cx, |history, cx| history.show(View::Year, cx));
+    cx.run_until_parked();
+    click(cx, "history-expander");
+    let window = cx.update(|window, _| window.viewport_size());
+    let below = |cx: &mut VisualTestContext| {
+        cx.debug_bounds("history-expander").unwrap().bottom() > window.height
+    };
+    assert!(below(cx), "le bouton déplié est sous le bord");
+    let expander = fixture
+        .history
+        .read_with(cx, |history, _| history.expander_focus.clone());
+    cx.update(|window, cx| window.blur(cx));
+    cx.run_until_parked();
+    assert!(tab_to(cx, &expander));
+    cx.run_until_parked();
+    assert!(!below(cx), "le bouton est revenu à l'écran");
+}
