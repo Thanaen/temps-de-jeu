@@ -883,6 +883,7 @@ fn the_week_bars_leave_the_list_where_the_calendar_left_it(cx: &mut TestAppConte
 /// fait défiler la liste pour le montrer.
 #[gpui::test]
 fn tab_to_the_year_expander_brings_it_into_view(cx: &mut TestAppContext) {
+    // Les noms vivent dans le premier vecteur, que le second emprunte.
     let sessions: Vec<(String, i64)> = (0..30)
         .map(|n| (format!("Jeu {n:02}"), 90 - n as i64))
         .collect();
@@ -901,10 +902,12 @@ fn tab_to_the_year_expander_brings_it_into_view(cx: &mut TestAppContext) {
     let below = |cx: &mut VisualTestContext| {
         cx.debug_bounds("history-expander").unwrap().bottom() > window.height
     };
-    assert!(below(cx), "le bouton déplié est sous le bord");
+    assert!(below(cx), "déplier à la souris ne fait pas défiler");
     let expander = fixture
         .history
         .read_with(cx, |history, _| history.expander_focus.clone());
+    // Le clic a donné le focus au bouton : on le lui retire pour que Tab l'y
+    // ramène.
     cx.update(|window, cx| window.blur(cx));
     cx.run_until_parked();
     assert!(tab_to(cx, &expander));
