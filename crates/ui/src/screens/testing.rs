@@ -65,6 +65,8 @@ struct Agent {
     store: Store,
     clock: Clock,
     answer: Answer,
+    /// Ce qu'il fait d'une sorte de commande, à la place de `answer`.
+    answers: HashMap<&'static str, Answer>,
     /// Ce que met la réponse à chaque sorte de commande.
     late: HashMap<&'static str, Duration>,
     undos: HashMap<String, Erasure>,
@@ -100,7 +102,12 @@ fn outcome<T>(written: tdj_store::Result<T>, done: impl FnOnce(T) -> Outcome) ->
 impl Agent {
     fn handle(&mut self, message: UiMessage) -> Result<Outcome, String> {
         self.asked.push(message.clone());
-        match self.answer {
+        let answer = self
+            .answers
+            .get(kind(&message))
+            .copied()
+            .unwrap_or(self.answer);
+        match answer {
             Answer::Apply | Answer::ApplyUnanswered | Answer::ApplyThenUnreadable => {}
             Answer::Refuse => return Ok(Outcome::Failed(ErrorCode::Internal)),
             Answer::Silent => return Err("pas de réponse de l'agent".to_owned()),
@@ -158,7 +165,7 @@ impl Agent {
             },
             other => panic!("commande inattendue : {other:?}"),
         };
-        match self.answer {
+        match answer {
             Answer::ApplyUnanswered => Err("réponse perdue".to_owned()),
             Answer::ApplyThenUnreadable => {
                 self.store
@@ -198,6 +205,7 @@ impl Fixture {
             store: Store::open(&path).unwrap(),
             clock: Clock::following(at, TimeZone::UTC, cx.executor()),
             answer: Answer::Apply,
+            answers: HashMap::new(),
             late: HashMap::new(),
             undos: HashMap::new(),
             asked: Vec::new(),
@@ -371,7 +379,13 @@ impl Fixture {
         self.agent.lock().unwrap().answer = answer;
     }
 
-    /// Les réponses à `kind` arrivent après `by`.
+    /// Ce que l'agent fait des commandes `kind`, quel que soit `answer`.
+    pub(crate) fn answer_to(&self, kind: &'static str, answer: Answer) {
+        self.agent.lock().unwrap().answers.insert(kind, answer);
+    }
+
+    /// Les réponses à `kind` arrivent après `by`, et les commandes envoyées
+    /// après elles attendent (`Commands::send`).
     pub(crate) fn late(&self, kind: &'static str, by: Duration) {
         self.agent.lock().unwrap().late.insert(kind, by);
     }

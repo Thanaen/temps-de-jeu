@@ -1133,8 +1133,9 @@ fn renaming_again_starts_from_the_name_sent(cx: &mut TestAppContext) {
     assert_eq!(renaming(&fixture, cx).as_deref(), Some("Astéroïde"));
 }
 
-/// Tant que l'agent n'a pas répondu au renommage, « Fusionner avec… » et
-/// le message d'une suppression parlent du nom envoyé, comme l'en-tête.
+/// Tant que l'agent n'a pas répondu au renommage, « Fusionner avec… » parle
+/// du nom envoyé, comme l'en-tête. La suppression part après le renommage, et
+/// son message aussi parle du nouveau nom.
 #[gpui::test]
 fn a_pending_name_is_the_one_corrections_speak_of(cx: &mut TestAppContext) {
     let (fixture, cx, _) = open(cx);
@@ -1156,6 +1157,7 @@ fn a_pending_name_is_the_one_corrections_speak_of(cx: &mut TestAppContext) {
     key(cx, "escape");
     click(cx, "game-more");
     click(cx, "menu-delete");
+    wait(Duration::from_secs(2), cx);
     assert_eq!(
         fixture.message(cx).as_deref(),
         Some("Astéroïde supprimé avec son historique. Il sera de nouveau suivi s’il est relancé.")
