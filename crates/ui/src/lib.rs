@@ -30,6 +30,7 @@ mod focus;
 mod fonts;
 pub mod i18n;
 mod icon;
+mod instance;
 mod link;
 mod menu;
 mod message;
@@ -52,8 +53,8 @@ use std::path::PathBuf;
 
 use async_channel::Receiver;
 use gpui::{
-    App, AppContext as _, Bounds, Size, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
-    WindowKind, WindowOptions, px, size,
+    App, AppContext as _, Bounds, Global, Size, TitlebarOptions, WindowBackgroundAppearance,
+    WindowBounds, WindowHandle, WindowKind, WindowOptions, px, size,
 };
 
 use commands::Commands;
@@ -97,14 +98,24 @@ fn install(
 
 /// Ouvre la fenêtre principale de l'app. En parallèle, rejoint l'agent ou le
 /// lance avec `launch_agent` s'il ne tourne pas (T016) : ouvrir l'app relance
-/// le suivi même quand le démarrage automatique est coupé (FR-016).
+/// le suivi même quand le démarrage automatique est coupé (FR-016). Si une
+/// autre interface tient déjà la fenêtre, elle la montre : celle-ci relance
+/// seulement l'agent s'il ne répond pas, et rend la main.
 pub fn run(launch_agent: impl FnOnce() -> std::io::Result<()> + Send + 'static) {
+    let instance::Claim::Open { shows } = instance::claim() else {
+        eprintln!("temps-de-jeu : fenêtre déjà ouverte, ramenée au premier plan");
+        agent_client::wake(launch_agent, VERSION);
+        return;
+    };
     let (events_tx, events) = async_channel::unbounded();
     std::thread::spawn(move || {
         agent_client::run(launch_agent, VERSION, &events_tx);
     });
     let database = tdj_store::database_path().ok();
-    gpui_platform::application().run(move |cx: &mut App| {
+    let app = gpui_platform::application();
+    // macOS : clic sur l'icône du Dock, ou l'app rouverte depuis le Finder.
+    app.on_reopen(show_main_window);
+    app.run(move |cx: &mut App| {
         fonts::register(cx);
         install(
             cx,
@@ -113,28 +124,60 @@ pub fn run(launch_agent: impl FnOnce() -> std::io::Result<()> + Send + 'static) 
             database,
             Commands::agent(VERSION),
         );
-        let min = Size {
-            width: theme::size::WINDOW_MIN_WIDTH,
-            height: theme::size::WINDOW_MIN_HEIGHT,
-        };
-        let title = cx.global::<i18n::I18n>().text(i18n::Text::AppName);
-        let bounds = Bounds::centered(None, size(px(1080.), px(760.)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(min),
-                titlebar: Some(TitlebarOptions {
-                    title: Some(title.into()),
-                    ..Default::default()
-                }),
-                app_id: Some("temps-de-jeu".into()),
-                ..Default::default()
-            },
-            |window, cx| cx.new(|cx| Shell::new(window, cx)),
-        )
-        .expect("ouverture de la fenêtre principale");
+        let main = open_main_window(cx);
+        cx.set_global(MainWindow(main));
         cx.activate(true);
+        cx.spawn(async move |cx| {
+            while let Ok(request) = shows.recv().await {
+                cx.update(show_main_window);
+                request.done();
+            }
+        })
+        .detach();
     });
+}
+
+struct MainWindow(WindowHandle<Shell>);
+
+impl Global for MainWindow {}
+
+/// Ramène la fenêtre principale au premier plan, restaurée si elle était
+/// réduite, ou la rouvre si elle est fermée (macOS garde l'app sans fenêtre).
+fn show_main_window(cx: &mut App) {
+    let Some(main) = cx.try_global::<MainWindow>().map(|main| main.0) else {
+        return;
+    };
+    if main
+        .update(cx, |_, window, _| window.activate_window())
+        .is_err()
+    {
+        let main = open_main_window(cx);
+        cx.set_global(MainWindow(main));
+    }
+    cx.activate(true);
+}
+
+fn open_main_window(cx: &mut App) -> WindowHandle<Shell> {
+    let min = Size {
+        width: theme::size::WINDOW_MIN_WIDTH,
+        height: theme::size::WINDOW_MIN_HEIGHT,
+    };
+    let title = cx.global::<i18n::I18n>().text(i18n::Text::AppName);
+    let bounds = Bounds::centered(None, size(px(1080.), px(760.)), cx);
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(min),
+            titlebar: Some(TitlebarOptions {
+                title: Some(title.into()),
+                ..Default::default()
+            }),
+            app_id: Some("temps-de-jeu".into()),
+            ..Default::default()
+        },
+        |window, cx| cx.new(|cx| Shell::new(window, cx)),
+    )
+    .expect("ouverture de la fenêtre principale")
 }
 
 /// Le popover de la zone de notification (T049), lancé par l'agent au clic

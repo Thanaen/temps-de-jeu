@@ -149,6 +149,23 @@ pub fn follow(
     }
 }
 
+/// Rejoint l'agent de l'utilisateur, en le lançant avec `launch` s'il ne
+/// répond pas, puis le laisse. Une interface lancée alors qu'une autre tient
+/// la fenêtre relance ainsi le suivi arrêté (FR-016) ; la fenêtre le rejoint
+/// à sa prochaine tentative.
+pub fn wake(launch: impl FnOnce() -> io::Result<()>, app_version: &str) {
+    let woken = tdj_store::data_dir()
+        .map_err(|e| e.to_string())
+        .and_then(|dir| {
+            let endpoint = Endpoint::for_current_user(&dir);
+            connect_or_launch(&endpoint, app_version, launch, LAUNCH_WAIT)
+                .map_err(|e| e.to_string())
+        });
+    if let Err(e) = woken {
+        eprintln!("temps-de-jeu : {e}");
+    }
+}
+
 /// [`quit`] sur l'agent de l'utilisateur, en lui laissant une seconde.
 pub fn stop_agent(app_version: &str) -> Result<(), String> {
     let dir = tdj_store::data_dir().map_err(|e| e.to_string())?;

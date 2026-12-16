@@ -1,4 +1,5 @@
-//! Messages entre l'agent et l'interface (T014, contracts/ipc.md).
+//! Messages entre l'agent et l'interface (T014, contracts/ipc.md), et entre
+//! deux interfaces sur le socket de la fenêtre, hors version.
 //!
 //! Un message JSON par ligne. [`encode`] et [`decode`] font la mise en forme ;
 //! le transport vit dans l'agent et l'interface.
@@ -367,6 +368,19 @@ impl<'de> Deserialize<'de> for Confirmed {
     }
 }
 
+// ------------------------------------------------------------ interface → interface
+
+/// Ce qu'une interface lancée ensuite envoie à celle qui tient déjà la
+/// fenêtre principale, sur le socket de la fenêtre (contracts/ipc.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum WindowMessage {
+    /// Ramener la fenêtre au premier plan, ou la rouvrir.
+    Show,
+    /// Réponse : la fenêtre est montrée.
+    Shown,
+}
+
 // ------------------------------------------------------------ mise en forme
 
 /// Une ligne JSON terminée par `\n`.
@@ -399,6 +413,18 @@ mod tests {
         assert_eq!(back, wire);
         assert_eq!(decode::<T>(&line).unwrap(), message);
         message
+    }
+
+    #[test]
+    fn window_messages_have_no_field() {
+        assert_eq!(
+            round_trip::<WindowMessage>(json!({"type": "show"})),
+            WindowMessage::Show
+        );
+        assert_eq!(
+            round_trip::<WindowMessage>(json!({"type": "shown"})),
+            WindowMessage::Shown
+        );
     }
 
     #[test]

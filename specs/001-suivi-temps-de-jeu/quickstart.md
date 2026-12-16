@@ -20,7 +20,7 @@ cargo run -p temps-de-jeu            # interface (démarre l'agent s'il ne tourn
 cargo run -p temps-de-jeu -- --agent # agent seul, au premier plan, journal sur la sortie d'erreur
 ```
 
-Variable utile pendant le développement : `TDJ_DATA_DIR=<dossier>` pour travailler sur une base jetable au lieu de la base de l'utilisateur.
+Variables utiles pendant le développement : `TDJ_DATA_DIR=<dossier>` pour travailler sur une base jetable au lieu de la base de l'utilisateur, et `TDJ_IPC_ENDPOINT=<dossier>/temps-de-jeu.sock` (`\\.\pipe\<nom>` sous Windows) pour un agent et une fenêtre à part. Sans cette seconde variable, l'interface lancée rejoint l'agent de l'app installée et, si sa fenêtre est ouverte, la ramène au premier plan au lieu d'ouvrir la sienne (contracts/ipc.md, « Fenêtre principale »).
 
 ## Scénarios de validation
 

@@ -60,3 +60,9 @@ Chaque commande porte un `request_id`. Les commandes annulables renvoient un `un
 | `quit` | | « Quitter et arrêter le suivi » | non |
 
 L'export (FR-031) ne passe pas par l'agent : l'interface lit la base en lecture seule et écrit le fichier choisi.
+
+## Fenêtre principale
+
+Une seule fenêtre principale par utilisateur. Au lancement, l'interface tient un second socket, à côté de celui de l'agent et selon le même verrou d'instance unique (avec son propre fichier de verrou) : `\\.\pipe\temps-de-jeu-<utilisateur>-fenetre` sous Windows, `temps-de-jeu-fenetre.sock` ailleurs. S'il est déjà tenu, elle s'y connecte et envoie `{"type":"show"}`. L'interface qui le tient ramène sa fenêtre au premier plan, restaurée si elle était réduite, ou la rouvre si elle l'a fermée (macOS garde l'app sans fenêtre), puis répond `{"type":"shown"}`. La nouvelle interface relance alors l'agent s'il ne répond pas, et s'arrête sans ouvrir de fenêtre. Sans réponse en 2 secondes, elle ouvre la sienne : deux fenêtres valent mieux qu'aucune.
+
+Le menu de l'icône, le popover, l'icône du Dock (relayée par l'agent) et un nouveau lancement de l'app passent tous par là. Sous macOS, un clic sur l'icône du Dock de l'interface elle-même la montre de la même façon. Ce socket ne fait partie d'aucun protocole versionné : `show` et `shown` gardent leur forme. Le popover n'y touche pas.

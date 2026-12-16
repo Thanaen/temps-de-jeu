@@ -393,6 +393,15 @@ pub fn allow_foreground(pid: u32) {
     unsafe { windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid) };
 }
 
+/// Laisse n'importe quel processus prendre le premier plan, jusqu'à la
+/// prochaine saisie : une interface lancée alors que la fenêtre est ouverte
+/// le passe ainsi à celle-ci, dont elle ignore le processus.
+pub fn allow_any_foreground() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+    // SAFETY : sans pointeur, une constante.
+    unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+}
+
 /// Agrandit la fenêtre `hwnd` de `extra` pixels physiques vers le haut : son
 /// bord bas ne bouge pas. Le popover posé au-dessus de l'icône reste ainsi
 /// collé à la barre des tâches quand il passe au panneau en jeu.
