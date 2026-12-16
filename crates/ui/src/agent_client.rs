@@ -158,7 +158,7 @@ pub fn wake(launch: impl FnOnce() -> io::Result<()>, app_version: &str) {
         .map_err(|e| e.to_string())
         .and_then(|dir| {
             let endpoint = Endpoint::for_current_user(&dir);
-            connect_or_launch(&endpoint, app_version, launch, Duration::from_secs(2))
+            connect_or_launch(&endpoint, app_version, launch, LAUNCH_WAIT)
                 .map_err(|e| e.to_string())
         });
     if let Err(e) = woken {
