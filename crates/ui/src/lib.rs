@@ -30,6 +30,7 @@ mod focus;
 mod fonts;
 pub mod i18n;
 mod icon;
+mod instance;
 mod link;
 mod menu;
 mod message;
@@ -53,7 +54,7 @@ use std::path::PathBuf;
 use async_channel::Receiver;
 use gpui::{
     App, AppContext as _, Bounds, Size, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
-    WindowKind, WindowOptions, px, size,
+    WindowHandle, WindowKind, WindowOptions, px, size,
 };
 
 use commands::Commands;
@@ -97,8 +98,21 @@ fn install(
 
 /// Ouvre la fenêtre principale de l'app. En parallèle, rejoint l'agent ou le
 /// lance avec `launch_agent` s'il ne tourne pas (T016) : ouvrir l'app relance
-/// le suivi même quand le démarrage automatique est coupé (FR-016).
+/// le suivi même quand le démarrage automatique est coupé (FR-016). Si une
+/// autre interface tient déjà la fenêtre, lui demande de se montrer et rend
+/// la main aussitôt.
 pub fn run(launch_agent: impl FnOnce() -> std::io::Result<()> + Send + 'static) {
+    let shows = match tdj_store::data_dir() {
+        Ok(dir) => {
+            let endpoint = tdj_platform::ipc::Endpoint::for_current_user(&dir).window();
+            match instance::claim(&endpoint) {
+                instance::Claim::Open { shows } => shows,
+                instance::Claim::Shown => return,
+            }
+        }
+        // agent_client::run dira l'erreur, et l'app s'ouvre sans garde.
+        Err(_) => async_channel::bounded(1).1,
+    };
     let (events_tx, events) = async_channel::unbounded();
     std::thread::spawn(move || {
         agent_client::run(launch_agent, VERSION, &events_tx);
@@ -113,28 +127,47 @@ pub fn run(launch_agent: impl FnOnce() -> std::io::Result<()> + Send + 'static) 
             database,
             Commands::agent(VERSION),
         );
-        let min = Size {
-            width: theme::size::WINDOW_MIN_WIDTH,
-            height: theme::size::WINDOW_MIN_HEIGHT,
-        };
-        let title = cx.global::<i18n::I18n>().text(i18n::Text::AppName);
-        let bounds = Bounds::centered(None, size(px(1080.), px(760.)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(min),
-                titlebar: Some(TitlebarOptions {
-                    title: Some(title.into()),
-                    ..Default::default()
-                }),
-                app_id: Some("temps-de-jeu".into()),
-                ..Default::default()
-            },
-            |window, cx| cx.new(|cx| Shell::new(window, cx)),
-        )
-        .expect("ouverture de la fenêtre principale");
+        let mut main = open_main_window(cx);
         cx.activate(true);
+        cx.spawn(async move |cx| {
+            while shows.recv().await.is_ok() {
+                cx.update(|cx| {
+                    // Fermée (macOS garde l'app sans fenêtre) : on la rouvre.
+                    if main
+                        .update(cx, |_, window, _| window.activate_window())
+                        .is_err()
+                    {
+                        main = open_main_window(cx);
+                    }
+                    cx.activate(true);
+                });
+            }
+        })
+        .detach();
     });
+}
+
+fn open_main_window(cx: &mut App) -> WindowHandle<Shell> {
+    let min = Size {
+        width: theme::size::WINDOW_MIN_WIDTH,
+        height: theme::size::WINDOW_MIN_HEIGHT,
+    };
+    let title = cx.global::<i18n::I18n>().text(i18n::Text::AppName);
+    let bounds = Bounds::centered(None, size(px(1080.), px(760.)), cx);
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(min),
+            titlebar: Some(TitlebarOptions {
+                title: Some(title.into()),
+                ..Default::default()
+            }),
+            app_id: Some("temps-de-jeu".into()),
+            ..Default::default()
+        },
+        |window, cx| cx.new(|cx| Shell::new(window, cx)),
+    )
+    .expect("ouverture de la fenêtre principale")
 }
 
 /// Le popover de la zone de notification (T049), lancé par l'agent au clic

@@ -367,6 +367,17 @@ impl<'de> Deserialize<'de> for Confirmed {
     }
 }
 
+// ------------------------------------------------------------ interface → interface
+
+/// Ce qu'une interface lancée ensuite envoie à celle qui tient déjà la
+/// fenêtre principale, sur le socket de la fenêtre (contracts/ipc.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum WindowMessage {
+    /// Ramener la fenêtre au premier plan, ou la rouvrir.
+    Show,
+}
+
 // ------------------------------------------------------------ mise en forme
 
 /// Une ligne JSON terminée par `\n`.
@@ -399,6 +410,14 @@ mod tests {
         assert_eq!(back, wire);
         assert_eq!(decode::<T>(&line).unwrap(), message);
         message
+    }
+
+    #[test]
+    fn show_has_no_field() {
+        assert_eq!(
+            round_trip::<WindowMessage>(json!({"type": "show"})),
+            WindowMessage::Show
+        );
     }
 
     #[test]
