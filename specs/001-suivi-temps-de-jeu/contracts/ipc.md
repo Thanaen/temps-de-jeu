@@ -41,7 +41,7 @@ Codes d'erreur : `not_found`, `invalid`, `internal` (échec de l'agent : base, d
 
 ## Interface → agent
 
-Chaque commande porte un `request_id`. Les commandes annulables renvoient un `undo_token` valable jusqu'à `undo_until`.
+Chaque commande porte un `request_id`. Les commandes annulables renvoient un `undo_token` valable jusqu'à `undo_until`. Chaque fenêtre de l'interface envoie ses commandes l'une après l'autre, chacune sur sa connexion : la suivante part quand la précédente a sa réponse ou l'a attendue en vain. L'agent les reçoit ainsi dans l'ordre des gestes de l'utilisateur, sauf après une commande restée sans réponse à temps, qui peut encore arriver plus tard.
 
 | Commande | Champs | Exigence | Annulable |
 | --- | --- | --- | --- |

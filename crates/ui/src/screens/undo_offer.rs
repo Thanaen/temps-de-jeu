@@ -121,8 +121,10 @@ pub(crate) trait UndoScreen: EventEmitter<Notice> + Sized + 'static {
 
     /// « Annuler » : défait les actions du message.
     ///
-    /// Les jetons (suppressions, écarts) partent tous au clic : chacun court
-    /// contre sa propre échéance, et aucun n'attend l'autre. Une fois leurs
+    /// Les jetons (suppressions, écarts) partent au clic, l'un après l'autre
+    /// et du plus ancien au plus récent ([`Commands::send`]) : le premier à
+    /// échoir part le premier. L'échéance se lit au clic ; un agent lent peut
+    /// laisser échoir un jeton récent qui attend son tour. Une fois leurs
     /// réponses là, les actions se reprennent de la plus récente à la plus
     /// ancienne : une fusion ou une séparation, que l'agent défait sans
     /// jeton, part alors, et l'action se règle ([`settle`]) une fois défaite

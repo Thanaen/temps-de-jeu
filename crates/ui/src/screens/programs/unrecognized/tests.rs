@@ -270,14 +270,14 @@ fn a_game_marked_during_an_undo_waits_for_it(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_refusal_during_an_undo_waits_for_it(cx: &mut TestAppContext) {
     let (fixture, cx) = open(cx);
-    fixture.late("mark_game", Duration::from_secs(1));
-    fixture.decide(cx, BLENDER, Decision::Game);
     fixture.decide(cx, TERRA, Decision::NotGame);
+    fixture.late("mark_game", Duration::from_secs(1));
+    fixture.answer_to("mark_game", Answer::Refuse);
+    fixture.decide(cx, BLENDER, Decision::Game);
     assert_eq!(fixture.message(cx).as_deref(), Some(TERRA_DISMISSED));
     let (_, undo) = fixture.message_button_focus(cx).unwrap();
     cx.update(|window, cx| window.focus(&undo, cx));
     cx.run_until_parked();
-    fixture.answer(Answer::Refuse);
     wait(Duration::from_secs(1), cx);
     assert_eq!(fixture.shown(cx), [BLENDER], "blender.exe est revenu");
     assert_eq!(fixture.message(cx).as_deref(), Some(TERRA_DISMISSED));
@@ -293,21 +293,22 @@ fn a_refusal_during_an_undo_waits_for_it(cx: &mut TestAppContext) {
     assert!(fixture.focused(cx, &back));
 }
 
-/// Une annulation refusée pendant qu'un écart plus récent se défait : le
-/// message de cet écart reste, son bouton et Ctrl+Z avec.
+/// Une annulation refusée, puis un écart plus récent : le message de cet
+/// écart s'affiche, son bouton et Ctrl+Z avec, et le refus attend qu'il
+/// s'en aille.
 #[gpui::test]
 fn a_failed_undo_does_not_hide_a_newer_offer(cx: &mut TestAppContext) {
     let (fixture, cx) = open(cx);
     fixture.decide(cx, TERRA, Decision::NotGame);
     fixture.late("undo", Duration::from_secs(1));
+    fixture.answer_to("undo", Answer::Refuse);
     fixture.ctrl_z(cx);
     fixture.decide(cx, BLENDER, Decision::NotGame);
-    fixture.answer(Answer::Refuse);
     wait(Duration::from_secs(1), cx);
     assert_eq!(fixture.message(cx).as_deref(), Some(BLENDER_DISMISSED));
     assert_eq!(fixture.message_button(cx).as_deref(), Some("Annuler"));
 
-    fixture.answer(Answer::Apply);
+    fixture.answer_to("undo", Answer::Apply);
     fixture.ctrl_z(cx);
     wait(Duration::from_secs(1), cx);
     assert_eq!(fixture.shown(cx), [BLENDER]);
@@ -462,47 +463,30 @@ fn undo_from_another_screen_leaves_the_focus_there(cx: &mut TestAppContext) {
     assert!(!fixture.focused(cx, &terra), "le focus est resté sur Jeux");
 }
 
-/// L'annulation répond tard ; entre-temps, un nouvel écart propose
-/// « Annuler », que l'utilisateur a pris : la réponse ne le lui enlève pas.
+/// Une annulation refusée et un refus qui arrive après elle attendent
+/// derrière le message d'un écart : chacun se dit à son tour, aucun ne
+/// remplace l'autre.
 #[gpui::test]
-fn a_late_undo_leaves_the_focus_on_a_newer_undo_button(cx: &mut TestAppContext) {
-    let (fixture, cx) = open(cx);
-    fixture.decide(cx, TERRA, Decision::NotGame);
-    fixture.late("undo", Duration::from_secs(1));
-    fixture.press_message_button(cx);
-    fixture.decide(cx, BLENDER, Decision::NotGame);
-    assert_eq!(fixture.message(cx).as_deref(), Some(BLENDER_DISMISSED));
-    let (_, undo) = fixture.message_button_focus(cx).unwrap();
-    cx.update(|window, cx| window.focus(&undo, cx));
-    cx.run_until_parked();
-    wait(Duration::from_secs(1), cx);
-    assert_eq!(fixture.shown(cx), [TERRA], "TerraNova.x86_64 est revenu");
-    assert_eq!(fixture.message_button(cx).as_deref(), Some("Annuler"));
-    assert!(fixture.focused(cx, &undo), "le focus reste sur « Annuler »");
-}
-
-/// Deux échecs attendent derrière le message qui défait : chacun se dit à
-/// son tour, aucun ne remplace l'autre.
-#[gpui::test]
-fn every_failure_waiting_for_the_undo_message_is_told(cx: &mut TestAppContext) {
+fn every_failure_waiting_behind_a_message_is_told(cx: &mut TestAppContext) {
     let (fixture, cx) = open(cx);
     played(&fixture.store, "zeta.exe", &[("2026-12-04", 10)]);
     fixture.data_changed(cx);
     fixture.decide(cx, TERRA, Decision::NotGame);
     fixture.late("undo", Duration::from_secs(1));
+    fixture.answer_to("undo", Answer::Refuse);
+    fixture.answer_to("mark_game", Answer::Refuse);
     fixture.ctrl_z(cx);
     fixture.decide(cx, "zeta.exe", Decision::NotGame);
-    fixture.answer(Answer::Refuse);
     fixture.decide(cx, BLENDER, Decision::Game);
-    assert_eq!(fixture.shown(cx), [BLENDER]);
     assert_eq!(
         fixture.told_during(Duration::from_secs(20), cx),
         [
             "zeta.exe ne sera plus proposé. Temps observé effacé.".to_owned(),
-            refused_text(BLENDER),
             still_dismissed_text(TERRA),
+            refused_text(BLENDER),
         ]
     );
+    assert_eq!(fixture.shown(cx), [BLENDER]);
 }
 
 /// Un refus attend derrière le message qui défait ; le même programme est
