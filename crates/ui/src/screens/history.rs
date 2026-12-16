@@ -523,7 +523,13 @@ impl History {
                         colors.text_secondary,
                     ))
                 } else {
-                    Body::Block(self.top_games(&view.games, period.first, i18n, colors, cx))
+                    let (rows, focused) =
+                        self.top_games(&view.games, period.first, i18n, colors, window, cx);
+                    Body::Rows {
+                        rows,
+                        focused,
+                        sessions: false,
+                    }
                 };
                 (header, body)
             }
@@ -581,33 +587,55 @@ impl History {
                             .ok();
                     },
                 );
-                (header, Body::Rows(rows, focused))
+                let rows = rows
+                    .into_iter()
+                    .map(IntoElement::into_any_element)
+                    .collect();
+                (
+                    header,
+                    Body::Rows {
+                        rows,
+                        focused,
+                        sessions: true,
+                    },
+                )
             }
         }
     }
 }
 
+/// La clé qui suit le bouton qui déplie les jeux de l'année : aucune session
+/// n'a cet id.
+const EXPANDER_KEY: u64 = u64::MAX;
+
 /// Ce qui suit l'en-tête de la colonne de droite.
 enum Body {
     /// Une phrase : rien ne défile.
     Notice(gpui::Stateful<Div>),
-    /// Les jeux de l'année, qui défilent d'un bloc.
-    Block(Div),
-    /// Les sessions du jour, une à une, et celle qui a le focus.
-    Rows(Vec<gpui::Stateful<Div>>, Option<(usize, u64)>),
+    /// Ce qui défile, ligne à ligne, et la ligne qui a le focus (son rang et
+    /// une clé qui la suit) : la liste défile pour la montrer quand il y
+    /// arrive. Les sessions du jour (`sessions`), une par ligne ; ou les jeux
+    /// de l'année, puis le bouton qui déplie les autres.
+    Rows {
+        rows: Vec<gpui::AnyElement>,
+        focused: Option<(usize, u64)>,
+        sessions: bool,
+    },
 }
 
 impl History {
     /// Les cinq jeux les plus joués de l'année, puis un bouton qui déplie
-    /// les autres, comme sur l'accueil.
+    /// les autres, comme sur l'accueil ; et le rang du bouton s'il a le
+    /// focus.
     fn top_games(
         &self,
         games: &[GameTotal],
         first: Date,
         i18n: &I18n,
         colors: &Colors,
+        window: &Window,
         cx: &Context<History>,
-    ) -> Div {
+    ) -> (Vec<gpui::AnyElement>, Option<(usize, u64)>) {
         let collapsible = games.len() > TOP_GAMES;
         let shown = if self.expanded || !collapsible {
             games.len()
@@ -622,32 +650,37 @@ impl History {
             cx.global::<Covers>(),
         ));
         if !collapsible {
-            return list;
+            return (vec![list.into_any_element()], None);
         }
         let text = if self.expanded {
             i18n.text(Text::HomeCollapse)
         } else {
             i18n.count_in_year((games.len() - shown) as u64, first.year())
         };
-        list.child(
-            div().mt(space::S1).flex().child(
-                expander(
-                    "history-expander",
-                    text,
-                    self.expanded,
-                    &self.expander_focus,
-                    colors,
-                    // Rien à faire pour le défilement : repliée, la liste
-                    // s'arrête sur sa nouvelle fin, et le bouton, qui garde
-                    // le focus, reste en vue.
-                    cx.listener(|history, _: &ClickEvent, _, cx| {
-                        history.expanded = !history.expanded;
-                        cx.notify();
-                    }),
-                )
-                .debug_selector(|| "history-expander".into()),
-            ),
-        )
+        let button = div().mt(space::S1).flex().child(
+            expander(
+                "history-expander",
+                text,
+                self.expanded,
+                &self.expander_focus,
+                colors,
+                // Déplier ou replier ne fait pas défiler : la clé du bouton
+                // ne change pas, et la liste ne le suit qu'à l'arrivée du
+                // focus. Repliée, elle s'arrête sur sa nouvelle fin, et le
+                // bouton reste en vue.
+                cx.listener(|history, _: &ClickEvent, _, cx| {
+                    history.expanded = !history.expanded;
+                    cx.notify();
+                }),
+            )
+            .debug_selector(|| "history-expander".into()),
+        );
+        let rows = vec![list.into_any_element(), button.into_any_element()];
+        let focused = self
+            .expander_focus
+            .is_focused(window)
+            .then_some((rows.len() - 1, EXPANDER_KEY));
+        (rows, focused)
     }
 }
 
@@ -733,21 +766,27 @@ impl Render for History {
             .child(right_header.pb(space::S3));
         let right = match body {
             Body::Notice(notice) => right.child(notice),
-            Body::Block(block) => right.child(filet()).child(bleed(self.list_scroll.render(
-                &colors,
-                inset(block.pb(size::PAGE_MARGIN).into_any_element()),
-            ))),
-            Body::Rows(rows, focused) => right.child(filet()).child(
-                bleed(self.list_scroll.render_rows(
+            Body::Rows {
+                rows,
+                focused,
+                sessions,
+            } => {
+                let list = bleed(self.list_scroll.render_rows(
                     &colors,
-                    rows.into_iter().map(|row| inset(row.into_any_element())),
+                    rows.into_iter().map(inset),
                     size::PAGE_MARGIN,
                     focused,
-                ))
-                .id("history-sessions")
-                .role(Role::List)
-                .aria_label(SharedString::from(i18n.text(Text::GameSessions))),
-            ),
+                ));
+                let list = if sessions {
+                    list.id("history-sessions")
+                        .role(Role::List)
+                        .aria_label(SharedString::from(i18n.text(Text::GameSessions)))
+                        .into_any_element()
+                } else {
+                    list.into_any_element()
+                };
+                right.child(filet()).child(list)
+            }
         };
         let (left, right) = (
             sized(left, 1.2, px(360.) + half_gutter),
