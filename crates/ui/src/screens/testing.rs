@@ -66,7 +66,7 @@ struct Agent {
     clock: Clock,
     answer: Answer,
     /// Ce qu'il fait d'une sorte de commande, à la place de `answer`.
-    answers: HashMap<&'static str, Answer>,
+    by_kind: HashMap<&'static str, Answer>,
     /// Ce que met la réponse à chaque sorte de commande.
     late: HashMap<&'static str, Duration>,
     undos: HashMap<String, Erasure>,
@@ -103,7 +103,7 @@ impl Agent {
     fn handle(&mut self, message: UiMessage) -> Result<Outcome, String> {
         self.asked.push(message.clone());
         let answer = self
-            .answers
+            .by_kind
             .get(kind(&message))
             .copied()
             .unwrap_or(self.answer);
@@ -205,7 +205,7 @@ impl Fixture {
             store: Store::open(&path).unwrap(),
             clock: Clock::following(at, TimeZone::UTC, cx.executor()),
             answer: Answer::Apply,
-            answers: HashMap::new(),
+            by_kind: HashMap::new(),
             late: HashMap::new(),
             undos: HashMap::new(),
             asked: Vec::new(),
@@ -375,13 +375,15 @@ impl Fixture {
         cx.update(|window, _| handle.is_focused(window))
     }
 
+    /// Ce que l'agent fait des commandes, sauf des sortes que
+    /// [`Fixture::answer_to`] a nommées.
     pub(crate) fn answer(&self, answer: Answer) {
         self.agent.lock().unwrap().answer = answer;
     }
 
     /// Ce que l'agent fait des commandes `kind`, quel que soit `answer`.
     pub(crate) fn answer_to(&self, kind: &'static str, answer: Answer) {
-        self.agent.lock().unwrap().answers.insert(kind, answer);
+        self.agent.lock().unwrap().by_kind.insert(kind, answer);
     }
 
     /// Les réponses à `kind` arrivent après `by`, et les commandes envoyées

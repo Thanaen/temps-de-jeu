@@ -293,8 +293,9 @@ fn a_refusal_during_an_undo_waits_for_it(cx: &mut TestAppContext) {
     assert!(fixture.focused(cx, &back));
 }
 
-/// Une annulation refusée pendant qu'un écart plus récent se défait : le
-/// message de cet écart reste, son bouton et Ctrl+Z avec.
+/// Une annulation refusée, puis un écart plus récent : le message de cet
+/// écart s'affiche, son bouton et Ctrl+Z avec, et le refus attend qu'il
+/// s'en aille.
 #[gpui::test]
 fn a_failed_undo_does_not_hide_a_newer_offer(cx: &mut TestAppContext) {
     let (fixture, cx) = open(cx);
@@ -462,10 +463,11 @@ fn undo_from_another_screen_leaves_the_focus_there(cx: &mut TestAppContext) {
     assert!(!fixture.focused(cx, &terra), "le focus est resté sur Jeux");
 }
 
-/// Deux échecs attendent derrière le message qui défait : chacun se dit à
-/// son tour, aucun ne remplace l'autre.
+/// Une annulation refusée et un refus qui arrive après elle attendent
+/// derrière le message d'un écart : chacun se dit à son tour, aucun ne
+/// remplace l'autre.
 #[gpui::test]
-fn every_failure_waiting_for_the_undo_message_is_told(cx: &mut TestAppContext) {
+fn every_failure_waiting_behind_a_message_is_told(cx: &mut TestAppContext) {
     let (fixture, cx) = open(cx);
     played(&fixture.store, "zeta.exe", &[("2026-12-04", 10)]);
     fixture.data_changed(cx);

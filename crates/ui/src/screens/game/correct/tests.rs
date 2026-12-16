@@ -1133,9 +1133,9 @@ fn renaming_again_starts_from_the_name_sent(cx: &mut TestAppContext) {
     assert_eq!(renaming(&fixture, cx).as_deref(), Some("Astéroïde"));
 }
 
-/// Tant que l'agent n'a pas répondu au renommage, « Fusionner avec… » parle
-/// du nom envoyé, comme l'en-tête. La suppression part après le renommage, et
-/// son message aussi parle du nouveau nom.
+/// Tant que l'agent n'a pas répondu au renommage, « Fusionner avec… » et
+/// la suppression prennent au clic le nom envoyé, comme l'en-tête. Le
+/// message de la suppression, qui part après le renommage, le reprend.
 #[gpui::test]
 fn a_pending_name_is_the_one_corrections_speak_of(cx: &mut TestAppContext) {
     let (fixture, cx, _) = open(cx);
@@ -1185,7 +1185,8 @@ fn deleting_the_running_game_among_others_says_it_restarts(cx: &mut TestAppConte
 }
 
 /// « Tout annuler » à la fin du délai de la plus ancienne, l'agent lent à
-/// répondre : chaque jeton part au clic, et la plus ancienne revient aussi.
+/// répondre : le jeton le plus ancien part le premier, sans attendre les
+/// autres, et la plus ancienne revient aussi.
 #[gpui::test]
 fn undo_all_does_not_let_the_oldest_expire_behind_the_others(cx: &mut TestAppContext) {
     let (fixture, cx, _) = open(cx);

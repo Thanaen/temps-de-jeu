@@ -460,21 +460,16 @@ impl Unrecognized {
     }
 
     /// Où est le focus, pour savoir s'il revient à la liste. Rien n'est à
-    /// prendre quand l'écran est caché, ni sur un « Annuler » encore
-    /// proposé.
+    /// prendre quand l'écran est caché. Sur le bouton du message, il est
+    /// perdu : aucun « Annuler » plus récent ne peut être proposé avant la
+    /// réponse à l'annulation, les commandes partant dans l'ordre.
     fn focus(&self, window: &Window, cx: &App) -> Focus {
         if !self.on_screen {
             return Focus::Elsewhere;
         }
         match window.focused(cx) {
             None => Focus::Lost,
-            Some(focus) if focus == self.message_button => {
-                if self.offer.is_some() {
-                    Focus::Elsewhere
-                } else {
-                    Focus::Lost
-                }
-            }
+            Some(focus) if focus == self.message_button => Focus::Lost,
             Some(focus)
                 if focus == self.back_focus
                     || self

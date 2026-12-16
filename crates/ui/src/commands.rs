@@ -5,7 +5,8 @@
 //! connexion sur son fil, et deux bascules rapides pourraient sinon arriver
 //! dans le désordre.
 
-use std::sync::{Arc, Mutex};
+use std::cell::Cell;
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_channel::Receiver;
@@ -32,9 +33,10 @@ pub type Latency = Arc<dyn Fn(&UiMessage) -> Duration + Send + Sync>;
 
 pub struct Commands {
     ask: Ask,
-    /// Se ferme quand la dernière commande envoyée a sa réponse, ou l'a
-    /// attendue en vain : la suivante attend ce moment pour partir.
-    previous: Mutex<Option<Receiver<()>>>,
+    /// Se ferme quand la tâche de la dernière commande envoyée finit, ou est
+    /// abandonnée : la suivante attend ce moment pour partir. `send` ne
+    /// s'appelle que sur le fil de l'interface.
+    previous: Cell<Option<Receiver<()>>>,
     #[cfg(test)]
     latency: Option<Latency>,
 }
@@ -46,7 +48,7 @@ impl Commands {
     pub fn new(ask: Ask) -> Commands {
         Commands {
             ask,
-            previous: Mutex::default(),
+            previous: Cell::default(),
             latency: None,
         }
     }
@@ -56,7 +58,7 @@ impl Commands {
     pub fn with_latency(ask: Ask, latency: Latency) -> Commands {
         Commands {
             ask,
-            previous: Mutex::default(),
+            previous: Cell::default(),
             latency: Some(latency),
         }
     }
@@ -73,30 +75,26 @@ impl Commands {
                 };
                 agent_client::ask(&endpoint, app_version, message, wait).map_err(|e| e.to_string())
             }),
-            previous: Mutex::default(),
+            previous: Cell::default(),
             #[cfg(test)]
             latency: None,
         }
     }
 
     /// La commande part en arrière-plan, après celles envoyées avant elle ;
-    /// la tâche rend la réponse.
+    /// la tâche rend la réponse. Abandonner la tâche, c'est ne pas envoyer la
+    /// commande et laisser partir la suivante sans attendre les précédentes :
+    /// les appelants la gardent jusqu'à la réponse.
     pub fn send(&self, message: UiMessage, cx: &App) -> Task<Result<Outcome, String>> {
         let ask = Arc::clone(&self.ask);
-        // `_answered` tombe avec la tâche, finie ou abandonnée.
-        let (_answered, done) = async_channel::bounded::<()>(1);
-        let previous = self
-            .previous
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .replace(done);
+        let (turn_done, turn) = async_channel::bounded::<()>(1);
+        let previous = self.previous.replace(Some(turn));
         #[cfg(test)]
         let late = self
             .latency
             .as_ref()
             .map(|latency| (cx.background_executor().clone(), latency(&message)));
         cx.background_spawn(async move {
-            let _answered = _answered;
             if let Some(previous) = previous {
                 let _ = previous.recv().await;
             }
@@ -104,7 +102,9 @@ impl Commands {
             if let Some((executor, latency)) = late {
                 executor.timer(latency).await;
             }
-            ask(message)
+            let answer = ask(message);
+            drop(turn_done);
+            answer
         })
     }
 }
@@ -158,5 +158,29 @@ mod tests {
         cx.run_until_parked();
         assert!(off.await.is_ok() && on.await.is_ok());
         assert_eq!(*received.lock().unwrap(), [Some(1), Some(2)]);
+    }
+
+    /// Une commande abandonnée avant de partir ne retient pas la suivante.
+    #[gpui::test]
+    async fn a_dropped_command_lets_the_next_one_go(cx: &mut TestAppContext) {
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&received);
+        let commands = Commands::with_latency(
+            Arc::new(move |message| {
+                log.lock().unwrap().push(message.request_id());
+                Ok(Outcome::Done { undo: None })
+            }),
+            Arc::new(|message| match message.request_id() {
+                Some(1) => Duration::from_secs(10),
+                _ => Duration::ZERO,
+            }),
+        );
+        let next = cx.update(|cx| {
+            drop(commands.send(Setting::InternetAccess(false).message(1), cx));
+            commands.send(Setting::InternetAccess(true).message(2), cx)
+        });
+        cx.run_until_parked();
+        assert!(next.await.is_ok());
+        assert_eq!(*received.lock().unwrap(), [Some(2)]);
     }
 }
