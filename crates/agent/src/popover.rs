@@ -5,7 +5,8 @@
 //! Le popover écrit [`SHOWN`] quand il est à l'écran : l'agent mesure ainsi
 //! son délai d'apparition. Deux ouvertures de suite au-delà de [`SLOW`], ou
 //! ratées, et le clic principal montre le menu natif à la place
-//! (research.md R2).
+//! (research.md R2). Une heure plus tard, le popover a une nouvelle chance :
+//! la lenteur venait peut-être d'un réveil ou d'un antivirus.
 //!
 //! Tout l'état vit sur le fil de la boucle ([`Popovers`]) ; les fils qui
 //! suivent chaque popover lui rapportent par sa file ([`Report`]).
@@ -28,6 +29,9 @@ pub const SLOW: Duration = Duration::from_millis(300);
 /// Ouvertures lentes ou ratées de suite après lesquelles le menu natif
 /// remplace le popover : une seule peut venir d'un disque encore froid.
 const SLOW_IN_A_ROW: u32 = 2;
+
+/// Durée du repli sur le menu natif avant que le popover ne soit retenté.
+const RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
 
 /// Un clic qui suit de si près l'ouverture ou la fermeture du popover en
 /// fait partie : le second relâcher d'un double-clic, ou le clic qui lui a
@@ -82,6 +86,9 @@ pub struct Popovers {
     next_id: u64,
     /// Ouvertures lentes ou ratées de suite.
     slow: u32,
+    /// Depuis quand le menu natif remplace le popover : depuis la dernière
+    /// ouverture lente ou ratée de la série.
+    native_since: Option<Instant>,
 }
 
 impl Popovers {
@@ -109,7 +116,8 @@ impl Popovers {
         }
     }
 
-    pub fn report(&mut self, report: Report) {
+    /// `now` : quand le rapport arrive.
+    pub fn report(&mut self, report: Report, now: Instant) {
         match report {
             Report::Shown { after, .. } => {
                 self.slow = if after > SLOW { self.slow + 1 } else { 0 };
@@ -124,11 +132,17 @@ impl Popovers {
                 }
             }
         }
+        self.native_since = match self.slow {
+            0 => None,
+            n if n >= SLOW_IN_A_ROW => Some(now),
+            _ => self.native_since,
+        };
     }
 
-    /// Le clic principal doit montrer le menu natif.
-    pub fn native(&self) -> bool {
-        self.slow >= SLOW_IN_A_ROW
+    /// Le clic principal doit montrer le menu natif à `now`.
+    pub fn native(&self, now: Instant) -> bool {
+        self.native_since
+            .is_some_and(|since| now.saturating_duration_since(since) < RETRY_AFTER)
     }
 }
 
@@ -168,11 +182,14 @@ impl Launcher {
                     Err(e) => {
                         report(format!("ouverture du popover : {e}"));
                         let at = Instant::now();
-                        self.state.report(Report::Exited {
-                            id,
+                        self.state.report(
+                            Report::Exited {
+                                id,
+                                at,
+                                shown: false,
+                            },
                             at,
-                            shown: false,
-                        });
+                        );
                     }
                 }
             }
@@ -180,12 +197,12 @@ impl Launcher {
     }
 
     pub fn report(&mut self, report: Report) {
-        self.state.report(report);
+        self.state.report(report, Instant::now());
     }
 
     /// Voir [`Popovers::native`].
     pub fn native(&self) -> bool {
-        self.state.native()
+        self.state.native(Instant::now())
     }
 
     fn spawn(&self, exe: &Path, args: PopoverArgs, id: u64) -> std::io::Result<ChildStdin> {
