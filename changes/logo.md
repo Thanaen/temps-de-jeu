@@ -1,0 +1,2 @@
+fr: Temps de Jeu a son logo : le cadran de l'icône de la zone de notification sur une tuile sombre, avec son aiguille orange. Il apparaît sur l'exécutable et la fenêtre sous Windows, et sur la fenêtre sous Linux (X11).
+en: Temps de Jeu has its logo: the notification area dial on a dark tile, with its orange hand. It shows on the executable and the window on Windows, and on the window on Linux (X11).

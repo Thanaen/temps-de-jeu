@@ -19,6 +19,8 @@ tdj-platform = { path = "crates/platform" }
 tdj-store = { path = "crates/store" }
 tdj-ui = { path = "crates/ui" }
 dirs = "7.0"
+# Icône de l'exécutable Windows (crates/app/build.rs).
+embed-resource = "3.0"
 interprocess = "2.4"
 async-channel = "2.5"
 jiff = "1.1"

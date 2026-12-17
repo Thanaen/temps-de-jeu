@@ -7600,6 +7600,7 @@ dependencies = [
 name = "temps-de-jeu"
 version = "0.1.0"
 dependencies = [
+ "embed-resource",
  "tdj-agent",
  "tdj-core",
  "tdj-net",

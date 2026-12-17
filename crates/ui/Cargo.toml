@@ -11,7 +11,7 @@ license.workspace = true
 [features]
 # Build perso du mainteneur (docs/perso.md) : « Envoyer un retour » dans
 # Réglages. Jamais dans un build public.
-perso = ["tdj-store/perso", "dep:image"]
+perso = ["tdj-store/perso"]
 
 [dependencies]
 tdj-core.workspace = true
@@ -26,7 +26,8 @@ unic-langid.workspace = true
 jiff.workspace = true
 dirs.workspace = true
 async-channel.workspace = true
-image = { workspace = true, optional = true }
+# Icône de la fenêtre (X11), et captures des retours du build perso.
+image.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"

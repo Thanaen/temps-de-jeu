@@ -157,6 +157,17 @@ fn show_main_window(cx: &mut App) {
     cx.activate(true);
 }
 
+/// Le logo dans la barre de titre et la barre des tâches sous X11. Windows
+/// lit l'icône de l'exécutable ; Wayland et macOS, celle de l'app
+/// installée.
+fn window_icon() -> std::sync::Arc<image::RgbaImage> {
+    const SIZE: u32 = 64;
+    let pixels = tdj_core::logo::pixels(SIZE, SIZE, tdj_core::logo::Grid::Full);
+    std::sync::Arc::new(
+        image::RgbaImage::from_raw(SIZE, SIZE, pixels).expect("image du logo complète"),
+    )
+}
+
 fn open_main_window(cx: &mut App) -> WindowHandle<Shell> {
     let min = Size {
         width: theme::size::WINDOW_MIN_WIDTH,
@@ -173,6 +184,7 @@ fn open_main_window(cx: &mut App) -> WindowHandle<Shell> {
                 ..Default::default()
             }),
             app_id: Some("temps-de-jeu".into()),
+            icon: Some(window_icon()),
             ..Default::default()
         },
         |window, cx| cx.new(|cx| Shell::new(window, cx)),
