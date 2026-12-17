@@ -19,7 +19,7 @@ Socket local : tube nommé `\\.\pipe\temps-de-jeu-<utilisateur>` sous Windows, s
  "update_available":"1.2.0"|null}
 ```
 
-Envoyé à la connexion, à chaque changement, et toutes les 10 secondes pendant une session (l'interface interpole entre deux messages pour l'affichage à la seconde). Le passage du temps n'est pas un changement : ni `now`, ni, pendant une session, `current.active_ms` et `today_active_ms`.
+Envoyé à la connexion, à chaque changement, et toutes les 10 secondes pendant une session (l'interface interpole entre deux messages : les durées, affichées à la minute, changent à l'heure). Le passage du temps n'est pas un changement : ni `now`, ni, pendant une session, `current.active_ms` et `today_active_ms`.
 
 `current` est le jeu en cours : parmi les sessions ouvertes d'un jeu, celle dont un processus a le premier plan, sinon celle qui a le plus de temps actif. Un programme non reconnu n'y est jamais, ni dans `today_active_ms`, ni un jeu qui attend sa suppression (`delete_game`). Une lecture de la base en échec ne les change pas : l'agent garde ce qu'il a lu en dernier, et relit au sondage suivant. `precision` vaut `degraded` quand le dernier sondage n'a pas pu lire le premier plan ou l'activité.
 

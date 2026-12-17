@@ -25,41 +25,18 @@ BIN=$(realpath "$1")
 BASE=$2
 [ "$BASE" = vide ] || BASE=$(realpath "$BASE")
 
-exec python3 -I - "$BIN" "$BASE" "$3" "${4:-10}" "${TDJ_BENCH_PAUSE_MS:-0}" <<'PY'
-import datetime as dt, hashlib, os, shutil, signal, sqlite3, statistics, struct, subprocess, sys
-import tempfile, time
+exec python3 -I - "$(dirname "$(realpath "$0")")" "$BIN" "$BASE" "$3" "${4:-10}" "${TDJ_BENCH_PAUSE_MS:-0}" <<'PY'
+import hashlib, os, statistics, struct, subprocess, sys, tempfile, time
+
+sys.dont_write_bytecode = True  # rien à écrire dans scripts/
+sys.path.insert(0, sys.argv.pop(1))
+from bench_commun import QUIET, prepare, start_agent, start_xvfb, stop, wait_for  # noqa: E402
 
 BIN, BASE, MODE, RUNS = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
 PAUSE = int(sys.argv[5]) / 1000  # entre deux captures, pour juger de leur effet
 os.environ["TZ"] = "Europe/Paris"  # le jour de l'app, pour décaler l'historique
 time.tzset()
 WATCH = 6.0  # secondes de captures après le lancement
-
-
-def wait_for(probe, limit=15.0):
-    end = time.monotonic() + limit
-    while time.monotonic() < end:
-        found = probe()
-        if found:
-            return found
-        time.sleep(0.005)
-    raise SystemExit("délai dépassé")
-
-
-def up_to_today(db):
-    """Décale l'historique pour qu'il finisse aujourd'hui : la semaine en
-    cours de l'accueil a ses sessions, son graphique et « Les plus joués ».
-    Les sessions décalées dans le futur de l'heure actuelle sont retirées."""
-    conn = sqlite3.connect(db)
-    last = conn.execute("SELECT max(local_date) FROM session").fetchone()[0]
-    days = (dt.date.today() - dt.date.fromisoformat(last)).days
-    shift = days * 86_400_000
-    conn.execute(
-        "UPDATE session SET started_at = started_at + ?1, ended_at = ended_at + ?1, "
-        "local_date = date(local_date, ?2 || ' days')", (shift, f"{days:+d}"))
-    conn.execute("DELETE FROM session WHERE ended_at > ?", (int(time.time() * 1000),))
-    conn.commit()
-    conn.close()
 
 
 def painted(xwd):
@@ -69,49 +46,17 @@ def painted(xwd):
     return pixels != pixels[:4] * (len(pixels) // 4)
 
 
-def agents(data):
-    """Les agents dont le dossier de données est celui de l'exécution."""
-    mark = f"TDJ_DATA_DIR={data}".encode()
-    found = []
-    for pid in filter(str.isdigit, os.listdir("/proc")):
-        try:
-            with open(f"/proc/{pid}/environ", "rb") as f:
-                if mark in f.read().split(b"\0"):
-                    found.append(int(pid))
-        except OSError:
-            pass
-    return found
-
-
 def run():
     tmp = tempfile.mkdtemp(prefix="tdj-ouverture-")
     data = f"{tmp}/data"
     procs = []
     try:
-        os.makedirs(data)
-        os.makedirs(f"{tmp}/home/.config")
-        if BASE != "vide":
-            shutil.copy(BASE, f"{data}/temps-de-jeu.db")
-            up_to_today(f"{data}/temps-de-jeu.db")
-        env = dict(os.environ, TDJ_DATA_DIR=data, XDG_RUNTIME_DIR=data, HOME=f"{tmp}/home",
-                   XDG_CONFIG_HOME=f"{tmp}/home/.config", XDG_DATA_HOME=f"{tmp}/home/.local/share",
-                   XDG_CACHE_HOME=f"{tmp}/home/.cache", LANG="fr_FR.UTF-8", LC_ALL="fr_FR.UTF-8",
-                   TZ="Europe/Paris")
-        for name in ("WAYLAND_DISPLAY", "LANGUAGE", "DBUS_SESSION_BUS_ADDRESS"):
-            env.pop(name, None)
-        quiet = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        read, write = os.pipe()
-        procs.append(subprocess.Popen(["Xvfb", "-displayfd", str(write), "-screen", "0", "1280x1000x24"],
-                                      pass_fds=[write], **quiet))
-        os.close(write)
-        env["DISPLAY"] = ":" + os.read(read, 16).decode().strip()
-        os.close(read)
+        data, env = prepare(tmp, BASE)
+        procs.append(start_xvfb(env))
         if MODE == "chaud":
-            procs.append(subprocess.Popen([BIN, "--agent"], env=env, **quiet))
-            wait_for(lambda: os.path.exists(f"{data}/temps-de-jeu.sock"))
-            time.sleep(1.5)  # premier sondage de l'agent fini
+            procs.append(start_agent(BIN, env, data))
         start = time.monotonic()
-        procs.append(subprocess.Popen([BIN], env=env, **quiet))
+        procs.append(subprocess.Popen([BIN], env=env, **QUIET))
 
         def window():
             out = subprocess.run(["xdotool", "search", "--name", "^Temps de Jeu$"], capture_output=True,
@@ -139,19 +84,7 @@ def run():
         return first, stable, changes
     finally:
         # En mode froid, l'agent lancé par l'interface reste derrière elle.
-        for proc in reversed(procs):
-            proc.send_signal(signal.SIGTERM)
-        for pid in agents(data):
-            os.kill(pid, signal.SIGTERM)
-        for proc in procs:
-            try:
-                proc.wait(3)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-        deadline = time.monotonic() + 5
-        while agents(data) and time.monotonic() < deadline:
-            time.sleep(0.05)
-        shutil.rmtree(tmp, ignore_errors=True)
+        stop(procs, tmp, data)
 
 
 ms = lambda seconds: f"{seconds * 1000:.0f}"

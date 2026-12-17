@@ -57,6 +57,18 @@ impl DurationParts {
             },
         }
     }
+
+    /// Ce qu'il faut ajouter à `duration` pour qu'elle s'affiche autrement :
+    /// la plus petite durée à zéro (« moins de 1 min » remplace « 0 min »),
+    /// sinon le reste jusqu'à la minute suivante.
+    pub fn until_change(duration: Duration) -> Duration {
+        const MINUTE_NS: u128 = 60_000_000_000;
+        if duration.is_zero() {
+            return Duration::from_nanos(1);
+        }
+        let left = MINUTE_NS - duration.as_nanos() % MINUTE_NS;
+        Duration::from_nanos(u64::try_from(left).unwrap_or(u64::MAX))
+    }
 }
 
 /// Nombre entier avec ses séparateurs de milliers : « 12 345 » (espaces
@@ -193,4 +205,30 @@ fn fold(c: char) -> Option<&'static str> {
         'ﬅ' | 'ﬆ' => "st",
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_duration_shows_differently_exactly_after_until_change() {
+        let ms = Duration::from_millis;
+        for duration in [
+            Duration::ZERO,
+            ms(1),
+            ms(59_999),
+            ms(60_000),
+            ms(61_500),
+            ms(3_599_999),
+            ms(3_600_000),
+            ms(36_000_123),
+        ] {
+            let wait = DurationParts::until_change(duration);
+            let shown = DurationParts::of(duration);
+            assert_ne!(DurationParts::of(duration + wait), shown, "{duration:?}");
+            let just_before = duration + wait - Duration::from_nanos(1);
+            assert_eq!(DurationParts::of(just_before), shown, "{duration:?}");
+        }
+    }
 }

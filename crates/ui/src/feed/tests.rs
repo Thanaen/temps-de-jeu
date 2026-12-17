@@ -1,3 +1,6 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::TestAppContext;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -176,7 +179,8 @@ async fn the_entity_waits_for_the_channel_and_ticks_only_during_a_session(cx: &m
     send(FeedEvent::Live(live(false)));
     cx.run_until_parked();
     assert!(!ticking(cx), "rien ne tourne hors session");
-    send(FeedEvent::Live(live(true)));
+    // À une seconde de « 1 min » : le minuteur a une minute à attendre.
+    send(FeedEvent::Live(after(&live(true), MINUTE - 1_000)));
     cx.run_until_parked();
     assert!(ticking(cx));
     send(FeedEvent::DataChanged);
@@ -194,4 +198,118 @@ async fn the_entity_waits_for_the_channel_and_ticks_only_during_a_session(cx: &m
             ..
         }
     ));
+}
+
+fn next_change(message: Live, stalled: bool, after: Duration) -> Option<Duration> {
+    let t0 = Instant::now();
+    let received = Received {
+        live: message,
+        at: t0,
+        stalled,
+    };
+    received.next_change(t0 + after)
+}
+
+#[test]
+fn the_next_shown_minute_comes_from_the_session_or_the_day() {
+    let at = Duration::from_millis;
+    // Session à 1 min, jour à 10 min : rien ne change dans les 15 s.
+    assert_eq!(next_change(live(true), false, at(0)), None);
+    assert_eq!(
+        next_change(after(&live(true), MINUTE - 1_000), false, at(0)),
+        Some(at(1_000))
+    );
+    let mut day = live(true);
+    day.today_active_ms = 10 * MINUTE + 50_000;
+    assert_eq!(next_change(day.clone(), false, at(0)), Some(at(10_000)));
+    assert_eq!(next_change(day.clone(), false, at(4_000)), Some(at(6_000)));
+    assert_eq!(
+        next_change(day, false, at(10_000)),
+        None,
+        "déjà passé, la suivante est trop loin"
+    );
+}
+
+#[test]
+fn nothing_is_planned_without_a_moving_session() {
+    let soon = after(&live(true), MINUTE - 1_000);
+    assert_eq!(next_change(live(false), false, Duration::ZERO), None);
+    assert_eq!(
+        next_change(soon.clone(), true, Duration::ZERO),
+        None,
+        "joueur absent"
+    );
+    assert_eq!(
+        next_change(soon, false, MAX_INTERPOLATION),
+        None,
+        "agent muet"
+    );
+}
+
+#[test]
+fn zero_and_below_change_when_the_time_passes_zero() {
+    let mut message = after(&live(true), 0);
+    message.today_active_ms = 0;
+    assert_eq!(
+        next_change(message.clone(), false, Duration::ZERO),
+        Some(Duration::from_millis(1))
+    );
+    message.current.as_mut().unwrap().active_ms = -5_000;
+    message.today_active_ms = MINUTE / 2;
+    assert_eq!(
+        next_change(message, false, Duration::ZERO),
+        Some(Duration::from_millis(5_001))
+    );
+}
+
+/// Compte les redessins que demande l'entité.
+fn redraws(feed: &Entity<Feed>, cx: &mut TestAppContext) -> Rc<Cell<u32>> {
+    let count = Rc::new(Cell::new(0));
+    let counted = count.clone();
+    cx.update(|cx| {
+        cx.observe(feed, move |_, _| counted.set(counted.get() + 1))
+            .detach()
+    });
+    count
+}
+
+#[gpui::test]
+async fn a_shown_minute_changes_on_time(cx: &mut TestAppContext) {
+    let (events, inbox) = async_channel::unbounded();
+    let feed = cx.update(|cx| Feed::start(inbox, cx));
+    let count = redraws(&feed, cx);
+    // La session passe à « 1 min » dans 1 s, le jour à « 11 min » dans 5 s.
+    let mut message = after(&live(true), MINUTE - 1_000);
+    message.today_active_ms = 10 * MINUTE + 55_000;
+    events.try_send(FeedEvent::Live(message)).unwrap();
+    cx.run_until_parked();
+    assert_eq!(count.get(), 1);
+    cx.executor().advance_clock(Duration::from_millis(999));
+    assert_eq!(count.get(), 1, "rien ne change à l'écran avant la minute");
+    cx.executor().advance_clock(Duration::from_millis(1));
+    assert_eq!(count.get(), 2, "la session passe à 1 min");
+    cx.executor().advance_clock(Duration::from_secs(4));
+    assert_eq!(count.get(), 3, "le jour passe à 11 min");
+    cx.executor().advance_clock(Duration::from_secs(60));
+    assert_eq!(count.get(), 3, "sans message, le temps s'arrête après 15 s");
+}
+
+/// Garde-fou de docs/perf/interface-ouverte.md : dix minutes de jeu, un
+/// message toutes les 10 s comme l'agent (contracts/ipc.md). Chaque message
+/// redessine, puis la session et le jour changent de minute une fois par
+/// minute chacun, entre deux messages : 60 + 20 redessins, pas 60 + 600.
+#[gpui::test]
+async fn ten_minutes_of_play_redraw_once_per_shown_minute(cx: &mut TestAppContext) {
+    let (events, inbox) = async_channel::unbounded();
+    let feed = cx.update(|cx| Feed::start(inbox, cx));
+    let count = redraws(&feed, cx);
+    let start = after(&live(true), 3_000);
+    for step in 0..60 {
+        let mut message = after(&start, 3_000 + step * 10_000);
+        message.today_active_ms = 47_000 + step * 10_000;
+        events.try_send(FeedEvent::Live(message)).unwrap();
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(10));
+    }
+    assert_eq!(count.get(), 60 + 20);
 }
