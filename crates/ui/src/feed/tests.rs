@@ -1,3 +1,6 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::TestAppContext;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -176,6 +179,7 @@ async fn the_entity_waits_for_the_channel_and_ticks_only_during_a_session(cx: &m
     send(FeedEvent::Live(live(false)));
     cx.run_until_parked();
     assert!(!ticking(cx), "rien ne tourne hors session");
+    // À une seconde de « 1 min » : le minuteur a une minute à attendre.
     send(FeedEvent::Live(after(&live(true), MINUTE - 1_000)));
     cx.run_until_parked();
     assert!(ticking(cx));
@@ -196,9 +200,71 @@ async fn the_entity_waits_for_the_channel_and_ticks_only_during_a_session(cx: &m
     ));
 }
 
+fn next_change(message: Live, stalled: bool, after: Duration) -> Option<Duration> {
+    let t0 = Instant::now();
+    let received = Received {
+        live: message,
+        at: t0,
+        stalled,
+    };
+    received.next_change(t0 + after)
+}
+
+#[test]
+fn the_next_shown_minute_comes_from_the_session_or_the_day() {
+    let at = Duration::from_millis;
+    // Session à 1 min, jour à 10 min : rien ne change dans les 15 s.
+    assert_eq!(next_change(live(true), false, at(0)), None);
+    assert_eq!(
+        next_change(after(&live(true), MINUTE - 1_000), false, at(0)),
+        Some(at(1_000))
+    );
+    let mut day = live(true);
+    day.today_active_ms = 10 * MINUTE + 50_000;
+    assert_eq!(next_change(day.clone(), false, at(0)), Some(at(10_000)));
+    assert_eq!(next_change(day.clone(), false, at(4_000)), Some(at(6_000)));
+    assert_eq!(
+        next_change(day, false, at(10_000)),
+        None,
+        "déjà passé, la suivante est trop loin"
+    );
+}
+
+#[test]
+fn nothing_is_planned_without_a_moving_session() {
+    let soon = after(&live(true), MINUTE - 1_000);
+    assert_eq!(next_change(live(false), false, Duration::ZERO), None);
+    assert_eq!(
+        next_change(soon.clone(), true, Duration::ZERO),
+        None,
+        "joueur absent"
+    );
+    assert_eq!(
+        next_change(soon, false, MAX_INTERPOLATION),
+        None,
+        "agent muet"
+    );
+}
+
+#[test]
+fn zero_and_below_change_when_the_time_passes_zero() {
+    let mut message = after(&live(true), 0);
+    message.today_active_ms = 0;
+    assert_eq!(
+        next_change(message.clone(), false, Duration::ZERO),
+        Some(Duration::from_millis(1))
+    );
+    message.current.as_mut().unwrap().active_ms = -5_000;
+    message.today_active_ms = MINUTE / 2;
+    assert_eq!(
+        next_change(message, false, Duration::ZERO),
+        Some(Duration::from_millis(5_001))
+    );
+}
+
 /// Compte les redessins que demande l'entité.
-fn redraws(feed: &Entity<Feed>, cx: &mut TestAppContext) -> std::rc::Rc<std::cell::Cell<u32>> {
-    let count = std::rc::Rc::new(std::cell::Cell::new(0));
+fn redraws(feed: &Entity<Feed>, cx: &mut TestAppContext) -> Rc<Cell<u32>> {
+    let count = Rc::new(Cell::new(0));
     let counted = count.clone();
     cx.update(|cx| {
         cx.observe(feed, move |_, _| counted.set(counted.get() + 1))

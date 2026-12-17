@@ -5,7 +5,8 @@
 //! temps de la session passe sans requête : [`Feed::now`] y ajoute ce qui
 //! s'est écoulé depuis la réception. Les durées s'affichent à la minute : un
 //! minuteur redessine quand le temps de la session ou celui du jour passe à
-//! la minute suivante, pas plus souvent (docs/perf/interface-ouverte.md).
+//! la minute suivante, et chaque message redessine (toutes les 10 s pendant
+//! une session) ; pas plus souvent (docs/perf/interface-ouverte.md).
 //! Hors session, ce minuteur ne tourne pas : le passage de la minute et de
 //! minuit ne dépend pas du flux (c'est le minuteur de l'accueil, qui tourne
 //! quel que soit l'état du flux).
@@ -15,6 +16,7 @@ use std::time::{Duration, Instant};
 use async_channel::Receiver;
 use gpui::{App, AppContext as _, Context, Entity, Global, Task};
 use jiff::civil::Date;
+use tdj_core::format::DurationParts;
 use tdj_core::model::Precision;
 use tdj_core::platform::AutostartState;
 use tdj_core::protocol::{AgentMessage, CurrentSession, Live};
@@ -132,12 +134,11 @@ pub struct Feed {
     /// dernière mesure est peut-être écrite) : ce que les écrans ont lu est
     /// périmé.
     data_version: u64,
-    /// Le minuteur jusqu'au prochain changement d'une durée affichée, tant
-    /// qu'une session avance.
+    /// Le minuteur jusqu'au prochain changement de minute du temps de la
+    /// session ou du jour, s'il tombe avant la fin de l'interpolation.
     ticker: Option<Task<()>>,
 }
 
-const MINUTE_MS: i64 = 60_000;
 /// Au-delà, un agent qui ne répond plus n'a pas de session qui avance : le
 /// temps interpolé s'arrête là (l'agent écrit toutes les 10 secondes).
 const MAX_INTERPOLATION: Duration = Duration::from_secs(15);
@@ -179,8 +180,8 @@ impl Feed {
         cx.notify();
     }
 
-    /// Remplace le minuteur : il redessine au prochain changement d'une durée
-    /// affichée, puis se replanifie.
+    /// Remplace le minuteur : il redessine au prochain changement de minute
+    /// du temps de la session ou du jour, puis se replanifie.
     fn plan_tick(&mut self, at: Instant, cx: &mut Context<Feed>) {
         self.ticker = self.next_change(at).map(|wait| {
             cx.spawn(async move |feed, cx| {
@@ -195,31 +196,11 @@ impl Feed {
         });
     }
 
-    /// Dans combien de temps le temps de la session ou celui du jour change à
-    /// l'écran, qui les montre à la minute ; `None` si rien n'avance d'ici le
-    /// prochain message. Le total du jour compte même pour une session
-    /// commencée la veille : un redessin de trop, au pire.
     fn next_change(&self, at: Instant) -> Option<Duration> {
-        let FeedState::Live(received) = &self.state else {
-            return None;
-        };
-        let current = received
-            .live
-            .current
-            .as_ref()
-            .filter(|_| !received.stalled)?;
-        let waited = at.saturating_duration_since(received.at);
-        let left = MAX_INTERPOLATION.checked_sub(waited)?;
-        let elapsed = i64::try_from(waited.as_millis()).unwrap_or(i64::MAX);
-        let to_next_minute = |ms: i64| match ms.saturating_add(elapsed).max(0) {
-            // « 0 min » devient « moins de 1 min » à la première milliseconde.
-            0 => 1,
-            shown => MINUTE_MS - shown % MINUTE_MS,
-        };
-        let wait =
-            to_next_minute(current.active_ms).min(to_next_minute(received.live.today_active_ms));
-        let wait = Duration::from_millis(wait.unsigned_abs());
-        (wait <= left).then_some(wait)
+        match &self.state {
+            FeedState::Live(received) => received.next_change(at),
+            FeedState::Waiting | FeedState::Lost { .. } => None,
+        }
     }
 
     fn receive(&mut self, event: FeedEvent, at: Instant) {
@@ -280,6 +261,41 @@ fn same_session_unmoved(before: &Live, after: &Live) -> bool {
 }
 
 impl Received {
+    /// Le temps qui s'ajoute aux valeurs du message, plafonné ; `None` hors
+    /// session ou joueur absent.
+    fn interpolated(&self, at: Instant) -> Option<Duration> {
+        if self.live.current.is_none() || self.stalled {
+            return None;
+        }
+        Some(at.saturating_duration_since(self.at).min(MAX_INTERPOLATION))
+    }
+
+    /// Dans combien de temps le temps de la session ou celui du jour change à
+    /// l'écran ; `None` s'il ne change plus avant la fin de l'interpolation.
+    /// Les autres durées de l'écran en dérivent avec un autre reste à la
+    /// minute : elles suivent au message suivant, 10 s plus tard au plus. Le
+    /// total du jour compte même quand il n'avance pas (session commencée la
+    /// veille) : au plus un redessin inutile par message.
+    fn next_change(&self, at: Instant) -> Option<Duration> {
+        let current = self.live.current.as_ref()?;
+        let elapsed = self.interpolated(at)?;
+        let left = MAX_INTERPOLATION - elapsed;
+        let elapsed_ms = i64::try_from(elapsed.as_millis()).unwrap_or(0);
+        let until_change = |ms: i64| match u64::try_from(ms.saturating_add(elapsed_ms)) {
+            Ok(shown) => {
+                let wait = DurationParts::until_change(Duration::from_millis(shown));
+                // Le temps se compte en millisecondes, comme dans `now`.
+                Duration::from_millis(
+                    u64::try_from(wait.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX),
+                )
+            }
+            // Une valeur négative s'affiche « 0 min » jusqu'à dépasser zéro.
+            Err(_) => Duration::from_millis(1 + ms.saturating_add(elapsed_ms).unsigned_abs()),
+        };
+        let wait = until_change(current.active_ms).min(until_change(self.live.today_active_ms));
+        (wait <= left).then_some(wait)
+    }
+
     fn now(&self, at: Instant, clock: &Clock) -> LiveNow {
         let live = &self.live;
         let on = clock.date_of(live.now);
@@ -289,12 +305,9 @@ impl Received {
             .and_then(|c| clock.date_of(c.session_started_at));
         // Pendant une session, le temps passe sans message (contracts/ipc.md),
         // mais pas si le joueur est absent ni si l'agent s'est tu.
-        let elapsed = if live.current.is_some() && !self.stalled {
-            let waited = at.saturating_duration_since(self.at).min(MAX_INTERPOLATION);
-            i64::try_from(waited.as_millis()).unwrap_or(0)
-        } else {
-            0
-        };
+        let elapsed = self
+            .interpolated(at)
+            .map_or(0, |waited| i64::try_from(waited.as_millis()).unwrap_or(0));
         // L'agent range la session dans le jour où elle a commencé : ce
         // temps-là n'est dans le total du jour que si ce jour est celui du
         // message.
