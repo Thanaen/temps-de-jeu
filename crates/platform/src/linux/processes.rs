@@ -30,9 +30,9 @@ use tdj_core::platform::{ProcessInfo, ProcessSource};
 
 use crate::linux_rules::{WineProgram, is_steam_reaper, is_wine_loader, wine_path, wine_program};
 
-/// Tics d'horloge par seconde des champs de `/proc/<pid>/stat` : `USER_HZ`,
+/// Millisecondes par tic des champs de `/proc/<pid>/stat` : `USER_HZ` vaut
 /// 100 sur x86-64 et ARM64 (ABI fixe, quel que soit `CONFIG_HZ`).
-const USER_HZ: u64 = 100;
+const TICK_MS: i64 = 10;
 
 /// `kthreadd`, parent de tous les threads du noyau.
 const KTHREADD: u32 = 2;
@@ -71,8 +71,9 @@ enum Extra {
 pub struct LinuxProcesses {
     /// Propriétaire de `/proc/self` : le compte de l'agent.
     uid: u32,
-    /// Démarrage de la machine, en secondes depuis l'époque (`btime`).
-    boot: Option<u64>,
+    /// Démarrage de la machine, en millisecondes depuis l'époque, recalculé
+    /// à chaque sondage.
+    boot: Option<i64>,
     seen: HashMap<u32, Seen>,
     /// Par pid et heure de création, pour ne pas confondre un pid réutilisé.
     extras: HashMap<(u32, Option<Timestamp>), Extra>,
@@ -87,7 +88,7 @@ impl LinuxProcesses {
     pub fn new() -> Option<LinuxProcesses> {
         Some(LinuxProcesses {
             uid: std::fs::metadata("/proc/self").ok()?.uid(),
-            boot: boot_time(),
+            boot: None,
             seen: HashMap::new(),
             extras: HashMap::new(),
             home: dirs::home_dir(),
@@ -104,6 +105,7 @@ impl LinuxProcesses {
         let Ok(entries) = std::fs::read_dir("/proc") else {
             return Vec::new();
         };
+        self.boot = boot_ms();
         let mut seen = HashMap::with_capacity(self.seen.len());
         for entry in entries.flatten() {
             let Some(pid) = entry
@@ -267,22 +269,36 @@ fn parent_and_start(stat: &[u8]) -> Option<(u32, u64)> {
     Some((fields.get(1)?.parse().ok()?, fields.get(19)?.parse().ok()?))
 }
 
-/// `btime` de `/proc/stat`.
-fn boot_time() -> Option<u64> {
-    std::fs::read_to_string("/proc/stat")
+/// Démarrage de la machine sur l'horloge murale : l'heure moins le temps
+/// écoulé depuis, veille comprise (`CLOCK_BOOTTIME`, l'horloge de
+/// `starttime`). Recalculé, il suit un réglage de l'heure, que `btime` de
+/// `/proc/stat` lu une fois ignorerait ; il est aussi à la milliseconde, et
+/// non à la seconde.
+#[allow(unsafe_code)]
+fn boot_ms() -> Option<i64> {
+    let mut since_boot = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY : `clock_gettime` n'écrit que dans `since_boot`, qui vit ici.
+    if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut since_boot) } != 0 {
+        return None;
+    }
+    let since_boot = std::time::Duration::new(
+        u64::try_from(since_boot.tv_sec).ok()?,
+        u32::try_from(since_boot.tv_nsec).ok()?,
+    );
+    let boot = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
         .ok()?
-        .lines()
-        .find_map(|line| line.strip_prefix("btime "))?
-        .trim()
-        .parse()
-        .ok()
+        .checked_sub(since_boot)?;
+    i64::try_from(boot.as_millis()).ok()
 }
 
-/// À la seconde, comme `ps` : démarrage de la machine et tics depuis.
-fn started_at(boot: Option<u64>, ticks: u64) -> Option<Timestamp> {
-    let seconds = boot?.checked_add(ticks / USER_HZ)?;
-    let millis = i64::try_from(seconds).ok()?.checked_mul(1000)?;
-    Some(Timestamp(millis))
+/// Démarrage de la machine et tics depuis.
+fn started_at(boot: Option<i64>, ticks: u64) -> Option<Timestamp> {
+    let since_boot = i64::try_from(ticks).ok()?.checked_mul(TICK_MS)?;
+    Some(Timestamp(boot?.checked_add(since_boot)?))
 }
 
 /// Identifiant Steam du plus proche `reaper` parmi les ancêtres.
@@ -475,12 +491,36 @@ mod tests {
     }
 
     #[test]
-    fn creation_is_the_boot_plus_the_ticks_to_the_second() {
+    fn creation_is_the_boot_plus_the_ticks() {
         assert_eq!(
-            started_at(Some(1_700_000_000), 12_345),
-            Some(Timestamp(1_700_000_123_000))
+            started_at(Some(1_700_000_000_250), 12_345),
+            Some(Timestamp(1_700_000_123_700))
         );
         assert_eq!(started_at(None, 12_345), None);
+    }
+
+    #[test]
+    fn creation_is_read_on_the_wall_clock() {
+        let wall = || {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap();
+            i64::try_from(now.as_millis()).unwrap()
+        };
+        let mut source = LinuxProcesses::new().unwrap();
+        let before = wall();
+        let sleeper = Sleeper::spawn(std::process::Command::new("/bin/sh").args(["-c", "read x"]));
+        let after = wall();
+        let pid = sleeper.0.id();
+        let created = find(&mut source, |p| p.pid == pid)
+            .started_at
+            .expect("heure de création")
+            .0;
+        // Les tics de `starttime` sont de 10 ms, tronqués.
+        assert!(
+            (before - 20..=after + 5).contains(&created),
+            "créé à {created}, lancé entre {before} et {after}"
+        );
     }
 
     #[test]
