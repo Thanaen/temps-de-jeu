@@ -1,2 +1,2 @@
-fr: Si le panneau de l'icône de notification a été remplacé par le menu simple parce qu'il s'ouvrait trop lentement, il est retenté une heure plus tard au lieu d'attendre le redémarrage de l'ordinateur.
-en: If the notification icon's panel was replaced by the plain menu because it opened too slowly, it is tried again an hour later instead of waiting for the computer to restart.
+fr: Quand le panneau de l'icône de la zone de notification s'ouvre trop lentement, ou pas du tout, et cède la place au menu simple, il est retenté une heure plus tard au lieu d'attendre le prochain démarrage.
+en: When the notification area icon's panel opens too slowly, or not at all, and gives way to the plain menu, it is tried again an hour later instead of waiting for the next startup.
