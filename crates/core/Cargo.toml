@@ -1,6 +1,6 @@
 [package]
 name = "tdj-core"
-description = "Cœur de Temps de Jeu : détection, mesure et statistiques, sans interface ni accès au système."
+description = "Cœur de Temps de Jeu : détection, mesure, statistiques et dessin du logo, sans interface ni accès au système."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -21,6 +21,8 @@ testing = []
 [dev-dependencies]
 # Active `testing` pour les tests et les exemples de la documentation.
 tdj-core = { path = ".", features = ["testing"] }
+# Fichiers d'icône du logo (tests/icones.rs).
+image.workspace = true
 
 [lints]
 workspace = true

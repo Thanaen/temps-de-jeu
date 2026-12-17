@@ -162,10 +162,23 @@ fn show_main_window(cx: &mut App) {
 /// installée.
 fn window_icon() -> std::sync::Arc<image::RgbaImage> {
     const SIZE: u32 = 64;
-    let pixels = tdj_core::logo::pixels(SIZE, SIZE, tdj_core::logo::Grid::Full);
+    let pixels = tdj_core::logo::Render::full(SIZE).rgba();
     std::sync::Arc::new(
         image::RgbaImage::from_raw(SIZE, SIZE, pixels).expect("image du logo complète"),
     )
+}
+
+#[cfg(test)]
+#[test]
+fn the_logo_uses_the_dark_theme_colours() {
+    use tdj_core::logo;
+    let rgba =
+        |color: gpui::Rgba| [color.r, color.g, color.b, color.a].map(|c| (c * 255.).round() as u8);
+    let dark = theme::Colors::dark();
+    assert_eq!(logo::TILE, rgba(dark.bg_surface));
+    assert_eq!(logo::EDGE, rgba(dark.border_strong));
+    assert_eq!(logo::INK, rgba(dark.text_primary));
+    assert_eq!(logo::ACCENT, rgba(dark.accent));
 }
 
 fn open_main_window(cx: &mut App) -> WindowHandle<Shell> {

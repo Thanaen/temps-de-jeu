@@ -41,3 +41,34 @@ pub fn draw(size: u32, paint: impl Fn((f32, f32)) -> [f32; 4]) -> Vec<u8> {
     }
     pixels
 }
+
+/// Distance d'un point à un autre.
+pub fn distance(p: (f32, f32), q: (f32, f32)) -> f32 {
+    ((p.0 - q.0).powi(2) + (p.1 - q.1).powi(2)).sqrt()
+}
+
+/// Couverture d'un disque de rayon `radius`.
+pub fn disc(p: (f32, f32), center: (f32, f32), radius: f32) -> f32 {
+    coverage(distance(p, center) - radius)
+}
+
+/// Couverture d'un anneau : un cercle de rayon `radius` tracé d'un trait de
+/// largeur `stroke`, centré sur le cercle.
+pub fn ring(p: (f32, f32), center: (f32, f32), radius: f32, stroke: f32) -> f32 {
+    coverage((distance(p, center) - radius).abs() - stroke / 2.)
+}
+
+/// Couverture d'un trait de `a` à `b`, de largeur `width`, à bouts ronds.
+pub fn capsule(p: (f32, f32), a: (f32, f32), b: (f32, f32), width: f32) -> f32 {
+    coverage(segment_distance(p, a, b) - width / 2.)
+}
+
+/// Le point à `length` de `center` vers deux heures, la direction de
+/// l'aiguille du cadran (y vers le bas).
+pub fn toward_two_o_clock(center: (f32, f32), length: f32) -> (f32, f32) {
+    let angle = std::f32::consts::FRAC_PI_6;
+    (
+        center.0 + length * angle.cos(),
+        center.1 - length * angle.sin(),
+    )
+}

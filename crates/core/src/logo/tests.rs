@@ -1,5 +1,14 @@
 use super::*;
 
+fn pixels(points: u32, pixels: u32, grid: Grid) -> Vec<u8> {
+    Render {
+        points,
+        pixels,
+        grid,
+    }
+    .rgba()
+}
+
 fn at(pixels: &[u8], size: u32, x: u32, y: u32) -> [u8; 4] {
     let i = ((y * size + x) * 4) as usize;
     pixels[i..i + 4].try_into().unwrap()
@@ -79,21 +88,25 @@ fn the_hand_points_to_two_o_clock_in_the_accent() {
 }
 
 #[test]
-fn small_sizes_have_no_hub_and_large_ones_an_edge() {
-    let hub = |size: u32| {
-        let pixels = pixels(size, size, Grid::Full);
+fn no_hub_on_20_pixels_and_below() {
+    let hub = |points: u32, size: u32, grid: Grid| {
+        let pixels = pixels(points, size, grid);
         // Près du centre, du côté opposé à l'aiguille, hors du bout arrondi
         // de l'aiguille.
         at(&pixels, size, size / 2 - 2, size / 2 + 1)[0] > TILE[0]
     };
-    assert!(!hub(20));
-    assert!(hub(32));
+    assert!(!hub(20, 20, Grid::Full));
+    assert!(hub(32, 32, Grid::Full));
     // Le 16 points Retina, sur 32 pixels, a le moyeu du 32.
-    let retina = pixels(16, 32, Grid::MacOs);
-    assert!(at(&retina, 32, 14, 17)[0] > TILE[0]);
-    let edge = |size: u32| at(&pixels(size, size, Grid::Full), size, size / 2, 0) != TILE;
-    assert!(!edge(32));
+    assert!(hub(16, 32, Grid::MacOs));
+}
+
+#[test]
+fn the_tile_edge_starts_at_48_points() {
+    let edge = |size: u32| at(&pixels(size, size, Grid::Full), size, size / 2, 0) == EDGE;
+    assert!(!edge(40));
     assert!(edge(48));
+    assert!(edge(256));
 }
 
 #[test]
@@ -105,7 +118,7 @@ fn the_macos_grid_leaves_a_transparent_margin() {
 }
 
 #[test]
-fn the_svg_draws_the_same_shape() {
+fn the_svg_uses_the_logo_colours() {
     let svg = svg();
     assert!(svg.starts_with("<svg") && svg.ends_with("</svg>\n"));
     for color in ["#14171A", "#39414A", "#F3F5F6", "#FF7A1A"] {
