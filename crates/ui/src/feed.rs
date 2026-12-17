@@ -3,11 +3,12 @@
 //! Un fil lit le socket et poste des [`FeedEvent`] dans un canal ; l'entité
 //! les attend, les applique et se redessine. Entre deux messages `live`, le
 //! temps de la session passe sans requête : [`Feed::now`] y ajoute ce qui
-//! s'est écoulé depuis la réception, et pendant une session seulement, un
-//! minuteur à la seconde redessine pour que le bandeau avance. Hors session,
-//! ce minuteur ne tourne pas : le passage de la minute et de minuit ne dépend
-//! pas du flux (c'est le minuteur de l'accueil, qui tourne quel que soit l'état
-//! du flux).
+//! s'est écoulé depuis la réception. Les durées s'affichent à la minute : un
+//! minuteur redessine quand le temps de la session ou celui du jour passe à
+//! la minute suivante, pas plus souvent (docs/perf/interface-ouverte.md).
+//! Hors session, ce minuteur ne tourne pas : le passage de la minute et de
+//! minuit ne dépend pas du flux (c'est le minuteur de l'accueil, qui tourne
+//! quel que soit l'état du flux).
 
 use std::time::{Duration, Instant};
 
@@ -131,11 +132,12 @@ pub struct Feed {
     /// dernière mesure est peut-être écrite) : ce que les écrans ont lu est
     /// périmé.
     data_version: u64,
-    /// Le minuteur à la seconde, tant qu'une session est en cours.
+    /// Le minuteur jusqu'au prochain changement d'une durée affichée, tant
+    /// qu'une session avance.
     ticker: Option<Task<()>>,
 }
 
-const SECOND: Duration = Duration::from_secs(1);
+const MINUTE_MS: i64 = 60_000;
 /// Au-delà, un agent qui ne répond plus n'a pas de session qui avance : le
 /// temps interpolé s'arrête là (l'agent écrit toutes les 10 secondes).
 const MAX_INTERPOLATION: Duration = Duration::from_secs(15);
@@ -156,7 +158,10 @@ impl Feed {
             cx.spawn(async move |feed, cx| {
                 while let Ok(event) = events.recv().await {
                     if feed
-                        .update(cx, |feed, cx| feed.apply(event, Instant::now(), cx))
+                        .update(cx, |feed, cx| {
+                            let at = cx.background_executor().now();
+                            feed.apply(event, at, cx)
+                        })
                         .is_err()
                     {
                         break;
@@ -170,29 +175,51 @@ impl Feed {
 
     fn apply(&mut self, event: FeedEvent, at: Instant, cx: &mut Context<Feed>) {
         self.receive(event, at);
-        let playing = self.playing();
-        if !playing {
-            self.ticker = None;
-        } else if self.ticker.is_none() {
-            self.ticker = Some(cx.spawn(async move |feed, cx| {
-                loop {
-                    cx.background_executor().timer(SECOND).await;
-                    let more = feed.update(cx, |feed, cx| {
-                        cx.notify();
-                        let playing = feed.playing();
-                        if !playing {
-                            // La tâche finie ne reste pas dans le champ.
-                            feed.ticker = None;
-                        }
-                        playing
-                    });
-                    if !more.unwrap_or(false) {
-                        break;
-                    }
-                }
-            }));
-        }
+        self.plan_tick(at, cx);
         cx.notify();
+    }
+
+    /// Remplace le minuteur : il redessine au prochain changement d'une durée
+    /// affichée, puis se replanifie.
+    fn plan_tick(&mut self, at: Instant, cx: &mut Context<Feed>) {
+        self.ticker = self.next_change(at).map(|wait| {
+            cx.spawn(async move |feed, cx| {
+                cx.background_executor().timer(wait).await;
+                feed.update(cx, |feed, cx| {
+                    let at = cx.background_executor().now();
+                    feed.plan_tick(at, cx);
+                    cx.notify();
+                })
+                .ok();
+            })
+        });
+    }
+
+    /// Dans combien de temps le temps de la session ou celui du jour change à
+    /// l'écran, qui les montre à la minute ; `None` si rien n'avance d'ici le
+    /// prochain message. Le total du jour compte même pour une session
+    /// commencée la veille : un redessin de trop, au pire.
+    fn next_change(&self, at: Instant) -> Option<Duration> {
+        let FeedState::Live(received) = &self.state else {
+            return None;
+        };
+        let current = received
+            .live
+            .current
+            .as_ref()
+            .filter(|_| !received.stalled)?;
+        let waited = at.saturating_duration_since(received.at);
+        let left = MAX_INTERPOLATION.checked_sub(waited)?;
+        let elapsed = i64::try_from(waited.as_millis()).unwrap_or(i64::MAX);
+        let to_next_minute = |ms: i64| match ms.saturating_add(elapsed).max(0) {
+            // « 0 min » devient « moins de 1 min » à la première milliseconde.
+            0 => 1,
+            shown => MINUTE_MS - shown % MINUTE_MS,
+        };
+        let wait =
+            to_next_minute(current.active_ms).min(to_next_minute(received.live.today_active_ms));
+        let wait = Duration::from_millis(wait.unsigned_abs());
+        (wait <= left).then_some(wait)
     }
 
     fn receive(&mut self, event: FeedEvent, at: Instant) {
@@ -224,10 +251,6 @@ impl Feed {
 
     pub fn data_version(&self) -> u64 {
         self.data_version
-    }
-
-    fn playing(&self) -> bool {
-        matches!(&self.state, FeedState::Live(r) if r.live.current.is_some())
     }
 
     /// L'état à `at`, les dates lues dans le fuseau de `clock`.

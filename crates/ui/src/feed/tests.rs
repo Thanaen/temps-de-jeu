@@ -176,7 +176,7 @@ async fn the_entity_waits_for_the_channel_and_ticks_only_during_a_session(cx: &m
     send(FeedEvent::Live(live(false)));
     cx.run_until_parked();
     assert!(!ticking(cx), "rien ne tourne hors session");
-    send(FeedEvent::Live(live(true)));
+    send(FeedEvent::Live(after(&live(true), MINUTE - 1_000)));
     cx.run_until_parked();
     assert!(ticking(cx));
     send(FeedEvent::DataChanged);
@@ -194,4 +194,56 @@ async fn the_entity_waits_for_the_channel_and_ticks_only_during_a_session(cx: &m
             ..
         }
     ));
+}
+
+/// Compte les redessins que demande l'entité.
+fn redraws(feed: &Entity<Feed>, cx: &mut TestAppContext) -> std::rc::Rc<std::cell::Cell<u32>> {
+    let count = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counted = count.clone();
+    cx.update(|cx| {
+        cx.observe(feed, move |_, _| counted.set(counted.get() + 1))
+            .detach()
+    });
+    count
+}
+
+#[gpui::test]
+async fn a_shown_minute_changes_on_time(cx: &mut TestAppContext) {
+    let (events, inbox) = async_channel::unbounded();
+    let feed = cx.update(|cx| Feed::start(inbox, cx));
+    let count = redraws(&feed, cx);
+    // La session passe à « 1 min » dans 1 s, le jour à « 11 min » dans 5 s.
+    let mut message = after(&live(true), MINUTE - 1_000);
+    message.today_active_ms = 10 * MINUTE + 55_000;
+    events.try_send(FeedEvent::Live(message)).unwrap();
+    cx.run_until_parked();
+    assert_eq!(count.get(), 1);
+    cx.executor().advance_clock(Duration::from_millis(999));
+    assert_eq!(count.get(), 1, "rien ne change à l'écran avant la minute");
+    cx.executor().advance_clock(Duration::from_millis(1));
+    assert_eq!(count.get(), 2, "la session passe à 1 min");
+    cx.executor().advance_clock(Duration::from_secs(4));
+    assert_eq!(count.get(), 3, "le jour passe à 11 min");
+    cx.executor().advance_clock(Duration::from_secs(60));
+    assert_eq!(count.get(), 3, "sans message, le temps s'arrête après 15 s");
+}
+
+/// Garde-fou de docs/perf/interface-ouverte.md : dix minutes de jeu, un
+/// message toutes les 10 s comme l'agent (contracts/ipc.md). Chaque message
+/// redessine, puis la session et le jour changent de minute une fois par
+/// minute chacun, entre deux messages : 60 + 20 redessins, pas 60 + 600.
+#[gpui::test]
+async fn ten_minutes_of_play_redraw_once_per_shown_minute(cx: &mut TestAppContext) {
+    let (events, inbox) = async_channel::unbounded();
+    let feed = cx.update(|cx| Feed::start(inbox, cx));
+    let count = redraws(&feed, cx);
+    let start = after(&live(true), 3_000);
+    for step in 0..60 {
+        let mut message = after(&start, 3_000 + step * 10_000);
+        message.today_active_ms = 47_000 + step * 10_000;
+        events.try_send(FeedEvent::Live(message)).unwrap();
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(10));
+    }
+    assert_eq!(count.get(), 60 + 20);
 }
