@@ -5,7 +5,8 @@
 //! Le popover écrit [`SHOWN`] quand il est à l'écran : l'agent mesure ainsi
 //! son délai d'apparition. Deux ouvertures de suite au-delà de [`SLOW`], ou
 //! ratées, et le clic principal montre le menu natif à la place
-//! (research.md R2).
+//! (research.md R2). Une heure plus tard, le popover a une nouvelle chance :
+//! la lenteur venait peut-être d'une sortie de veille ou d'un antivirus.
 //!
 //! Tout l'état vit sur le fil de la boucle ([`Popovers`]) ; les fils qui
 //! suivent chaque popover lui rapportent par sa file ([`Report`]).
@@ -25,9 +26,10 @@ use crate::report;
 /// Délai d'apparition acceptable (research.md R2).
 pub const SLOW: Duration = Duration::from_millis(300);
 
-/// Ouvertures lentes ou ratées de suite après lesquelles le menu natif
-/// remplace le popover : une seule peut venir d'un disque encore froid.
-const SLOW_IN_A_ROW: u32 = 2;
+/// Durée du repli sur le menu natif, comptée depuis la dernière ouverture
+/// lente ou ratée. L'horloge est monotone : sous macOS, la veille n'y compte
+/// pas.
+const RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
 
 /// Un clic qui suit de si près l'ouverture ou la fermeture du popover en
 /// fait partie : le second relâcher d'un double-clic, ou le clic qui lui a
@@ -47,8 +49,12 @@ pub enum Event {
 /// Ce que le fil qui suit un popover rapporte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Report {
-    /// Le popover `id` est à l'écran, `after` son lancement.
-    Shown { id: u64, after: Duration },
+    /// Le popover `id` est à l'écran depuis `at`, `after` son lancement.
+    Shown {
+        id: u64,
+        after: Duration,
+        at: Instant,
+    },
     /// Le popover `id` s'est fermé à `at`, en ayant été à l'écran ou non.
     Exited { id: u64, at: Instant, shown: bool },
 }
@@ -80,8 +86,29 @@ enum Last {
 pub struct Popovers {
     last: Last,
     next_id: u64,
-    /// Ouvertures lentes ou ratées de suite.
-    slow: u32,
+    speed: Speed,
+}
+
+/// Comment s'ouvrent les derniers popovers.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Speed {
+    #[default]
+    Quick,
+    /// Une ouverture lente ou ratée : elle peut venir d'un disque encore
+    /// froid, le popover reste.
+    OneSlow,
+    /// Deux de suite ou plus : le menu natif remplace le popover pendant
+    /// [`RETRY_AFTER`] depuis `since`, la dernière.
+    Native { since: Instant },
+}
+
+impl Speed {
+    fn after_slow(self, at: Instant) -> Speed {
+        match self {
+            Speed::Quick => Speed::OneSlow,
+            Speed::OneSlow | Speed::Native { .. } => Speed::Native { since: at },
+        }
+    }
 }
 
 impl Popovers {
@@ -111,8 +138,12 @@ impl Popovers {
 
     pub fn report(&mut self, report: Report) {
         match report {
-            Report::Shown { after, .. } => {
-                self.slow = if after > SLOW { self.slow + 1 } else { 0 };
+            Report::Shown { after, at, .. } => {
+                self.speed = if after > SLOW {
+                    self.speed.after_slow(at)
+                } else {
+                    Speed::Quick
+                };
             }
             Report::Exited { id, at, shown } => {
                 if matches!(self.last, Last::Open { id: open, .. } if open == id) {
@@ -120,15 +151,15 @@ impl Popovers {
                 }
                 // Fermé sans jamais être à l'écran : planté, ou trop lent.
                 if !shown {
-                    self.slow += 1;
+                    self.speed = self.speed.after_slow(at);
                 }
             }
         }
     }
 
-    /// Le clic principal doit montrer le menu natif.
-    pub fn native(&self) -> bool {
-        self.slow >= SLOW_IN_A_ROW
+    /// Le clic principal doit montrer le menu natif à `now`.
+    pub fn native(&self, now: Instant) -> bool {
+        matches!(self.speed, Speed::Native { since } if now.saturating_duration_since(since) < RETRY_AFTER)
     }
 }
 
@@ -183,9 +214,10 @@ impl Launcher {
         self.state.report(report);
     }
 
-    /// Voir [`Popovers::native`].
+    /// Voir [`Popovers::native`]. Sans exécutable connu, chaque ouverture
+    /// raterait : le menu natif d'emblée.
     pub fn native(&self) -> bool {
-        self.state.native()
+        self.exe.is_none() || self.state.native(Instant::now())
     }
 
     fn spawn(&self, exe: &Path, args: PopoverArgs, id: u64) -> std::io::Result<ChildStdin> {
@@ -206,8 +238,9 @@ impl Launcher {
             let mut line = String::new();
             let shown = stdout.read_line(&mut line).is_ok() && line.trim_end() == SHOWN;
             if shown {
-                let after = started.elapsed();
-                reports.post(Event::Report(Report::Shown { id, after }));
+                let at = Instant::now();
+                let after = at.saturating_duration_since(started);
+                reports.post(Event::Report(Report::Shown { id, after, at }));
             }
             // La suite de la sortie est lue jusqu'au bout sur un autre fil :
             // fermée, elle ferait échouer une écriture du popover ; attendue

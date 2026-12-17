@@ -4,6 +4,18 @@ fn at(base: Instant, ms: u64) -> Instant {
     base + Duration::from_millis(ms)
 }
 
+/// Le popover `id` à l'écran à `at`, `ms` après son lancement.
+fn shown(id: u64, ms: u64, at: Instant) -> Report {
+    Report::Shown {
+        id,
+        after: Duration::from_millis(ms),
+        at,
+    }
+}
+
+/// Plus lent que [`SLOW`].
+const LATE: u64 = 450;
+
 #[test]
 fn a_click_opens_and_the_next_one_closes() {
     let t = Instant::now();
@@ -39,11 +51,7 @@ fn the_click_that_took_the_focus_away_does_not_reopen() {
     let t = Instant::now();
     let mut popovers = Popovers::default();
     assert_eq!(popovers.click(t), Click::Open(0));
-    let shown = Report::Shown {
-        id: 0,
-        after: Duration::from_millis(150),
-    };
-    popovers.report(shown);
+    popovers.report(shown(0, 150, at(t, 150)));
     popovers.report(Report::Exited {
         id: 0,
         at: at(t, 3000),
@@ -70,28 +78,22 @@ fn a_late_report_of_an_old_popover_does_not_close_the_new_one() {
 
 #[test]
 fn two_slow_openings_in_a_row_hand_over_to_the_native_menu() {
+    let t = Instant::now();
     let mut popovers = Popovers::default();
-    let slow = |id| Report::Shown {
-        id,
-        after: Duration::from_millis(450),
-    };
-    popovers.report(slow(0));
-    assert!(!popovers.native());
-    popovers.report(slow(1));
-    assert!(popovers.native());
+    popovers.report(shown(0, LATE, t));
+    assert!(!popovers.native(t));
+    popovers.report(shown(1, LATE, t));
+    assert!(popovers.native(t));
 }
 
 #[test]
 fn a_quick_opening_resets_the_count() {
+    let t = Instant::now();
     let mut popovers = Popovers::default();
-    let after = |ms| Report::Shown {
-        id: 0,
-        after: Duration::from_millis(ms),
-    };
-    popovers.report(after(450));
-    popovers.report(after(120));
-    popovers.report(after(450));
-    assert!(!popovers.native());
+    popovers.report(shown(0, LATE, t));
+    popovers.report(shown(1, 120, t));
+    popovers.report(shown(2, LATE, t));
+    assert!(!popovers.native(t));
 }
 
 #[test]
@@ -104,9 +106,9 @@ fn popovers_that_never_show_count_as_slow() {
         shown: false,
     };
     popovers.report(crashed(0));
-    assert!(!popovers.native());
+    assert!(!popovers.native(t));
     popovers.report(crashed(1));
-    assert!(popovers.native());
+    assert!(popovers.native(t));
 }
 
 fn monitor(x: f64, y: f64, width: f64, height: f64, scale: f64) -> Monitor {
@@ -232,14 +234,47 @@ mod launched {
 }
 
 /// Une app introuvable ne laisse pas le clic principal sans effet : le menu
-/// natif prend le relais.
+/// natif le prend d'emblée, et ne le rend pas au bout d'une heure.
 #[test]
-fn openings_that_cannot_start_hand_over_to_the_native_menu() {
+fn an_app_that_cannot_be_found_leaves_the_click_to_the_native_menu() {
     let (doorbell, _inbox) = crate::inbox::channel(|| {});
-    let mut launcher = Launcher::new(None, doorbell);
-    let t = Instant::now();
-    launcher.click(PopoverArgs::default(), t);
-    assert!(!launcher.native());
-    launcher.click(PopoverArgs::default(), at(t, 2000));
+    let launcher = Launcher::new(None, doorbell);
     assert!(launcher.native());
+}
+
+#[test]
+fn the_popover_gets_another_chance_an_hour_after_the_last_slow_opening() {
+    let t = Instant::now();
+    let mut popovers = Popovers::default();
+    popovers.report(shown(0, LATE, t));
+    popovers.report(shown(1, LATE, t));
+    assert!(popovers.native(t + RETRY_AFTER - Duration::from_secs(1)));
+    let retry = t + RETRY_AFTER;
+    assert!(
+        !popovers.native(retry),
+        "une heure plus tard, le popover est retenté"
+    );
+    // Encore lent : une heure de plus avec le menu natif.
+    popovers.report(shown(2, LATE, retry));
+    assert!(popovers.native(retry + RETRY_AFTER - Duration::from_secs(1)));
+    assert!(!popovers.native(retry + RETRY_AFTER));
+    // Rapide cette fois : le popover reste.
+    popovers.report(shown(3, 120, retry + RETRY_AFTER));
+    assert!(!popovers.native(retry + RETRY_AFTER));
+}
+
+/// L'heure part de la dernière ouverture lente, pas de la fermeture du
+/// popover qui l'a été.
+#[test]
+fn closing_a_slow_popover_does_not_restart_the_hour() {
+    let t = Instant::now();
+    let mut popovers = Popovers::default();
+    popovers.report(shown(0, LATE, t));
+    popovers.report(shown(1, LATE, t));
+    popovers.report(Report::Exited {
+        id: 1,
+        at: t + Duration::from_secs(30 * 60),
+        shown: true,
+    });
+    assert!(!popovers.native(t + RETRY_AFTER));
 }
