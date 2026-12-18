@@ -13,7 +13,7 @@ Ce fichier rassemble ce que cinq tours de relecture, puis quatre tours sur les a
 
 ## L'accent et les signes
 
-7. L'orange dit « maintenant », jamais « activé » ni « sélectionné ». Un contrôle activé est clair, pas orange.
+7. L'orange dit « maintenant », jamais « activé » ni « sélectionné ». Un contrôle activé est clair, pas orange. Seule exception : le logo, dont l'aiguille est orange en permanence (choix du mainteneur, #112).
 8. Un état se lit à la forme avant la couleur : jour à 0 min en case creuse, jour affiché cerclé, segment actif avec fond et contour.
 9. Le même état porte le même signe partout : le jour affiché est cerclé de la même façon sur une barre et dans le calendrier.
 10. L'anneau extérieur n'appartient qu'au focus clavier. Dans un groupe où l'on choisit un élément, la sélection suit le focus, pour ne jamais voir deux éléments cerclés.
@@ -48,7 +48,7 @@ Ce fichier rassemble ce que cinq tours de relecture, puis quatre tours sur les a
 ## GPUI
 
 29. Aligner des textes de corps différents demande les métriques des fontes : GPUI aligne les bas de boîtes.
-30. Ce que GPUI ne fournit pas se dessine : barre de défilement, anneau de focus (deux ombres étalées), icône de zone de notification.
+30. Ce que GPUI ne fournit pas se dessine : barre de défilement, anneau de focus (deux ombres étalées), icône de zone de notification, logo.
 31. Un en-tête collé pendant le défilement n'existe pas : le bloc d'en-tête reste fixe et seule la liste défile.
 
 ## Tester avec le pire

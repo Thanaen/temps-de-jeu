@@ -8,10 +8,12 @@ pub mod clock;
 pub mod format;
 pub mod identity;
 pub mod launcher;
+pub mod logo;
 pub mod model;
 pub mod path;
 pub mod platform;
 pub mod protocol;
+pub mod raster;
 pub mod stats;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
