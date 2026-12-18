@@ -26,17 +26,12 @@ pub struct SavedCover {
     pub tint: Option<CoverTint>,
 }
 
-/// L'issue d'une demande.
+/// Ce qu'une source a répondu sur un jeu qu'elle connaît : nom et
+/// jaquette peuvent manquer. Jamais redemandé (SC-008).
 #[derive(Debug, Clone, PartialEq)]
-pub enum MetadataOutcome {
-    /// La boutique a répondu ; nom et jaquette peuvent manquer. Jamais
-    /// redemandé (SC-008).
-    Fetched {
-        official_name: Option<String>,
-        cover: Option<SavedCover>,
-    },
-    /// La boutique ne connaît pas le jeu. Jamais redemandé.
-    Unavailable,
+pub struct MetadataOutcome {
+    pub official_name: Option<String>,
+    pub cover: Option<SavedCover>,
 }
 
 impl Store {
@@ -44,7 +39,8 @@ impl Store {
     /// en attente de suppression, jamais demandé, ou dont la dernière
     /// tentative a échoué il y a plus d'un jour (ou plus tard que
     /// maintenant, si l'horloge a reculé). Le plus ancien d'abord ; pour un
-    /// jeu connu de plusieurs, le premier de `launchers`.
+    /// jeu connu de plusieurs, le premier de `launchers` qui n'a pas dit
+    /// ignorer le jeu.
     pub fn next_metadata_request(
         &self,
         now_ms: i64,
@@ -73,7 +69,7 @@ impl Store {
                      JOIN game_source s ON s.game_id = g.id
                      LEFT JOIN game_metadata md ON md.game_id = g.id
                      WHERE g.merged_into IS NULL AND g.purge_after IS NULL
-                       AND s.launcher IN ({})
+                       AND s.launcher IN ({}) AND s.metadata_unknown = 0
                        AND (md.game_id IS NULL
                             OR (md.status = 'failed'
                                 -- Une tentative datée du futur : l'horloge a
@@ -115,27 +111,22 @@ impl Store {
         Ok(())
     }
 
-    /// Range la réponse de la boutique. Rend `false` si le jeu a disparu
-    /// entre-temps.
+    /// Range la réponse d'une source qui connaît le jeu. Rend `false` si le
+    /// jeu a disparu entre-temps.
     pub fn set_metadata(
         &self,
         game: GameId,
         outcome: &MetadataOutcome,
         now_ms: i64,
     ) -> Result<bool> {
-        let (status, official_name, cover) = match outcome {
-            MetadataOutcome::Fetched {
-                official_name,
-                cover,
-            } => ("fetched", official_name.as_deref(), cover.as_ref()),
-            MetadataOutcome::Unavailable => ("unavailable", None, None),
-        };
+        let official_name = outcome.official_name.as_deref();
+        let cover = outcome.cover.as_ref();
         let file = cover.map(|cover| cover.file.as_str());
         let (hue, chroma) = cover.map_or((None, None), |cover| tint_columns(cover.tint));
         let changed = self.conn.execute(
             "INSERT INTO game_metadata (game_id, official_name, cover_file, cover_hue, cover_chroma,
                                         status, last_attempt_at)
-             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE EXISTS (SELECT 1 FROM game WHERE id = ?1)
+             SELECT ?1, ?2, ?3, ?4, ?5, 'fetched', ?6 WHERE EXISTS (SELECT 1 FROM game WHERE id = ?1)
              ON CONFLICT (game_id) DO UPDATE
                  SET official_name = excluded.official_name,
                      cover_file = excluded.cover_file,
@@ -143,9 +134,33 @@ impl Store {
                      cover_chroma = excluded.cover_chroma,
                      status = excluded.status,
                      last_attempt_at = excluded.last_attempt_at",
-            params![game.0, official_name, file, hue, chroma, status, now_ms],
+            params![game.0, official_name, file, hue, chroma, now_ms],
         )?;
         Ok(changed > 0)
+    }
+
+    /// La source de `request` ne connaît pas le jeu : elle n'est plus
+    /// jamais demandée (SC-008). La tentative notée est retirée : le jeu est
+    /// demandé aussitôt à sa source suivante, s'il en a une, ou plus tard à
+    /// une source qui s'y rattache. Rend `false` si le jeu a disparu
+    /// entre-temps.
+    pub fn set_unknown(&self, request: &MetadataRequest) -> Result<bool> {
+        let tx = self.conn.unchecked_transaction()?;
+        let marked = tx.execute(
+            "UPDATE game_source SET metadata_unknown = 1
+             WHERE game_id = ?1 AND launcher = ?2 AND external_id = ?3",
+            params![
+                request.game.0,
+                request.launcher.as_str(),
+                request.external_id
+            ],
+        )?;
+        tx.execute(
+            "DELETE FROM game_metadata WHERE game_id = ?1 AND status = 'failed'",
+            [request.game.0],
+        )?;
+        tx.commit()?;
+        Ok(marked > 0)
     }
 
     /// Les jaquettes enregistrées par une version d'avant #115, dont la

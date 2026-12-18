@@ -63,7 +63,7 @@ fn created_from_scratch_then_reopened_without_loss() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
     let mode: String = conn
         .pragma_query_value(None, "journal_mode", |r| r.get(0))
         .unwrap();
@@ -213,7 +213,7 @@ fn game_source_is_unique_per_launcher() {
     let conn = store.connection();
     let insert = |launcher: &str, id: &str| {
         conn.execute(
-            "INSERT INTO game_source VALUES (?1, ?2, ?3)",
+            "INSERT INTO game_source (game_id, launcher, external_id) VALUES (?1, ?2, ?3)",
             params![game, launcher, id],
         )
     };
@@ -241,7 +241,7 @@ fn schema_accepts_every_model_value() {
     let conn = store.connection();
     for (i, launcher) in Launcher::ALL.into_iter().enumerate() {
         conn.execute(
-            "INSERT INTO game_source VALUES (?1, ?2, ?3)",
+            "INSERT INTO game_source (game_id, launcher, external_id) VALUES (?1, ?2, ?3)",
             params![
                 game,
                 SourceKind::Launcher(launcher).as_str(),
@@ -256,7 +256,7 @@ fn schema_accepts_every_model_value() {
         SourceKind::Manual,
     ] {
         conn.execute(
-            "INSERT INTO game_source VALUES (?1, ?2, 'x')",
+            "INSERT INTO game_source (game_id, launcher, external_id) VALUES (?1, ?2, 'x')",
             params![game, kind.as_str()],
         )
         .unwrap();
