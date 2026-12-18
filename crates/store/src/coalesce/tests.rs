@@ -385,9 +385,6 @@ fn merging_one_close_at_a_time_matches_a_single_pass() {
 /// virtuelle de SQLite, indépendants de la vitesse de la machine.
 #[test]
 fn merging_after_a_close_reads_only_that_game() {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
     let steps = |days| {
         let (dir, _read) = crate::test_history::long_history(days);
         let mut store = Store::open(&dir.path().join("t.db")).unwrap();
@@ -399,24 +396,9 @@ fn merging_after_a_close_reads_only_that_game() {
                 |r| r.get(0),
             )
             .unwrap();
-        let steps = Arc::new(AtomicU64::new(0));
-        let counter = Arc::clone(&steps);
-        store
-            .conn
-            .progress_handler(
-                1,
-                Some(move || {
-                    counter.fetch_add(1, Ordering::Relaxed);
-                    false
-                }),
-            )
-            .unwrap();
-        store.coalesce_sessions_after(SessionId(last)).unwrap();
-        store
-            .conn
-            .progress_handler(0, None::<fn() -> bool>)
-            .unwrap();
-        steps.load(Ordering::Relaxed)
+        crate::test_history::vm_steps(&mut store, |store| {
+            store.coalesce_sessions_after(SessionId(last)).unwrap();
+        })
     };
     let (short, long) = (steps(200), steps(2000));
     assert!(

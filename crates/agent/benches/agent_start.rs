@@ -7,7 +7,8 @@
 //! `<base>` est une base enregistrée (`bench-stats` de tdj-store la
 //! fabrique, docs/perf/agregats.md), recopiée dans un dossier jetable à
 //! chaque exécution. Chaque étape de `Agent::start` est aussi chronométrée
-//! seule, sur sa propre copie. Le premier sondage voit `processus`
+//! seule, sur sa propre copie, ainsi que la fusion qui suit la clôture d'une
+//! session. Le premier sondage voit `processus`
 //! programmes qui ne sont pas des jeux. Rend la médiane, le minimum et le
 //! maximum en millisecondes.
 
@@ -30,13 +31,18 @@ type Step = fn(&Path, u32) -> Duration;
 type BenchAgent =
     Agent<FakeClock, FakeProcesses, FakeForeground, FakeActivity, FakePower, FakeAutostart>;
 
-/// 2026-12-10 12:00 UTC : la fin de l'historique de `bench-stats`.
+/// 2026-12-10 12:00 UTC : le dernier jour de l'historique de `bench-stats`.
 const NOW: Timestamp = Timestamp(1_796_904_000_000);
 
 fn main() {
     // `cargo bench` passe `--bench` au programme.
     let mut args = std::env::args().skip(1).filter(|a| !a.starts_with("--"));
-    let source = PathBuf::from(args.next().expect("chemin de la base à recopier"));
+    // `cargo bench -p tdj-agent` lance aussi ce banc, sans base : il le dit
+    // et laisse les autres bancs tourner.
+    let Some(source) = args.next().map(PathBuf::from) else {
+        println!("agent_start : donner le chemin d'une base, voir docs/perf/demarrage-agent.md");
+        return;
+    };
     let mut numbers = args.filter_map(|a| a.parse::<u32>().ok());
     let runs = numbers.next().unwrap_or(9).max(1);
     let background = numbers.next().unwrap_or(300);
@@ -75,6 +81,7 @@ fn main() {
             on_open_store(db, |store| store.coalesce_sessions().unwrap())
         }),
         ("fusion d'un jeu à sa clôture", |db, _| {
+            // Le jeu 1 est l'un des dix jeux favoris de `bench-stats`.
             let last: i64 = rusqlite::Connection::open(db)
                 .unwrap()
                 .query_row(

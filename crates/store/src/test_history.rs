@@ -207,14 +207,33 @@ pub(crate) fn long_history(days: i64) -> (tempfile::TempDir, ReadStore) {
     (dir, ReadStore::open(&path).unwrap())
 }
 
-/// Pas de la machine virtuelle de SQLite pendant `query` : le travail fait,
+/// Une connexion dont on compte le travail : la base de l'agent ou celle de
+/// l'interface.
+pub(crate) trait Counted {
+    fn conn(&mut self) -> &mut rusqlite::Connection;
+}
+
+impl Counted for Store {
+    fn conn(&mut self) -> &mut rusqlite::Connection {
+        &mut self.conn
+    }
+}
+
+impl Counted for ReadStore {
+    fn conn(&mut self) -> &mut rusqlite::Connection {
+        &mut self.conn
+    }
+}
+
+/// Pas de la machine virtuelle de SQLite pendant `work` : le travail fait,
 /// indépendant de la vitesse de la machine.
-pub(crate) fn vm_steps(read: &mut ReadStore, query: impl FnOnce(&ReadStore)) -> u64 {
+pub(crate) fn vm_steps<S: Counted>(store: &mut S, work: impl FnOnce(&mut S)) -> u64 {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
     let steps = Arc::new(AtomicU64::new(0));
     let counter = Arc::clone(&steps);
-    read.conn
+    store
+        .conn()
         .progress_handler(
             1,
             Some(move || {
@@ -223,7 +242,10 @@ pub(crate) fn vm_steps(read: &mut ReadStore, query: impl FnOnce(&ReadStore)) -> 
             }),
         )
         .unwrap();
-    query(read);
-    read.conn.progress_handler(0, None::<fn() -> bool>).unwrap();
+    work(store);
+    store
+        .conn()
+        .progress_handler(0, None::<fn() -> bool>)
+        .unwrap();
     steps.load(Ordering::Relaxed)
 }

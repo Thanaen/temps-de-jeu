@@ -36,26 +36,28 @@ struct Row {
     utc_offset_min: i64,
 }
 
-/// Les sessions closes d'un jeu, que la fusion lit ; les colonnes sont
-/// celles de [`row`].
+/// Les sessions closes de tous les jeux, que la fusion lit ; les colonnes
+/// sont celles de [`Row::read`].
 const CLOSED_SESSIONS: &str = "SELECT id, origin_game_id, started_at, ended_at, active_ms,
         launched_ms, precision, local_date, utc_offset_min
      FROM session
      WHERE origin_game_id IS NOT NULL AND is_open = 0 AND purge_after IS NULL";
 
-fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
-    let precision = row.get_ref(6)?.as_str()?;
-    Ok(Row {
-        id: row.get(0)?,
-        game: row.get(1)?,
-        started_at: row.get(2)?,
-        ended_at: row.get(3)?,
-        active_ms: row.get(4)?,
-        launched_ms: row.get(5)?,
-        precision: Precision::parse(precision).unwrap_or(Precision::Degraded),
-        local_date: row.get(7)?,
-        utc_offset_min: row.get(8)?,
-    })
+impl Row {
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
+        let precision = row.get_ref(6)?.as_str()?;
+        Ok(Row {
+            id: row.get(0)?,
+            game: row.get(1)?,
+            started_at: row.get(2)?,
+            ended_at: row.get(3)?,
+            active_ms: row.get(4)?,
+            launched_ms: row.get(5)?,
+            precision: Precision::parse(precision).unwrap_or(Precision::Degraded),
+            local_date: row.get(7)?,
+            utc_offset_min: row.get(8)?,
+        })
+    }
 }
 
 /// Les suites de lignes (par début croissant) dont chacune commence moins
@@ -187,23 +189,19 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        // Un jeu : l'index de son `origin_game_id`. Tous les jeux : un seul
-        // parcours de la table. Le tri se fait ici, sans arbre temporaire
-        // de SQLite, qui coûtait la moitié du démarrage de l'agent
+        // Un jeu : l'égalité, que l'index de `origin_game_id` sert. Tous les
+        // jeux : un seul parcours de la table. Le tri se fait ici : l'arbre
+        // temporaire de SQLite doublait le temps de cette lecture
         // (docs/perf/demarrage-agent.md).
-        let mut rows: Vec<Row> = match game {
-            Some(game) => {
-                let mut statement =
-                    tx.prepare(&format!("{CLOSED_SESSIONS} AND origin_game_id = ?1"))?;
-                let rows = statement.query_map([game], row)?;
-                rows.collect::<rusqlite::Result<_>>()?
-            }
-            None => {
-                let mut statement = tx.prepare(CLOSED_SESSIONS)?;
-                let rows = statement.query_map([], row)?;
-                rows.collect::<rusqlite::Result<_>>()?
-            }
+        let filter = if game.is_some() {
+            " AND origin_game_id = ?1"
+        } else {
+            ""
         };
+        let mut rows: Vec<Row> = tx
+            .prepare(&format!("{CLOSED_SESSIONS}{filter}"))?
+            .query_map(rusqlite::params_from_iter(game), Row::read)?
+            .collect::<rusqlite::Result<_>>()?;
         rows.sort_unstable_by_key(|row| (row.game, row.started_at, row.id));
 
         let gap = i64::try_from(RELAUNCH_GAP.as_millis()).unwrap_or(i64::MAX);
