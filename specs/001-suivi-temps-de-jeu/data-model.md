@@ -125,7 +125,7 @@ Jamais compté dans le calendrier ni dans les totaux par période (US 6, scénar
 | `game_id` | INTEGER PK → game.id | |
 | `official_name` | TEXT NULL | |
 | `cover_file` | TEXT NULL | nom du fichier dans le dossier `covers` des données (`<id du jeu>-<heure d'arrivée en ms>.jpg`, `.png` ou `.webp`) ; l'heure rend le nom unique, pour qu'un identifiant repris après « Tout effacer » ne montre pas l'image restée dans le cache de l'interface |
-| `status` | TEXT NOT NULL | `fetched`, `failed`, `unavailable` (aucune source du jeu ne le connaît) |
+| `status` | TEXT NOT NULL | `fetched`, `failed` ; `unavailable` n'est plus écrit depuis la migration `0003_source_unknown` (une source qui ne connaît pas le jeu est marquée dans `game_source`) |
 | `last_attempt_at` | INTEGER NOT NULL | un échec est retenté au plus une fois par jour (FR-035) |
 | `cover_hue` | REAL NULL | teinte OKLCH de la jaquette, en degrés de 0 à 360 exclu (#115) ; NULL pour une jaquette neutre |
 | `cover_chroma` | REAL NULL | chroma OKLCH de la jaquette ; 0 pour une jaquette neutre (grise ou illisible), NULL tant qu'elle n'a pas été lue |

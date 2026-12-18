@@ -26,21 +26,12 @@ pub struct SavedCover {
     pub tint: Option<CoverTint>,
 }
 
-/// L'issue d'une demande.
+/// Ce qu'une source a répondu sur un jeu qu'elle connaît : nom et
+/// jaquette peuvent manquer. Jamais redemandé (SC-008).
 #[derive(Debug, Clone, PartialEq)]
-pub enum MetadataOutcome {
-    /// La boutique a répondu ; nom et jaquette peuvent manquer. Jamais
-    /// redemandé (SC-008).
-    Fetched {
-        official_name: Option<String>,
-        cover: Option<SavedCover>,
-    },
-    /// Cette source ne connaît pas le jeu : elle n'est jamais redemandée.
-    /// Le jeu l'est aussitôt à sa source suivante, s'il en a une.
-    Unavailable {
-        launcher: Launcher,
-        external_id: String,
-    },
+pub struct MetadataOutcome {
+    pub official_name: Option<String>,
+    pub cover: Option<SavedCover>,
 }
 
 impl Store {
@@ -120,30 +111,22 @@ impl Store {
         Ok(())
     }
 
-    /// Range la réponse de la boutique. Rend `false` si le jeu a disparu
-    /// entre-temps.
+    /// Range la réponse d'une source qui connaît le jeu. Rend `false` si le
+    /// jeu a disparu entre-temps.
     pub fn set_metadata(
         &self,
         game: GameId,
         outcome: &MetadataOutcome,
         now_ms: i64,
     ) -> Result<bool> {
-        let (status, official_name, cover) = match outcome {
-            MetadataOutcome::Fetched {
-                official_name,
-                cover,
-            } => ("fetched", official_name.as_deref(), cover.as_ref()),
-            MetadataOutcome::Unavailable {
-                launcher,
-                external_id,
-            } => return self.set_unknown(game, *launcher, external_id, now_ms),
-        };
+        let official_name = outcome.official_name.as_deref();
+        let cover = outcome.cover.as_ref();
         let file = cover.map(|cover| cover.file.as_str());
         let (hue, chroma) = cover.map_or((None, None), |cover| tint_columns(cover.tint));
         let changed = self.conn.execute(
             "INSERT INTO game_metadata (game_id, official_name, cover_file, cover_hue, cover_chroma,
                                         status, last_attempt_at)
-             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE EXISTS (SELECT 1 FROM game WHERE id = ?1)
+             SELECT ?1, ?2, ?3, ?4, ?5, 'fetched', ?6 WHERE EXISTS (SELECT 1 FROM game WHERE id = ?1)
              ON CONFLICT (game_id) DO UPDATE
                  SET official_name = excluded.official_name,
                      cover_file = excluded.cover_file,
@@ -151,47 +134,33 @@ impl Store {
                      cover_chroma = excluded.cover_chroma,
                      status = excluded.status,
                      last_attempt_at = excluded.last_attempt_at",
-            params![game.0, official_name, file, hue, chroma, status, now_ms],
+            params![game.0, official_name, file, hue, chroma, now_ms],
         )?;
         Ok(changed > 0)
     }
 
-    /// La source ne connaît pas le jeu : elle est marquée. Le jeu qui a une
-    /// autre source est redemandé aussitôt ; sinon, il n'est plus demandé.
-    fn set_unknown(
-        &self,
-        game: GameId,
-        launcher: Launcher,
-        external_id: &str,
-        now_ms: i64,
-    ) -> Result<bool> {
+    /// La source de `request` ne connaît pas le jeu : elle n'est plus
+    /// jamais demandée (SC-008). La tentative notée est retirée : le jeu est
+    /// demandé aussitôt à sa source suivante, s'il en a une, ou plus tard à
+    /// une source qui s'y rattache. Rend `false` si le jeu a disparu
+    /// entre-temps.
+    pub fn set_unknown(&self, request: &MetadataRequest) -> Result<bool> {
         let tx = self.conn.unchecked_transaction()?;
         let marked = tx.execute(
             "UPDATE game_source SET metadata_unknown = 1
              WHERE game_id = ?1 AND launcher = ?2 AND external_id = ?3",
-            params![game.0, launcher.as_str(), external_id],
-        )?;
-        if marked == 0 {
-            // Le jeu a disparu, ou cette source est partie avec une fusion.
-            tx.commit()?;
-            return Ok(false);
-        }
-        tx.execute(
-            "INSERT INTO game_metadata (game_id, status, last_attempt_at)
-             VALUES (?1, 'unavailable', ?2)
-             ON CONFLICT (game_id) DO UPDATE
-                 SET status = 'unavailable', last_attempt_at = excluded.last_attempt_at",
-            params![game.0, now_ms],
+            params![
+                request.game.0,
+                request.launcher.as_str(),
+                request.external_id
+            ],
         )?;
         tx.execute(
-            "DELETE FROM game_metadata
-             WHERE game_id = ?1
-               AND EXISTS (SELECT 1 FROM game_source
-                           WHERE game_id = ?1 AND metadata_unknown = 0)",
-            [game.0],
+            "DELETE FROM game_metadata WHERE game_id = ?1 AND status = 'failed'",
+            [request.game.0],
         )?;
         tx.commit()?;
-        Ok(true)
+        Ok(marked > 0)
     }
 
     /// Les jaquettes enregistrées par une version d'avant #115, dont la

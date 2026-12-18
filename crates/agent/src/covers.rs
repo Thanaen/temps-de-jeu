@@ -237,17 +237,22 @@ impl Covers {
     }
 
     fn keep(&self, store: &Store, request: &MetadataRequest, answer: Answer, now_ms: i64) -> bool {
-        let outcome = match answer {
-            Ok((Fetched::Unknown, _)) => MetadataOutcome::Unavailable {
-                launcher: request.launcher,
-                external_id: request.external_id.clone(),
-            },
+        let kept = match answer {
+            Ok((Fetched::Unknown, _)) => store.set_unknown(request).map(|_| false),
             Ok((Fetched::Found(found), tint)) => {
                 match self.save_cover(request.game, found.cover, now_ms) {
-                    Ok(file) => MetadataOutcome::Fetched {
-                        official_name: found.official_name,
-                        cover: file.map(|file| SavedCover { file, tint }),
-                    },
+                    Ok(file) => {
+                        let outcome = MetadataOutcome {
+                            official_name: found.official_name,
+                            cover: file.map(|file| SavedCover { file, tint }),
+                        };
+                        let kept = store.set_metadata(request.game, &outcome, now_ms);
+                        // Le jeu a disparu : sa jaquette ne reste pas.
+                        if matches!(kept, Ok(false)) {
+                            self.sweep(store);
+                        }
+                        kept
+                    }
                     // Retenté demain, comme une requête ratée.
                     Err(e) => {
                         report(format!("jaquette : {e}"));
@@ -260,18 +265,8 @@ impl Covers {
                 return false;
             }
         };
-        match store.set_metadata(request.game, &outcome, now_ms) {
-            Ok(kept) => {
-                if !kept {
-                    self.sweep(store);
-                }
-                kept && matches!(outcome, MetadataOutcome::Fetched { .. })
-            }
-            Err(e) => {
-                report(format!("jaquette : {e}"));
-                false
-            }
-        }
+        kept.inspect_err(|e| report(format!("jaquette : {e}")))
+            .unwrap_or(false)
     }
 
     /// Écrit la jaquette du jeu et rend son nom de fichier.

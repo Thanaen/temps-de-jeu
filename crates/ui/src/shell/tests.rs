@@ -1037,7 +1037,7 @@ fn the_cover_file_follows_the_data(cx: &mut TestAppContext) {
         .store
         .set_metadata(
             game,
-            &MetadataOutcome::Fetched {
+            &MetadataOutcome {
                 official_name: None,
                 cover: Some(SavedCover {
                     file: "1-1000.jpg".into(),
