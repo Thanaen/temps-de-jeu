@@ -501,20 +501,23 @@ fn prior_time_joins_the_game_of_its_title_and_is_marked_once() {
 #[test]
 fn a_launcher_unreadable_at_import_stays_pending_alone() {
     let (_dir, mut store) = store();
-    assert_eq!(store.prior_time_pending().unwrap(), None);
+    assert_eq!(
+        store.prior_time_to_read().unwrap(),
+        Some(Launcher::ALL.to_vec())
+    );
     let steam = [("Hades".to_owned(), prior(Launcher::Steam, "1145360", 90))];
     store
         .import_prior_time(&steam, &[Launcher::Gog], 5)
         .unwrap();
     assert!(!store.prior_time_imported().unwrap());
     assert_eq!(
-        store.prior_time_pending().unwrap(),
+        store.prior_time_to_read().unwrap(),
         Some(vec![Launcher::Gog])
     );
     let gog = [("Celeste".to_owned(), prior(Launcher::Gog, "1207664663", 30))];
     store.import_prior_time(&gog, &[], 9).unwrap();
     assert!(store.prior_time_imported().unwrap());
-    assert_eq!(store.prior_time_pending().unwrap(), None);
+    assert_eq!(store.prior_time_to_read().unwrap(), None);
     assert_eq!(
         prior_rows(&store),
         [

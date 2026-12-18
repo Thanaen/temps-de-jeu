@@ -224,12 +224,7 @@ impl Store {
     }
 
     pub fn set_app_state(&self, key: &str, value: &str) -> Result<()> {
-        self.conn.execute(
-            "INSERT INTO app_state (key, value) VALUES (?1, ?2)
-             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-            params![key, value],
-        )?;
-        Ok(())
+        set_app_state(&self.conn, key, value)
     }
 
     /// Nombre de lignes que la connexion a changées depuis son ouverture : ce
@@ -282,6 +277,16 @@ fn internet_access(conn: &Connection) -> Result<bool> {
         )
         .optional()?;
     Ok(value.as_deref() != Some("0"))
+}
+
+/// Pose une clé d'`app_state`, aussi dans une transaction.
+fn set_app_state(conn: &Connection, key: &str, value: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO app_state (key, value) VALUES (?1, ?2)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]

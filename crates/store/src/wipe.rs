@@ -4,7 +4,7 @@
 //! La base est ensuite récrite et son journal WAL vidé : les données
 //! effacées ne restent pas lisibles dans ses fichiers.
 
-use crate::write::PRIOR_TIME_PENDING;
+use crate::write::close_prior_time;
 use crate::{ReadStore, Result, Store};
 
 /// Les tables vidées, des feuilles vers le jeu, pour les clés étrangères.
@@ -19,18 +19,14 @@ const WIPED: [&str; 6] = [
 
 impl Store {
     /// Efface toutes les données hors réglages et état interne, dans une
-    /// transaction. Les effacements en attente disparaissent avec le reste.
+    /// transaction. Les effacements en attente disparaissent avec le reste,
+    /// et un import du temps des launchers resté ouvert est fermé.
     pub fn wipe_all(&mut self) -> Result<()> {
         let tx = self.conn.transaction()?;
         for table in WIPED {
             tx.execute(&format!("DELETE FROM {table}"), [])?;
         }
-        // Un launcher encore illisible à l'import ne sera plus relu : son
-        // temps reviendrait après l'effacement.
-        tx.execute(
-            "UPDATE app_state SET value = '' WHERE key = ?1",
-            [PRIOR_TIME_PENDING],
-        )?;
+        close_prior_time(&tx)?;
         tx.commit()?;
         Ok(())
     }

@@ -10,10 +10,11 @@ use tdj_launchers::{CatalogError, LauncherCatalog};
 use tdj_store::Store;
 
 /// Importe le temps des launchers si ce n'est pas déjà fait. Un launcher
-/// absent est ignoré sans message (US 6, scénario 3). Un launcher illisible
-/// (sa base verrouillée pendant qu'il tourne, un fichier en cours
-/// d'écriture) est relu aux démarrages suivants, seul, jusqu'à ce qu'il le
-/// soit. Seuls les jeux installés sont repris : leur nom vient du catalogue,
+/// absent est ignoré sans message (US 6, scénario 3). Un launcher installé
+/// mais illisible (sa base verrouillée pendant qu'il tourne, par exemple)
+/// est relu aux démarrages suivants, seul, jusqu'à ce qu'il soit lu ; un
+/// fichier abîmé pour de bon l'est donc à chaque démarrage, ce qui coûte
+/// peu. Seuls les jeux installés sont repris : leur nom vient du catalogue,
 /// et le temps d'une appli qui n'est pas un jeu (Wallpaper Engine chez
 /// Steam) reste dehors.
 pub fn prior_time_once(
@@ -21,15 +22,14 @@ pub fn prior_time_once(
     catalogs: &[Box<dyn LauncherCatalog>],
     now_ms: i64,
 ) -> tdj_store::Result<()> {
-    if store.prior_time_imported()? {
+    let Some(to_read) = store.prior_time_to_read()? else {
         return Ok(());
-    }
-    let only = store.prior_time_pending()?;
+    };
     let mut times: Vec<(String, PriorPlaytime)> = Vec::new();
     let mut pending = Vec::new();
     for catalog in catalogs {
         let launcher = catalog.launcher();
-        if only.as_ref().is_some_and(|only| !only.contains(&launcher)) {
+        if !to_read.contains(&launcher) {
             continue;
         }
         let (installed, played) = match (catalog.installed_games(), catalog.prior_playtime()) {
@@ -67,7 +67,7 @@ mod tests {
 
     use super::*;
 
-    /// Un launcher et ce qu'il dit, ou `None` s'il est illisible.
+    /// Un launcher et ce qu'il dit, ou `None` s'il est absent.
     struct Fake {
         launcher: Launcher,
         games: Option<Vec<(&'static str, &'static str)>>,
@@ -116,14 +116,18 @@ mod tests {
         }
 
         fn installed_games(&self) -> Result<Vec<InstalledGame>, CatalogError> {
-            Ok(Vec::new())
+            Err(locked())
         }
 
         fn prior_playtime(&self) -> Result<Vec<PriorPlaytime>, CatalogError> {
-            Err(CatalogError::Format {
-                path: "pga.db".into(),
-                message: "database is locked".into(),
-            })
+            Err(locked())
+        }
+    }
+
+    fn locked() -> CatalogError {
+        CatalogError::Format {
+            path: "launcher.db".into(),
+            message: "database is locked".into(),
         }
     }
 
