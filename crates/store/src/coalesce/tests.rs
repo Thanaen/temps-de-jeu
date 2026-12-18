@@ -378,3 +378,31 @@ fn merging_one_close_at_a_time_matches_a_single_pass() {
     assert_eq!(once.stored(), std::slice::from_ref(&merged));
     assert_eq!(each.stored(), [merged]);
 }
+
+/// La fusion qui suit la clôture d'une session ne lit que les sessions de
+/// son jeu : son travail ne grandit pas avec l'historique des autres
+/// (docs/perf/demarrage-agent.md). Elle se compte en pas de la machine
+/// virtuelle de SQLite, indépendants de la vitesse de la machine.
+#[test]
+fn merging_after_a_close_reads_only_that_game() {
+    let steps = |days| {
+        let (dir, _read) = crate::test_history::long_history(days);
+        let mut store = Store::open(&dir.path().join("t.db")).unwrap();
+        let last: i64 = store
+            .connection()
+            .query_row(
+                "SELECT MAX(id) FROM session WHERE origin_game_id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        crate::test_history::vm_steps(&mut store, |store| {
+            store.coalesce_sessions_after(SessionId(last)).unwrap();
+        })
+    };
+    let (short, long) = (steps(200), steps(2000));
+    assert!(
+        long < short * 2,
+        "{short} pas sur 200 jours, {long} sur 2 000"
+    );
+}

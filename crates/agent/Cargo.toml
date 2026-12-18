@@ -54,5 +54,10 @@ futures-lite.workspace = true
 name = "agent_idle"
 harness = false
 
+# Banc du démarrage : docs/perf/demarrage-agent.md.
+[[bench]]
+name = "agent_start"
+harness = false
+
 [lints]
 workspace = true
