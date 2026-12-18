@@ -378,3 +378,49 @@ fn merging_one_close_at_a_time_matches_a_single_pass() {
     assert_eq!(once.stored(), std::slice::from_ref(&merged));
     assert_eq!(each.stored(), [merged]);
 }
+
+/// La fusion qui suit la clôture d'une session ne lit que les sessions de
+/// son jeu : son travail ne grandit pas avec l'historique des autres
+/// (docs/perf/demarrage-agent.md). Elle se compte en pas de la machine
+/// virtuelle de SQLite, indépendants de la vitesse de la machine.
+#[test]
+fn merging_after_a_close_reads_only_that_game() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let steps = |days| {
+        let (dir, _read) = crate::test_history::long_history(days);
+        let mut store = Store::open(&dir.path().join("t.db")).unwrap();
+        let last: i64 = store
+            .connection()
+            .query_row(
+                "SELECT MAX(id) FROM session WHERE origin_game_id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let steps = Arc::new(AtomicU64::new(0));
+        let counter = Arc::clone(&steps);
+        store
+            .conn
+            .progress_handler(
+                1,
+                Some(move || {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                    false
+                }),
+            )
+            .unwrap();
+        store.coalesce_sessions_after(SessionId(last)).unwrap();
+        store
+            .conn
+            .progress_handler(0, None::<fn() -> bool>)
+            .unwrap();
+        steps.load(Ordering::Relaxed)
+    };
+    let (short, long) = (steps(200), steps(2000));
+    assert!(
+        long < short * 2,
+        "{short} pas sur 200 jours, {long} sur 2 000"
+    );
+}
