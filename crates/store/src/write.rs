@@ -14,6 +14,9 @@ use crate::{Error, Result, Store};
 /// Clé de `app_state` posée par l'import du temps des launchers (FR-032) :
 /// il n'a lieu qu'une fois, et pas après « Tout effacer ».
 const PRIOR_TIME_IMPORTED: &str = "prior_time_imported_at";
+/// Les launchers dont le temps n'a pas pu être lu à l'import, séparés par
+/// des virgules : relus au démarrage suivant. Vide, il ne reste rien à lire.
+pub(crate) const PRIOR_TIME_PENDING: &str = "prior_time_pending";
 
 /// Un programme tel que la base le connaît.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,21 +97,33 @@ impl Store {
         Ok(id)
     }
 
-    /// L'import du temps des launchers (FR-032) a-t-il déjà eu lieu ?
+    /// L'import du temps des launchers (FR-032) a-t-il déjà eu lieu pour
+    /// tous les launchers ?
     pub fn prior_time_imported(&self) -> Result<bool> {
         Ok(self.app_state(PRIOR_TIME_IMPORTED)?.is_some())
+    }
+
+    /// Les launchers dont le temps reste à importer après un premier import
+    /// où ils étaient illisibles ; `None` avant le premier import.
+    pub fn prior_time_pending(&self) -> Result<Option<Vec<Launcher>>> {
+        Ok(self
+            .app_state(PRIOR_TIME_PENDING)?
+            .map(|list| list.split(',').filter_map(Launcher::parse).collect()))
     }
 
     /// Temps antérieur des launchers (FR-032), avec le nom du jeu chez son
     /// launcher : chaque titre rejoint son jeu, ou en crée un, et son temps
     /// s'écrit à part des sessions, en une transaction qui pose aussi la
-    /// marque. Déjà fait, il ne fait rien. Le total d'un launcher compte aussi
+    /// marque. `pending` liste les launchers qui n'ont pas pu être lus :
+    /// l'import reste ouvert pour eux seuls. Déjà fait, il ne fait rien. Le
+    /// total d'un launcher compte aussi
     /// les heures que Temps de Jeu a déjà mesurées pour ce jeu par ce launcher
     /// (installation d'avant l'import) : elles en sont retirées, pour ne pas
     /// les compter deux fois.
     pub fn import_prior_time(
         &mut self,
         times: &[(String, PriorPlaytime)],
+        pending: &[Launcher],
         now_ms: i64,
     ) -> Result<()> {
         let tx = self.conn.transaction()?;
@@ -151,10 +166,24 @@ impl Store {
                 )?;
             }
         }
-        tx.execute(
-            "INSERT INTO app_state (key, value) VALUES (?1, ?2)",
-            params![PRIOR_TIME_IMPORTED, now_ms.to_string()],
-        )?;
+        if pending.is_empty() {
+            tx.execute(
+                "INSERT INTO app_state (key, value) VALUES (?1, ?2)",
+                params![PRIOR_TIME_IMPORTED, now_ms.to_string()],
+            )?;
+            tx.execute("DELETE FROM app_state WHERE key = ?1", [PRIOR_TIME_PENDING])?;
+        } else {
+            let list = pending
+                .iter()
+                .map(|launcher| launcher.as_str())
+                .collect::<Vec<_>>()
+                .join(",");
+            tx.execute(
+                "INSERT INTO app_state (key, value) VALUES (?1, ?2)
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                params![PRIOR_TIME_PENDING, list],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }
