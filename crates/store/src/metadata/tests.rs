@@ -1,6 +1,8 @@
 use tdj_core::identity::Title;
 use tdj_core::model::SourceKind;
 
+use rusqlite::OptionalExtension;
+
 use super::*;
 
 const DAY: i64 = RETRY_AFTER_MS;
@@ -53,6 +55,13 @@ fn fetched(name: &str, cover: Option<&str>) -> MetadataOutcome {
     }
 }
 
+fn unknown(launcher: Launcher, id: &str) -> MetadataOutcome {
+    MetadataOutcome::Unavailable {
+        launcher,
+        external_id: id.into(),
+    }
+}
+
 #[test]
 fn only_steam_and_gog_games_are_asked_oldest_first() {
     let (_dir, mut store) = store();
@@ -70,7 +79,7 @@ fn only_steam_and_gog_games_are_asked_oldest_first() {
         Some((witcher, Launcher::Gog, "1207658924".into()))
     );
     store
-        .set_metadata(witcher, &MetadataOutcome::Unavailable, 0)
+        .set_metadata(witcher, &unknown(Launcher::Gog, "1207658924"), 0)
         .unwrap();
     assert_eq!(
         next(&store, 0),
@@ -240,6 +249,126 @@ fn only_the_given_launchers_are_asked_in_their_order() {
         Some((brume, Launcher::Lutris, "brume".to_owned()))
     );
     assert_eq!(asked(&store, 0, &[]), None);
+}
+
+const SOURCES: [Launcher; 4] = [
+    Launcher::Steam,
+    Launcher::Gog,
+    Launcher::Lutris,
+    Launcher::Heroic,
+];
+
+/// Un jeu GOG installé par Heroic.
+fn gog_in_heroic(store: &mut Store) -> GameId {
+    let brume = game(store, "Brume", gog(), "1207");
+    store
+        .connection()
+        .execute(
+            "INSERT INTO game_source (game_id, launcher, external_id) VALUES (?1, 'heroic', '1207')",
+            [brume.0],
+        )
+        .unwrap();
+    brume
+}
+
+fn status(store: &Store, game: GameId) -> Option<String> {
+    store
+        .connection()
+        .query_row(
+            "SELECT status FROM game_metadata WHERE game_id = ?1",
+            [game.0],
+            |r| r.get(0),
+        )
+        .optional()
+        .unwrap()
+}
+
+/// Une boutique qui ne connaît pas le jeu passe la main à la source
+/// suivante, aussitôt, et n'est plus jamais redemandée.
+#[test]
+fn a_source_that_does_not_know_the_game_hands_over_to_the_next() {
+    let (_dir, mut store) = store();
+    let brume = gog_in_heroic(&mut store);
+    assert_eq!(
+        asked(&store, 0, &SOURCES),
+        Some((brume, Launcher::Gog, "1207".into()))
+    );
+    store.note_metadata_attempt(brume, 0).unwrap();
+    assert!(
+        store
+            .set_metadata(brume, &unknown(Launcher::Gog, "1207"), 0)
+            .unwrap()
+    );
+    assert_eq!(
+        asked(&store, 0, &SOURCES),
+        Some((brume, Launcher::Heroic, "1207".into()))
+    );
+    // Heroic n'a pas encore la jaquette : retentée le lendemain, à Heroic
+    // seulement.
+    store.note_metadata_attempt(brume, 0).unwrap();
+    assert_eq!(asked(&store, DAY - 1, &SOURCES), None);
+    assert_eq!(
+        asked(&store, DAY, &SOURCES),
+        Some((brume, Launcher::Heroic, "1207".into()))
+    );
+    // Heroic ne la connaît pas non plus : le jeu n'est plus demandé.
+    store
+        .set_metadata(brume, &unknown(Launcher::Heroic, "1207"), DAY)
+        .unwrap();
+    assert_eq!(asked(&store, 100 * DAY, &SOURCES), None);
+    assert_eq!(status(&store, brume).as_deref(), Some("unavailable"));
+}
+
+#[test]
+fn a_source_gone_before_the_answer_changes_nothing() {
+    let (_dir, mut store) = store();
+    let brume = gog_in_heroic(&mut store);
+    store
+        .connection()
+        .execute("DELETE FROM game WHERE id = ?1", [brume.0])
+        .unwrap();
+    assert!(
+        !store
+            .set_metadata(brume, &unknown(Launcher::Gog, "1207"), 0)
+            .unwrap()
+    );
+    assert_eq!(status(&store, brume), None);
+}
+
+/// Une base d'avant : la première source avait dit « inconnu » pour le jeu
+/// entier. Le jeu qui a une autre source est redemandé à celle-ci.
+#[test]
+fn an_older_unavailable_game_is_asked_to_its_next_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.db");
+    let (brume, solo, steam_heroic) = {
+        let mut conn = rusqlite::Connection::open(&path).unwrap();
+        crate::MIGRATIONS.to_version(&mut conn, 2).unwrap();
+        conn.execute_batch(
+            "INSERT INTO game (id, detected_name, created_at) VALUES (1, 'Brume', 0), (2, 'Solo', 0),
+                 (3, 'Lumen', 0);
+             INSERT INTO game_source (game_id, launcher, external_id) VALUES
+                 (1, 'gog', '1207'), (1, 'heroic', '1207'),
+                 (2, 'steam', '10'),
+                 (3, 'heroic', 'lumen'), (3, 'steam', '20');
+             INSERT INTO game_metadata (game_id, status, last_attempt_at) VALUES
+                 (1, 'unavailable', 0), (2, 'unavailable', 0), (3, 'unavailable', 0);",
+        )
+        .unwrap();
+        (GameId(1), GameId(2), GameId(3))
+    };
+    let store = Store::open(&path).unwrap();
+    assert_eq!(status(&store, solo).as_deref(), Some("unavailable"));
+    assert_eq!(
+        asked(&store, 0, &SOURCES),
+        Some((brume, Launcher::Heroic, "1207".into()))
+    );
+    store.note_metadata_attempt(brume, 0).unwrap();
+    // Steam, première source, avait répondu pour Lumen : reste Heroic.
+    assert_eq!(
+        asked(&store, 0, &SOURCES),
+        Some((steam_heroic, Launcher::Heroic, "lumen".into()))
+    );
 }
 
 fn tints(store: &Store) -> Vec<(Option<String>, Option<f64>, Option<f64>)> {

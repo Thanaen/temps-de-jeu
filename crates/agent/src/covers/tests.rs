@@ -536,3 +536,46 @@ fn covers_saved_by_an_older_version_get_their_tint_at_start() {
     assert!(chroma.is_some_and(|c| c > 0.15), "{chroma:?}");
     assert_eq!(tint_of(&setup.store, broken), (None, Some(0.0)));
 }
+
+/// Un jeu GOG installé par Heroic, que le relais ne connaît pas : il prend
+/// la jaquette que Heroic a en cache, sans attendre, et le relais n'est
+/// jamais redemandé.
+#[test]
+fn a_game_the_shop_does_not_know_takes_its_local_cover() {
+    let mut setup = Setup::new();
+    let brume = setup.game("Brume", Launcher::Gog, "1207");
+    setup
+        .store
+        .connection()
+        .execute(
+            "INSERT INTO game_source (game_id, launcher, external_id) VALUES (?1, 'heroic', '1207')",
+            [brume.0],
+        )
+        .unwrap();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&asked);
+    let fetch: Fetch = Arc::new(move |request: &MetadataRequest, _: &dyn Fn() -> bool| {
+        seen.lock().unwrap().push(request.launcher);
+        match request.launcher {
+            Launcher::Heroic => Ok(Fetched::Found(Metadata {
+                official_name: None,
+                cover: Some(Cover {
+                    bytes: JPEG.to_vec(),
+                    format: ImageFormat::Jpeg,
+                }),
+            })),
+            _ => Ok(Fetched::Unknown),
+        }
+    });
+    let mut covers = Covers::new(&setup.store, setup.covers_dir(), fetch);
+    assert!(settle(&mut covers, &setup.store, 1_000));
+    assert_eq!(setup.files(), [format!("{}-1000.jpg", brume.0)]);
+    assert_eq!(setup.name(brume), "Brume");
+    let mut restarted = Covers::new(
+        &setup.store,
+        setup.covers_dir(),
+        Arc::new(|_: &MetadataRequest, _: &dyn Fn() -> bool| Err("redemandé".into())),
+    );
+    assert!(!settle(&mut restarted, &setup.store, 30 * DAY_MS));
+    assert_eq!(*asked.lock().unwrap(), [Launcher::Gog, Launcher::Heroic]);
+}

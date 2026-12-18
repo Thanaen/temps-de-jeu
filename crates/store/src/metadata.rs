@@ -35,8 +35,12 @@ pub enum MetadataOutcome {
         official_name: Option<String>,
         cover: Option<SavedCover>,
     },
-    /// La boutique ne connaît pas le jeu. Jamais redemandé.
-    Unavailable,
+    /// Cette source ne connaît pas le jeu : elle n'est jamais redemandée.
+    /// Le jeu l'est aussitôt à sa source suivante, s'il en a une.
+    Unavailable {
+        launcher: Launcher,
+        external_id: String,
+    },
 }
 
 impl Store {
@@ -44,7 +48,8 @@ impl Store {
     /// en attente de suppression, jamais demandé, ou dont la dernière
     /// tentative a échoué il y a plus d'un jour (ou plus tard que
     /// maintenant, si l'horloge a reculé). Le plus ancien d'abord ; pour un
-    /// jeu connu de plusieurs, le premier de `launchers`.
+    /// jeu connu de plusieurs, le premier de `launchers` qui n'a pas dit
+    /// ignorer le jeu.
     pub fn next_metadata_request(
         &self,
         now_ms: i64,
@@ -73,7 +78,7 @@ impl Store {
                      JOIN game_source s ON s.game_id = g.id
                      LEFT JOIN game_metadata md ON md.game_id = g.id
                      WHERE g.merged_into IS NULL AND g.purge_after IS NULL
-                       AND s.launcher IN ({})
+                       AND s.launcher IN ({}) AND s.metadata_unknown = 0
                        AND (md.game_id IS NULL
                             OR (md.status = 'failed'
                                 -- Une tentative datée du futur : l'horloge a
@@ -128,7 +133,10 @@ impl Store {
                 official_name,
                 cover,
             } => ("fetched", official_name.as_deref(), cover.as_ref()),
-            MetadataOutcome::Unavailable => ("unavailable", None, None),
+            MetadataOutcome::Unavailable {
+                launcher,
+                external_id,
+            } => return self.set_unknown(game, *launcher, external_id, now_ms),
         };
         let file = cover.map(|cover| cover.file.as_str());
         let (hue, chroma) = cover.map_or((None, None), |cover| tint_columns(cover.tint));
@@ -146,6 +154,44 @@ impl Store {
             params![game.0, official_name, file, hue, chroma, status, now_ms],
         )?;
         Ok(changed > 0)
+    }
+
+    /// La source ne connaît pas le jeu : elle est marquée. Le jeu qui a une
+    /// autre source est redemandé aussitôt ; sinon, il n'est plus demandé.
+    fn set_unknown(
+        &self,
+        game: GameId,
+        launcher: Launcher,
+        external_id: &str,
+        now_ms: i64,
+    ) -> Result<bool> {
+        let tx = self.conn.unchecked_transaction()?;
+        let marked = tx.execute(
+            "UPDATE game_source SET metadata_unknown = 1
+             WHERE game_id = ?1 AND launcher = ?2 AND external_id = ?3",
+            params![game.0, launcher.as_str(), external_id],
+        )?;
+        if marked == 0 {
+            // Le jeu a disparu, ou cette source est partie avec une fusion.
+            tx.commit()?;
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT INTO game_metadata (game_id, status, last_attempt_at)
+             VALUES (?1, 'unavailable', ?2)
+             ON CONFLICT (game_id) DO UPDATE
+                 SET status = 'unavailable', last_attempt_at = excluded.last_attempt_at",
+            params![game.0, now_ms],
+        )?;
+        tx.execute(
+            "DELETE FROM game_metadata
+             WHERE game_id = ?1
+               AND EXISTS (SELECT 1 FROM game_source
+                           WHERE game_id = ?1 AND metadata_unknown = 0)",
+            [game.0],
+        )?;
+        tx.commit()?;
+        Ok(true)
     }
 
     /// Les jaquettes enregistrées par une version d'avant #115, dont la

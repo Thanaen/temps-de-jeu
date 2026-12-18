@@ -4,7 +4,9 @@
 //! demandé au relais du projet ; un jeu Lutris ou Heroic prend la jaquette
 //! que son launcher a déjà en cache sur la machine. Ce qui a été obtenu
 //! n'est jamais redemandé (SC-008) ; un échec l'est au plus une fois par
-//! jour.
+//! jour. Une source qui ne connaît pas le jeu n'est plus demandée : le jeu
+//! l'est aussitôt à sa source suivante (un jeu GOG que le relais ignore
+//! prend la jaquette que Heroic a en cache).
 //!
 //! Les jaquettes vont dans le dossier `covers` des données, nommées par
 //! l'identifiant du jeu et l'heure de leur arrivée ; la base n'en garde que
@@ -236,7 +238,10 @@ impl Covers {
 
     fn keep(&self, store: &Store, request: &MetadataRequest, answer: Answer, now_ms: i64) -> bool {
         let outcome = match answer {
-            Ok((Fetched::Unknown, _)) => MetadataOutcome::Unavailable,
+            Ok((Fetched::Unknown, _)) => MetadataOutcome::Unavailable {
+                launcher: request.launcher,
+                external_id: request.external_id.clone(),
+            },
             Ok((Fetched::Found(found), tint)) => {
                 match self.save_cover(request.game, found.cover, now_ms) {
                     Ok(file) => MetadataOutcome::Fetched {
