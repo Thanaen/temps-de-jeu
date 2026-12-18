@@ -52,7 +52,7 @@ fn nothing_but_settings_and_app_state_survives() {
     );
     h.store.set_internet_access(false).unwrap();
     h.store
-        .set_app_state("prior_time_imported_at", "12")
+        .set_app_state("prior_time_pending", "steam")
         .unwrap();
     assert!(h.read.has_data().unwrap());
 
@@ -65,9 +65,10 @@ fn nothing_but_settings_and_app_state_survives() {
         assert_eq!(rows(conn, &table) > 0, kept, "table {table}");
     }
     assert!(!h.store.internet_access().unwrap());
-    assert!(
-        h.store.prior_time_imported().unwrap(),
-        "FR-032 : pas de réimport"
+    assert_eq!(
+        h.store.prior_time_to_read().unwrap(),
+        None,
+        "FR-032 : pas d'import après l'effacement, même en attente"
     );
     assert!(!h.read.has_data().unwrap());
     assert_eq!(h.store.next_purge_at().unwrap(), None);

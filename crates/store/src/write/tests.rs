@@ -459,7 +459,7 @@ fn prior_time_joins_the_game_of_its_title_and_is_marked_once() {
         ("Hades".to_owned(), prior(Launcher::Gog, "1207664663", 30)),
         ("Celeste".to_owned(), prior(Launcher::Steam, "504230", 600)),
     ];
-    store.import_prior_time(&times, 5).unwrap();
+    store.import_prior_time(&times, &[], 5).unwrap();
     assert!(store.prior_time_imported().unwrap());
     let expected = vec![
         ("Celeste".to_owned(), "steam".to_owned(), 36_000_000),
@@ -485,7 +485,7 @@ fn prior_time_joins_the_game_of_its_title_and_is_marked_once() {
 
     // Déjà fait : un second appel ne change rien.
     let later = [("Hades".to_owned(), prior(Launcher::Steam, "1145360", 900))];
-    store.import_prior_time(&later, 9).unwrap();
+    store.import_prior_time(&later, &[], 9).unwrap();
     assert_eq!(prior_rows(&store), expected);
     assert_eq!(
         store
@@ -496,10 +496,41 @@ fn prior_time_joins_the_game_of_its_title_and_is_marked_once() {
     );
 }
 
+/// Un launcher illisible au premier import (sa base verrouillée) reste à
+/// importer : les autres sont faits, lui seul est repris plus tard.
+#[test]
+fn a_launcher_unreadable_at_import_stays_pending_alone() {
+    let (_dir, mut store) = store();
+    assert_eq!(
+        store.prior_time_to_read().unwrap(),
+        Some(Launcher::ALL.to_vec())
+    );
+    let steam = [("Hades".to_owned(), prior(Launcher::Steam, "1145360", 90))];
+    store
+        .import_prior_time(&steam, &[Launcher::Gog], 5)
+        .unwrap();
+    assert!(!store.prior_time_imported().unwrap());
+    assert_eq!(
+        store.prior_time_to_read().unwrap(),
+        Some(vec![Launcher::Gog])
+    );
+    let gog = [("Celeste".to_owned(), prior(Launcher::Gog, "1207664663", 30))];
+    store.import_prior_time(&gog, &[], 9).unwrap();
+    assert!(store.prior_time_imported().unwrap());
+    assert_eq!(store.prior_time_to_read().unwrap(), None);
+    assert_eq!(
+        prior_rows(&store),
+        [
+            ("Celeste".to_owned(), "gog".to_owned(), 1_800_000),
+            ("Hades".to_owned(), "steam".to_owned(), 5_400_000),
+        ]
+    );
+}
+
 #[test]
 fn an_import_with_nothing_still_marks_it_done() {
     let (_dir, mut store) = store();
-    store.import_prior_time(&[], 7).unwrap();
+    store.import_prior_time(&[], &[], 7).unwrap();
     assert!(store.prior_time_imported().unwrap());
     assert!(prior_rows(&store).is_empty());
 }
@@ -524,7 +555,7 @@ fn prior_time_leaves_out_what_was_already_measured_through_that_launcher() {
         ("Hades".to_owned(), prior(Launcher::Steam, "1145360", 90)),
         ("Hades".to_owned(), prior(Launcher::Gog, "1207664663", 15)),
     ];
-    store.import_prior_time(&times, 5).unwrap();
+    store.import_prior_time(&times, &[], 5).unwrap();
     assert_eq!(
         prior_rows(&store),
         [
@@ -550,6 +581,7 @@ fn prior_time_all_measured_already_writes_nothing() {
     store
         .import_prior_time(
             &[("Hades".to_owned(), prior(Launcher::Steam, "1145360", 59))],
+            &[],
             5,
         )
         .unwrap();

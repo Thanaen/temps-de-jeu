@@ -2,18 +2,43 @@
 
 use std::collections::BTreeMap;
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 use tdj_core::identity::{KnownGame, Title, find_game};
 use tdj_core::launcher::PriorPlaytime;
 use tdj_core::model::{
     Detection, GameId, Launcher, Precision, ProgramId, ProgramState, SessionId, SourceKind,
 };
 
-use crate::{Error, Result, Store};
+use crate::{Error, Result, Store, set_app_state};
 
 /// Clé de `app_state` posée par l'import du temps des launchers (FR-032) :
 /// il n'a lieu qu'une fois, et pas après « Tout effacer ».
 const PRIOR_TIME_IMPORTED: &str = "prior_time_imported_at";
+/// Les launchers dont le temps n'a pas pu être lu à l'import, séparés par
+/// des virgules : relus au démarrage suivant. Jamais posée avec la marque.
+const PRIOR_TIME_PENDING: &str = "prior_time_pending";
+
+/// Ferme un import du temps des launchers resté en attente : « Tout
+/// effacer » ne laisse pas revenir le temps d'un launcher lu plus tard.
+pub(crate) fn close_prior_time(tx: &Transaction) -> Result<()> {
+    tx.execute(
+        "UPDATE app_state SET key = ?1, value = CAST(unixepoch('subsec') * 1000 AS INTEGER)
+         WHERE key = ?2",
+        [PRIOR_TIME_IMPORTED, PRIOR_TIME_PENDING],
+    )?;
+    Ok(())
+}
+
+fn encode_launchers(launchers: &[Launcher]) -> String {
+    let names: Vec<&str> = launchers.iter().map(|launcher| launcher.as_str()).collect();
+    names.join(",")
+}
+
+/// Un nom inconnu (écrit par une version plus récente) est ignoré : cette
+/// version ne saurait pas lire ce launcher.
+fn decode_launchers(list: &str) -> Vec<Launcher> {
+    list.split(',').filter_map(Launcher::parse).collect()
+}
 
 /// Un programme tel que la base le connaît.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,21 +119,38 @@ impl Store {
         Ok(id)
     }
 
-    /// L'import du temps des launchers (FR-032) a-t-il déjà eu lieu ?
+    /// L'import du temps des launchers (FR-032) a-t-il déjà eu lieu pour
+    /// tous les launchers ?
     pub fn prior_time_imported(&self) -> Result<bool> {
         Ok(self.app_state(PRIOR_TIME_IMPORTED)?.is_some())
+    }
+
+    /// Les launchers dont le temps reste à importer (FR-032) : tous avant le
+    /// premier import, ceux qui y étaient illisibles ensuite ; `None` une
+    /// fois l'import fait.
+    pub fn prior_time_to_read(&self) -> Result<Option<Vec<Launcher>>> {
+        if self.prior_time_imported()? {
+            return Ok(None);
+        }
+        Ok(Some(match self.app_state(PRIOR_TIME_PENDING)? {
+            None => Launcher::ALL.to_vec(),
+            Some(list) => decode_launchers(&list),
+        }))
     }
 
     /// Temps antérieur des launchers (FR-032), avec le nom du jeu chez son
     /// launcher : chaque titre rejoint son jeu, ou en crée un, et son temps
     /// s'écrit à part des sessions, en une transaction qui pose aussi la
-    /// marque. Déjà fait, il ne fait rien. Le total d'un launcher compte aussi
-    /// les heures que Temps de Jeu a déjà mesurées pour ce jeu par ce launcher
-    /// (installation d'avant l'import) : elles en sont retirées, pour ne pas
+    /// marque. `pending` liste les launchers qui n'ont pas pu être lus :
+    /// l'import reste ouvert pour eux seuls. Déjà fait, il ne fait rien. Le
+    /// total d'un launcher compte aussi les heures que Temps de Jeu a déjà
+    /// mesurées pour ce jeu par ce launcher (installation d'avant l'import,
+    /// ou depuis qu'il est en attente) : elles en sont retirées, pour ne pas
     /// les compter deux fois.
     pub fn import_prior_time(
         &mut self,
         times: &[(String, PriorPlaytime)],
+        pending: &[Launcher],
         now_ms: i64,
     ) -> Result<()> {
         let tx = self.conn.transaction()?;
@@ -151,10 +193,12 @@ impl Store {
                 )?;
             }
         }
-        tx.execute(
-            "INSERT INTO app_state (key, value) VALUES (?1, ?2)",
-            params![PRIOR_TIME_IMPORTED, now_ms.to_string()],
-        )?;
+        if pending.is_empty() {
+            set_app_state(&tx, PRIOR_TIME_IMPORTED, &now_ms.to_string())?;
+            tx.execute("DELETE FROM app_state WHERE key = ?1", [PRIOR_TIME_PENDING])?;
+        } else {
+            set_app_state(&tx, PRIOR_TIME_PENDING, &encode_launchers(pending))?;
+        }
         tx.commit()?;
         Ok(())
     }
