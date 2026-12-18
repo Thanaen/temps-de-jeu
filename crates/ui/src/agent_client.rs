@@ -76,8 +76,8 @@ impl Retry {
 
 /// Rejoint l'agent (en le lançant avec `launch` s'il ne répond pas), puis
 /// poste son état dans `events`. À lancer dans son fil : il ne rend la main
-/// que quand plus personne n'écoute `events`, ou si l'agent parle un autre
-/// protocole.
+/// que quand plus personne n'écoute `events`, si l'agent parle un autre
+/// protocole, ou tout de suite si le dossier de données est introuvable.
 pub fn run(launch: impl FnOnce() -> io::Result<()>, app_version: &str, events: &Sender<FeedEvent>) {
     match tdj_store::data_dir() {
         Ok(dir) => {
