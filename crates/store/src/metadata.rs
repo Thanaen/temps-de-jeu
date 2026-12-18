@@ -46,48 +46,37 @@ impl Store {
         now_ms: i64,
         launchers: &[Launcher],
     ) -> Result<Option<MetadataRequest>> {
-        if launchers.is_empty() {
-            return Ok(None);
-        }
-        // Des noms de launcher, constants : rien de l'extérieur dans la requête.
+        // Les launchers en tableau JSON : leur rang est la clé de `json_each`.
         let names = launchers
             .iter()
-            .map(|l| format!("'{}'", l.as_str()))
-            .collect::<Vec<_>>();
-        let rank = names
-            .iter()
-            .enumerate()
-            .map(|(i, name)| format!("WHEN {name} THEN {i}"))
-            .collect::<Vec<_>>()
-            .join(" ");
+            .map(|l| l.as_str())
+            .collect::<serde_json::Value>()
+            .to_string();
         let row = self
             .conn
-            .query_row(
-                &format!(
-                    "SELECT g.id, s.launcher, s.external_id
-                     FROM game g
-                     JOIN game_source s ON s.game_id = g.id
-                     LEFT JOIN game_metadata md ON md.game_id = g.id
-                     WHERE g.merged_into IS NULL AND g.purge_after IS NULL
-                       AND s.launcher IN ({}) AND s.metadata_unknown = 0
-                       AND (md.game_id IS NULL
-                            OR (md.status = 'failed'
-                                -- Une tentative datée du futur : l'horloge a
-                                -- reculé depuis, on ne l'attend pas.
-                                AND (md.last_attempt_at <= ?1 OR md.last_attempt_at > ?2)))
-                     ORDER BY g.id, CASE s.launcher {rank} END
-                     LIMIT 1",
-                    names.join(", ")
-                ),
-                params![now_ms - RETRY_AFTER_MS, now_ms],
-                |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                    ))
-                },
-            )
+            .prepare_cached(
+                "SELECT g.id, s.launcher, s.external_id
+                 FROM game g
+                 JOIN game_source s ON s.game_id = g.id
+                 JOIN json_each(?3) wanted ON wanted.value = s.launcher
+                 LEFT JOIN game_metadata md ON md.game_id = g.id
+                 WHERE g.merged_into IS NULL AND g.purge_after IS NULL
+                   AND s.metadata_unknown = 0
+                   AND (md.game_id IS NULL
+                        OR (md.status = 'failed'
+                            -- Une tentative datée du futur : l'horloge a
+                            -- reculé depuis, on ne l'attend pas.
+                            AND (md.last_attempt_at <= ?1 OR md.last_attempt_at > ?2)))
+                 ORDER BY g.id, wanted.key
+                 LIMIT 1",
+            )?
+            .query_row(params![now_ms - RETRY_AFTER_MS, now_ms, names], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
             .optional()?;
         Ok(row.and_then(|(game, launcher, external_id)| {
             Some(MetadataRequest {

@@ -86,7 +86,8 @@ for run in $(seq "$RUNS"); do
     # Mémoire résidente à la fin, répartie sans recouvrement (docs/perf/memoire-agent.md) :
     # code de l'exécutable, ses autres pages (données en lecture seule, relogées,
     # modifiables), autres fichiers (bibliothèques surtout), mémoire anonyme (tas, piles).
-    parts=$(awk -v exe="$(readlink -f "$(command -v "$BIN")")" '
+    exe=$(readlink /proc/"$agent"/exe)
+    parts=$(awk -v exe="${exe% (deleted)}" '
         /^[0-9a-f]+-[0-9a-f]+ / {
             perm = $2; name = ""
             if (index($0, "/")) { name = substr($0, index($0, "/")); sub(/ \(deleted\)$/, "", name) }
@@ -97,7 +98,7 @@ for run in $(seq "$RUNS"); do
             else anon += $2
         }
         END { print code + 0, data + 0, libs + 0, anon + 0 }' /proc/"$agent"/smaps)
-    [ "${parts%% *}" != 0 ] || { echo "exécutable introuvable dans /proc/$agent/smaps : $BIN" >&2; exit 1; }
+    [ "${parts%% *}" != 0 ] || { echo "exécutable introuvable dans /proc/$agent/smaps : ${exe% (deleted)}" >&2; exit 1; }
     kill "$agent"
     wait "$agent" 2>/dev/null || true
     agent=
