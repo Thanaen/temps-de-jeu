@@ -98,7 +98,7 @@ for run in $(seq "$RUNS"); do
             else anon += $2
         }
         END { print code + 0, data + 0, libs + 0, anon + 0 }' /proc/"$agent"/smaps)
-    [ "${parts%% *}" != 0 ] || { echo "exécutable introuvable dans /proc/$agent/smaps : $BIN" >&2; exit 1; }
+    [ "${parts%% *}" != 0 ] || { echo "exécutable introuvable dans /proc/$agent/smaps : ${exe% (deleted)}" >&2; exit 1; }
     kill "$agent"
     wait "$agent" 2>/dev/null || true
     agent=

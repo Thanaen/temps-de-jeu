@@ -47,9 +47,11 @@ impl Store {
         launchers: &[Launcher],
     ) -> Result<Option<MetadataRequest>> {
         // Les launchers en tableau JSON : leur rang est la clé de `json_each`.
-        let names =
-            serde_json::to_string(&launchers.iter().map(|l| l.as_str()).collect::<Vec<_>>())
-                .expect("des noms de launcher s'écrivent toujours en JSON");
+        let names = launchers
+            .iter()
+            .map(|l| l.as_str())
+            .collect::<serde_json::Value>()
+            .to_string();
         let row = self
             .conn
             .prepare_cached(

@@ -40,10 +40,10 @@ pub enum FeedEvent {
     /// Une écriture a touché les stats : les écrans relisent leurs agrégats.
     DataChanged,
     /// La liaison est perdue. Après `AgentGone`, le fil retente de se
-    /// connecter : si l'agent revient, `DataChanged` puis `Live` suivent.
-    /// `ProtocolMismatch` est le dernier événement du fil, comme `AgentGone`
-    /// quand le dossier de données est introuvable : sans lui, pas d'adresse
-    /// où joindre l'agent, et le fil s'arrête sans retenter.
+    /// connecter : si l'agent revient, `DataChanged` puis `Live` suivent ;
+    /// sauf si le dossier de données est introuvable (pas d'adresse où
+    /// joindre l'agent). Ce `AgentGone`-là, comme `ProtocolMismatch`, est le
+    /// dernier événement du fil.
     Closed(Loss),
 }
 
