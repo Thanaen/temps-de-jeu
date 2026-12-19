@@ -146,7 +146,9 @@ impl Store {
     /// total d'un launcher compte aussi les heures que Temps de Jeu a déjà
     /// mesurées pour ce jeu par ce launcher (installation d'avant l'import,
     /// ou depuis qu'il est en attente) : elles en sont retirées, pour ne pas
-    /// les compter deux fois.
+    /// les compter deux fois. S'y ajoutent les sessions que rien ne rattache
+    /// à un launcher (programme promu après coup, ou tranché par
+    /// l'utilisateur) quand ce launcher est le seul du jeu.
     pub fn import_prior_time(
         &mut self,
         times: &[(String, PriorPlaytime)],
@@ -180,8 +182,23 @@ impl Store {
         for ((game, launcher), total_ms) in totals {
             let measured: i64 = tx.query_row(
                 "SELECT COALESCE(SUM(launched_ms), 0) FROM session
-                 WHERE origin_game_id = ?1 AND detection = ?2",
-                params![game, Detection::Launcher(launcher).to_text()],
+                 WHERE origin_game_id = ?1
+                   AND (detection = ?2
+                        OR (detection IN (?3, ?4)
+                            AND NOT EXISTS (
+                                SELECT 1 FROM game_source
+                                WHERE game_id = ?1
+                                  AND launcher NOT IN (?5, ?6, ?7, ?8))))",
+                params![
+                    game,
+                    Detection::Launcher(launcher).to_text(),
+                    Detection::Heuristic.to_text(),
+                    Detection::User.to_text(),
+                    launcher.as_str(),
+                    SourceKind::Catalog.as_str(),
+                    SourceKind::Emulator.as_str(),
+                    SourceKind::Manual.as_str(),
+                ],
                 |row| row.get(0),
             )?;
             let total_ms = total_ms.saturating_sub(measured);
