@@ -140,6 +140,13 @@ impl Popovers {
         match report {
             Report::Shown { after, at, .. } => {
                 self.speed = if after > SLOW {
+                    // Le seul délai mesuré sur le matériel des utilisateurs
+                    // (docs/perf/popover.md).
+                    crate::report(format!(
+                        "popover à l'écran en {} ms (seuil {} ms)",
+                        after.as_millis(),
+                        SLOW.as_millis()
+                    ));
                     self.speed.after_slow(at)
                 } else {
                     Speed::Quick
@@ -151,6 +158,7 @@ impl Popovers {
                 }
                 // Fermé sans jamais être à l'écran : planté, ou trop lent.
                 if !shown {
+                    crate::report("popover fermé sans être venu à l'écran");
                     self.speed = self.speed.after_slow(at);
                 }
             }
