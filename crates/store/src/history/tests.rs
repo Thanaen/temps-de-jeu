@@ -167,6 +167,34 @@ fn the_sessions_of_a_day_come_in_order_under_their_game() {
     assert!(friday.iter().all(|s| !s.is_open));
 }
 
+/// La session restée ouverte se lit avec la période où elle compte, quel
+/// que soit le jour choisi : l'écran fait avancer ce jour-là.
+#[test]
+fn a_period_lists_its_open_sessions_whatever_the_day_chosen() {
+    let history = history();
+    history.sql(
+        "UPDATE session SET is_open = 1 WHERE origin_game_id = ?1 AND local_date = '2026-12-04'",
+        [history.asterie.0],
+    );
+    let december = month(
+        &history,
+        date(2026, 12, 1),
+        HistoryDetail::Day(noon().date()),
+    );
+    let open: Vec<_> = december
+        .open
+        .iter()
+        .map(|o| (o.date.to_string(), half_hours(o.active)))
+        .collect();
+    assert_eq!(open, [("2026-12-04".to_owned(), 4)]);
+    assert_eq!(
+        december.open[0].started_at.to_string(),
+        "2026-12-04T20:00:00Z"
+    );
+    let november = month(&history, date(2026, 11, 1), HistoryDetail::Games);
+    assert!(november.open.is_empty());
+}
+
 #[test]
 fn a_merged_game_shows_under_the_game_that_absorbed_it() {
     let history = history();

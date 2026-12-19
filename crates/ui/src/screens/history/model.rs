@@ -131,9 +131,11 @@ pub struct HistoryView<'a> {
     pub compare: Option<Gap>,
 }
 
-/// Ce que la session en cours ajoute à aujourd'hui.
+/// Ce que la session en cours ajoute, depuis le dernier point de contrôle,
+/// au jour où elle compte (FR-054).
 struct Ahead<'a> {
     live: &'a LiveNow,
+    day: Date,
     by: Duration,
 }
 
@@ -156,23 +158,38 @@ impl<'a> HistoryView<'a> {
         today: Date,
     ) -> HistoryView<'a> {
         let range = Range::new(period.tracking_start, today);
-        let in_period = period.first <= today && today <= period.last;
-        let store_today = day_total(period, today);
-        // Le direct n'ajoute rien hors d'une session, ni d'un message d'un
-        // autre jour, ni d'une session commencée un autre jour.
-        let ahead = live.filter(|_| in_period).and_then(|live| {
-            live.current.as_ref()?;
-            let counted = live.on == Some(today) && live.session_started_on == Some(today);
-            counted.then(|| Ahead {
-                live,
-                by: Duration::from_millis(live.today_active_ms.max(0) as u64)
-                    .saturating_sub(store_today),
-            })
+        // Le direct n'ajoute rien hors d'une session, ni hors de la période.
+        let ahead = live.and_then(|live| {
+            let current = live.current.as_ref()?;
+            let (day, by) = if live.on == Some(today) && live.session_started_on == Some(today) {
+                // Le total du jour de l'agent compte aussi les autres jeux
+                // ouverts ensemble.
+                let by = Duration::from_millis(live.today_active_ms.max(0) as u64)
+                    .saturating_sub(day_total(period, today));
+                (today, by)
+            } else {
+                // Commencée un autre jour (passé minuit) : ce qu'elle a
+                // mesuré depuis son dernier point de contrôle.
+                let open = period
+                    .open
+                    .iter()
+                    .find(|o| o.started_at.as_millisecond() == current.session_started_at)?;
+                let by = Duration::from_millis(current.active_ms.max(0) as u64)
+                    .saturating_sub(open.active);
+                (open.date, by)
+            };
+            (period.first <= day && day <= period.last).then_some(Ahead { live, day, by })
         });
-        let by = ahead.as_ref().map_or(Duration::ZERO, |a| a.by);
+        let (ahead_day, by) = ahead
+            .as_ref()
+            .map_or((None, Duration::ZERO), |a| (Some(a.day), a.by));
         let played = |date: Date| {
             let stored = day_total(period, date);
-            if date == today { stored + by } else { stored }
+            if Some(date) == ahead_day {
+                stored + by
+            } else {
+                stored
+            }
         };
         let slots = match view {
             View::Week | View::Month => days(period.first, period.last)
@@ -194,11 +211,11 @@ impl<'a> HistoryView<'a> {
                         .filter(|d| d.date >= first && d.date <= last)
                         .map(|d| d.active)
                         .sum();
-                    let current = first <= today && today <= last;
+                    let ahead = ahead_day.is_some_and(|day| first <= day && day <= last);
                     Slot {
                         date: first,
-                        active: measured.then(|| if current { stored + by } else { stored }),
-                        current,
+                        active: measured.then(|| if ahead { stored + by } else { stored }),
+                        current: first <= today && today <= last,
                         selected: false,
                     }
                 })
@@ -213,8 +230,7 @@ impl<'a> HistoryView<'a> {
                     && measuring.is_some_and(|c| {
                         session.started_at.as_millisecond() == c.session_started_at
                     });
-                // L'avance n'existe que pour une session commencée
-                // aujourd'hui : c'est alors celle-ci.
+                // L'avance est celle de la session en cours : c'est celle-ci.
                 let extra = if ongoing { by } else { Duration::ZERO };
                 Row {
                     session,
