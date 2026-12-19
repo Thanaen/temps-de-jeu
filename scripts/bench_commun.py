@@ -2,15 +2,25 @@
 bench-interface.sh, bench-popover.sh) : un dossier de données neuf, une base décalée jusqu'à
 aujourd'hui, Xvfb, et le jeu Steam factice de bench-agent.sh."""
 
+import contextlib
 import datetime as dt
 import os
 import shutil
 import signal
 import sqlite3
 import subprocess
+import tempfile
 import time
 
 QUIET = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+# Le jour de l'app, pour décaler l'historique jusqu'à aujourd'hui.
+os.environ["TZ"] = "Europe/Paris"
+time.tzset()
+
+
+def ms(seconds):
+    return f"{seconds * 1000:.0f}"
 
 
 def wait_for(probe, limit=15.0):
@@ -120,3 +130,24 @@ def stop(procs, tmp, data):
     while agents(data) and time.monotonic() < deadline:
         time.sleep(0.05)
     shutil.rmtree(tmp, ignore_errors=True)
+
+
+@contextlib.contextmanager
+def banc(prefix, binary, base, *, agent=True, game=False):
+    """Une exécution dans un dossier neuf : Xvfb, puis le jeu factice si
+    `game`, puis l'agent si `agent`. Rend `(env, data, procs)`, Xvfb en tête
+    de `procs` ; ce que le banc y ajoute est arrêté avec le reste, et le
+    dossier effacé, à la sortie."""
+    tmp = tempfile.mkdtemp(prefix=prefix)
+    data = f"{tmp}/data"
+    procs = []
+    try:
+        data, env = prepare(tmp, base)
+        procs.append(start_xvfb(env))
+        if game:
+            procs.append(fake_steam_game(env))
+        if agent:
+            procs.append(start_agent(binary, env, data))
+        yield env, data, procs
+    finally:
+        stop(procs, tmp, data)

@@ -26,15 +26,13 @@ BASE=$2
 [ "$BASE" = vide ] || BASE=$(realpath "$BASE")
 
 exec python3 -I - "$(dirname "$(realpath "$0")")" "$BIN" "$BASE" "$3" "${4:-3}" "${5:-60}" <<'PY'
-import os, sqlite3, statistics, subprocess, sys, tempfile, time
+import os, sqlite3, statistics, subprocess, sys, time
 
 sys.dont_write_bytecode = True  # rien à écrire dans scripts/
 sys.path.insert(0, sys.argv.pop(1))
-from bench_commun import QUIET, fake_steam_game, prepare, start_agent, start_xvfb, stop  # noqa: E402
+from bench_commun import QUIET, banc  # noqa: E402
 
 BIN, BASE, SCENARIO, RUNS, SECONDS = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), float(sys.argv[5])
-os.environ["TZ"] = "Europe/Paris"  # le jour de l'app, pour décaler l'historique
-time.tzset()
 WARMUP = 15.0
 
 
@@ -60,16 +58,8 @@ def sample(pid):
 
 
 def run():
-    tmp = tempfile.mkdtemp(prefix="tdj-interface-")
-    data = f"{tmp}/data"
-    procs = []
-    try:
-        data, env = prepare(tmp, BASE)
-        xvfb = start_xvfb(env)
-        procs.append(xvfb)
-        if SCENARIO == "jeu":
-            procs.append(fake_steam_game(env))
-        procs.append(start_agent(BIN, env, data))
+    with banc("tdj-interface-", BIN, BASE, game=SCENARIO == "jeu") as (env, data, procs):
+        xvfb = procs[0]
         ui = subprocess.Popen([BIN], env=env, **QUIET)
         procs.append(ui)
         time.sleep(WARMUP)
@@ -87,8 +77,6 @@ def run():
         per_min = lambda a, b: (b - a) * 60 / span
         return (100 * (u1[0] - u0[0]) / 1e9 / span, per_min(u0[1], u1[1]), per_min(u0[2], u1[2]),
                 100 * (x1[0] - x0[0]) / 1e9 / span, per_min(x0[1], x1[1]))
-    finally:
-        stop(procs, tmp, data)
 
 
 NAMES = ("interface % CPU", "interface réveils/min", "fil principal réveils/min",
