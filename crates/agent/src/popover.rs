@@ -80,6 +80,14 @@ enum Last {
     },
 }
 
+/// Une ouverture au-delà de [`SLOW`], que [`Launcher`] note au journal : le
+/// seul délai mesuré sur le matériel des utilisateurs (docs/perf/popover.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Slow {
+    Late(Duration),
+    NeverShown,
+}
+
 /// L'état du popover, sans processus : ce que décident chaque clic et chaque
 /// rapport.
 #[derive(Debug, Default)]
@@ -136,23 +144,28 @@ impl Popovers {
         }
     }
 
-    pub fn report(&mut self, report: Report) {
-        match report {
+    /// Rend l'ouverture lente que l'événement révèle, s'il y en a une.
+    pub fn report(&mut self, event: Report) -> Option<Slow> {
+        match event {
             Report::Shown { after, at, .. } => {
-                self.speed = if after > SLOW {
-                    self.speed.after_slow(at)
+                if after > SLOW {
+                    self.speed = self.speed.after_slow(at);
+                    Some(Slow::Late(after))
                 } else {
-                    Speed::Quick
-                };
+                    self.speed = Speed::Quick;
+                    None
+                }
             }
             Report::Exited { id, at, shown } => {
                 if matches!(self.last, Last::Open { id: open, .. } if open == id) {
                     self.last = Last::Closed { at };
                 }
                 // Fermé sans jamais être à l'écran : planté, ou trop lent.
-                if !shown {
-                    self.speed = self.speed.after_slow(at);
+                if shown {
+                    return None;
                 }
+                self.speed = self.speed.after_slow(at);
+                Some(Slow::NeverShown)
             }
         }
     }
@@ -199,7 +212,8 @@ impl Launcher {
                     Err(e) => {
                         report(format!("ouverture du popover : {e}"));
                         let at = Instant::now();
-                        self.state.report(Report::Exited {
+                        // Déjà noté au journal, avec sa cause.
+                        let _ = self.state.report(Report::Exited {
                             id,
                             at,
                             shown: false,
@@ -210,8 +224,16 @@ impl Launcher {
         }
     }
 
-    pub fn report(&mut self, report: Report) {
-        self.state.report(report);
+    pub fn report(&mut self, event: Report) {
+        match self.state.report(event) {
+            None => {}
+            Some(Slow::Late(after)) => report(format!(
+                "popover à l'écran en {} ms (seuil {} ms)",
+                after.as_millis(),
+                SLOW.as_millis()
+            )),
+            Some(Slow::NeverShown) => report("popover fermé sans être venu à l'écran"),
+        }
     }
 
     /// Voir [`Popovers::native`]. Sans exécutable connu, chaque ouverture

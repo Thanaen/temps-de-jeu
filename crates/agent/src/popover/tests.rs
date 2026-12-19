@@ -80,7 +80,10 @@ fn a_late_report_of_an_old_popover_does_not_close_the_new_one() {
 fn two_slow_openings_in_a_row_hand_over_to_the_native_menu() {
     let t = Instant::now();
     let mut popovers = Popovers::default();
-    popovers.report(shown(0, LATE, t));
+    assert_eq!(
+        popovers.report(shown(0, LATE, t)),
+        Some(Slow::Late(Duration::from_millis(LATE)))
+    );
     assert!(!popovers.native(t));
     popovers.report(shown(1, LATE, t));
     assert!(popovers.native(t));
@@ -91,7 +94,7 @@ fn a_quick_opening_resets_the_count() {
     let t = Instant::now();
     let mut popovers = Popovers::default();
     popovers.report(shown(0, LATE, t));
-    popovers.report(shown(1, 120, t));
+    assert_eq!(popovers.report(shown(1, 120, t)), None);
     popovers.report(shown(2, LATE, t));
     assert!(!popovers.native(t));
 }
@@ -105,7 +108,7 @@ fn popovers_that_never_show_count_as_slow() {
         at: t,
         shown: false,
     };
-    popovers.report(crashed(0));
+    assert_eq!(popovers.report(crashed(0)), Some(Slow::NeverShown));
     assert!(!popovers.native(t));
     popovers.report(crashed(1));
     assert!(popovers.native(t));
