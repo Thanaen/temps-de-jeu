@@ -1,6 +1,6 @@
 # Délai d'apparition du popover
 
-Passage performance du 2026-12-19. Secteur : le temps entre le clic sur l'icône de la zone de notification et le popover à l'écran. Budget : 300 ms (`SLOW`, research.md R2). Au-delà, deux fois de suite, l'agent montre le menu natif à la place pendant une heure.
+Passage performance du 2026-12-19 (#155). Secteur : le temps entre le clic sur l'icône de la zone de notification et le popover à l'écran. Budget : 300 ms (`SLOW`, research.md R2). Au-delà, deux fois de suite, l'agent montre le menu natif à la place pendant une heure.
 
 Le popover est un nouveau processus à chaque ouverture (`temps-de-jeu --popover`). L'agent mesure son délai du lancement à la ligne `shown`, que le popover écrit à sa première image.
 
@@ -23,7 +23,7 @@ Conditions : conteneur Linux, 4 cœurs Xeon à 2,1 GHz, build release, sans autr
 | vide | repos | 244, 222, 224 ms | 192 ms (167 – 205) | 0 sur 27 |
 
 - Les ouvertures suivantes tiennent le seuil avec 35 à 100 ms de marge. Deux passes du même cas diffèrent de 10 % : c'est le bruit du banc.
-- La première ouverture d'une série coûte 30 à 80 ms de plus. Chaque série part d'un dossier personnel neuf, donc d'un cache de shaders de Mesa vide (`~/.cache/mesa_shader_cache`) : le rendu logiciel compile alors ses pipelines. Deux fois sur 12, elle dépasse les 300 ms. Une seule ouverture ne fait pas basculer sur le menu natif : il en faut deux de suite.
+- La première ouverture d'une série coûte 20 à 80 ms de plus. Chaque série part d'un dossier personnel neuf, donc d'un cache de shaders de Mesa vide (`~/.cache/mesa_shader_cache`) : le rendu logiciel compile alors ses pipelines. Deux fois sur 12, elle dépasse les 300 ms. Une seule ouverture ne fait pas basculer sur le menu natif : il en faut deux de suite.
 - La taille de l'historique et la partie en cours ne changent presque rien.
 - Une ouverture isolée a pris 4,9 s, juste après une compilation release qui avait écrit plusieurs Go. Elle ne s'est pas reproduite dans les 15 séries suivantes, ni avec un exécutable copié sans passer par le cache disque.
 
@@ -47,10 +47,12 @@ La part de l'app (connexion à l'agent, lecture de la base, état du popover) ti
 - l'initialisation du rendu Vulkan et la compilation des pipelines en logiciel, propres à ce banc ;
 - la lecture des polices par cosmic-text : il rouvre chaque fichier de police pour chaque combinaison famille et graisse, et ce coût est propre à Linux.
 
+Inter n'est pas une police de l'app (elle embarque Instrument Sans et Azeret Mono) : c'est une police du système de ce conteneur, en de nombreuses graisses. Ce coût dépend donc des polices installées sur la machine.
+
 Sous Windows (DirectX, DirectWrite) et macOS (Metal, Core Text), ces deux étapes passent par d'autres chemins.
 
-## Conclusion
+## Décision
 
-Aucun changement de code ne peut gagner 20 % côté app : sa part est de quelques millisecondes sur environ 200. Le seuil de 300 ms est tenu sous Linux en rendu logiciel. Le délai réel reste à mesurer sur Windows et macOS, sur matériel.
+Aucun changement de code ne peut atteindre le gain de 20 % que demande la méthode ([README](README.md)) côté app : sa part est de quelques millisecondes sur environ 200. Le seuil de 300 ms est tenu sous Linux en rendu logiciel. Le délai réel reste à mesurer sur Windows et macOS, sur matériel.
 
-Pour avoir ces mesures, l'agent note désormais dans son journal chaque ouverture au-delà du seuil (« popover à l'écran en … ms ») et chaque popover fermé avant d'être venu à l'écran. Ce sont les deux cas qui font basculer sur le menu natif.
+Pour s'en approcher, l'agent note désormais chaque ouverture au-delà du seuil (« popover à l'écran en … ms ») et chaque popover fermé avant d'être venu à l'écran. Ce sont les deux cas qui font basculer sur le menu natif. Ces lignes vont sur la sortie d'erreur, invisible dans un build Windows, et dans le journal du build perso du mainteneur ([docs/perso.md](../perso.md)) : c'est de là que viendront les premiers délais sur matériel. Les ouvertures sous le seuil ne sont pas notées.

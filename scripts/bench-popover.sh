@@ -26,7 +26,7 @@ BASE=$2
 [ "$BASE" = vide ] || BASE=$(realpath "$BASE")
 
 exec python3 -I - "$(dirname "$(realpath "$0")")" "$BIN" "$BASE" "$3" "${4:-10}" "${5:-3}" <<'PY'
-import os, statistics, subprocess, sys, tempfile, time
+import os, statistics, subprocess, sys, tempfile, threading, time
 
 sys.dont_write_bytecode = True  # rien à écrire dans scripts/
 sys.path.insert(0, sys.argv.pop(1))
@@ -36,6 +36,8 @@ BIN, BASE, MODE, OPENS, SERIES = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.
 os.environ["TZ"] = "Europe/Paris"  # le jour de l'app, pour décaler l'historique
 time.tzset()
 ARGS = [BIN, "--popover"] + (["--playing"] if MODE == "jeu" else [])
+SEUIL = 0.3  # SLOW, crates/agent/src/popover.rs
+LIMITE = 10  # secondes : un popover qui n'écrit jamais `shown` est arrêté
 
 
 def open_once(env):
@@ -43,14 +45,20 @@ def open_once(env):
     start = time.monotonic()
     popover = subprocess.Popen(ARGS, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.DEVNULL, text=True)
-    line = popover.stdout.readline()
-    after = time.monotonic() - start
-    if line.strip() != "shown":
-        raise SystemExit(f"pas de « shown » : {line!r}")
-    time.sleep(0.3)  # quelques images à l'écran, comme un vrai coup d'œil
-    popover.stdin.close()
-    popover.wait(timeout=10)
-    time.sleep(0.5)
+    watchdog = threading.Timer(LIMITE, popover.kill)
+    watchdog.start()
+    try:
+        line = popover.stdout.readline()
+        after = time.monotonic() - start
+        if line.strip() != "shown":
+            raise SystemExit(f"pas de « shown » en {LIMITE} s : {line!r}")
+        time.sleep(0.3)  # quelques images à l'écran, comme un vrai coup d'œil
+        popover.stdin.close()
+        popover.wait(timeout=LIMITE)
+    finally:
+        watchdog.cancel()
+        popover.kill()
+    time.sleep(0.5)  # le processus et Xvfb au repos avant l'ouverture suivante
     return after
 
 
@@ -80,6 +88,6 @@ print(f"première ouverture d'une série : {', '.join(map(ms, firsts))} ms")
 if rest:
     rest.sort()
     print(f"ouvertures suivantes : médiane {ms(statistics.median(rest))} ms, "
-          f"min {ms(rest[0])}, max {ms(rest[-1])}, au-delà de 300 ms : {sum(t > 0.3 for t in rest)} "
+          f"min {ms(rest[0])}, max {ms(rest[-1])}, au-delà de {ms(SEUIL)} ms : {sum(t > SEUIL for t in rest)} "
           f"sur {len(rest)}")
 PY

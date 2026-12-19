@@ -1,5 +1,5 @@
 """Ce que partagent les bancs de l'interface sous Xvfb (bench-ouverture.sh,
-bench-interface.sh) : un dossier de données neuf, une base décalée jusqu'à
+bench-interface.sh, bench-popover.sh) : un dossier de données neuf, une base décalée jusqu'à
 aujourd'hui, Xvfb, et le jeu Steam factice de bench-agent.sh."""
 
 import datetime as dt
