@@ -26,15 +26,13 @@ BASE=$2
 [ "$BASE" = vide ] || BASE=$(realpath "$BASE")
 
 exec python3 -I - "$(dirname "$(realpath "$0")")" "$BIN" "$BASE" "$3" "${4:-10}" "${5:-3}" <<'PY'
-import os, statistics, subprocess, sys, tempfile, threading, time
+import statistics, subprocess, sys, threading, time
 
 sys.dont_write_bytecode = True  # rien à écrire dans scripts/
 sys.path.insert(0, sys.argv.pop(1))
-from bench_commun import fake_steam_game, prepare, start_agent, start_xvfb, stop  # noqa: E402
+from bench_commun import banc, ms  # noqa: E402
 
 BIN, BASE, MODE, OPENS, SERIES = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5])
-os.environ["TZ"] = "Europe/Paris"  # le jour de l'app, pour décaler l'historique
-time.tzset()
 ARGS = [BIN, "--popover"] + (["--playing"] if MODE == "jeu" else [])
 SEUIL = 0.3  # SLOW, crates/agent/src/popover.rs
 LIMITE = 10  # secondes : un popover qui n'écrit jamais `shown` est arrêté
@@ -63,21 +61,10 @@ def open_once(env):
 
 
 def series():
-    tmp = tempfile.mkdtemp(prefix="tdj-popover-")
-    data = f"{tmp}/data"
-    procs = []
-    try:
-        data, env = prepare(tmp, BASE)
-        procs.append(start_xvfb(env))
-        if MODE == "jeu":
-            procs.append(fake_steam_game(env))
-        procs.append(start_agent(BIN, env, data))
-        return [open_once(env) for _ in range(OPENS)]
-    finally:
-        stop(procs, tmp, data)
+    with banc("tdj-popover-", BIN, BASE, game=MODE == "jeu") as b:
+        return [open_once(b.env) for _ in range(OPENS)]
 
 
-ms = lambda seconds: f"{seconds * 1000:.0f}"
 firsts, rest = [], []
 for n in range(SERIES):
     opens = series()

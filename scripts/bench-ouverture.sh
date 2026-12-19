@@ -26,16 +26,14 @@ BASE=$2
 [ "$BASE" = vide ] || BASE=$(realpath "$BASE")
 
 exec python3 -I - "$(dirname "$(realpath "$0")")" "$BIN" "$BASE" "$3" "${4:-10}" "${TDJ_BENCH_PAUSE_MS:-0}" <<'PY'
-import hashlib, os, statistics, struct, subprocess, sys, tempfile, time
+import hashlib, os, statistics, struct, subprocess, sys, time
 
 sys.dont_write_bytecode = True  # rien à écrire dans scripts/
 sys.path.insert(0, sys.argv.pop(1))
-from bench_commun import QUIET, prepare, start_agent, start_xvfb, stop, wait_for  # noqa: E402
+from bench_commun import banc, ms, wait_for  # noqa: E402
 
 BIN, BASE, MODE, RUNS = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
 PAUSE = int(sys.argv[5]) / 1000  # entre deux captures, pour juger de leur effet
-os.environ["TZ"] = "Europe/Paris"  # le jour de l'app, pour décaler l'historique
-time.tzset()
 WATCH = 6.0  # secondes de captures après le lancement
 
 
@@ -47,16 +45,11 @@ def painted(xwd):
 
 
 def run():
-    tmp = tempfile.mkdtemp(prefix="tdj-ouverture-")
-    data = f"{tmp}/data"
-    procs = []
-    try:
-        data, env = prepare(tmp, BASE)
-        procs.append(start_xvfb(env))
-        if MODE == "chaud":
-            procs.append(start_agent(BIN, env, data))
+    # En mode froid, l'agent lancé par l'interface est arrêté avec le reste.
+    with banc("tdj-ouverture-", BIN, BASE, agent=MODE == "chaud") as b:
+        env = b.env
         start = time.monotonic()
-        procs.append(subprocess.Popen([BIN], env=env, **QUIET))
+        b.lance(BIN)
 
         def window():
             out = subprocess.run(["xdotool", "search", "--name", "^Temps de Jeu$"], capture_output=True,
@@ -82,12 +75,8 @@ def run():
                       if all(h == final for _, h, _ in frames[i:]))
         changes = [t for i, (t, h, _) in enumerate(frames) if i and h != frames[i - 1][1]]
         return first, stable, changes
-    finally:
-        # En mode froid, l'agent lancé par l'interface reste derrière elle.
-        stop(procs, tmp, data)
 
 
-ms = lambda seconds: f"{seconds * 1000:.0f}"
 results = []
 for n in range(RUNS):
     first, stable, changes = run()
