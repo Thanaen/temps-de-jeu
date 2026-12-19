@@ -8,10 +8,11 @@
 //! Deux sources, comme l'accueil : la période et les sessions du jour lues
 //! dans la base, relues à `data_changed`, et l'état en direct de l'agent.
 //! Entre deux écritures de l'agent, la base retarde sur la session en cours :
-//! [`HistoryView`] ajoute l'avance du direct à aujourd'hui, au total de la
-//! période, au jeu en cours et à la session en cours, pour que les totaux se
-//! recoupent (DESIGN.md, règle 16). Une session compte pour le jour où elle a
-//! commencé (FR-054) : celle d'hier soir n'avance pas aujourd'hui.
+//! [`HistoryView`] ajoute l'avance du direct au jour où la session en cours
+//! compte, au total de la période, au jeu en cours et à la session en cours,
+//! pour que les totaux se recoupent (DESIGN.md, règle 16). Une session compte
+//! pour le jour où elle a commencé (FR-054) : passé minuit, celle d'hier soir
+//! fait avancer hier, pas aujourd'hui.
 
 use std::time::Duration;
 
@@ -19,6 +20,8 @@ use jiff::civil::{Date, DateTime, date};
 use tdj_core::platform::Weekday;
 use tdj_core::stats::{Gap, Period, PeriodKind};
 use tdj_store::{DaySession, GameTotal, HistoryPeriod};
+
+use tdj_core::protocol::CurrentSession;
 
 use crate::feed::LiveNow;
 
@@ -131,10 +134,46 @@ pub struct HistoryView<'a> {
     pub compare: Option<Gap>,
 }
 
-/// Ce que la session en cours ajoute à aujourd'hui.
+/// Ce que la session en cours ajoute, depuis le dernier point de contrôle,
+/// au jour où elle compte (FR-054).
 struct Ahead<'a> {
-    live: &'a LiveNow,
+    current: &'a CurrentSession,
+    day: Date,
     by: Duration,
+}
+
+impl<'a> Ahead<'a> {
+    /// L'avance de la session en cours, si elle compte dans `period`.
+    fn of(period: &HistoryPeriod, live: Option<&'a LiveNow>, today: Date) -> Option<Ahead<'a>> {
+        let live = live?;
+        let current = live.current.as_ref()?;
+        let (day, by) = if live.on == Some(today) && live.session_started_on == Some(today) {
+            // Le total du jour de l'agent compte aussi les autres jeux
+            // ouverts ensemble.
+            let by = Duration::from_millis(live.today_active_ms.max(0) as u64)
+                .saturating_sub(day_total(period, today));
+            (today, by)
+        } else {
+            // Commencée un autre jour (passé minuit) : ce qu'elle a mesuré
+            // depuis son dernier point de contrôle. La base ne donne que les
+            // sessions ouvertes de la période.
+            let open = period
+                .open
+                .iter()
+                .find(|o| o.started_at.as_millisecond() == current.session_started_at)?;
+            let by =
+                Duration::from_millis(current.active_ms.max(0) as u64).saturating_sub(open.active);
+            (open.date, by)
+        };
+        (period.first <= day && day <= period.last).then_some(Ahead { current, day, by })
+    }
+
+    /// Ce qu'elle ajoute aux jours de `first` à `last`.
+    fn within(ahead: Option<&Self>, first: Date, last: Date) -> Duration {
+        ahead
+            .filter(|a| (first..=last).contains(&a.day))
+            .map_or(Duration::ZERO, |a| a.by)
+    }
 }
 
 fn day_total(period: &HistoryPeriod, date: Date) -> Duration {
@@ -156,24 +195,10 @@ impl<'a> HistoryView<'a> {
         today: Date,
     ) -> HistoryView<'a> {
         let range = Range::new(period.tracking_start, today);
-        let in_period = period.first <= today && today <= period.last;
-        let store_today = day_total(period, today);
-        // Le direct n'ajoute rien hors d'une session, ni d'un message d'un
-        // autre jour, ni d'une session commencée un autre jour.
-        let ahead = live.filter(|_| in_period).and_then(|live| {
-            live.current.as_ref()?;
-            let counted = live.on == Some(today) && live.session_started_on == Some(today);
-            counted.then(|| Ahead {
-                live,
-                by: Duration::from_millis(live.today_active_ms.max(0) as u64)
-                    .saturating_sub(store_today),
-            })
-        });
-        let by = ahead.as_ref().map_or(Duration::ZERO, |a| a.by);
-        let played = |date: Date| {
-            let stored = day_total(period, date);
-            if date == today { stored + by } else { stored }
-        };
+        let ahead = Ahead::of(period, live, today);
+        let by = Ahead::within(ahead.as_ref(), period.first, period.last);
+        let played =
+            |date: Date| day_total(period, date) + Ahead::within(ahead.as_ref(), date, date);
         let slots = match view {
             View::Week | View::Month => days(period.first, period.last)
                 .map(|date| Slot {
@@ -194,11 +219,11 @@ impl<'a> HistoryView<'a> {
                         .filter(|d| d.date >= first && d.date <= last)
                         .map(|d| d.active)
                         .sum();
-                    let current = first <= today && today <= last;
                     Slot {
                         date: first,
-                        active: measured.then(|| if current { stored + by } else { stored }),
-                        current,
+                        active: measured
+                            .then(|| stored + Ahead::within(ahead.as_ref(), first, last)),
+                        current: first <= today && today <= last,
                         selected: false,
                     }
                 })
@@ -213,8 +238,7 @@ impl<'a> HistoryView<'a> {
                     && measuring.is_some_and(|c| {
                         session.started_at.as_millisecond() == c.session_started_at
                     });
-                // L'avance n'existe que pour une session commencée
-                // aujourd'hui : c'est alors celle-ci.
+                // L'avance est celle de la session en cours : c'est celle-ci.
                 let extra = if ongoing { by } else { Duration::ZERO };
                 Row {
                     session,
@@ -251,10 +275,7 @@ impl<'a> HistoryView<'a> {
 /// Les jeux avec le temps de la session en cours en plus, reclassés.
 fn credit(ahead: Option<&Ahead<'_>>, games: &[GameTotal]) -> Vec<GameTotal> {
     let mut games = games.to_vec();
-    let Some((current, by)) = ahead
-        .filter(|a| !a.by.is_zero())
-        .and_then(|a| Some((a.live.current.as_ref()?, a.by)))
-    else {
+    let Some(&Ahead { current, by, .. }) = ahead.filter(|a| !a.by.is_zero()) else {
         return games;
     };
     match games.iter_mut().find(|g| g.id == current.game_id) {

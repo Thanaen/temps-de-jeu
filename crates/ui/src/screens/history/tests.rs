@@ -13,7 +13,7 @@ use tdj_core::model::{Detection, GameId, Launcher, Precision, SessionId, SourceK
 use tdj_core::platform::{HourCycle, Weekday};
 use tdj_core::protocol::{CurrentSession, Outcome};
 use tdj_core::stats::{Baseline, Compare, Period, PeriodKind, Previous};
-use tdj_store::{DaySession, DayTotal, GameTotal, NewSession, Store};
+use tdj_store::{DaySession, DayTotal, GameTotal, NewSession, OpenSession, Store};
 
 use super::model::{HistoryView, Range, View, heat, neighbor};
 use super::*;
@@ -49,6 +49,7 @@ fn period(first: Date, last: Date, days: &[(Date, u64)]) -> HistoryPeriod {
         }],
         sessions: Vec::new(),
         previous: None,
+        open: Vec::new(),
     }
 }
 
@@ -226,14 +227,61 @@ fn the_gap_counts_the_session_in_progress() {
     assert_eq!(view.compare, None);
 }
 
+/// Passé minuit, la session d'hier compte pour hier (FR-054) : c'est hier
+/// qui avance entre deux points de contrôle, sa ligne et son jeu avec.
 #[test]
-fn a_session_started_yesterday_moves_nothing_today() {
-    let period = december();
+fn a_session_past_midnight_moves_its_own_day() {
+    let friday = date(2026, 12, 4);
     let start: Timestamp = "2026-12-04T23:00:00Z".parse().unwrap();
-    let live = playing(start, SATURDAY, date(2026, 12, 4), 0);
-    let view = HistoryView::compose(&period, Some(&live), View::Month, SATURDAY, SATURDAY);
+    let period = HistoryPeriod {
+        sessions: vec![
+            day_session(1, "2026-12-04T14:00:00", 240, false),
+            day_session(2, "2026-12-04T23:00:00", 40, true),
+        ],
+        open: vec![OpenSession {
+            started_at: start,
+            date: friday,
+            active: minutes(40),
+        }],
+        ..december()
+    };
+    // Rien d'autre aujourd'hui ; la session mesure 46 min, la base en a 40.
+    let mut live = playing(start, SATURDAY, friday, 0);
+    live.current.as_mut().unwrap().active_ms = 46 * 60_000;
+    let view = HistoryView::compose(&period, Some(&live), View::Month, friday, SATURDAY);
+    assert_eq!(view.total, minutes(541));
+    assert_eq!(shown(&view)[3..5], [Some(286), Some(125)]);
+    assert_eq!(view.selected_total, minutes(286));
+    assert!(!view.rows[0].ongoing && view.rows[1].ongoing);
+    assert_eq!(view.rows[1].active, minutes(46));
+    let rows: Duration = view.rows.iter().map(|r| r.active).sum();
+    assert_eq!(rows, view.selected_total);
+    assert_eq!(view.games[0].active, minutes(541));
+    // Aujourd'hui choisi : hier avance quand même, aujourd'hui ne bouge pas.
+    let today = HistoryPeriod {
+        sessions: vec![day_session(3, "2026-12-05T14:00:00", 125, false)],
+        ..period.clone()
+    };
+    let view = HistoryView::compose(&today, Some(&live), View::Month, SATURDAY, SATURDAY);
+    assert_eq!(shown(&view)[3..5], [Some(286), Some(125)]);
+    assert_eq!(view.selected_total, minutes(125));
+    assert!(view.rows.iter().all(|r| !r.ongoing));
+    // L'année : décembre avance aussi.
+    let view = HistoryView::compose(&period, Some(&live), View::Year, friday, SATURDAY);
+    assert_eq!(view.slots[11].active, Some(minutes(541)));
+    // Un message de l'agent d'avant minuit dit la même chose.
+    let late = LiveNow {
+        on: Some(friday),
+        ..live.clone()
+    };
+    let view = HistoryView::compose(&period, Some(&late), View::Month, friday, SATURDAY);
+    assert_eq!(view.selected_total, minutes(286));
+    // Une autre session restée ouverte (arrêt brutal) n'avance rien : la
+    // base la clôt au prochain démarrage de l'agent.
+    let other: Timestamp = "2026-12-04T22:00:00Z".parse().unwrap();
+    let elsewhere = playing(other, SATURDAY, friday, 0);
+    let view = HistoryView::compose(&period, Some(&elsewhere), View::Month, friday, SATURDAY);
     assert_eq!(view.total, minutes(535));
-    assert_eq!(view.slots[4].active, Some(minutes(125)));
 }
 
 #[test]
