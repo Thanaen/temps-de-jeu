@@ -579,8 +579,8 @@ fn prior_time_leaves_out_what_was_already_measured_through_that_launcher() {
     );
 }
 
-/// Un programme vu avant que le catalogue ne connaisse son jeu (promu
-/// ensuite), et un programme que l'utilisateur a déclaré jeu : rien ne les
+/// Un programme vu avant que le catalogue ne connaisse son jeu, puis reconnu
+/// par lui, et un programme que l'utilisateur a déclaré jeu : rien ne les
 /// rattache à Steam. Le jeu n'a pas d'autre launcher (le catalogue et
 /// l'ajout à la main n'en sont pas) : Steam a dû compter ce temps.
 #[test]
@@ -594,6 +594,7 @@ fn prior_time_leaves_out_unattributed_sessions_of_a_single_launcher_game() {
         .game_for_title(&title("Hades", SourceKind::Catalog, "hades"), 0)
         .unwrap();
     assert!(store.promote_to_game(early.id, hades).unwrap());
+    play(&mut store, early.id, Detection::Catalog, 5);
     let decided = store
         .find_or_create_program("path:/games/hades/launch.exe", "Hades", None)
         .unwrap();
@@ -610,7 +611,7 @@ fn prior_time_leaves_out_unattributed_sessions_of_a_single_launcher_game() {
         .unwrap();
     assert_eq!(
         prior_rows(&store),
-        [("Hades".to_owned(), "steam".to_owned(), 70 * 60_000)]
+        [("Hades".to_owned(), "steam".to_owned(), 65 * 60_000)]
     );
 }
 

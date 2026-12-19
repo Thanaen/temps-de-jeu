@@ -147,8 +147,9 @@ impl Store {
     /// mesurées pour ce jeu par ce launcher (installation d'avant l'import,
     /// ou depuis qu'il est en attente) : elles en sont retirées, pour ne pas
     /// les compter deux fois. Quand ce launcher est le seul du jeu, il a
-    /// aussi compté les sessions d'un programme vu avant que le jeu soit
-    /// reconnu, ou tranché par l'utilisateur : elles en sont retirées.
+    /// aussi compté les sessions d'un programme qu'il ne déclarait pas : vu
+    /// avant que le jeu soit reconnu, reconnu par le catalogue embarqué, ou
+    /// tranché par l'utilisateur. Elles en sont retirées.
     pub fn import_prior_time(
         &mut self,
         times: &[(String, PriorPlaytime)],
@@ -185,12 +186,13 @@ impl Store {
                 "SELECT COALESCE(SUM(launched_ms), 0) FROM session
                  WHERE origin_game_id = :game
                    AND (detection = :launcher
-                        OR (:only_launcher AND detection IN (:heuristic, :user)))",
+                        OR (:only_launcher AND detection IN (:heuristic, :catalog, :user)))",
                 named_params! {
                     ":game": game,
                     ":launcher": Detection::Launcher(launcher).to_text(),
                     ":only_launcher": only_launcher,
                     ":heuristic": Detection::Heuristic.to_text(),
+                    ":catalog": Detection::Catalog.to_text(),
                     ":user": Detection::User.to_text(),
                 },
                 |row| row.get(0),
