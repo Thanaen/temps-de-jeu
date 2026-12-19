@@ -30,7 +30,7 @@ import hashlib, os, statistics, struct, subprocess, sys, time
 
 sys.dont_write_bytecode = True  # rien à écrire dans scripts/
 sys.path.insert(0, sys.argv.pop(1))
-from bench_commun import QUIET, banc, ms, wait_for  # noqa: E402
+from bench_commun import banc, ms, wait_for  # noqa: E402
 
 BIN, BASE, MODE, RUNS = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
 PAUSE = int(sys.argv[5]) / 1000  # entre deux captures, pour juger de leur effet
@@ -46,9 +46,10 @@ def painted(xwd):
 
 def run():
     # En mode froid, l'agent lancé par l'interface est arrêté avec le reste.
-    with banc("tdj-ouverture-", BIN, BASE, agent=MODE == "chaud") as (env, _, procs):
+    with banc("tdj-ouverture-", BIN, BASE, agent=MODE == "chaud") as b:
+        env = b.env
         start = time.monotonic()
-        procs.append(subprocess.Popen([BIN], env=env, **QUIET))
+        b.lance(BIN)
 
         def window():
             out = subprocess.run(["xdotool", "search", "--name", "^Temps de Jeu$"], capture_output=True,

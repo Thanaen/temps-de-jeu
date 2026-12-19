@@ -1,8 +1,10 @@
 """Ce que partagent les bancs de l'interface sous Xvfb (bench-ouverture.sh,
-bench-interface.sh, bench-popover.sh) : un dossier de données neuf, une base décalée jusqu'à
-aujourd'hui, Xvfb, et le jeu Steam factice de bench-agent.sh."""
+bench-interface.sh, bench-popover.sh) : le cadre d'une exécution, `banc`,
+avec son dossier de données neuf, sa base décalée jusqu'à aujourd'hui, Xvfb,
+l'agent et le jeu Steam factice de bench-agent.sh ; et `ms`."""
 
 import contextlib
+import dataclasses
 import datetime as dt
 import os
 import shutil
@@ -11,12 +13,9 @@ import sqlite3
 import subprocess
 import tempfile
 import time
+import zoneinfo
 
 QUIET = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-# Le jour de l'app, pour décaler l'historique jusqu'à aujourd'hui.
-os.environ["TZ"] = "Europe/Paris"
-time.tzset()
 
 
 def ms(seconds):
@@ -39,7 +38,8 @@ def up_to_today(db):
     Les sessions décalées dans le futur de l'heure actuelle sont retirées."""
     conn = sqlite3.connect(db)
     last = conn.execute("SELECT max(local_date) FROM session").fetchone()[0]
-    days = (dt.date.today() - dt.date.fromisoformat(last)).days
+    today = dt.datetime.now(zoneinfo.ZoneInfo("Europe/Paris")).date()  # le jour de l'app
+    days = (today - dt.date.fromisoformat(last)).days
     shift = days * 86_400_000
     conn.execute(
         "UPDATE session SET started_at = started_at + ?1, ended_at = ended_at + ?1, "
@@ -132,12 +132,28 @@ def stop(procs, tmp, data):
     shutil.rmtree(tmp, ignore_errors=True)
 
 
+@dataclasses.dataclass
+class Banc:
+    """Une exécution en cours : son environnement, son dossier de données,
+    son Xvfb."""
+    env: dict
+    data: str
+    xvfb: subprocess.Popen
+    procs: list
+
+    def lance(self, *args):
+        """Lance un processus dans cet environnement, arrêté avec le reste."""
+        proc = subprocess.Popen(args, env=self.env, **QUIET)
+        self.procs.append(proc)
+        return proc
+
+
 @contextlib.contextmanager
 def banc(prefix, binary, base, *, agent=True, game=False):
     """Une exécution dans un dossier neuf : Xvfb, puis le jeu factice si
-    `game`, puis l'agent si `agent`. Rend `(env, data, procs)`, Xvfb en tête
-    de `procs` ; ce que le banc y ajoute est arrêté avec le reste, et le
-    dossier effacé, à la sortie."""
+    `game`, puis l'agent si `agent`. À la sortie, tout est arrêté (ce que
+    l'appelant a lancé avec `Banc.lance` d'abord, les agents du dossier
+    compris), et le dossier effacé."""
     tmp = tempfile.mkdtemp(prefix=prefix)
     data = f"{tmp}/data"
     procs = []
@@ -148,6 +164,6 @@ def banc(prefix, binary, base, *, agent=True, game=False):
             procs.append(fake_steam_game(env))
         if agent:
             procs.append(start_agent(binary, env, data))
-        yield env, data, procs
+        yield Banc(env, data, procs[0], procs)
     finally:
         stop(procs, tmp, data)

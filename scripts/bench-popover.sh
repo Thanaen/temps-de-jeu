@@ -61,8 +61,8 @@ def open_once(env):
 
 
 def series():
-    with banc("tdj-popover-", BIN, BASE, game=MODE == "jeu") as (env, _, _):
-        return [open_once(env) for _ in range(OPENS)]
+    with banc("tdj-popover-", BIN, BASE, game=MODE == "jeu") as b:
+        return [open_once(b.env) for _ in range(OPENS)]
 
 
 firsts, rest = [], []
