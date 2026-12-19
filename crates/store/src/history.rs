@@ -49,8 +49,8 @@ pub struct HistoryPeriod {
     /// heure si la période est en cours ; `None` si elle n'a pas été suivie
     /// dès son premier jour ([`Period::baseline`]).
     pub previous: Option<Previous>,
-    /// Les sessions encore ouvertes de la période, quel que soit le jour
-    /// choisi : celle en cours avance son jour entre deux points de contrôle.
+    /// Les sessions encore ouvertes qui comptent dans la période, quel que
+    /// soit le jour choisi.
     pub open: Vec<OpenSession>,
 }
 
