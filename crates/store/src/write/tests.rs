@@ -433,6 +433,20 @@ fn prior(launcher: Launcher, id: &str, minutes: u64) -> tdj_core::launcher::Prio
     }
 }
 
+/// Joue `minutes` minutes sur un programme, sessions détectées par
+/// `detection`.
+fn play(store: &mut Store, program: ProgramId, detection: Detection, minutes: i64) {
+    let session = NewSession {
+        detection,
+        ..new_session(program, 1_000)
+    };
+    let id = store.open_session(&session).unwrap();
+    let ms = minutes * 60_000;
+    store
+        .close_session(id, &progress(1_000 + ms, ms, ms))
+        .unwrap();
+}
+
 fn prior_rows(store: &Store) -> Vec<(String, String, i64)> {
     store
         .conn
@@ -565,37 +579,27 @@ fn prior_time_leaves_out_what_was_already_measured_through_that_launcher() {
     );
 }
 
-/// Joue `minutes` minutes sur un programme, sessions détectées par
-/// `detection`.
-fn play(store: &mut Store, program: ProgramId, detection: Detection, minutes: i64) {
-    let session = NewSession {
-        detection,
-        ..new_session(program, 1_000)
-    };
-    let id = store.open_session(&session).unwrap();
-    let ms = minutes * 60_000;
-    store
-        .close_session(id, &progress(1_000 + ms, ms, ms))
-        .unwrap();
-}
-
 /// Un programme vu avant que le catalogue ne connaisse son jeu (promu
-/// ensuite), et un programme que l'utilisateur a tranché : rien ne les
-/// rattache à Steam, mais Steam, seul launcher du jeu, a compté ce temps.
+/// ensuite), et un programme que l'utilisateur a déclaré jeu : rien ne les
+/// rattache à Steam. Le jeu n'a pas d'autre launcher (le catalogue et
+/// l'ajout à la main n'en sont pas) : Steam a dû compter ce temps.
 #[test]
 fn prior_time_leaves_out_unattributed_sessions_of_a_single_launcher_game() {
     let (_dir, mut store) = store();
-    let hades = store
-        .game_for_title(&title("Hades", steam_kind(), "1145360"), 0)
-        .unwrap();
     let early = store
         .find_or_create_program("path:/games/hades/hades.exe", "Hades", None)
         .unwrap();
     play(&mut store, early.id, Detection::Heuristic, 10);
+    let hades = store
+        .game_for_title(&title("Hades", SourceKind::Catalog, "hades"), 0)
+        .unwrap();
     assert!(store.promote_to_game(early.id, hades).unwrap());
     let decided = store
-        .find_or_create_program("path:/games/hades/launch.exe", "Hades", Some(hades))
+        .find_or_create_program("path:/games/hades/launch.exe", "Hades", None)
         .unwrap();
+    play(&mut store, decided.id, Detection::Heuristic, 5);
+    // « C'est un jeu » : un jeu à son nom, de source « ajout à la main ».
+    store.mark_game(decided.id, None, 0).unwrap();
     play(&mut store, decided.id, Detection::User, 5);
     store
         .import_prior_time(
@@ -606,7 +610,7 @@ fn prior_time_leaves_out_unattributed_sessions_of_a_single_launcher_game() {
         .unwrap();
     assert_eq!(
         prior_rows(&store),
-        [("Hades".to_owned(), "steam".to_owned(), 75 * 60_000)]
+        [("Hades".to_owned(), "steam".to_owned(), 70 * 60_000)]
     );
 }
 
