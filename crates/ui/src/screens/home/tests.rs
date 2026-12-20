@@ -1,12 +1,13 @@
 use std::time::Duration;
 
+use jiff::Timestamp;
 use jiff::civil::{Date, date};
 use tdj_core::model::GameId;
 use tdj_core::platform::Weekday;
 use tdj_core::protocol::CurrentSession;
 use tdj_core::stats::{Baseline, Compare, Period, Previous};
 use tdj_core::week::Week;
-use tdj_store::{DayGame, DayTotal, GameTotal, WeekStats};
+use tdj_store::{DayGame, DayTotal, GameTotal, OpenSession, WeekStats};
 
 use super::model::HomeView;
 use crate::feed::LiveNow;
@@ -84,6 +85,7 @@ fn week() -> WeekStats {
             game(4, "Le Dernier Phare", 65),
         ],
         previous: Some(previous(minutes(555))),
+        open: Vec::new(),
     }
 }
 
@@ -214,6 +216,55 @@ fn a_session_started_yesterday_does_not_move_today_after_midnight() {
     assert_eq!(view.days[6].active, Some(Duration::ZERO));
 }
 
+/// Un jeu ouvert depuis la veille, en premier plan, et un autre depuis
+/// aujourd'hui : chacun fait avancer son jour, sa barre et son jeu.
+#[test]
+fn a_game_opened_today_moves_today_beside_a_session_past_midnight() {
+    let friday = date(2026, 12, 4);
+    let last_night: Timestamp = "2026-12-04T23:00:00Z".parse().unwrap();
+    let morning: Timestamp = "2026-12-05T10:00:00Z".parse().unwrap();
+    let open = |started_at, game, name: &str, date, active| OpenSession {
+        started_at,
+        game: GameId(game),
+        name: name.into(),
+        date,
+        active: minutes(active),
+    };
+    let mut stats = week();
+    stats.open = vec![
+        open(last_night, 1, "Astérie", friday, 40),
+        open(morning, 3, "Orbite basse", SATURDAY, 41),
+    ];
+    // La session de vendredi mesure 46 min (40 en base) ; le total du jour
+    // de l'agent a 3 min de plus que la base : semaine 700 + 6 + 3, Astérie
+    // 310 + 6 (vendredi 166 + 6), Orbite basse 110 + 3 (samedi 41 + 3).
+    let live = LiveNow {
+        current: Some(CurrentSession {
+            game_id: GameId(1),
+            name: "Astérie".into(),
+            session_started_at: last_night.as_millisecond(),
+            active_ms: 46 * 60_000,
+        }),
+        ..playing_on(SATURDAY, friday, 1, "Astérie", 128)
+    };
+    let view = HomeView::compose(&stats, Some(&live));
+    assert_eq!((view.today, view.week), (minutes(128), minutes(709)));
+    assert_eq!(shown(&view)[4..6], [Some(286), Some(128)]);
+    let games =
+        |games: &[GameTotal]| -> Vec<_> { games.iter().map(|g| (g.id.0, g.active)).collect() };
+    assert_eq!(
+        games(&view.today_games),
+        [(1, minutes(84)), (3, minutes(44))]
+    );
+    assert_eq!(games(&view.week_games)[0], (1, minutes(316)));
+    assert_eq!(games(&view.week_games)[2], (3, minutes(113)));
+    assert_eq!(view.days[4].games[0], (GameId(1), minutes(172)));
+    for day in &view.days {
+        let parts: Duration = day.games.iter().map(|(_, t)| *t).sum();
+        assert_eq!(parts, day.active.unwrap_or_default(), "{day:?}");
+    }
+}
+
 #[test]
 fn a_message_from_before_midnight_is_not_counted_twice() {
     // Les stats sont relues pour dimanche ; le dernier message date de samedi
@@ -243,6 +294,7 @@ fn a_session_started_today_moves_the_week_when_midnight_opens_it() {
         today_games: vec![],
         week_games: vec![],
         previous: Some(previous(minutes(700))),
+        open: vec![],
     };
     let last_night = playing_on(monday, SATURDAY, 1, "Astérie", 0);
     assert_eq!(

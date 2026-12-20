@@ -61,6 +61,19 @@ impl GameTotal {
     }
 }
 
+/// Une session encore ouverte, telle qu'au dernier point de contrôle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenSession {
+    /// Ce qui la désigne dans l'état en direct de l'agent.
+    pub started_at: Timestamp,
+    /// Le jeu affiché sous lequel elle compte.
+    pub game: GameId,
+    pub name: String,
+    /// Le jour où elle compte (FR-054).
+    pub date: Date,
+    pub active: Duration,
+}
+
 /// Tout ce que l'accueil lit, d'un seul instantané de la base : les totaux se
 /// recoupent (DESIGN.md, règle 16).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +94,8 @@ pub struct WeekStats {
     /// Temps de la semaine d'avant, arrêté au même jour et à la même heure
     /// (FR-012) ; `None` si le suivi n'a pas commencé dès son premier jour.
     pub previous: Option<Previous>,
+    /// Les sessions encore ouvertes qui comptent dans la semaine.
+    pub open: Vec<OpenSession>,
 }
 
 impl WeekStats {
@@ -95,6 +110,7 @@ impl WeekStats {
             today_games: Vec::new(),
             week_games: Vec::new(),
             previous: None,
+            open: Vec::new(),
         }
     }
 }
@@ -118,9 +134,29 @@ impl ReadStore {
             today_games: self.game_totals(today, today)?,
             week_games: self.game_totals(week.first(), week.last())?,
             previous,
+            open: self.open_sessions(week.first(), week.last())?,
         };
         snapshot.commit()?;
         Ok(stats)
+    }
+
+    /// Les sessions encore ouvertes qui comptent de `first` à `last`.
+    pub(crate) fn open_sessions(&self, first: Date, last: Date) -> Result<Vec<OpenSession>> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT s.started_at, t.id, {GAME_NAME}, s.local_date, s.active_ms
+             {COUNTED_FROM}
+               AND s.is_open = 1 AND s.local_date BETWEEN ?1 AND ?2"
+        ))?;
+        let rows = statement.query_map([first.to_string(), last.to_string()], |row| {
+            Ok(OpenSession {
+                started_at: timestamp(row.get(0)?, 0)?,
+                game: GameId(row.get(1)?),
+                name: row.get(2)?,
+                date: date_column(row, 3)?,
+                active: millis(row.get(4)?),
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
     /// Temps actif de chaque jour de `first` à `last` inclus où il y en a

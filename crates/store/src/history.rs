@@ -15,7 +15,7 @@ use tdj_core::model::{GameId, SessionId};
 use tdj_core::stats::{Period, Previous};
 
 use crate::counted::{COUNTED_FROM, GAME_NAME};
-use crate::stats::{DayTotal, GameTotal, date_column, millis, timestamp, wall_time};
+use crate::stats::{DayTotal, GameTotal, OpenSession, millis, timestamp, wall_time};
 use crate::{ReadStore, Result};
 
 /// Ce que la colonne de droite montre à côté de la période.
@@ -52,19 +52,6 @@ pub struct HistoryPeriod {
     /// Les sessions encore ouvertes qui comptent dans la période, quel que
     /// soit le jour choisi.
     pub open: Vec<OpenSession>,
-}
-
-/// Une session encore ouverte, telle qu'au dernier point de contrôle.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OpenSession {
-    /// Ce qui la désigne dans l'état en direct de l'agent.
-    pub started_at: Timestamp,
-    /// Le jeu affiché sous lequel elle compte.
-    pub game: GameId,
-    pub name: String,
-    /// Le jour où elle compte (FR-054).
-    pub date: Date,
-    pub active: Duration,
 }
 
 impl HistoryPeriod {
@@ -135,25 +122,6 @@ impl ReadStore {
         };
         snapshot.commit()?;
         Ok(period)
-    }
-
-    /// Les sessions encore ouvertes qui comptent de `first` à `last`.
-    fn open_sessions(&self, first: Date, last: Date) -> Result<Vec<OpenSession>> {
-        let mut statement = self.conn.prepare(&format!(
-            "SELECT s.started_at, t.id, {GAME_NAME}, s.local_date, s.active_ms
-             {COUNTED_FROM}
-               AND s.is_open = 1 AND s.local_date BETWEEN ?1 AND ?2"
-        ))?;
-        let rows = statement.query_map([first.to_string(), last.to_string()], |row| {
-            Ok(OpenSession {
-                started_at: timestamp(row.get(0)?, 0)?,
-                game: GameId(row.get(1)?),
-                name: row.get(2)?,
-                date: date_column(row, 3)?,
-                active: millis(row.get(4)?),
-            })
-        })?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
     /// Les sessions du jour `date` (la date locale où elles ont commencé),
