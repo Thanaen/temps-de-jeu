@@ -240,6 +240,7 @@ fn a_session_past_midnight_moves_its_own_day() {
         ],
         open: vec![OpenSession {
             started_at: start,
+            game: GameId(1),
             date: friday,
             active: minutes(40),
         }],
@@ -282,6 +283,75 @@ fn a_session_past_midnight_moves_its_own_day() {
     let elsewhere = playing(other, SATURDAY, friday, 0);
     let view = HistoryView::compose(&period, Some(&elsewhere), View::Month, friday, SATURDAY);
     assert_eq!(view.total, minutes(535));
+}
+
+/// Un jeu ouvert depuis la veille et un autre depuis aujourd'hui : chacun
+/// fait avancer son jour, sa ligne et son jeu.
+#[test]
+fn a_game_opened_today_moves_today_beside_a_session_past_midnight() {
+    let friday = date(2026, 12, 4);
+    let start: Timestamp = "2026-12-04T23:00:00Z".parse().unwrap();
+    let morning: Timestamp = "2026-12-05T10:00:00Z".parse().unwrap();
+    let brume = |active: u64| GameTotal {
+        id: GameId(2),
+        name: "Brume".into(),
+        active: minutes(active),
+    };
+    let open = |started_at, game, date, active| OpenSession {
+        started_at,
+        game: GameId(game),
+        date,
+        active: minutes(active),
+    };
+    let mut today_session = day_session(3, "2026-12-05T10:00:00", 125, true);
+    today_session.game = GameId(2);
+    let period = HistoryPeriod {
+        games: vec![
+            GameTotal {
+                active: minutes(410),
+                ..december().games[0].clone()
+            },
+            brume(125),
+        ],
+        sessions: vec![today_session],
+        open: vec![open(start, 1, friday, 40), open(morning, 2, SATURDAY, 125)],
+        ..december()
+    };
+    // La session d'hier est la session en cours (46 min, 40 en base) ; le
+    // total du jour de l'agent compte 3 min de plus que la base.
+    let mut live = playing(start, SATURDAY, friday, 128);
+    live.current.as_mut().unwrap().active_ms = 46 * 60_000;
+    let view = HistoryView::compose(&period, Some(&live), View::Month, SATURDAY, SATURDAY);
+    assert_eq!(view.total, minutes(544));
+    assert_eq!(shown(&view)[3..5], [Some(286), Some(128)]);
+    assert_eq!(view.selected_total, minutes(128));
+    assert!(!view.rows[0].ongoing);
+    assert_eq!(view.rows[0].active, minutes(128));
+    let games: Vec<_> = view.games.iter().map(|g| (g.id, g.active)).collect();
+    assert_eq!(
+        games,
+        [(GameId(1), minutes(416)), (GameId(2), minutes(128))]
+    );
+    let view = HistoryView::compose(&period, Some(&live), View::Year, SATURDAY, SATURDAY);
+    assert_eq!(view.slots[11].active, Some(minutes(544)));
+    // Deux autres sessions ouvertes aujourd'hui : le jour avance, mais on
+    // ne sait pas à quel jeu compter les 3 min.
+    let crowded = HistoryPeriod {
+        open: vec![
+            open(start, 1, friday, 40),
+            open(morning, 2, SATURDAY, 100),
+            open("2026-12-05T11:00:00Z".parse().unwrap(), 3, SATURDAY, 25),
+        ],
+        ..period.clone()
+    };
+    let view = HistoryView::compose(&crowded, Some(&live), View::Month, SATURDAY, SATURDAY);
+    assert_eq!(view.total, minutes(544));
+    assert_eq!(view.rows[0].active, minutes(125));
+    let games: Vec<_> = view.games.iter().map(|g| (g.id, g.active)).collect();
+    assert_eq!(
+        games,
+        [(GameId(1), minutes(416)), (GameId(2), minutes(125))]
+    );
 }
 
 #[test]

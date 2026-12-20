@@ -59,6 +59,8 @@ pub struct HistoryPeriod {
 pub struct OpenSession {
     /// Ce qui la désigne dans l'état en direct de l'agent.
     pub started_at: Timestamp,
+    /// Le jeu affiché sous lequel elle compte.
+    pub game: GameId,
     /// Le jour où elle compte (FR-054).
     pub date: Date,
     pub active: Duration,
@@ -137,14 +139,15 @@ impl ReadStore {
     /// Les sessions encore ouvertes qui comptent de `first` à `last`.
     fn open_sessions(&self, first: Date, last: Date) -> Result<Vec<OpenSession>> {
         let mut statement = self.conn.prepare(&format!(
-            "SELECT s.started_at, s.local_date, s.active_ms {COUNTED_FROM}
+            "SELECT s.started_at, t.id, s.local_date, s.active_ms {COUNTED_FROM}
                AND s.is_open = 1 AND s.local_date BETWEEN ?1 AND ?2"
         ))?;
         let rows = statement.query_map([first.to_string(), last.to_string()], |row| {
             Ok(OpenSession {
                 started_at: timestamp(row.get(0)?, 0)?,
-                date: date_column(row, 1)?,
-                active: millis(row.get(2)?),
+                game: GameId(row.get(1)?),
+                date: date_column(row, 2)?,
+                active: millis(row.get(3)?),
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)

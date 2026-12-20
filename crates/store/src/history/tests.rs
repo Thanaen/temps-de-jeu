@@ -184,9 +184,9 @@ fn a_period_lists_its_open_sessions_whatever_the_day_chosen() {
     let open: Vec<_> = december
         .open
         .iter()
-        .map(|o| (o.date.to_string(), half_hours(o.active)))
+        .map(|o| (o.game, o.date.to_string(), half_hours(o.active)))
         .collect();
-    assert_eq!(open, [("2026-12-04".to_owned(), 4)]);
+    assert_eq!(open, [(history.asterie, "2026-12-04".to_owned(), 4)]);
     assert_eq!(
         december.open[0].started_at.to_string(),
         "2026-12-04T20:00:00Z"
