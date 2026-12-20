@@ -1,12 +1,13 @@
 //! Banc des agrégats lus par l'interface et l'agent (docs/perf/agregats.md) :
 //! accueil (`week_stats`), liste Jeux (`library`), fiche (`game_detail`),
 //! Historique (`history_period`, un mois et une année), export (lecture,
-//! puis CSV et JSON) et total du jour de l'agent (`today_active_ms`), sur un historique
-//! synthétique et reproductible.
+//! puis CSV et JSON, docs/perf/export.md) et total du jour de l'agent
+//! (`today_active_ms`), sur un historique synthétique et reproductible.
 //!
 //! `cargo run --release -p tdj-store --example bench-stats -- [années] [jeux]
 //! [sessions par jour] [répétitions]`. Rend, par requête, la médiane, le
-//! minimum et le maximum en microsecondes.
+//! minimum et le maximum en microsecondes, puis la taille de chaque fichier
+//! exporté en Kio.
 
 use std::time::{Duration, Instant};
 
