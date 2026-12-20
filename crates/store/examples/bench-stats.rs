@@ -1,7 +1,7 @@
 //! Banc des agrégats lus par l'interface et l'agent (docs/perf/agregats.md) :
 //! accueil (`week_stats`), liste Jeux (`library`), fiche (`game_detail`),
-//! Historique (`history_period`, un mois et une année) et
-//! total du jour de l'agent (`today_active_ms`), sur un historique
+//! Historique (`history_period`, un mois et une année), export (lecture,
+//! puis CSV et JSON) et total du jour de l'agent (`today_active_ms`), sur un historique
 //! synthétique et reproductible.
 //!
 //! `cargo run --release -p tdj-store --example bench-stats -- [années] [jeux]
@@ -14,7 +14,7 @@ use jiff::civil::Date;
 use rusqlite::params;
 use tdj_core::platform::Weekday;
 use tdj_core::stats::{Period, PeriodKind};
-use tdj_store::{GameId, HistoryDetail, ReadStore, Store};
+use tdj_store::{Format, GameId, HistoryDetail, ReadStore, Store};
 
 /// Générateur congruentiel : le même historique à chaque exécution.
 struct Lcg(u64);
@@ -73,6 +73,26 @@ fn main() {
         read.history_period(year, now, HistoryDetail::Games)
             .unwrap();
     });
+    // L'export : la lecture se fait sur le fil de l'interface, la mise en
+    // forme hors de lui (docs/perf/export.md).
+    measure("export (lecture)", runs, || {
+        read.export().unwrap();
+    });
+    let export = read.export().unwrap();
+    let at = now
+        .to_zoned_datetime(jiff::tz::TimeZone::fixed(jiff::tz::offset(1)))
+        .unwrap();
+    measure("export csv", runs, || {
+        export.files(Format::Csv, &at);
+    });
+    measure("export json", runs, || {
+        export.files(Format::Json, &at);
+    });
+    for format in [Format::Csv, Format::Json] {
+        for (name, text) in export.files(format, &at) {
+            println!("{name} : {} Ko", text.len() / 1024);
+        }
+    }
     let writer = Store::open(&path).unwrap();
     measure("today_active_ms", runs, || {
         writer.today_active_ms(&today.to_string()).unwrap();
