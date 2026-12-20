@@ -138,7 +138,7 @@ impl ReadStore {
     }
 
     /// Les sessions encore ouvertes qui comptent de `first` à `last`.
-    fn open_sessions(&self, first: Date, last: Date) -> Result<Vec<OpenSession>> {
+    pub(crate) fn open_sessions(&self, first: Date, last: Date) -> Result<Vec<OpenSession>> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT s.started_at, t.id, {GAME_NAME}, s.local_date, s.active_ms
              {COUNTED_FROM}

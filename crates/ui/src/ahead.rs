@@ -1,0 +1,207 @@
+//! L'avance du direct sur la base, commune à l'accueil et à l'Historique.
+//!
+//! Entre deux écritures de l'agent (toutes les minutes), la base retarde sur
+//! les sessions ouvertes. Deux avances la rattrapent, sans se recouvrir :
+//! le total du jour de l'agent pour aujourd'hui, qui ne compte que les
+//! sessions d'aujourd'hui, et la session en cours au jour où elle compte si
+//! elle a commencé un autre jour (FR-054). Chaque avance va aussi à sa
+//! session et à son jeu quand on les connaît, pour que les totaux se
+//! recoupent (DESIGN.md, règle 16).
+
+use std::cmp::Reverse;
+use std::time::Duration;
+
+use jiff::Timestamp;
+use jiff::civil::Date;
+use tdj_core::model::GameId;
+use tdj_core::protocol::CurrentSession;
+use tdj_store::{GameTotal, OpenSession};
+
+use crate::feed::LiveNow;
+
+/// Ce que le direct ajoute à un jour depuis le dernier point de contrôle,
+/// et la session à qui le compter quand on la connaît.
+pub struct Ahead<'a> {
+    pub day: Date,
+    pub by: Duration,
+    credit: Option<Credit<'a>>,
+}
+
+/// La session ouverte qui reçoit une avance, et son jeu.
+#[derive(Clone, Copy)]
+struct Credit<'a> {
+    /// Son début, en millisecondes : ce qui la désigne dans le direct.
+    session: i64,
+    game: GameId,
+    name: &'a str,
+}
+
+impl<'a> From<&'a CurrentSession> for Credit<'a> {
+    fn from(current: &'a CurrentSession) -> Self {
+        Credit {
+            session: current.session_started_at,
+            game: current.game_id,
+            name: &current.name,
+        }
+    }
+}
+
+impl<'a> From<&'a OpenSession> for Credit<'a> {
+    fn from(open: &'a OpenSession) -> Self {
+        Credit {
+            session: open.started_at.as_millisecond(),
+            game: open.game,
+            name: &open.name,
+        }
+    }
+}
+
+impl<'a> Ahead<'a> {
+    /// Les avances qui comptent de `first` à `last`. `open` : les sessions
+    /// ouvertes de la base sur ces jours ; `stored_today` : le temps
+    /// d'aujourd'hui en base.
+    pub fn of(
+        open: &'a [OpenSession],
+        stored_today: Duration,
+        live: Option<&'a LiveNow>,
+        today: Date,
+        (first, last): (Date, Date),
+    ) -> Vec<Ahead<'a>> {
+        let Some(live) = live else {
+            return Vec::new();
+        };
+        // Hors d'une session, le direct n'a rien à ajouter : la base est
+        // juste.
+        let Some(current) = live.current.as_ref() else {
+            return Vec::new();
+        };
+        let fresh = live.on == Some(today);
+        let mut aheads = Vec::new();
+        if fresh {
+            let by = Duration::from_millis(live.today_active_ms.max(0) as u64)
+                .saturating_sub(stored_today);
+            // Le total compte aussi les autres jeux ouverts aujourd'hui : il
+            // va à la session en cours si elle en est, sinon à la seule
+            // autre session ouverte du jour.
+            let credit = if live.session_started_on == Some(today) {
+                Some(Credit::from(current))
+            } else {
+                exactly_one(
+                    open.iter()
+                        .filter(|o| o.date == today && !measures(current, o.started_at)),
+                )
+                .map(Credit::from)
+            };
+            aheads.push(Ahead {
+                day: today,
+                by,
+                credit,
+            });
+        }
+        // Commencée un autre jour (passé minuit), ou message de l'agent d'un
+        // autre jour : ce qu'elle a mesuré depuis son dernier point de
+        // contrôle. Le jour lu dans la base décide, comme pour le total de
+        // l'agent.
+        if let Some(open) = open.iter().find(|o| measures(current, o.started_at))
+            && !(fresh && open.date == today)
+        {
+            aheads.push(Ahead {
+                day: open.date,
+                by: Duration::from_millis(current.active_ms.max(0) as u64)
+                    .saturating_sub(open.active),
+                credit: Some(Credit::from(current)),
+            });
+        }
+        aheads.retain(|a| first <= a.day && a.day <= last);
+        aheads
+    }
+
+    /// Ce qu'elles ajoutent aux jours de `first` à `last`.
+    pub fn within(aheads: &[Self], first: Date, last: Date) -> Duration {
+        aheads
+            .iter()
+            .filter(|a| (first..=last).contains(&a.day))
+            .map(|a| a.by)
+            .sum()
+    }
+
+    /// Ce qu'elles ajoutent à la session qui a commencé à `started_at`.
+    pub fn of_session(aheads: &[Self], started_at: Timestamp) -> Duration {
+        aheads
+            .iter()
+            .filter(|a| {
+                a.credit
+                    .is_some_and(|c| c.session == started_at.as_millisecond())
+            })
+            .map(|a| a.by)
+            .sum()
+    }
+
+    /// Les jeux avec le temps des avances en plus, reclassés. Un jeu ouvert
+    /// depuis moins d'un point de contrôle n'est pas encore dans la liste.
+    pub fn credit<'b>(
+        aheads: impl IntoIterator<Item = &'b Ahead<'a>>,
+        games: &[GameTotal],
+    ) -> Vec<GameTotal>
+    where
+        'a: 'b,
+    {
+        let mut games = games.to_vec();
+        for (credit, by) in credited(aheads) {
+            match games.iter_mut().find(|g| g.id == credit.game) {
+                Some(game) => game.active += by,
+                None => games.push(GameTotal {
+                    id: credit.game,
+                    name: credit.name.to_owned(),
+                    active: by,
+                }),
+            }
+        }
+        GameTotal::rank(&mut games);
+        games
+    }
+
+    /// Les morceaux d'une barre, avec le temps des avances de ce jour en
+    /// plus, du plus joué au moins joué.
+    pub fn credit_parts<'b>(
+        aheads: impl IntoIterator<Item = &'b Ahead<'a>>,
+        parts: impl IntoIterator<Item = (GameId, Duration)>,
+    ) -> Vec<(GameId, Duration)>
+    where
+        'a: 'b,
+    {
+        let mut parts: Vec<_> = parts.into_iter().collect();
+        for (credit, by) in credited(aheads) {
+            match parts.iter_mut().find(|(id, _)| *id == credit.game) {
+                Some((_, active)) => *active += by,
+                None => parts.push((credit.game, by)),
+            }
+        }
+        parts.sort_by_key(|&(_, active)| Reverse(active));
+        parts
+    }
+}
+
+/// Les avances non nulles qui ont une session à qui aller.
+fn credited<'a, 'b>(
+    aheads: impl IntoIterator<Item = &'b Ahead<'a>>,
+) -> impl Iterator<Item = (Credit<'a>, Duration)>
+where
+    'a: 'b,
+{
+    aheads
+        .into_iter()
+        .filter(|a| !a.by.is_zero())
+        .filter_map(|a| Some((a.credit?, a.by)))
+}
+
+/// La session que l'agent mesure est celle qui a commencé à `started_at`.
+pub fn measures(current: &CurrentSession, started_at: Timestamp) -> bool {
+    started_at.as_millisecond() == current.session_started_at
+}
+
+/// Le seul élément de `items`, s'il n'y en a qu'un.
+fn exactly_one<T>(mut items: impl Iterator<Item = T>) -> Option<T> {
+    let first = items.next()?;
+    items.next().is_none().then_some(first)
+}

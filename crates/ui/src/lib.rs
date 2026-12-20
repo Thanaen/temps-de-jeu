@@ -15,6 +15,7 @@
 pub mod theme;
 
 pub mod agent_client;
+mod ahead;
 pub mod appearance;
 mod banners;
 mod button;

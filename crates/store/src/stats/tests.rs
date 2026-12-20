@@ -373,3 +373,27 @@ fn each_day_splits_by_game_and_adds_up_to_the_day() {
         assert_eq!(sum, day.active, "{}", day.date);
     }
 }
+
+/// L'accueil lit les sessions ouvertes de la semaine, pour faire avancer le
+/// jour où chacune compte.
+#[test]
+fn the_week_lists_its_open_sessions() {
+    let history = history();
+    history.sql(
+        "UPDATE session SET is_open = 1 WHERE origin_game_id = ?1 AND local_date = '2026-12-04'",
+        [history.asterie.0],
+    );
+    let stats = history
+        .read
+        .week_stats(friday_evening(), Weekday::Monday)
+        .unwrap();
+    let open: Vec<_> = stats
+        .open
+        .iter()
+        .map(|o| (o.game, o.name.as_str(), o.date.to_string()))
+        .collect();
+    assert_eq!(
+        open,
+        [(history.asterie, "Astérie", "2026-12-04".to_owned())]
+    );
+}

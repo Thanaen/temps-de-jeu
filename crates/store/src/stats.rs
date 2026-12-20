@@ -23,7 +23,7 @@ use tdj_core::stats::{Baseline, Period, Previous};
 use tdj_core::week::Week;
 
 use crate::counted::{COUNTED_FROM, GAME_NAME};
-use crate::{ReadStore, Result};
+use crate::{OpenSession, ReadStore, Result};
 
 /// Temps actif d'un jour.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +81,8 @@ pub struct WeekStats {
     /// Temps de la semaine d'avant, arrêté au même jour et à la même heure
     /// (FR-012) ; `None` si le suivi n'a pas commencé dès son premier jour.
     pub previous: Option<Previous>,
+    /// Les sessions encore ouvertes qui comptent dans la semaine.
+    pub open: Vec<OpenSession>,
 }
 
 impl WeekStats {
@@ -95,6 +97,7 @@ impl WeekStats {
             today_games: Vec::new(),
             week_games: Vec::new(),
             previous: None,
+            open: Vec::new(),
         }
     }
 }
@@ -118,6 +121,7 @@ impl ReadStore {
             today_games: self.game_totals(today, today)?,
             week_games: self.game_totals(week.first(), week.last())?,
             previous,
+            open: self.open_sessions(week.first(), week.last())?,
         };
         snapshot.commit()?;
         Ok(stats)
