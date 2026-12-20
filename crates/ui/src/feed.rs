@@ -99,8 +99,9 @@ pub struct LiveNow {
     pub on: Option<Date>,
     /// Le jour local où la session en cours a commencé, selon l'horloge de
     /// l'interface : elle compte pour ce jour-là, entière (FR-054). Une fois
-    /// la session en base, son jour rangé (`OpenSession::date`) prime : il
-    /// ne change pas avec le fuseau (`Aheads::of`).
+    /// la session en base, `Aheads::of` lui préfère son jour rangé
+    /// (`OpenSession::date`), qui ne change pas avec le fuseau ; seules les
+    /// secondes d'interpolation (`counts_today`) suivent encore l'horloge.
     pub session_started_on: Option<Date>,
     pub unrecognized_pending: u32,
     pub degraded: bool,
