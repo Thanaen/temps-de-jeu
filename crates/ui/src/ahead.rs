@@ -70,6 +70,11 @@ impl<'a> Aheads<'a> {
     /// commencé aujourd'hui, sinon à la seule autre session ouverte du jour.
     /// S'il y en a plusieurs, il ne va à aucune : le jour avance, mais pas
     /// ses jeux, jusqu'au point de contrôle suivant.
+    ///
+    /// Le jour où la session en cours a commencé est celui de la base, que
+    /// l'agent lit aussi pour son total : l'horloge de l'interface n'en dit
+    /// pas autant après un changement de fuseau. Elle ne sert que pour une
+    /// session que la base lue n'a pas encore.
     pub fn of(
         open: &'a [OpenSession],
         stored_today: Duration,
@@ -84,11 +89,13 @@ impl<'a> Aheads<'a> {
             return Aheads(Vec::new());
         };
         let fresh = live.on == Some(today);
+        let stored = open.iter().find(|o| measures(current, o.started_at));
+        let started_today = stored.map_or(live.session_started_on, |o| Some(o.date)) == Some(today);
         let mut aheads = Vec::new();
         if fresh {
             let by = Duration::from_millis(live.today_active_ms.max(0) as u64)
                 .saturating_sub(stored_today);
-            let credit = if live.session_started_on == Some(today) {
+            let credit = if started_today {
                 Some(Credit::from(current))
             } else {
                 exactly_one(
@@ -105,10 +112,9 @@ impl<'a> Aheads<'a> {
         }
         // Commencée un autre jour (passé minuit), ou message de l'agent d'un
         // autre jour : ce qu'elle a mesuré depuis son dernier point de
-        // contrôle. Le jour lu dans la base décide, comme pour le total de
-        // l'agent.
-        if let Some(open) = open.iter().find(|o| measures(current, o.started_at))
-            && !(fresh && open.date == today)
+        // contrôle.
+        if let Some(open) = stored
+            && !(fresh && started_today)
         {
             aheads.push(Ahead {
                 day: open.date,
