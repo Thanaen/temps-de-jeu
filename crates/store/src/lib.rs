@@ -32,13 +32,13 @@ mod write;
 pub use corrections::{Erasure, Refused};
 pub use export::{Export, Format};
 pub use game_detail::{GameDetail, GameSession, PriorTime};
-pub use history::{DaySession, HistoryDetail, HistoryPeriod, OpenSession};
+pub use history::{DaySession, HistoryDetail, HistoryPeriod};
 pub use library::{AbsorbedGame, LastSession, LibraryGame, LibraryOrder};
 pub use live::GameName;
 pub use metadata::{MetadataOutcome, MetadataRequest, RETRY_AFTER_MS, SavedCover};
 pub use programs::{DismissedProgram, UnrecognizedProgram};
 pub use purge::PurgeReport;
-pub use stats::{DayGame, DayTotal, GameTotal, WeekStats};
+pub use stats::{DayGame, DayTotal, GameTotal, OpenSession, WeekStats};
 pub use tdj_core::model::{GameId, ProgramId, SessionId};
 pub use write::{NewSession, Program, SessionProgress};
 

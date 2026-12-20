@@ -23,7 +23,7 @@ use tdj_core::stats::{Baseline, Period, Previous};
 use tdj_core::week::Week;
 
 use crate::counted::{COUNTED_FROM, GAME_NAME};
-use crate::{OpenSession, ReadStore, Result};
+use crate::{ReadStore, Result};
 
 /// Temps actif d'un jour.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +59,19 @@ impl GameTotal {
     pub fn rank(games: &mut [GameTotal]) {
         games.sort_by_cached_key(|game| (Reverse(game.active), search_key(&game.name), game.id.0));
     }
+}
+
+/// Une session encore ouverte, telle qu'au dernier point de contrôle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenSession {
+    /// Ce qui la désigne dans l'état en direct de l'agent.
+    pub started_at: Timestamp,
+    /// Le jeu affiché sous lequel elle compte.
+    pub game: GameId,
+    pub name: String,
+    /// Le jour où elle compte (FR-054).
+    pub date: Date,
+    pub active: Duration,
 }
 
 /// Tout ce que l'accueil lit, d'un seul instantané de la base : les totaux se
@@ -125,6 +138,25 @@ impl ReadStore {
         };
         snapshot.commit()?;
         Ok(stats)
+    }
+
+    /// Les sessions encore ouvertes qui comptent de `first` à `last`.
+    pub(crate) fn open_sessions(&self, first: Date, last: Date) -> Result<Vec<OpenSession>> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT s.started_at, t.id, {GAME_NAME}, s.local_date, s.active_ms
+             {COUNTED_FROM}
+               AND s.is_open = 1 AND s.local_date BETWEEN ?1 AND ?2"
+        ))?;
+        let rows = statement.query_map([first.to_string(), last.to_string()], |row| {
+            Ok(OpenSession {
+                started_at: timestamp(row.get(0)?, 0)?,
+                game: GameId(row.get(1)?),
+                name: row.get(2)?,
+                date: date_column(row, 3)?,
+                active: millis(row.get(4)?),
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
     /// Temps actif de chaque jour de `first` à `last` inclus où il y en a

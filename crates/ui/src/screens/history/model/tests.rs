@@ -273,6 +273,15 @@ fn a_session_past_midnight_moves_its_own_day() {
     let elsewhere = playing(other, SATURDAY, friday, 0);
     let view = HistoryView::compose(&period, Some(&elsewhere), View::Month, friday, SATURDAY);
     assert_eq!(view.total, minutes(535));
+    // Sans session en cours, le direct n'ajoute rien : le total du jour de
+    // l'agent est alors celui de sa base.
+    let idle = LiveNow {
+        current: None,
+        today_active_ms: 140 * 60_000,
+        ..live.clone()
+    };
+    let view = HistoryView::compose(&period, Some(&idle), View::Month, SATURDAY, SATURDAY);
+    assert_eq!(view.total, minutes(535));
 }
 
 /// Un jeu ouvert depuis la veille et un autre depuis aujourd'hui : chacun

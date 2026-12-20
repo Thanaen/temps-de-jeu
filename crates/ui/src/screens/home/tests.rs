@@ -236,7 +236,8 @@ fn a_game_opened_today_moves_today_beside_a_session_past_midnight() {
         open(morning, 3, "Orbite basse", SATURDAY, 41),
     ];
     // La session de vendredi mesure 46 min (40 en base) ; le total du jour
-    // de l'agent a 3 min de plus que la base. 700 + 6 + 3.
+    // de l'agent a 3 min de plus que la base : semaine 700 + 6 + 3, Astérie
+    // 310 + 6 (vendredi 166 + 6), Orbite basse 110 + 3 (samedi 41 + 3).
     let live = LiveNow {
         current: Some(CurrentSession {
             game_id: GameId(1),

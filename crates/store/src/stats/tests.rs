@@ -380,9 +380,11 @@ fn each_day_splits_by_game_and_adds_up_to_the_day() {
 fn the_week_lists_its_open_sessions() {
     let history = history();
     history.sql(
-        "UPDATE session SET is_open = 1 WHERE origin_game_id = ?1 AND local_date = '2026-12-04'",
+        "UPDATE session SET is_open = 1 WHERE origin_game_id = ?1
+           AND local_date IN ('2026-11-28', '2026-12-04')",
         [history.asterie.0],
     );
+    // Celle du samedi 28, la semaine d'avant, n'y est pas.
     let stats = history
         .read
         .week_stats(friday_evening(), Weekday::Monday)

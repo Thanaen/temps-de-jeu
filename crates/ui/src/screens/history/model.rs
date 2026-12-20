@@ -8,7 +8,7 @@
 //! Deux sources, comme l'accueil : la période et les sessions du jour lues
 //! dans la base, relues à `data_changed`, et l'état en direct de l'agent.
 //! Entre deux écritures de l'agent, la base retarde sur les sessions
-//! ouvertes : [`HistoryView`] ajoute l'avance du direct ([`Ahead`]) aux jours,
+//! ouvertes : [`HistoryView`] ajoute l'avance du direct ([`Aheads`]) aux jours,
 //! au total de la période, aux lignes et aux jeux. Une session compte pour le
 //! jour où elle a commencé (FR-054) : passé minuit, celle d'hier soir fait
 //! avancer hier, pas aujourd'hui.
@@ -20,7 +20,7 @@ use tdj_core::platform::Weekday;
 use tdj_core::stats::{Gap, Period, PeriodKind};
 use tdj_store::{DaySession, GameTotal, HistoryPeriod};
 
-use crate::ahead::{Ahead, measures};
+use crate::ahead::{Aheads, measures};
 use crate::feed::LiveNow;
 
 /// Ce que montre l'écran : le segmenté, dans son ordre.
@@ -150,15 +150,15 @@ impl<'a> HistoryView<'a> {
         today: Date,
     ) -> HistoryView<'a> {
         let range = Range::new(period.tracking_start, today);
-        let aheads = Ahead::of(
+        let aheads = Aheads::of(
             &period.open,
             day_total(period, today),
             live,
             today,
-            (period.first, period.last),
+            period.first..=period.last,
         );
-        let by = Ahead::within(&aheads, period.first, period.last);
-        let played = |date: Date| day_total(period, date) + Ahead::within(&aheads, date, date);
+        let by = aheads.total();
+        let played = |date: Date| day_total(period, date) + aheads.on(date);
         let slots = match view {
             View::Week | View::Month => days(period.first, period.last)
                 .map(|date| Slot {
@@ -181,7 +181,7 @@ impl<'a> HistoryView<'a> {
                         .sum();
                     Slot {
                         date: first,
-                        active: measured.then(|| stored + Ahead::within(&aheads, first, last)),
+                        active: measured.then(|| stored + aheads.only(first..=last).total()),
                         current: first <= today && today <= last,
                         selected: false,
                     }
@@ -195,7 +195,7 @@ impl<'a> HistoryView<'a> {
             .map(|session| {
                 let ongoing =
                     session.is_open && measuring.is_some_and(|c| measures(c, session.started_at));
-                let extra = Ahead::of_session(&aheads, session.started_at);
+                let extra = aheads.of_session(session.started_at);
                 Row {
                     session,
                     active: session.active + extra,
@@ -214,7 +214,7 @@ impl<'a> HistoryView<'a> {
             },
             slots,
             rows,
-            games: Ahead::credit(&aheads, &period.games),
+            games: aheads.credit(&period.games),
         }
     }
 
