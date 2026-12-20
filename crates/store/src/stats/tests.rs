@@ -374,17 +374,17 @@ fn each_day_splits_by_game_and_adds_up_to_the_day() {
     }
 }
 
-/// L'accueil lit les sessions ouvertes de la semaine, pour faire avancer le
-/// jour où chacune compte.
+/// L'accueil lit les sessions ouvertes, pour faire avancer le jour où chacune
+/// compte. Celle d'une partie commencée avant la semaine y est aussi : son
+/// jour dit qu'elle n'est pas d'aujourd'hui, même si le fuseau a changé.
 #[test]
-fn the_week_lists_its_open_sessions() {
+fn the_week_lists_the_open_sessions() {
     let history = history();
     history.sql(
         "UPDATE session SET is_open = 1 WHERE origin_game_id = ?1
            AND local_date IN ('2026-11-28', '2026-12-04')",
         [history.asterie.0],
     );
-    // Celle du samedi 28, la semaine d'avant, n'y est pas.
     let stats = history
         .read
         .week_stats(friday_evening(), Weekday::Monday)
@@ -396,6 +396,9 @@ fn the_week_lists_its_open_sessions() {
         .collect();
     assert_eq!(
         open,
-        [(history.asterie, "Astérie", "2026-12-04".to_owned())]
+        [
+            (history.asterie, "Astérie", "2026-11-28".to_owned()),
+            (history.asterie, "Astérie", "2026-12-04".to_owned()),
+        ]
     );
 }

@@ -63,8 +63,8 @@ impl<'a> From<&'a OpenSession> for Credit<'a> {
 
 impl<'a> Aheads<'a> {
     /// Les avances des jours `days`, et d'eux seuls. `open` : les sessions
-    /// ouvertes de la base sur ces jours ; `stored_today` : le temps
-    /// d'aujourd'hui en base.
+    /// ouvertes de la base, quel que soit leur jour ; `stored_today` : le
+    /// temps d'aujourd'hui en base.
     ///
     /// Le total du jour de l'agent va à la session en cours si elle a
     /// commencé aujourd'hui, sinon à la seule autre session ouverte du jour.
@@ -72,9 +72,9 @@ impl<'a> Aheads<'a> {
     /// ses jeux, jusqu'au point de contrôle suivant.
     ///
     /// Le jour où la session en cours a commencé est celui de la base, que
-    /// l'agent lit aussi pour son total : l'horloge de l'interface n'en dit
-    /// pas autant après un changement de fuseau. Elle ne sert que pour une
-    /// session que la base lue n'a pas encore.
+    /// l'agent lit aussi pour son total : après un changement de fuseau,
+    /// l'horloge de l'interface peut en dater un autre. Elle ne sert que pour
+    /// une session que la base lue n'a pas encore.
     pub fn of(
         open: &'a [OpenSession],
         stored_today: Duration,
@@ -90,7 +90,7 @@ impl<'a> Aheads<'a> {
         };
         let fresh = live.on == Some(today);
         let stored = open.iter().find(|o| measures(current, o.started_at));
-        let started_today = stored.map_or(live.session_started_on, |o| Some(o.date)) == Some(today);
+        let started_today = stored.map(|o| o.date).or(live.session_started_on) == Some(today);
         let mut aheads = Vec::new();
         if fresh {
             let by = Duration::from_millis(live.today_active_ms.max(0) as u64)

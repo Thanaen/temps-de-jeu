@@ -104,9 +104,21 @@ fn total(id: i64, name: &str, active: u64) -> GameTotal {
     }
 }
 
+const FRIDAY: Date = date(2026, 12, 4);
+
+/// Vendredi 23 h : le début d'Astérie dans `two_games_open`.
+fn friday_night() -> Timestamp {
+    "2026-12-04T23:00:00Z".parse().unwrap()
+}
+
+/// Samedi 10 h : le début de Brume dans `two_games_open`.
+fn saturday_morning() -> Timestamp {
+    "2026-12-05T10:00:00Z".parse().unwrap()
+}
+
 /// Astérie ouvert depuis vendredi 23 h (40 min en base), Brume depuis
 /// samedi 10 h (125 min en base : tout le temps de samedi).
-fn two_games_open(start: Timestamp, morning: Timestamp) -> HistoryPeriod {
+fn two_games_open() -> HistoryPeriod {
     HistoryPeriod {
         games: vec![total(1, "Astérie", 410), total(2, "Brume", 125)],
         sessions: vec![DaySession {
@@ -115,8 +127,8 @@ fn two_games_open(start: Timestamp, morning: Timestamp) -> HistoryPeriod {
             ..day_session(3, "2026-12-05T10:00:00", 125, true)
         }],
         open: vec![
-            open(start, 1, "Astérie", date(2026, 12, 4), 40),
-            open(morning, 2, "Brume", SATURDAY, 125),
+            open(friday_night(), 1, "Astérie", FRIDAY, 40),
+            open(saturday_morning(), 2, "Brume", SATURDAY, 125),
         ],
         ..december()
     }
@@ -324,10 +336,8 @@ fn a_session_past_midnight_moves_its_own_day() {
 /// fait avancer son jour, sa ligne et son jeu.
 #[test]
 fn a_game_opened_today_moves_today_beside_a_session_past_midnight() {
-    let friday = date(2026, 12, 4);
-    let start: Timestamp = "2026-12-04T23:00:00Z".parse().unwrap();
-    let morning: Timestamp = "2026-12-05T10:00:00Z".parse().unwrap();
-    let period = two_games_open(start, morning);
+    let (friday, start, morning) = (FRIDAY, friday_night(), saturday_morning());
+    let period = two_games_open();
     // La session d'hier est la session en cours (46 min, 40 en base) ; le
     // total du jour de l'agent compte 3 min de plus que la base. 535 en base
     // + 6 hier + 3 aujourd'hui.
@@ -401,10 +411,8 @@ fn a_game_opened_today_moves_today_beside_a_session_past_midnight() {
 /// la base. Le jour de la base décide, comme pour le total de l'agent.
 #[test]
 fn the_day_a_session_started_is_the_stored_one() {
-    let friday = date(2026, 12, 4);
-    let start: Timestamp = "2026-12-04T23:00:00Z".parse().unwrap();
-    let morning: Timestamp = "2026-12-05T10:00:00Z".parse().unwrap();
-    let period = two_games_open(start, morning);
+    let (friday, start, morning) = (FRIDAY, friday_night(), saturday_morning());
+    let period = two_games_open();
     // La session d'hier, que l'interface croit d'aujourd'hui : les 3 min
     // d'aujourd'hui vont à Brume, les 6 d'hier à Astérie.
     let mut live = playing(start, SATURDAY, SATURDAY, 128);
