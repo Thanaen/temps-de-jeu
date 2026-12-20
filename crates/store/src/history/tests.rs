@@ -167,10 +167,10 @@ fn the_sessions_of_a_day_come_in_order_under_their_game() {
     assert!(friday.iter().all(|s| !s.is_open));
 }
 
-/// La session restée ouverte se lit avec la période où elle compte, quel
-/// que soit le jour choisi : l'écran fait avancer ce jour-là.
+/// La session restée ouverte se lit avec toute période, quel que soit le
+/// jour choisi : l'écran fait avancer le jour où elle compte s'il l'affiche.
 #[test]
-fn a_period_lists_its_open_sessions_whatever_the_day_chosen() {
+fn a_period_lists_the_open_sessions_whatever_the_day_chosen() {
     let history = history();
     history.sql(
         "UPDATE session SET is_open = 1 WHERE origin_game_id = ?1 AND local_date = '2026-12-04'",
@@ -202,7 +202,7 @@ fn a_period_lists_its_open_sessions_whatever_the_day_chosen() {
         "2026-12-04T20:00:00Z"
     );
     let november = month(&history, date(2026, 11, 1), HistoryDetail::Games);
-    assert!(november.open.is_empty());
+    assert_eq!(november.open, december.open);
 }
 
 #[test]

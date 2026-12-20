@@ -97,8 +97,11 @@ pub struct LiveNow {
     /// Le jour local où l'agent a écrit ce message : un message d'hier n'est
     /// pas le total d'aujourd'hui.
     pub on: Option<Date>,
-    /// Le jour local où la session en cours a commencé : elle compte pour ce
-    /// jour-là, entière (FR-054).
+    /// Le jour local où la session en cours a commencé, selon l'horloge de
+    /// l'interface : elle compte pour ce jour-là, entière (FR-054). Une fois
+    /// la session en base, `Aheads::of` lui préfère son jour rangé
+    /// (`OpenSession::date`), qui ne change pas avec le fuseau ; seules les
+    /// secondes d'interpolation (`counts_today`) suivent encore l'horloge.
     pub session_started_on: Option<Date>,
     pub unrecognized_pending: u32,
     pub degraded: bool,

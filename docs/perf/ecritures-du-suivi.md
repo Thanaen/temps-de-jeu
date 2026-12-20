@@ -44,7 +44,7 @@ Avec NORMAL, 20 Kio par point : la trame (deux pages du journal) et l'index du j
 - repasser en `synchronous = NORMAL` : FR-007 l'interdit aussi (#77, garde-fou `the_writer_connection_syncs_every_commit`) ;
 - tenir l'index du journal en mémoire (`locking_mode = EXCLUSIVE`) : l'interface, un autre processus, ne pourrait plus lire la base ;
 - réduire la taille des pages de la base : une trame de 1 048 octets tient le plus souvent dans une page du cache, soit environ 4,25 pages par point au lieu de 5 (15 %), pour une base à reconstruire hors WAL (`VACUUM`) ;
-- supprimer l'index `session_open`, qui ne sert qu'au démarrage (`close_open_sessions`) : il coûte une trame à l'ouverture et une à la clôture d'une session, deux par partie contre 60 par heure de points de contrôle.
+- supprimer l'index `session_open`, qui sert au démarrage (`close_open_sessions`) et, depuis #170, à chaque lecture de l'accueil et de l'Historique (`open_sessions`) : il coûte une trame à l'ouverture et une à la clôture d'une session, deux par partie contre 60 par heure de points de contrôle.
 
 1,2 Mo par heure de jeu (1,7 Mo depuis #77) reste négligeable pour un SSD.
 

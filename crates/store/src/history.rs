@@ -49,8 +49,8 @@ pub struct HistoryPeriod {
     /// heure si la période est en cours ; `None` si elle n'a pas été suivie
     /// dès son premier jour ([`Period::baseline`]).
     pub previous: Option<Previous>,
-    /// Les sessions encore ouvertes qui comptent dans la période, quel que
-    /// soit le jour choisi.
+    /// Les sessions encore ouvertes, quel que soit leur jour : celle d'une
+    /// partie commencée avant la période y est aussi.
     pub open: Vec<OpenSession>,
 }
 
@@ -118,7 +118,7 @@ impl ReadStore {
             games,
             sessions,
             previous,
-            open: self.open_sessions(first, last)?,
+            open: self.open_sessions()?,
         };
         snapshot.commit()?;
         Ok(period)
