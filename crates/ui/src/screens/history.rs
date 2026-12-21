@@ -788,10 +788,8 @@ impl Render for History {
                 right.child(filet()).child(list)
             }
         };
-        let (left, right) = (
-            sized(left, 1.2, px(360.) + half_gutter),
-            sized(right, 1., px(320.) + half_gutter),
-        );
+        let left = left.flex_grow(1.2).flex_basis(px(360.) + half_gutter);
+        let right = right.flex_grow(1.).flex_basis(px(320.) + half_gutter);
         div().flex_1().min_h_0().flex().flex_col().child(
             div()
                 .w_full()
@@ -808,15 +806,4 @@ impl Render for History {
                 .child(div().flex_1().min_h_0().flex().child(left).child(right)),
         )
     }
-}
-
-/// Une colonne qui grandit de `grow` à partir de `basis`, comme les deux
-/// colonnes de l'accueil.
-fn sized(column: Div, grow: f32, basis: gpui::Pixels) -> Div {
-    let mut column = column;
-    let style = column.style();
-    style.flex_grow = Some(grow);
-    style.flex_shrink = Some(1.);
-    style.flex_basis = Some(basis.into());
-    column
 }

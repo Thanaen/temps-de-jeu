@@ -161,7 +161,9 @@ impl Home {
     ) -> gpui::Div {
         // Les infobulles des noms coupés passent sous les trois lignes.
         let lines = BoundsCell::default();
-        let mut column = div()
+        div()
+            .flex_grow(1.2)
+            .flex_basis(px(360.))
             .min_w_0()
             .flex()
             .flex_col()
@@ -189,16 +191,13 @@ impl Home {
                 tints,
                 i18n,
                 colors,
-            ));
-        let style = column.style();
-        style.flex_grow = Some(1.2);
-        style.flex_shrink = Some(1.);
-        style.flex_basis = Some(px(360.).into());
-        column
+            ))
     }
 
     fn right(view: &HomeView, lower: gpui::AnyElement, i18n: &I18n, colors: &Colors) -> gpui::Div {
-        let mut column = div()
+        div()
+            .flex_grow(1.)
+            .flex_basis(px(320.))
             .min_w_0()
             .flex()
             .flex_col()
@@ -211,12 +210,7 @@ impl Home {
                 i18n,
             ))
             .child(gap_line("home-compare", view.compare, i18n, colors))
-            .child(lower);
-        let style = column.style();
-        style.flex_grow = Some(1.);
-        style.flex_shrink = Some(1.);
-        style.flex_basis = Some(px(320.).into());
-        column
+            .child(lower)
     }
 
     /// Combien de jeux la liste montre : `top`, ou tous une fois dépliée.

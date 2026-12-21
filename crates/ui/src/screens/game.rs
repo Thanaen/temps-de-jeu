@@ -352,7 +352,10 @@ impl GameSheet {
                 .child(more)
                 .children(popup.map(|popup| under_button(size::CONTROL_HEIGHT, popup))),
         );
-        let mut column = div()
+        // La colonne passe sous le visuel quand elle n'a plus 420 px.
+        let column = div()
+            .flex_grow(1.)
+            .flex_basis(px(420.))
             .min_w_0()
             .flex()
             .flex_col()
@@ -366,11 +369,6 @@ impl GameSheet {
                     .child(buttons),
             )
             .child(stats(view, i18n, colors, degraded));
-        // La colonne passe sous le visuel quand elle n'a plus 420 px.
-        let style = column.style();
-        style.flex_grow = Some(1.);
-        style.flex_shrink = Some(1.);
-        style.flex_basis = Some(px(420.).into());
         div()
             .flex()
             .flex_wrap()
@@ -449,7 +447,9 @@ impl GameSheet {
             },
         );
         let title = i18n.text(title);
-        let mut column = div()
+        div()
+            .flex_grow(1.2)
+            .flex_basis(px(360.))
             .min_w_0()
             .flex()
             .flex_col()
@@ -472,12 +472,7 @@ impl GameSheet {
                 },
                 i18n,
                 colors,
-            ));
-        let style = column.style();
-        style.flex_grow = Some(1.2);
-        style.flex_shrink = Some(1.);
-        style.flex_basis = Some(px(360.).into());
-        column
+            ))
     }
 
     fn sessions_block(
@@ -519,7 +514,9 @@ impl GameSheet {
             .flex()
             .flex_col()
             .children(rows);
-        let mut column = div()
+        div()
+            .flex_grow(1.)
+            .flex_basis(px(320.))
             .min_w_0()
             .flex()
             .flex_col()
@@ -560,12 +557,7 @@ impl GameSheet {
                             }),
                         )
                     })),
-            );
-        let style = column.style();
-        style.flex_grow = Some(1.);
-        style.flex_shrink = Some(1.);
-        style.flex_basis = Some(px(320.).into());
-        column
+            )
     }
 }
 
