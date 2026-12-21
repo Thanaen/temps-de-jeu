@@ -6,7 +6,7 @@ Ce guide dit comment construire l'app et comment prouver, scénario par scénari
 
 ## Prérequis
 
-- Rust stable (la version minimale est celle qu'exige la version épinglée de GPUI ; voir `rust-toolchain.toml` une fois le squelette en place).
+- Rust stable (la version minimale est celle qu'exige la version épinglée de GPUI ; voir `rust-version` dans `Cargo.toml`).
 - Linux : les paquets de développement listés dans `.github/workflows/ci.yml` (xkbcommon, Wayland, Vulkan, fontconfig…).
 - macOS 13 ou plus ; Windows 10 ou plus. Aucun droit administrateur.
 
@@ -41,5 +41,5 @@ Les tests automatisés couvrent le cœur ; les scénarios marqués **machine** s
 | US 5 · corrections | tests de bout en bout via [contracts/ipc.md](contracts/ipc.md) | chaque correction en 2 interactions au plus (SC-007) ; annulation pendant 8 s ; effets du tableau de [data-model.md](data-model.md) |
 | US 6 · import | catalogues sur `tests/fixtures/` | temps antérieur par jeu, à part, une seule fois (FR-032) |
 | US 7 · export et effacement | export relu et comparé à la base ; « Tout effacer » puis inspection du dossier de données | fichiers conformes à [contracts/export.md](contracts/export.md) ; il ne reste que les réglages (FR-026) |
-| Sobriété | banc de `benches/` sur une heure simulée, puis **machine** sur une heure de jeu réelle | moins de 1 % d'un cœur et de 50 Mo résidents fenêtre fermée (SC-006) |
+| Sobriété | banc de `crates/agent/benches/` sur une heure simulée, puis **machine** sur une heure de jeu réelle | moins de 1 % d'un cœur et de 50 Mo résidents fenêtre fermée (SC-006) |
 | Détection | panel de 50 jeux de l'issue #6 | au moins 95 % de jeux bien nommés (SC-001) |

@@ -3,7 +3,7 @@
 État au 6 décembre 2026, après cinq tours de relecture.
 
 - Maquettes : canvas « Temps de Jeu : directions artistiques et design system » (hors dépôt, régénérable depuis `maquettes/`). Les planches « Design system Cadran » y font foi pour le dessin ; ce document en donne les règles par écrit.
-- Valeurs : `tokens.json` (toutes plateformes) et `theme.rs` (esquisse Rust, non compilée), générés depuis les mêmes sources que les maquettes.
+- Valeurs : `tokens.json` (toutes plateformes) et `theme.rs` (compilé tel quel par `crates/ui`), générés depuis les mêmes sources que les maquettes.
 - Règles apprises pendant la relecture : [`DESIGN.md`](../../DESIGN.md), à la racine du dépôt.
 - Sources des maquettes : [`maquettes/`](maquettes/README.md) (générateur Node ; `node export-tokens.mjs <dossier>` régénère les tokens).
 - Spec et constitution : fichiers spec-kit du projet (constitution, spec `001-suivi-temps-de-jeu`).
