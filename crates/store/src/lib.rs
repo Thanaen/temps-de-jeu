@@ -57,6 +57,7 @@ static MIGRATIONS: LazyLock<Migrations<'static>> = LazyLock::new(|| {
         M::up(include_str!("migrations/0001_initial.sql")),
         M::up(include_str!("migrations/0002_cover_tint.sql")),
         M::up(include_str!("migrations/0003_source_unknown.sql")),
+        M::up(include_str!("migrations/0004_session_purge.sql")),
     ])
 });
 

@@ -42,7 +42,7 @@ En valeur absolue, le gain est de 2 ms par démarrage sur 5 ans et de 5 ms sur 1
 ## Ce qui reste
 
 - **Fusion au démarrage** (4,2 ms sur 5 ans) : presque tout le temps est dans SQLite, qui décode chaque session close (71 % des instructions sous callgrind, dans `sqlite3VdbeExec`). Le coût suit la longueur de l'historique. Pour l'éviter, il faudrait ne refusionner que les sessions écrites depuis le dernier démarrage. Cela change ce que la fusion garantit (#110) pour 4 ms par ouverture de session : non retenu.
-- **Clôture et purge** (1,1 ms sur 5 ans, 1,9 ms sur 10 ans) : la purge supprime selon plusieurs conditions reliées par `OR`, sans index sur `purge_after`, et parcourt toute la table des sessions. Le coût est faible : laissé.
+- **Clôture et purge** (1,1 ms sur 5 ans, 1,9 ms sur 10 ans) : la purge supprime selon plusieurs conditions reliées par `OR`, sans index sur `purge_after`, et parcourt toute la table des sessions. Le coût est faible : laissé. Repris depuis : un index partiel ramène l'étape à 0,3 ms ([effacements.md](effacements.md), #172).
 - **Disque froid** : non mesuré. À l'ouverture de session, la base (1 Mo sur 5 ans) est lue depuis le disque une fois.
 
 ## Garde-fous

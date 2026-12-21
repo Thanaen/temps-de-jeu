@@ -19,7 +19,7 @@ Mesures avec un build release : `-- 5 300 6 21` (300 jeux, 6 sessions par jour e
 | 5 ans (10 922 sessions) | 11,8 à 12,8 (11,5 – 13,4) | 4,4 à 4,7 (4,3 – 4,8) | 20,6 à 25,3 (19,8 – 27,5) | CSV 1,1 Mo, JSON 3,0 Mo |
 | 10 ans (21 753 sessions) | 23,6 à 25,2 (22,9 – 27,2) | 8,6 à 9,2 (8,3 – 9,6) | 47,5 à 58,3 (43,6 – 63,7) | CSV 2,1 Mo, JSON 5,8 Mo |
 
-Les tailles sont en Kio et Mio (le banc écrit « Ko » pour des Kio). Tout croît en proportion du nombre de sessions : environ 1,1 µs par session pour la lecture et 0,4 µs pour le CSV. Le JSON coûte de 1,9 à 2,7 µs par session et varie d'une série à l'autre bien plus que le reste, sans que le code change ; une relecture indépendante sur la même machine a trouvé des médianes de 26 à 29 ms sur 5 ans et de 68 ms sur 10 ans. La cause de cet écart n'est pas établie. Le pic de mémoire résidente du banc (VmHWM, lu par `getrusage`) est d'environ 69 Mio sur 10 ans, presque tout pour l'arbre JSON ; l'app alloue la même chose, brièvement, hors du fil de l'interface.
+Les tailles sont en Kio et Mio. Tout croît en proportion du nombre de sessions : environ 1,1 µs par session pour la lecture et 0,4 µs pour le CSV. Le JSON coûte de 1,9 à 2,7 µs par session et varie d'une série à l'autre bien plus que le reste, sans que le code change ; une relecture indépendante sur la même machine a trouvé des médianes de 26 à 29 ms sur 5 ans et de 68 ms sur 10 ans. La cause de cet écart n'est pas établie. Le pic de mémoire résidente du banc (VmHWM, lu par `getrusage`) est d'environ 69 Mio sur 10 ans, presque tout pour l'arbre JSON ; l'app alloue la même chose, brièvement, hors du fil de l'interface.
 
 ## Ce qui limite
 

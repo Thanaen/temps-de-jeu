@@ -1,8 +1,10 @@
 //! Banc des agrégats lus par l'interface et l'agent (docs/perf/agregats.md) :
 //! accueil (`week_stats`), liste Jeux (`library`), fiche (`game_detail`),
 //! Historique (`history_period`, un mois et une année), export (lecture,
-//! puis CSV et JSON, docs/perf/export.md) et total du jour de l'agent
-//! (`today_active_ms`), sur un historique synthétique et reproductible.
+//! puis CSV et JSON, docs/perf/export.md), total du jour de l'agent
+//! (`today_active_ms`) et effacements (suppression, purge, « Tout
+//! effacer », docs/perf/effacements.md), sur un historique synthétique et
+//! reproductible.
 //!
 //! `cargo run --release -p tdj-store --example bench-stats -- [années] [jeux]
 //! [sessions par jour] [répétitions]`. Rend, par requête, la médiane, le
@@ -15,7 +17,8 @@ use jiff::civil::Date;
 use rusqlite::params;
 use tdj_core::platform::Weekday;
 use tdj_core::stats::{Period, PeriodKind};
-use tdj_store::{Format, GameId, HistoryDetail, ReadStore, Store};
+use tdj_core::undo::purge_deadline;
+use tdj_store::{Format, GameId, HistoryDetail, ReadStore, SessionId, Store};
 
 /// Générateur congruentiel : le même historique à chaque exécution.
 struct Lcg(u64);
@@ -91,7 +94,7 @@ fn main() {
     });
     for format in [Format::Csv, Format::Json] {
         for (name, text) in export.files(format, &at) {
-            println!("{name} : {} Ko", text.len() / 1024);
+            println!("{name} : {} Kio", text.len() / 1024);
         }
     }
     let writer = Store::open(&path).unwrap();
@@ -99,6 +102,39 @@ fn main() {
         writer.today_active_ms(&today.to_string()).unwrap();
     });
     drop(writer);
+    // Rien n'écrit plus dans la base : son journal est vide, et la copier
+    // suffit à copier son contenu.
+    drop(read);
+    // Les effacements écrivent : chaque exécution part d'une copie de la
+    // base (docs/perf/effacements.md). Le jeu 1 est l'un des plus joués.
+    let at_ms = at.timestamp().as_millisecond();
+    let after = purge_deadline(at_ms) + 1;
+    let erase = Erase { runs, base: &path };
+    erase.measure(
+        "delete_game",
+        |_| {},
+        |store| {
+            store.delete_game(GameId(1), at_ms).unwrap();
+        },
+    );
+    erase.measure(
+        "purge (jeu)",
+        |store| drop(store.delete_game(GameId(1), at_ms).unwrap()),
+        |store| drop(store.purge_expired(after).unwrap()),
+    );
+    erase.measure(
+        "purge (session)",
+        |store| drop(store.delete_session(SessionId(1), at_ms).unwrap()),
+        |store| drop(store.purge_expired(after).unwrap()),
+    );
+    erase.measure("wipe_all", |_| {}, |store| store.wipe_all().unwrap());
+    erase.measure(
+        "scrub",
+        |store| store.wipe_all().unwrap(),
+        |store| {
+            store.scrub().unwrap();
+        },
+    );
     // `TDJ_BENCH_KEEP=1` garde la base, pour lire les plans de requête.
     if std::env::var_os("TDJ_BENCH_KEEP").is_some() {
         println!("base gardée : {}", path.display());
@@ -181,16 +217,57 @@ fn fill(path: &std::path::Path, years: u64, games: u64, per_day: u64, today: Dat
     count
 }
 
+/// Les mesures des effacements, sur des copies de la base `base`.
+struct Erase<'a> {
+    runs: usize,
+    base: &'a std::path::Path,
+}
+
+impl Erase<'_> {
+    /// Mesure `op` sur une copie fraîche de la base, préparée par `setup`
+    /// hors du chronomètre, à chaque exécution.
+    fn measure(
+        &self,
+        name: &str,
+        mut setup: impl FnMut(&mut Store),
+        mut op: impl FnMut(&mut Store),
+    ) {
+        let copy = self.base.with_file_name("copy.db");
+        let mut run = || {
+            for suffix in ["-wal", "-shm"] {
+                let _ = std::fs::remove_file(format!("{}{suffix}", copy.display()));
+            }
+            std::fs::copy(self.base, &copy).unwrap();
+            // Sinon le premier `fsync` de l'opération écrit aussi la copie.
+            let file = std::fs::OpenOptions::new().write(true).open(&copy).unwrap();
+            file.sync_all().unwrap();
+            let mut store = Store::open(&copy).unwrap();
+            setup(&mut store);
+            let start = Instant::now();
+            op(&mut store);
+            start.elapsed()
+        };
+        run();
+        report(name, (0..self.runs).map(|_| run()).collect());
+    }
+}
+
 fn measure(name: &str, runs: usize, mut query: impl FnMut()) {
     query();
-    let mut times: Vec<Duration> = (0..runs)
+    let times = (0..runs)
         .map(|_| {
             let start = Instant::now();
             query();
             start.elapsed()
         })
         .collect();
+    report(name, times);
+}
+
+/// Une ligne du tableau : médiane, minimum et maximum en microsecondes.
+fn report(name: &str, mut times: Vec<Duration>) {
     times.sort();
+    let runs = times.len();
     println!(
         "{:<18} {:>10} {:>10} {:>10}",
         name,
