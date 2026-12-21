@@ -1,8 +1,10 @@
 //! Banc des agrégats lus par l'interface et l'agent (docs/perf/agregats.md) :
 //! accueil (`week_stats`), liste Jeux (`library`), fiche (`game_detail`),
 //! Historique (`history_period`, un mois et une année), export (lecture,
-//! puis CSV et JSON, docs/perf/export.md) et total du jour de l'agent
-//! (`today_active_ms`), sur un historique synthétique et reproductible.
+//! puis CSV et JSON, docs/perf/export.md), total du jour de l'agent
+//! (`today_active_ms`) et effacements (suppression, purge, « Tout
+//! effacer », docs/perf/effacements.md), sur un historique synthétique et
+//! reproductible.
 //!
 //! `cargo run --release -p tdj-store --example bench-stats -- [années] [jeux]
 //! [sessions par jour] [répétitions]`. Rend, par requête, la médiane, le
@@ -15,7 +17,8 @@ use jiff::civil::Date;
 use rusqlite::params;
 use tdj_core::platform::Weekday;
 use tdj_core::stats::{Period, PeriodKind};
-use tdj_store::{Format, GameId, HistoryDetail, ReadStore, Store};
+use tdj_core::undo::purge_deadline;
+use tdj_store::{Format, GameId, HistoryDetail, ReadStore, SessionId, Store};
 
 /// Générateur congruentiel : le même historique à chaque exécution.
 struct Lcg(u64);
@@ -91,7 +94,7 @@ fn main() {
     });
     for format in [Format::Csv, Format::Json] {
         for (name, text) in export.files(format, &at) {
-            println!("{name} : {} Ko", text.len() / 1024);
+            println!("{name} : {} Kio", text.len() / 1024);
         }
     }
     let writer = Store::open(&path).unwrap();
@@ -99,6 +102,50 @@ fn main() {
         writer.today_active_ms(&today.to_string()).unwrap();
     });
     drop(writer);
+    drop(read);
+    // Les effacements écrivent : chaque exécution part d'une copie de la
+    // base (docs/perf/effacements.md). Le jeu 1 est l'un des plus joués.
+    let copy = dir.join("copy.db");
+    let at_ms = at.timestamp().as_millisecond();
+    let after = purge_deadline(at_ms) + 1;
+    on_copy("delete_game", runs, &path, &copy, |_| {}, |store| {
+        store.delete_game(GameId(1), at_ms).unwrap();
+    });
+    on_copy(
+        "purge (jeu)",
+        runs,
+        &path,
+        &copy,
+        |store| {
+            store.delete_game(GameId(1), at_ms).unwrap();
+        },
+        |store| {
+            store.purge_expired(after).unwrap();
+        },
+    );
+    on_copy(
+        "purge (session)",
+        runs,
+        &path,
+        &copy,
+        |store| {
+            store.delete_session(SessionId(1), at_ms).unwrap();
+        },
+        |store| {
+            store.purge_expired(after).unwrap();
+        },
+    );
+    on_copy("wipe_all", runs, &path, &copy, |_| {}, |store| {
+        store.wipe_all().unwrap();
+    });
+    on_copy(
+        "scrub",
+        runs,
+        &path,
+        &copy,
+        |store| store.wipe_all().unwrap(),
+        |store| store.scrub().unwrap(),
+    );
     // `TDJ_BENCH_KEEP=1` garde la base, pour lire les plans de requête.
     if std::env::var_os("TDJ_BENCH_KEEP").is_some() {
         println!("base gardée : {}", path.display());
@@ -179,6 +226,42 @@ fn fill(path: &std::path::Path, years: u64, games: u64, per_day: u64, today: Dat
     drop(insert);
     tx.commit().unwrap();
     count
+}
+
+/// Mesure `op` sur une copie fraîche de la base `base`, préparée par
+/// `setup` hors du chronomètre, à chaque exécution.
+fn on_copy(
+    name: &str,
+    runs: usize,
+    base: &std::path::Path,
+    copy: &std::path::Path,
+    mut setup: impl FnMut(&mut Store),
+    mut op: impl FnMut(&mut Store),
+) {
+    let mut times: Vec<Duration> = (0..=runs)
+        .map(|_| {
+            for suffix in ["-wal", "-shm"] {
+                let _ = std::fs::remove_file(format!("{}{suffix}", copy.display()));
+            }
+            std::fs::copy(base, copy).unwrap();
+            // Sinon le premier `fsync` de l'opération écrit aussi la copie.
+            std::fs::File::open(copy).unwrap().sync_all().unwrap();
+            let mut store = Store::open(copy).unwrap();
+            setup(&mut store);
+            let start = Instant::now();
+            op(&mut store);
+            start.elapsed()
+        })
+        .skip(1)
+        .collect();
+    times.sort();
+    println!(
+        "{:<18} {:>10} {:>10} {:>10}",
+        name,
+        times[runs / 2].as_micros(),
+        times[0].as_micros(),
+        times[runs - 1].as_micros(),
+    );
 }
 
 fn measure(name: &str, runs: usize, mut query: impl FnMut()) {

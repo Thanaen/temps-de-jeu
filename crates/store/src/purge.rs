@@ -32,11 +32,12 @@ const EXPIRED_GAMES: &str = "SELECT id FROM game WHERE purge_after <= ?1";
 
 impl Store {
     /// Prochaine échéance en attente (millisecondes UTC), s'il y en a une :
-    /// l'agent purge alors sans attendre son prochain démarrage.
+    /// l'agent purge alors sans attendre son prochain démarrage. La
+    /// condition sur `session` lui fait lire l'index `session_purge`.
     pub fn next_purge_at(&self) -> Result<Option<i64>> {
         Ok(self.conn.query_row(
             "SELECT MIN(at) FROM (
-                 SELECT MIN(purge_after) AS at FROM session
+                 SELECT MIN(purge_after) AS at FROM session WHERE purge_after IS NOT NULL
                  UNION ALL SELECT MIN(purge_after) FROM program
                  UNION ALL SELECT MIN(purge_after) FROM game)",
             [],
@@ -124,6 +125,7 @@ mod tests {
     use tdj_core::undo::purge_deadline;
 
     use super::*;
+    use crate::test_history::{long_history, vm_steps};
     use crate::{GameId, NewSession, ProgramId, SessionId};
 
     struct Fixture {
@@ -344,5 +346,28 @@ mod tests {
         assert_eq!(closed, 2);
         assert_eq!(purged.sessions, 1);
         assert_eq!(f.count("SELECT COUNT(*) FROM session WHERE is_open = 1"), 0);
+    }
+
+    /// Garde-fou des effacements (docs/perf/effacements.md) : la purge
+    /// d'une session et la recherche de la prochaine échéance ne grandissent
+    /// pas avec la longueur de l'historique.
+    #[test]
+    fn purging_does_not_read_the_whole_history() {
+        let steps = |days| {
+            let (dir, _read) = long_history(days);
+            let mut store = Store::open(&dir.path().join("t.db")).unwrap();
+            let erasure = store.delete_session(SessionId(1), 0).unwrap();
+            vm_steps(&mut store, |store| {
+                assert_eq!(store.next_purge_at().unwrap(), Some(erasure.until));
+                let report = store.purge_expired(erasure.until).unwrap();
+                assert_eq!(report.sessions, 1);
+                assert_eq!(store.next_purge_at().unwrap(), None);
+            })
+        };
+        let (short, long) = (steps(200), steps(2000));
+        assert!(
+            long < short * 2,
+            "{short} pas sur 200 jours, {long} sur 2 000"
+        );
     }
 }
