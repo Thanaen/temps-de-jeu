@@ -175,6 +175,62 @@ fn a_program_offered_again_that_the_lists_exclude_is_not_tracked() {
     assert_eq!(fx.count("session"), 0);
 }
 
+fn steam_game(fx: &mut Fixture) -> GameId {
+    fx.store
+        .game_for_title(
+            &tdj_core::identity::Title {
+                name: "Hades".into(),
+                source: tdj_core::model::SourceKind::Launcher(Launcher::Steam),
+                external_id: "1145360".into(),
+            },
+            0,
+        )
+        .unwrap()
+}
+
+/// Rangé dans un jeu sans l'utilisateur, un programme que les listes
+/// excluent depuis n'est plus suivi : un gestionnaire de plantage qui
+/// survit au jeu planté ferait durer sa session.
+#[test]
+fn a_game_program_the_lists_now_exclude_is_not_tracked() {
+    let mut fx = Fixture::new(Vec::new());
+    let path = "/jeux/steamapps/common/Hades/crashpad_handler";
+    let mut handler = process(1, path);
+    handler.steam_app_id = Some(1145360);
+    let game = steam_game(&mut fx);
+    fx.store
+        .find_or_create_program(path, "crashpad_handler", Some(game))
+        .unwrap();
+    assert_eq!(fx.key(&handler, LONG), None);
+}
+
+/// Rangé dans un jeu par l'utilisateur, le même outil reste suivi : sa
+/// correction l'emporte sur les listes.
+#[test]
+fn a_crash_handler_the_user_filed_under_a_game_stays_tracked() {
+    let mut fx = Fixture::new(Vec::new());
+    let path = "/jeux/steamapps/common/Hades/crashpad_handler";
+    let program = fx
+        .store
+        .find_or_create_program(path, "crashpad_handler", None)
+        .unwrap();
+    fx.store.mark_game(program.id, None, 0).unwrap();
+    assert!(fx.key(&process(1, path), NO_FULLSCREEN).is_some());
+}
+
+/// Java d'un jeu installé n'est exclu que faute de catalogue qui le
+/// possède : un catalogue illisible ne lui retire pas son jeu.
+#[test]
+fn a_java_game_stays_tracked_without_its_catalog() {
+    let mut fx = Fixture::new(Vec::new());
+    let path = "/jeux/steamapps/common/Hades/jre/bin/java";
+    let game = steam_game(&mut fx);
+    fx.store
+        .find_or_create_program(path, "java", Some(game))
+        .unwrap();
+    assert!(fx.key(&process(1, path), NO_FULLSCREEN).is_some());
+}
+
 #[test]
 fn an_unknown_program_writes_nothing_until_fullscreen_lasts() {
     let mut fx = Fixture::new(Vec::new());

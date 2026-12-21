@@ -234,9 +234,11 @@ impl Recognizer {
         }
 
         if let Some(program) = known {
-            // Une ligne existante fait foi : la détection ne la contredit
-            // jamais (principe II). Seul un non reconnu que personne n'a
-            // tranché devient un jeu quand un catalogue le connaît.
+            // Une ligne existante fait foi, sauf devant les listes
+            // d'exclusion quand l'utilisateur ne l'a pas tranchée (le
+            // principe II ne protège que ses décisions). Seul un non reconnu
+            // que personne n'a tranché devient un jeu quand un catalogue le
+            // connaît.
             let title = match &verdict {
                 Verdict::Game(title) => Some(title),
                 _ => None,
@@ -261,6 +263,16 @@ impl Recognizer {
                 // Un programme proposé de nouveau que les listes excluent
                 // depuis n'est plus jamais un jeu : il ne se propose pas.
                 ProgramState::Unrecognized if verdict == Verdict::Excluded => Decision::Ignore,
+                // Rangé dans un jeu sans l'utilisateur, il n'est plus suivi
+                // une fois exclu par son nom ou par le dossier de Windows.
+                // Les listes seules décident : Java, exclu faute de
+                // catalogue lisible, garde son jeu.
+                ProgramState::Game
+                    if !program.decided_by_user
+                        && self.lists.excludes(&info.exe_path.to_string_lossy()) =>
+                {
+                    Decision::Ignore
+                }
                 ProgramState::Game | ProgramState::Unrecognized => Decision::Track(Tracked {
                     program: program.id,
                     game,
