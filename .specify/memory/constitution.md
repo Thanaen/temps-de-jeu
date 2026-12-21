@@ -1,9 +1,9 @@
 <!--
 Sync Impact Report
-- Version : (aucune) → 1.0.0 (première version publiée)
-- Principes : I à VIII (création initiale)
-- Sections : Contraintes techniques, Flux de travail, Gouvernance
-- Templates vérifiés : plan-template.md contient bien les sections « Constitution Check » et « Complexity Tracking » auxquelles ce document renvoie ; aucun template modifié
+- Version : 1.0.0 → 1.0.1 (clarification)
+- Principes : aucun changement
+- Sections : Flux de travail (spec-kit pour les fonctionnalités, issue et PR pour le reste)
+- Templates : aucun à modifier
 - TODO : aucun
 -->
 
@@ -59,7 +59,7 @@ L'app est un outil de mesure de soi : elle constate et analyse. Elle ne limite p
 
 ## Flux de travail
 
-- Le développement suit spec-kit : constitution → `/speckit-specify` → `/speckit-clarify` → `/speckit-plan` → `/speckit-tasks` → `/speckit-implement`.
+- Une nouvelle fonctionnalité suit spec-kit : constitution → `/speckit-specify` → `/speckit-clarify` → `/speckit-plan` → `/speckit-tasks` → `/speckit-implement`. Une correction, une optimisation ou un remaniement passe par une issue et une PR, sans nouvelle spec.
 - Le plan de chaque fonctionnalité passe une vérification de conformité à cette constitution ; tout écart est justifié dans la section « Complexity Tracking » du plan.
 - La détection et le calcul du temps sont couverts par des tests automatisés avant d'être fusionnés. Chaque source de détection est vérifiée par des tests construits à partir de cas réels.
 - L'intégration continue compile et teste sur Windows, macOS et Linux.
@@ -68,4 +68,4 @@ L'app est un outil de mesure de soi : elle constate et analyse. Elle ne limite p
 
 Cette constitution prime sur les autres pratiques du projet. Toute modification passe par une mise à jour de ce fichier avec incrément de version (MAJEUR : principe retiré ou redéfini ; MINEUR : principe ou section ajouté ; CORRECTIF : clarification) et un rapport d'impact en tête de fichier. Chaque revue de code vérifie la conformité aux principes.
 
-**Version** : 1.0.0 | **Ratifiée** : 2026-12-05 | **Dernière modification** : 2026-12-05
+**Version** : 1.0.1 | **Ratifiée** : 2026-12-05 | **Dernière modification** : 2026-12-21
