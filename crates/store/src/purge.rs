@@ -32,9 +32,11 @@ const EXPIRED_GAMES: &str = "SELECT id FROM game WHERE purge_after <= ?1";
 
 impl Store {
     /// Prochaine échéance en attente (millisecondes UTC), s'il y en a une :
-    /// l'agent purge alors sans attendre son prochain démarrage. La
-    /// condition sur `session` lui fait lire l'index `session_purge`.
+    /// l'agent purge alors sans attendre son prochain démarrage.
     pub fn next_purge_at(&self) -> Result<Option<i64>> {
+        // Sans `purge_after IS NOT NULL`, SQLite ne lit pas l'index partiel
+        // `session_purge` et parcourt toutes les sessions ; `MIN` ignore
+        // déjà les valeurs nulles, le résultat ne change pas.
         Ok(self.conn.query_row(
             "SELECT MIN(at) FROM (
                  SELECT MIN(purge_after) AS at FROM session WHERE purge_after IS NOT NULL

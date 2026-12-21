@@ -1,2 +1,2 @@
-fr: Effacer une session ou un jeu, et démarrer le suivi, restent rapides même avec des années d'historique.
-en: Deleting a session or a game, and starting tracking, stay fast even with years of history.
+fr: Le suivi démarre un peu plus vite sur un long historique, et efface plus vite ce que vous avez supprimé.
+en: Tracking starts a little faster with a long history, and erases what you deleted faster.

@@ -102,49 +102,38 @@ fn main() {
         writer.today_active_ms(&today.to_string()).unwrap();
     });
     drop(writer);
+    // Rien n'écrit plus dans la base : son journal est vide, et la copier
+    // suffit à copier son contenu.
     drop(read);
     // Les effacements écrivent : chaque exécution part d'une copie de la
     // base (docs/perf/effacements.md). Le jeu 1 est l'un des plus joués.
-    let copy = dir.join("copy.db");
     let at_ms = at.timestamp().as_millisecond();
     let after = purge_deadline(at_ms) + 1;
-    on_copy("delete_game", runs, &path, &copy, |_| {}, |store| {
-        store.delete_game(GameId(1), at_ms).unwrap();
-    });
-    on_copy(
-        "purge (jeu)",
-        runs,
-        &path,
-        &copy,
+    let erase = Erase { runs, base: &path };
+    erase.measure(
+        "delete_game",
+        |_| {},
         |store| {
             store.delete_game(GameId(1), at_ms).unwrap();
         },
-        |store| {
-            store.purge_expired(after).unwrap();
-        },
     );
-    on_copy(
+    erase.measure(
+        "purge (jeu)",
+        |store| drop(store.delete_game(GameId(1), at_ms).unwrap()),
+        |store| drop(store.purge_expired(after).unwrap()),
+    );
+    erase.measure(
         "purge (session)",
-        runs,
-        &path,
-        &copy,
-        |store| {
-            store.delete_session(SessionId(1), at_ms).unwrap();
-        },
-        |store| {
-            store.purge_expired(after).unwrap();
-        },
+        |store| drop(store.delete_session(SessionId(1), at_ms).unwrap()),
+        |store| drop(store.purge_expired(after).unwrap()),
     );
-    on_copy("wipe_all", runs, &path, &copy, |_| {}, |store| {
-        store.wipe_all().unwrap();
-    });
-    on_copy(
+    erase.measure("wipe_all", |_| {}, |store| store.wipe_all().unwrap());
+    erase.measure(
         "scrub",
-        runs,
-        &path,
-        &copy,
         |store| store.wipe_all().unwrap(),
-        |store| store.scrub().unwrap(),
+        |store| {
+            store.scrub().unwrap();
+        },
     );
     // `TDJ_BENCH_KEEP=1` garde la base, pour lire les plans de requête.
     if std::env::var_os("TDJ_BENCH_KEEP").is_some() {
@@ -228,52 +217,57 @@ fn fill(path: &std::path::Path, years: u64, games: u64, per_day: u64, today: Dat
     count
 }
 
-/// Mesure `op` sur une copie fraîche de la base `base`, préparée par
-/// `setup` hors du chronomètre, à chaque exécution.
-fn on_copy(
-    name: &str,
+/// Les mesures des effacements, sur des copies de la base `base`.
+struct Erase<'a> {
     runs: usize,
-    base: &std::path::Path,
-    copy: &std::path::Path,
-    mut setup: impl FnMut(&mut Store),
-    mut op: impl FnMut(&mut Store),
-) {
-    let mut times: Vec<Duration> = (0..=runs)
-        .map(|_| {
+    base: &'a std::path::Path,
+}
+
+impl Erase<'_> {
+    /// Mesure `op` sur une copie fraîche de la base, préparée par `setup`
+    /// hors du chronomètre, à chaque exécution.
+    fn measure(
+        &self,
+        name: &str,
+        mut setup: impl FnMut(&mut Store),
+        mut op: impl FnMut(&mut Store),
+    ) {
+        let copy = self.base.with_file_name("copy.db");
+        let mut run = || {
             for suffix in ["-wal", "-shm"] {
                 let _ = std::fs::remove_file(format!("{}{suffix}", copy.display()));
             }
-            std::fs::copy(base, copy).unwrap();
+            std::fs::copy(self.base, &copy).unwrap();
             // Sinon le premier `fsync` de l'opération écrit aussi la copie.
-            std::fs::File::open(copy).unwrap().sync_all().unwrap();
-            let mut store = Store::open(copy).unwrap();
+            let file = std::fs::OpenOptions::new().write(true).open(&copy).unwrap();
+            file.sync_all().unwrap();
+            let mut store = Store::open(&copy).unwrap();
             setup(&mut store);
             let start = Instant::now();
             op(&mut store);
             start.elapsed()
-        })
-        .skip(1)
-        .collect();
-    times.sort();
-    println!(
-        "{:<18} {:>10} {:>10} {:>10}",
-        name,
-        times[runs / 2].as_micros(),
-        times[0].as_micros(),
-        times[runs - 1].as_micros(),
-    );
+        };
+        run();
+        report(name, (0..self.runs).map(|_| run()).collect());
+    }
 }
 
 fn measure(name: &str, runs: usize, mut query: impl FnMut()) {
     query();
-    let mut times: Vec<Duration> = (0..runs)
+    let times = (0..runs)
         .map(|_| {
             let start = Instant::now();
             query();
             start.elapsed()
         })
         .collect();
+    report(name, times);
+}
+
+/// Une ligne du tableau : médiane, minimum et maximum en microsecondes.
+fn report(name: &str, mut times: Vec<Duration>) {
     times.sort();
+    let runs = times.len();
     println!(
         "{:<18} {:>10} {:>10} {:>10}",
         name,
