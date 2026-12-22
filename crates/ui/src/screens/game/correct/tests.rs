@@ -12,28 +12,14 @@ use tdj_store::Store;
 
 use crate::screens::game::GameSheet;
 use crate::screens::game::menus::Popup;
-use crate::screens::testing::{Answer, Fixture, double_click, played, press, redraw, wait};
+use crate::screens::testing::{
+    Answer, Fixture, double_click, marked_game as game, press, redraw, wait,
+};
 use crate::tab::{Screen, Tab};
 
 const ASTERIE: &str = "Astérie";
 const ORBITE: &str = "Orbite basse";
 const COEUR: &str = "Cœur de pierre";
-
-/// Un jeu nommé `name`, marqué jeu depuis la liste des non reconnus, et ses
-/// sessions closes : (jour, minutes actives).
-fn game(store: &mut Store, name: &str, sessions: &[(&str, i64)]) -> GameId {
-    let program = played(store, name, sessions);
-    store.mark_game(program, None, 0).unwrap();
-    store
-        .connection()
-        .query_row(
-            "SELECT game_id FROM program WHERE id = ?1",
-            [program.0],
-            |row| row.get(0),
-        )
-        .map(GameId)
-        .unwrap()
-}
 
 struct Games {
     asterie: GameId,
