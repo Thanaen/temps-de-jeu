@@ -463,6 +463,22 @@ pub(crate) fn played(store: &Store, exe: &str, sessions: &[(&str, i64)]) -> Prog
     program
 }
 
+/// Un jeu nommé `name`, marqué jeu depuis la liste des non reconnus, et ses
+/// sessions closes : (jour, minutes actives).
+pub(crate) fn marked_game(store: &mut Store, name: &str, sessions: &[(&str, i64)]) -> GameId {
+    let program = played(store, name, sessions);
+    store.mark_game(program, None, 0).unwrap();
+    store
+        .connection()
+        .query_row(
+            "SELECT game_id FROM program WHERE id = ?1",
+            [program.0],
+            |row| row.get(0),
+        )
+        .map(GameId)
+        .unwrap()
+}
+
 /// Des programmes vus tourner une fois, écartés pour de bon : le délai
 /// d'annulation passé, la purge les a réduits à leur nom.
 pub(crate) fn dismissed_for_good(store: &mut Store, names: &[&str]) {

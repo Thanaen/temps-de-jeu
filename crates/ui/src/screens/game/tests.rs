@@ -247,3 +247,5 @@ fn the_session_list_grows_by_pages() {
     assert_eq!(expand(120, 105), Some(Expand::All(120)));
     assert_eq!(expand(120, 120), Some(Expand::Collapse));
 }
+
+mod bench;
