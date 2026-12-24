@@ -77,6 +77,7 @@ fn live(started_at: Timestamp, active: u64, game: i64) -> LiveNow {
         degraded: false,
         autostart_disabled: false,
         update_available: None,
+        update_ready: false,
     }
 }
 

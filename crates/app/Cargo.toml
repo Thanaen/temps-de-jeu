@@ -14,6 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 tdj-agent.workspace = true
+tdj-core.workspace = true
 tdj-platform.workspace = true
 tdj-ui.workspace = true
 
@@ -25,7 +26,6 @@ embed-resource.workspace = true
 perso = ["tdj-agent/perso", "tdj-ui/perso"]
 
 [dev-dependencies]
-tdj-core.workspace = true
 tdj-net.workspace = true
 tdj-store.workspace = true
 tempfile.workspace = true

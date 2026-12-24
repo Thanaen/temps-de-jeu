@@ -107,6 +107,8 @@ pub struct LiveNow {
     pub degraded: bool,
     pub autostart_disabled: bool,
     pub update_available: Option<String>,
+    /// Cette version peut s'installer tout de suite.
+    pub update_ready: bool,
 }
 
 impl FeedNow {
@@ -329,6 +331,7 @@ impl Received {
             degraded: live.precision == Precision::Degraded,
             autostart_disabled: live.autostart == AutostartState::DisabledByUser,
             update_available: live.update_available.clone(),
+            update_ready: live.update_ready,
         }
     }
 }

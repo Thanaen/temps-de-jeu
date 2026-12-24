@@ -172,6 +172,18 @@ fn an_unrecognized_program_is_counted_aside() {
     assert!(world.gamepads_enabled());
 }
 
+/// Une mise à jour attend la fin de la partie (FR-038).
+#[test]
+fn only_a_running_game_is_a_session_to_protect() {
+    let (_dir, mut world, mut agent) = setup();
+    play(&mut agent, &mut world, 20, |_| {});
+    assert!(!agent.in_session());
+    start_games(&mut world);
+    world.advance(Duration::ZERO);
+    play(&mut agent, &mut world, 60, |_| {});
+    assert!(agent.in_session());
+}
+
 #[test]
 fn stop_closes_sessions_on_their_real_measure() {
     let (_dir, mut world, mut agent) = setup();
@@ -278,6 +290,25 @@ fn a_disabled_or_deleted_autostart_is_never_redone() {
     let agent = agent_with(&dir, &world, spy.clone());
     assert_eq!(agent.live().autostart, AutostartState::NotRegistered);
     assert_eq!(spy.registered(), 1);
+}
+
+/// La désinstallation retire l'entrée et sa marque : réinstallée, l'app se
+/// lance de nouveau au démarrage.
+#[cfg(windows)]
+#[test]
+fn a_reinstalled_app_registers_its_autostart_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = World::new(START);
+    let spy = Spy::new(AutostartState::NotRegistered, true);
+    let agent = agent_with(&dir, &world, spy.clone());
+    forget_autostart(agent.store());
+    drop(agent);
+    spy.set(AutostartState::NotRegistered);
+    drop(agent_with(&dir, &world, spy.clone()));
+    assert_eq!(
+        (spy.registered(), spy.state()),
+        (2, AutostartState::Enabled)
+    );
 }
 
 #[test]

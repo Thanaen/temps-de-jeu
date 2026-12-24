@@ -169,6 +169,7 @@ fn live(unrecognized: u32, autostart: AutostartState, now: &str) -> Live {
         precision: Precision::Full,
         autostart,
         update_available: None,
+        update_ready: false,
     }
 }
 
@@ -1053,4 +1054,5 @@ fn the_cover_file_follows_the_data(cx: &mut TestAppContext) {
 }
 
 mod export;
+mod update;
 mod wipe;

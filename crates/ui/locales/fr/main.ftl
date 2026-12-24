@@ -154,6 +154,9 @@ signal-degraded = Mesure moins fine sur ce système
 signal-degraded-tip = Ce système n’indique pas quelle fenêtre est au premier plan. Le temps compte tant que le jeu tourne, hors périodes d’inactivité.
 signal-autostart = Lancement au démarrage désactivé
 signal-update = Version { $version } disponible
+# Le bouton qui prend sa place une fois la version téléchargée.
+update-install = Installer la version { $version }
+update-refused = La mise à jour n’a pas pu s’installer. La version actuelle continue de fonctionner.
 
 # Dates : $weekday de 1 (lundi) à 7, $day, $month de 1 à 12.
 weekday-short =
@@ -490,9 +493,9 @@ day-yesterday-phrase = hier
 
 # Réglages.
 settings-internet = Accès à Internet
-settings-internet-use = Sert à récupérer les jaquettes et les noms officiels, sans les redemander une fois reçus, et à vérifier s’il existe une mise à jour. Accès coupé, suivi et statistiques fonctionnent comme avant ; les jaquettes et noms déjà reçus restent, les nouveaux jeux n’en reçoivent pas et aucune mise à jour n’est signalée.
+settings-internet-use = Sert à récupérer les jaquettes et les noms officiels, sans les redemander une fois reçus, et à trouver et télécharger les mises à jour. Accès coupé, suivi et statistiques fonctionnent comme avant ; les jaquettes et noms déjà reçus restent, les nouveaux jeux n’en reçoivent pas et aucune mise à jour n’est signalée.
 # FR-034 : ce que voient les services interrogés.
-settings-internet-privacy = Aucune requête ne contient de temps de jeu ni d’identifiant personnel ; les demandes de jaquettes et de noms ne contiennent que de quoi identifier le jeu. Toutes passent par le relais de Temps de Jeu : Steam, GOG et GitHub ne voient pas l’adresse IP de cet ordinateur. Le relais voit cette adresse et le jeu demandé, sans rien en garder ; son hébergeur garde les deux au plus un jour dans ses journaux techniques.
+settings-internet-privacy = Aucune requête ne contient de temps de jeu ni d’identifiant personnel ; les demandes de jaquettes et de noms ne contiennent que de quoi identifier le jeu. Toutes passent par le relais de Temps de Jeu : Steam et GOG ne voient pas l’adresse IP de cet ordinateur. GitHub la voit seulement quand une mise à jour se télécharge, sans rien savoir des jeux. Le relais voit cette adresse et le jeu demandé, sans rien en garder ; son hébergeur garde les deux au plus un jour dans ses journaux techniques.
 settings-internet-still-on = L’accès à Internet est resté actif : le changement n’a pas pu être enregistré.
 settings-internet-still-off = L’accès à Internet est resté coupé : le changement n’a pas pu être enregistré.
 settings-export = Exporter l’historique

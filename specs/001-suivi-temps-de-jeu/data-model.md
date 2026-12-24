@@ -138,7 +138,7 @@ Réglages de l'utilisateur (clé, valeur) : accès à Internet (`internet_access
 
 ### app_state
 
-État interne (clé, valeur) : version du schéma, `prior_time_imported_at` (l'import de FR-032 n'a lieu qu'une fois, et pas après « Tout effacer »), `prior_time_pending` (launchers illisibles à l'import, relus aux démarrages suivants, jamais présente avec la marque ; « Tout effacer » la change en marque), dernière vérification de mise à jour (`update_checked_at`), ETag (`update_etag`), dernière version publiée (`update_latest`). **Conservé** par « Tout effacer ».
+État interne (clé, valeur) : version du schéma, `prior_time_imported_at` (l'import de FR-032 n'a lieu qu'une fois, et pas après « Tout effacer »), `prior_time_pending` (launchers illisibles à l'import, relus aux démarrages suivants, jamais présente avec la marque ; « Tout effacer » la change en marque), dernière vérification de mise à jour (`update_checked_at`), ETag (`update_etag`), dernière version publiée (`update_latest`), version que l'agent a tenté d'installer de lui-même (`update_install_tried`), entrée de menu de l'AppImage déjà ajoutée (`menu_entry_added_at`). **Conservé** par « Tout effacer ».
 
 ## Opérations et leurs effets
 

@@ -67,7 +67,7 @@ pub use shell::Shell;
 pub use tab::{Screen, Tab};
 
 /// La version de l'app, dite à l'agent et au bas des Réglages.
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+const VERSION: &str = tdj_core::VERSION;
 
 /// Pose les globaux dont la coquille a besoin et raccorde le clavier. Le
 /// thème est le sombre, faute de réglage pour en choisir un autre. `events`

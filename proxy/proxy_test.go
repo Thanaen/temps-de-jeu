@@ -497,6 +497,34 @@ func TestBusyProxyAnswers503(t *testing.T) {
 	}
 }
 
+func TestUpdateFilesRedirectToTheirRelease(t *testing.T) {
+	f := newInternet(t)
+	routes := f.proxy().routes()
+	const releases = "https://github.com/Thanaen/temps-de-jeu/releases/"
+	for file, target := range map[string]string{
+		"releases.win.json":                               "latest/download/releases.win.json",
+		"releases.linux-arm64.json":                       "latest/download/releases.linux-arm64.json",
+		"Thanaen.TempsDeJeu-0.1.184-full.nupkg":           "download/v0.1.184/Thanaen.TempsDeJeu-0.1.184-full.nupkg",
+		"Thanaen.TempsDeJeu-0.1.184-linux-delta.nupkg":    "download/v0.1.184/Thanaen.TempsDeJeu-0.1.184-linux-delta.nupkg",
+		"Thanaen.TempsDeJeu-0.1.9-linux-arm64-full.nupkg": "download/v0.1.9/Thanaen.TempsDeJeu-0.1.9-linux-arm64-full.nupkg",
+	} {
+		resp := get(routes, "/updates/"+file)
+		expect(t, resp, http.StatusFound, "no-store")
+		if got := resp.Header.Get("Location"); got != releases+target {
+			t.Errorf("%s : renvoyé vers %s", file, got)
+		}
+	}
+	for _, file := range []string{
+		"", "releases.osx.json", "assets.win.json", "Thanaen.TempsDeJeu-0.1-full.nupkg",
+		"Autre-0.1.184-full.nupkg", "Thanaen.TempsDeJeu-0.1.184-full.nupkg.exe",
+	} {
+		expect(t, get(routes, "/updates/"+file), http.StatusNotFound, "no-store")
+	}
+	if n := len(f.seen()); n != 0 {
+		t.Errorf("%d requêtes vers l'amont, aucune attendue", n)
+	}
+}
+
 func TestHome(t *testing.T) {
 	f := newInternet(t)
 	resp := get(f.proxy().routes(), "/")

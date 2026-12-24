@@ -53,7 +53,12 @@ pub struct Live {
     pub precision: Precision,
     /// État du démarrage automatique, que l'interface affiche (FR-016).
     pub autostart: AutostartState,
+    /// Une version plus récente que l'app (FR-038).
     pub update_available: Option<String>,
+    /// Cette version est téléchargée et aucune session de jeu n'est ouverte :
+    /// `install_update` l'installe.
+    #[serde(default)]
+    pub update_ready: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,6 +226,10 @@ pub enum UiMessage {
         request_id: u64,
         game_id: GameId,
     },
+    /// FR-038 : installe la version téléchargée et relance l'app.
+    InstallUpdate {
+        request_id: u64,
+    },
     /// « Quitter et arrêter le suivi ».
     Quit {
         request_id: u64,
@@ -244,6 +253,7 @@ impl UiMessage {
             | UiMessage::WipeAll { request_id, .. }
             | UiMessage::SetSetting { request_id, .. }
             | UiMessage::RefreshMetadata { request_id, .. }
+            | UiMessage::InstallUpdate { request_id }
             | UiMessage::Quit { request_id } => Some(*request_id),
         }
     }
@@ -265,6 +275,7 @@ impl UiMessage {
             | UiMessage::WipeAll { .. }
             | UiMessage::SetSetting { .. }
             | UiMessage::RefreshMetadata { .. }
+            | UiMessage::InstallUpdate { .. }
             | UiMessage::Quit { .. } => false,
         }
     }
@@ -465,7 +476,7 @@ mod tests {
             "current": {"game_id": 12, "name": "Hades II",
                         "session_started_at": 1733496400000_i64, "active_ms": 3540000},
             "today_active_ms": 7260000, "unrecognized_pending": 2,
-            "precision": "full", "autostart": "enabled", "update_available": "1.2.0"
+            "precision": "full", "autostart": "enabled", "update_available": "1.2.0", "update_ready": true
         });
         let AgentMessage::Live(live) = round_trip::<AgentMessage>(playing) else {
             panic!("live attendu")
@@ -475,13 +486,13 @@ mod tests {
         let idle = json!({
             "type": "live", "now": 1733500000000_i64, "current": null,
             "today_active_ms": 0, "unrecognized_pending": 0,
-            "precision": "degraded", "autostart": "disabled_by_user", "update_available": null
+            "precision": "degraded", "autostart": "disabled_by_user", "update_available": null, "update_ready": false
         });
         round_trip::<AgentMessage>(idle);
         let autostart = json!({
             "type": "live", "now": 0, "current": null, "today_active_ms": 0,
             "unrecognized_pending": 0, "precision": "full",
-            "autostart": "not_registered", "update_available": null
+            "autostart": "not_registered", "update_available": null, "update_ready": false
         });
         round_trip::<AgentMessage>(autostart);
     }
@@ -556,6 +567,7 @@ mod tests {
             json!({"type": "wipe_all", "request_id": 13, "confirmed": true}),
             json!({"type": "set_setting", "request_id": 14, "key": "internet_access", "value": "0"}),
             json!({"type": "refresh_metadata", "request_id": 15, "game_id": 12}),
+            json!({"type": "install_update", "request_id": 17}),
             json!({"type": "quit", "request_id": 16}),
         ];
         for wire in commands {
