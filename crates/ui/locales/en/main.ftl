@@ -154,6 +154,9 @@ signal-degraded = Less precise measurement on this system
 signal-degraded-tip = This system doesn't report which window is in front. Time counts while the game is running, except when idle.
 signal-autostart = Launch at startup turned off
 signal-update = Version { $version } available
+# The button that takes its place once the version is downloaded.
+update-install = Install version { $version }
+update-refused = The update couldn’t be installed. The current version still works.
 
 # Dates : $weekday from 1 (Monday) to 7, $day, $month from 1 to 12.
 weekday-short =
@@ -481,9 +484,9 @@ day-yesterday-phrase = yesterday
 
 # Settings.
 settings-internet = Internet access
-settings-internet-use = Used to fetch covers and official names, without asking for them again once received, and to check for updates. With access off, tracking and statistics work as before; covers and names already received are kept, new games don’t get any, and no update is shown.
+settings-internet-use = Used to fetch covers and official names, without asking for them again once received, and to find and download updates. With access off, tracking and statistics work as before; covers and names already received are kept, new games don’t get any, and no update is shown.
 # FR-034: what the services queried see.
-settings-internet-privacy = No request contains play time or any personal identifier; requests for covers and names contain only what identifies the game. All requests go through the Temps de Jeu relay, so Steam, GOG and GitHub never see this computer’s IP address. The relay sees that address and the requested game but keeps nothing; its host keeps both in its technical logs for at most a day.
+settings-internet-privacy = No request contains play time or any personal identifier; requests for covers and names contain only what identifies the game. All requests go through the Temps de Jeu relay, so Steam and GOG never see this computer’s IP address. GitHub sees it only when an update is downloaded, and learns nothing about games. The relay sees that address and the requested game but keeps nothing; its host keeps both in its technical logs for at most a day.
 settings-internet-still-on = Internet access is still on: the change couldn’t be saved.
 settings-internet-still-off = Internet access is still off: the change couldn’t be saved.
 settings-export = Export history

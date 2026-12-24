@@ -53,6 +53,7 @@ fn templates() -> Vec<Template<'static>> {
             since: "depuis 20:12",
         },
         Template::UpdateAvailable { version: "0.2.0" },
+        Template::UpdateInstall { version: "0.2.0" },
         Template::ChartDay {
             date: "lundi 30 novembre",
             duration: "1 h 00",

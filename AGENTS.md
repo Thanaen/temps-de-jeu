@@ -28,6 +28,7 @@ La CI teste aussi la fonction Cargo `perso` et le relais Go de `proxy/` : si le 
 - `docs/design/theme.rs` et `docs/design/tokens.json` sont générés, et l'app compile `theme.rs` : modifier les sources de `docs/design/maquettes/src/`, puis régénérer (commande dans `docs/design/maquettes/README.md`).
 - Une migration de `crates/store/src/migrations/` déjà fusionnée ne se modifie plus : en ajouter une nouvelle et la déclarer dans `crates/store/src/lib.rs`.
 - Tout texte affiché existe dans les deux catalogues, `crates/ui/locales/fr/main.ftl` et `crates/ui/locales/en/main.ftl`. Seule exception : le champ de retour du build `perso`, en français seulement.
+- `vpk` installe les mises à jour avec la version de la crate `velopack` : le workflow Release la lit dans `Cargo.lock`, un essai local doit installer la même. L'identifiant `Thanaen.TempsDeJeu` et les canaux ne changent plus (`contracts/packaging.md`).
 
 ## PR
 

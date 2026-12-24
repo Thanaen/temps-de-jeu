@@ -67,6 +67,8 @@ jobs:
         if: steps.go.outputs.go == 'true'
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          # Tout l'historique : le numéro de version compte les commits.
+          fetch-depth: 0
           persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@stable
@@ -79,7 +81,12 @@ jobs:
 
       - name: cargo build --release
         if: steps.go.outputs.go == 'true'
-        run: cargo build --release --locked -p temps-de-jeu --features perso
+        shell: bash
+        # Sans son numéro, l'app se croirait plus vieille que toute version publiée.
+        run: |
+          TDJ_VERSION=$(bash scripts/release-version.sh)
+          export TDJ_VERSION
+          cargo build --release --locked -p temps-de-jeu --features perso
 
       # GitHub calcule l'empreinte SHA-256 de chaque fichier publié ; l'app
       # refuse un exécutable qui ne la porte pas ou n'y correspond pas. On

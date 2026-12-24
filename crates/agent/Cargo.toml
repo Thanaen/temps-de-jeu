@@ -18,8 +18,9 @@ jiff.workspace = true
 # Jaquettes réduites à leur taille d'affichage (docs/perf/jaquettes.md).
 image = { workspace = true, features = ["jpeg", "png", "webp"] }
 tray-icon.workspace = true
+serde_json.workspace = true
+velopack.workspace = true
 serde = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
 toml = { workspace = true, optional = true }
 self-replace = { workspace = true, optional = true }
 
@@ -33,7 +34,6 @@ perso = [
     "tdj-net/perso",
     "tdj-store/perso",
     "dep:serde",
-    "dep:serde_json",
     "dep:toml",
     "dep:self-replace",
 ]

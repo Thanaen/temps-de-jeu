@@ -18,8 +18,8 @@ pub fn answer(message: &UiMessage, store: &Store) -> Option<AgentMessage> {
     let outcome = match message {
         UiMessage::Quit { .. } => Outcome::Done { undo: None },
         UiMessage::SetSetting { key, value, .. } => set(store, key, value),
-        // `wipe_all` est servi par la boucle (lib.rs), qui vide aussi les
-        // jaquettes ; `refresh_metadata` arrive avec son lot.
+        // `wipe_all` et `install_update` sont servis par la boucle (lib.rs) ;
+        // `refresh_metadata` arrive avec son lot.
         _ => Outcome::Failed(ErrorCode::Internal),
     };
     Some(AgentMessage::Result(CommandResult {

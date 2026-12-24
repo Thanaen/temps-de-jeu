@@ -306,7 +306,7 @@ fn daily_files(snapshot: &Path, dir: &Path, build: u64) -> Result<Vec<File>, Str
     }
     let infos = serde_json::json!({
         "build": build,
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": tdj_core::VERSION,
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
         "envoye_le": Timestamp::now().to_string(),

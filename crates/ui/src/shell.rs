@@ -9,19 +9,24 @@ use std::time::Instant;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext as _, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, actions, div, px, relative, svg,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle,
+    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, actions, div, px,
+    relative, svg,
 };
+
+use tdj_core::protocol::{Outcome, UiMessage};
 
 use crate::appearance::Appearance;
 use crate::banners;
+use crate::button::secondary_button;
 use crate::clock::Clock;
+use crate::commands::{Commands, log};
 use crate::cover::Covers;
 use crate::env::Env;
 use crate::feed::{Feed, FeedHandle, FeedNow};
 use crate::focus::focus_ring;
-use crate::i18n::{I18n, Text};
+use crate::i18n::{I18n, Template, Text};
 use crate::message::{MessageArea, MessageEvent, Notice, Subject};
 use crate::screens::game::GameSheet;
 use crate::screens::games::Games;
@@ -62,6 +67,9 @@ pub struct Shell {
     tab_focus: [FocusHandle; 4],
     unrecognized_focus: FocusHandle,
     autostart_focus: FocusHandle,
+    update_focus: FocusHandle,
+    /// « Installer la version X » est envoyé : le bouton attend la réponse.
+    installing: bool,
     feed: Entity<Feed>,
     home: Entity<Home>,
     history: Entity<History>,
@@ -114,7 +122,7 @@ impl Shell {
                 Subject::Game => shell.game.update(cx, |sheet, cx| {
                     sheet.message_event(*event, window, cx);
                 }),
-                Subject::InternetAccess | Subject::Export | Subject::Wipe => {}
+                Subject::InternetAccess | Subject::Export | Subject::Wipe | Subject::Update => {}
             },
         )
         .detach();
@@ -133,6 +141,8 @@ impl Shell {
             tab_focus: Tab::ALL.map(|_| cx.focus_handle().tab_stop(true)),
             unrecognized_focus: cx.focus_handle().tab_stop(true),
             autostart_focus: cx.focus_handle().tab_stop(true),
+            update_focus: cx.focus_handle().tab_stop(true),
+            installing: false,
             feed,
             home,
             history,
@@ -446,8 +456,14 @@ impl Shell {
                 }),
             ));
         }
-        if let Some(version) = now.live().and_then(|live| live.update_available.as_deref()) {
-            right.push(banners::update_label(version, i18n, colors));
+        if let Some(live) = now.live()
+            && let Some(version) = live.update_available.as_deref()
+        {
+            right.push(if live.update_ready {
+                self.update_button(version, colors, cx)
+            } else {
+                banners::update_label(version, i18n, colors)
+            });
         }
         div()
             .flex_none()
@@ -484,14 +500,52 @@ impl Shell {
             )
     }
 
+    /// La version téléchargée : le bouton remplace « Version X disponible ».
+    fn update_button(&self, version: &str, colors: &Colors, cx: &Context<Self>) -> AnyElement {
+        let label = cx
+            .global::<I18n>()
+            .template(Template::UpdateInstall { version });
+        let button = secondary_button("update-install", label, &self.update_focus, colors.bg_app);
+        if self.installing {
+            button
+        } else {
+            button.on_click(cx.listener(|shell, _: &ClickEvent, _, cx| shell.install_update(cx)))
+        }
+        .element(colors)
+        .flex_none()
+        .into_any_element()
+    }
+
+    /// L'agent lance l'installation et s'arrête ; la fenêtre se ferme, et la
+    /// nouvelle version la rouvre.
+    fn install_update(&mut self, cx: &mut Context<Self>) {
+        self.installing = true;
+        cx.notify();
+        let sent = cx
+            .global::<Commands>()
+            .send(UiMessage::InstallUpdate { request_id: 1 }, cx);
+        cx.spawn(async move |shell, cx| {
+            let outcome = sent.await;
+            let _ = shell.update(cx, |shell, cx| {
+                log("mise à jour", &outcome);
+                if matches!(outcome, Ok(Outcome::Done { .. })) {
+                    cx.quit();
+                    return;
+                }
+                shell.installing = false;
+                let text = cx.global::<I18n>().text(Text::UpdateRefused);
+                shell.message.update(cx, |message, cx| {
+                    message.notice(&Notice::show(Subject::Update, text), cx);
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Ce que le bandeau ajoute au repos : la mesure moins fine, puis le lien
     /// du démarrage automatique, en dernier (ils tiennent tous deux à 820 px).
-    fn strip_signals(
-        &self,
-        now: &FeedNow,
-        colors: &Colors,
-        cx: &Context<Self>,
-    ) -> Vec<gpui::AnyElement> {
+    fn strip_signals(&self, now: &FeedNow, colors: &Colors, cx: &Context<Self>) -> Vec<AnyElement> {
         let i18n = cx.global::<I18n>();
         let Some(live) = now.live() else {
             return Vec::new();

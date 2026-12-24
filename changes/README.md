@@ -11,4 +11,4 @@ en: The home screen shows the game in progress and how long the session has last
 
 - Une phrase par langue, du point de vue de l'utilisateur, sans jargon technique ni numéro d'exigence.
 - Le nom du fichier reprend le sujet de la PR, en minuscules avec des tirets : `accueil-jeu-en-cours.md`.
-- À chaque version, les fichiers sont rassemblés dans les notes de version puis supprimés.
+- À chaque version, `scripts/release-notes.sh` rassemble les fichiers ajoutés depuis la précédente. Ils restent ensuite ici.

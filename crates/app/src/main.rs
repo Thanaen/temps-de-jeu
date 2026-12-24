@@ -12,12 +12,15 @@
 use std::process::ExitCode;
 
 use tdj_platform::popover::PopoverArgs;
-use tdj_platform::spawn::AGENT_ARG;
+use tdj_platform::spawn::{AGENT_ARG, app_executable, spawn_detached};
 
 fn main() -> ExitCode {
+    // Avant tout : l'installeur et le désinstalleur lancent l'app pour leurs
+    // étapes, qui finissent là.
+    tdj_agent::run_install_hooks();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|arg| arg == AGENT_ARG) {
-        return tdj_agent::run(env!("CARGO_PKG_VERSION"));
+        return tdj_agent::run(tdj_core::VERSION);
     }
     // Le popover de la zone de notification, lancé par l'agent au clic sur
     // l'icône.
@@ -26,9 +29,6 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     // L'interface lance l'agent s'il ne répond pas, depuis ce même exécutable.
-    tdj_ui::run(|| {
-        let exe = std::env::current_exe()?;
-        tdj_platform::spawn::spawn_detached(&exe, [AGENT_ARG])
-    });
+    tdj_ui::run(|| spawn_detached(&app_executable()?, [AGENT_ARG]));
     ExitCode::SUCCESS
 }

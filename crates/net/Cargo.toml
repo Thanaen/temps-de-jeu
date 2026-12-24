@@ -21,5 +21,8 @@ base64 = { workspace = true, optional = true }
 # un build public (FR-030).
 perso = ["dep:sha2", "dep:base64"]
 
+[dev-dependencies]
+tempfile.workspace = true
+
 [lints]
 workspace = true

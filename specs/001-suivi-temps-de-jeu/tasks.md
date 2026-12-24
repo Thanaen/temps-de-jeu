@@ -244,6 +244,15 @@ Elles ne font pas l'objet d'un lot à part ; chaque PR les respecte et la relect
 - [ ] T075a Sur un vrai Windows, exporter le registre et les manifestes des launchers de T026 (Epic, GOG, Battle.net, EA, Ubisoft), puis, sous Linux et macOS, les fichiers de Lutris, Heroic et de l'App Store (T028), remplacer les fichiers reconstitués par des copies anonymisées, et corriger les catalogues et research.md R7 si le format réel diffère (en particulier EA et Battle.net : vérifier aussi que l'anti-triche d'EA n'est pas pris pour un jeu, et l'encodage des manifestes d'Epic)
 - [ ] T075 Outil `crates/launchers/examples/panel.rs` qui rejoue le panel et le corpus de l'issue #6 et sort le taux de jeux bien nommés et la liste des faux positifs (SC-001, SC-002)
 
+### L29 · Installation et mises à jour par Velopack
+
+- [x] T077 `crates/agent/src/install.rs` : télécharger la nouvelle version, l'installer quand personne ne se sert de l'app, retirer le démarrage automatique à la désinstallation (FR-016, FR-038, research.md R15)
+- [x] T078 Commande `install_update`, champ `update_ready` et bouton « Installer la version X » (contracts/ipc.md)
+- [x] T079 Route `/updates/` du relais (contracts/proxy.md)
+- [x] T080 `scripts/release.sh`, `crates/notices` et le workflow Release (contracts/packaging.md)
+- [ ] T081 Sur un vrai bureau Linux, lancer l'AppImage, la mettre à jour, la déplacer, puis la supprimer
+- [ ] T082 Publier la première version, à la main, une fois le relais déployé
+
 ### Avant la version
 
 - [ ] T076 Rejouer à la main les scénarios **machine** de quickstart.md sur Windows, macOS et Linux (X11 et Wayland)
@@ -316,3 +325,4 @@ Les issues ont été ouvertes par vagues : celles des phases 1 à 4 d'abord, pui
 | L26 | Tout effacer | US7 | #67 |
 | L27 | Banc de sobriété de l'agent | Finitions | #68 |
 | L28 | Mesure du panel de détection | Finitions | #69 |
+| L29 | Installation et mises à jour par Velopack | Finitions | |
