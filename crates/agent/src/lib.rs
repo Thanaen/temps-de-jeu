@@ -198,7 +198,11 @@ impl Running {
         let online = self.online;
         if let Some(installer) = &mut self.installer {
             installer.set_online(online);
-            installer.poll(self.updates.available().as_deref(), Instant::now());
+            // Pas de téléchargement lancé pendant une partie, à qui il
+            // prendrait du réseau et du processeur.
+            let available = self.updates.available();
+            let available = available.filter(|_| !self.agent.in_session());
+            installer.poll(available.as_deref(), Instant::now());
         }
         let named = self
             .covers
