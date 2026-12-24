@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +27,7 @@ const (
 	gogGames      = "https://api.gog.com/v2/games/"
 	latestRelease = "https://github.com/Thanaen/temps-de-jeu/releases/latest"
 	releasesPath  = "/Thanaen/temps-de-jeu/releases"
+	releaseFiles  = "https://github.com/Thanaen/temps-de-jeu/releases/"
 )
 
 // Les seuls hôtes d'où une jaquette peut venir. Un nom qui commence par un
@@ -118,6 +120,7 @@ func (p *proxy) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", serveHome)
 	mux.HandleFunc("GET /v1/release/latest", p.serveRelease)
+	mux.HandleFunc("GET /updates/{file}", serveUpdate)
 	mux.HandleFunc("GET /v1/{shop}/{id}", p.serveGame)
 	mux.HandleFunc("GET /v1/{shop}/{id}/cover", p.serveCover)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -284,6 +287,37 @@ func (p *proxy) serveRelease(w http.ResponseWriter, r *http.Request) {
 	h.Set("ETag", `"`+hex.EncodeToString(sum[:8])+`"`)
 	// Répond 304 à un `If-None-Match` qui correspond.
 	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(body))
+}
+
+// Un paquet de Velopack, qui porte sa version, donc celle de son étiquette.
+// Celui d'un canal Linux porte aussi le nom du canal.
+var packageName = regexp.MustCompile(
+	`^Thanaen\.TempsDeJeu-(\d+\.\d+\.\d+)(?:-linux|-linux-arm64)?-(?:full|delta)\.nupkg$`)
+
+// Les listes de paquets, une par canal : seule compte celle de la dernière
+// version.
+var updateFeeds = map[string]bool{
+	"releases.win.json":         true,
+	"releases.linux.json":       true,
+	"releases.linux-arm64.json": true,
+}
+
+// L'app installée lit ici la liste des paquets de son canal, puis les paquets.
+// Le relais la renvoie vers GitHub, qui publie ces fichiers : ils sont trop
+// lourds pour passer par ici, et rien n'y parle d'un jeu.
+func serveUpdate(w http.ResponseWriter, r *http.Request) {
+	file := r.PathValue("file")
+	var target string
+	if version := packageName.FindStringSubmatch(file); version != nil {
+		target = releaseFiles + "download/v" + version[1] + "/" + file
+	} else if updateFeeds[file] {
+		target = releaseFiles + "latest/download/" + file
+	} else {
+		http.NotFound(w, r)
+		return
+	}
+	// `noStore` : une version est lue dès qu'elle est publiée.
+	http.Redirect(w, r, target, http.StatusFound)
 }
 
 // Le jeu, gardé quelques minutes par l'instance.

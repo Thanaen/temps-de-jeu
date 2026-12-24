@@ -464,7 +464,14 @@ where
             // La boucle le remplit (`update.rs`) : l'agent ne va pas sur
             // Internet.
             update_available: None,
+            update_ready: false,
         }
+    }
+
+    /// Un jeu a une session ouverte, ou que la base n'a pas encore pu
+    /// ouvrir : une mise à jour l'interromprait.
+    pub fn in_session(&self) -> bool {
+        !self.unopened.is_empty() || self.open.values().any(|open| open.game.is_some())
     }
 
     pub fn store(&self) -> &Store {
@@ -561,7 +568,7 @@ fn progress(measure: &Measure) -> SessionProgress {
 /// l'entrée active : un OS qui ne la prend pas sera réessayé (FR-001).
 fn ensure_autostart(autostart: &impl Autostart, store: &Store, now: Timestamp) {
     let first = match store.app_state(AUTOSTART_KEY) {
-        Ok(trace) => trace.is_none(),
+        Ok(trace) => trace.is_none_or(|at| at.is_empty()),
         Err(e) => return report(e),
     };
     if !first && autostart.state() != AutostartState::Enabled {
@@ -574,6 +581,15 @@ fn ensure_autostart(autostart: &impl Autostart, store: &Store, now: Timestamp) {
         && autostart.state() == AutostartState::Enabled
         && let Err(e) = store.set_app_state(AUTOSTART_KEY, &now.0.to_string())
     {
+        report(e);
+    }
+}
+
+/// Le prochain lancement vaut un premier : il inscrit le démarrage
+/// automatique.
+#[cfg(windows)]
+pub(crate) fn forget_autostart(store: &Store) {
+    if let Err(e) = store.set_app_state(AUTOSTART_KEY, "") {
         report(e);
     }
 }

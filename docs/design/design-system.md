@@ -73,7 +73,7 @@ Base 4 px (4, 8, 12, 16, 20, 24, 32, 40, 48, 64). Rayons : 2 (barres), 4 (jaquet
 
 ## 3. Écrans
 
-Trois onglets, Accueil, Historique et Jeux, plus Réglages en icône. La barre d'onglets et le bandeau « En cours » sont toujours là. « Version X disponible » (provisoire : la maquette le place dans le pied des Réglages) se montre à droite de la barre d'onglets, en `text_secondary`, graisse 400, sans allure de lien.
+Trois onglets, Accueil, Historique et Jeux, plus Réglages en icône. La barre d'onglets et le bandeau « En cours » sont toujours là. « Version X disponible » (provisoire : la maquette le place dans le pied des Réglages) se montre à droite de la barre d'onglets, en `text_secondary`, graisse 400, sans allure de lien. Une fois la version téléchargée, un bouton secondaire « Installer la version X » prend sa place, sauf pendant une session de jeu. Au clic, il se désactive, l'app se ferme puis se rouvre à jour. En cas d'échec, un message : « La mise à jour n’a pas pu s’installer. La version actuelle continue de fonctionner. »
 
 | Écran | Ce qu'il montre | Exigences couvertes |
 | --- | --- | --- |
@@ -175,7 +175,7 @@ Onze questions étaient restées ouvertes à la fin de la relecture. Elles ont �
 | Nom de l'onglet | « Jeux » ; « bibliothèque » reste le terme de la spec (FR-013) |
 | Temps où le jeu tourne | « Jeu ouvert » à l'écran ; « temps lancé » reste le terme de la spec |
 | Lancement automatique | « au démarrage de l'ordinateur » à l'écran ; l'app se lance à l'ouverture de session (FR-001) |
-| Accès à Internet | Un seul interrupteur pour les jaquettes, les noms officiels et la vérification de mise à jour |
+| Accès à Internet | Un seul interrupteur pour les jaquettes, les noms officiels et les mises à jour |
 | Sessions de moins d'une minute | Enregistrées, comptées dans les totaux et affichées (« moins d'une minute ») |
 | Session qui passe minuit | Comptée en entier le jour où elle commence |
 | Grandes bibliothèques | Recherche dans Jeux ; pas de « tout écarter », les programmes se traitent un par un |

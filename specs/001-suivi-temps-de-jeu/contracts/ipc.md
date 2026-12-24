@@ -16,12 +16,13 @@ Socket local : tube nommé `\\.\pipe\temps-de-jeu-<utilisateur>` sous Windows, s
  "unrecognized_pending":2,
  "precision":"full"|"degraded",
  "autostart":"enabled"|"disabled_by_user"|"not_registered",
- "update_available":"1.2.0"|null}
+ "update_available":"1.2.0"|null,
+ "update_ready":false}
 ```
 
 Envoyé à la connexion, à chaque changement, et toutes les 10 secondes pendant une session (l'interface interpole entre deux messages : les durées, affichées à la minute, changent à l'heure). Le passage du temps n'est pas un changement : ni `now`, ni, pendant une session, `current.active_ms` et `today_active_ms`.
 
-`current` est le jeu en cours : parmi les sessions ouvertes d'un jeu, celle dont un processus a le premier plan, sinon celle qui a le plus de temps actif. Un programme non reconnu n'y est jamais, ni dans `today_active_ms`, ni un jeu qui attend sa suppression (`delete_game`). Une lecture de la base en échec ne les change pas : l'agent garde ce qu'il a lu en dernier, et relit au sondage suivant. `precision` vaut `degraded` quand le dernier sondage n'a pas pu lire le premier plan ou l'activité.
+`current` est le jeu en cours : parmi les sessions ouvertes d'un jeu, celle dont un processus a le premier plan, sinon celle qui a le plus de temps actif. Un programme non reconnu n'y est jamais, ni dans `today_active_ms`, ni un jeu qui attend sa suppression (`delete_game`). Une lecture de la base en échec ne les change pas : l'agent garde ce qu'il a lu en dernier, et relit au sondage suivant. `update_ready` dit que `update_available` est téléchargée et que rien n'empêche de l'installer (`install_update`) : il est faux pendant une session, et toujours hors d'une app installée. Absent, il vaut faux. `precision` vaut `degraded` quand le dernier sondage n'a pas pu lire le premier plan ou l'activité.
 
 ```json
 {"type":"data_changed"}
@@ -57,6 +58,7 @@ Chaque commande porte un `request_id`. Les commandes annulables renvoient un `un
 | `wipe_all` | `confirmed: true` | FR-026 | non, confirmation dans l'interface |
 | `set_setting` | `key`, `value` : `internet_access`, `1` ou `0` ; toute autre paire est refusée (`invalid`) | FR-036 | non |
 | `refresh_metadata` | `game_id` | FR-035 | non |
+| `install_update` | ; refusé (`invalid`) quand `update_ready` serait faux. Une fois la réponse partie, l'agent s'arrête, la fenêtre se ferme, et la nouvelle version la rouvre | FR-038 | non |
 | `quit` | | « Quitter et arrêter le suivi » | non |
 
 L'export (FR-031) ne passe pas par l'agent : l'interface lit la base en lecture seule et écrit le fichier choisi.

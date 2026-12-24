@@ -9,22 +9,37 @@ Une application de bureau qui suit automatiquement le temps de jeu sur la machin
 
 ## État du projet
 
-L'app est en développement, vers la v1 ([milestone v1](https://github.com/Thanaen/temps-de-jeu/milestone/1), suivi dans l'[epic #8](https://github.com/Thanaen/temps-de-jeu/issues/8)). Aucune version n'est encore publiée.
+L'app est en développement, vers la v1 ([milestone v1](https://github.com/Thanaen/temps-de-jeu/milestone/1), suivi dans l'[epic #8](https://github.com/Thanaen/temps-de-jeu/issues/8)). Aucune version n'est encore publiée ; elles paraîtront dans les [versions GitHub](https://github.com/Thanaen/temps-de-jeu/releases).
 
 Ce qui existe déjà :
 
 - le suivi en arrière-plan : détection des jeux (catalogues de Steam, GOG, Epic, Battle.net, EA, Ubisoft, Lutris, Heroic, du Mac App Store, un catalogue embarqué de jeux connus et d'émulateurs, et des règles pour les jeux lancés sans launcher), mesure du temps actif, lancement au démarrage de la session ;
 - l'interface : accueil, zone de notification et popover, onglet Jeux et fiche d'un jeu, Historique (vues Semaine, Mois avec son calendrier et Année, comparaison de périodes), programmes non reconnus et écartés, Réglages ;
 - les corrections (renommer, fusionner, séparer, supprimer, « Ce n'est pas un jeu »), l'import du temps déjà connu des launchers, l'export CSV et JSON, « Tout effacer » ;
-- les jaquettes, les noms officiels et la vérification de mise à jour, par un petit relais (`proxy/`), derrière le réglage « Accès à Internet ».
+- les jaquettes, les noms officiels et la vérification de mise à jour, par un petit relais (`proxy/`), derrière le réglage « Accès à Internet » ;
+- l'installation et les mises à jour automatiques sous Windows et Linux, avec [Velopack](https://velopack.io).
 
-Ce qui reste pour la v1 : les vérifications sur de vrais Windows, macOS et bureaux Linux, et la mesure du panel de détection. Le mode de distribution et d'installation, hors v1, reste à décider avant la première version publique.
+Ce qui reste pour la v1 : les vérifications sur de vrais Windows, macOS et bureaux Linux, la mesure du panel de détection et la publication de la première version. Il n'y a pas d'installeur pour macOS : il demande un compte développeur Apple.
 
 Le développement suit [spec-kit](https://github.com/github/spec-kit) :
 
 - [Constitution](.specify/memory/constitution.md) : les principes du projet.
 - [Spécification fonctionnelle](specs/001-suivi-temps-de-jeu/spec.md) : ce que fait l'app en v1.
 - [Plan technique](specs/001-suivi-temps-de-jeu/plan.md), [tâches](specs/001-suivi-temps-de-jeu/tasks.md) et [contrats](specs/001-suivi-temps-de-jeu/contracts/).
+
+## Installer
+
+Dès la première version publiée, sans droits administrateur :
+
+- **Windows 10 et plus** : [`TempsDeJeu-Setup.exe`](https://github.com/Thanaen/temps-de-jeu/releases/latest/download/TempsDeJeu-Setup.exe). L'installeur n'est pas signé : Windows affiche un avertissement au premier lancement.
+- **Linux** (glibc 2.35 et plus) : l'AppImage [x86_64](https://github.com/Thanaen/temps-de-jeu/releases/latest/download/TempsDeJeu-x86_64.AppImage) ou [ARM64](https://github.com/Thanaen/temps-de-jeu/releases/latest/download/TempsDeJeu-aarch64.AppImage), à rendre exécutable. Elle s'ajoute au menu des applications à son premier lancement.
+- **macOS** : à construire depuis les sources, avec son numéro de version (il faut `jq` et un clone complet). Sans ce numéro, l'app se croit plus ancienne que toute version publiée :
+
+  ```sh
+  TDJ_VERSION=$(bash scripts/release-version.sh) cargo build --release --locked -p temps-de-jeu
+  ```
+
+L'app se met ensuite à jour d'elle-même, jamais pendant une partie. La désinstaller garde l'historique ; pour l'effacer, utilisez d'abord « Tout effacer… » dans les Réglages. Le détail d'une version est dans [contracts/packaging.md](specs/001-suivi-temps-de-jeu/contracts/packaging.md).
 
 ## Construire et lancer
 
@@ -52,12 +67,14 @@ Sans ces deux variables, l'app travaille sur vos vraies données : l'interface r
 | `crates/launchers` | catalogues des launchers, lus dans leurs fichiers locaux et le registre de Windows |
 | `crates/agent` | le suivi en arrière-plan, sans GPUI |
 | `crates/net` | requêtes Internet de l'agent, vers le relais |
+| `crates/notices` | licences des dépendances, jointes à l'app installée |
 | `crates/ui` | l'interface GPUI, au thème Cadran |
 | `crates/app` | l'exécutable `temps-de-jeu` (interface ou agent) |
 | `proxy/` | le relais Go des requêtes Internet |
 | `DESIGN.md`, `docs/design/` | le design system |
-| `docs/perf/`, `scripts/` | les passages performance, leurs bancs et leurs mesures |
-| `changes/` | les notes de version en attente |
+| `docs/perf/`, `scripts/bench*` | les passages performance, leurs bancs et leurs mesures |
+| `scripts/release*` | la construction d'une version et ses notes |
+| `changes/` | les notes de version, une par changement |
 | `tests/` | fichiers de launchers factices et panel de détection |
 
 ### Reprendre le travail de spécification

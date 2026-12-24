@@ -50,6 +50,8 @@ pub enum Subject {
     Export,
     /// Le résultat de « Tout effacer ».
     Wipe,
+    /// Une mise à jour qui n'a pas pu s'installer.
+    Update,
 }
 
 /// Ce que défait le bouton d'un message.

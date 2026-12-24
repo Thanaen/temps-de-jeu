@@ -120,6 +120,11 @@ impl Service {
         }
     }
 
+    /// Une interface est connectée : fenêtre ouverte, ou popover.
+    pub fn watched(&self) -> bool {
+        !lock(&self.hub).connections.is_empty()
+    }
+
     /// Répond sur la connexion d'où vient une commande, si elle vit encore.
     pub fn reply(&self, to: ConnectionId, message: AgentMessage) {
         let mut hub = lock(&self.hub);

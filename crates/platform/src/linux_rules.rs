@@ -274,9 +274,27 @@ pub(crate) fn autostart_entry(name: &str, exe: &Path, args: &[&str]) -> String {
         .map(exec_arg)
         .collect();
     format!(
-        "[Desktop Entry]\nType=Application\nName={name}\nExec={}\nNoDisplay=true\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
-        exec.join(" ")
+        "[Desktop Entry]\nType=Application\nName={name}\nExec={}\nTryExec={}\nNoDisplay=true\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+        exec.join(" "),
+        desktop_string(&exe),
     )
+}
+
+/// Fichier `.desktop` de l'AppImage dans le menu des applications. Son nom et
+/// celui de l'icône sont l'`app_id` des fenêtres : le bureau les y rattache.
+pub(crate) fn menu_entry(name: &str, id: &str, exe: &Path) -> String {
+    let exe = exe.to_string_lossy();
+    format!(
+        "[Desktop Entry]\nType=Application\nName={name}\nExec={}\nTryExec={}\nIcon={id}\nTerminal=false\nCategories=Game;Utility;\nStartupWMClass={id}\n",
+        exec_arg(&exe),
+        desktop_string(&exe),
+    )
+}
+
+/// Une valeur de type chaîne : `TryExec`, sans quoi le bureau montrerait ou
+/// lancerait une app supprimée.
+fn desktop_string(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('\n', "\\n")
 }
 
 /// Un argument de la clé `Exec` (spécification Desktop Entry) : entre
@@ -572,7 +590,8 @@ mod tests {
             Path::new("/opt/Temps de Jeu/temps-de-jeu"),
             &["--agent"],
         );
-        assert!(entry.contains("Exec=\"/opt/Temps de Jeu/temps-de-jeu\" --agent\n"));
+        assert!(entry.contains("\nExec=\"/opt/Temps de Jeu/temps-de-jeu\" --agent\n"));
+        assert!(entry.contains("\nTryExec=/opt/Temps de Jeu/temps-de-jeu\n"));
         assert_eq!(autostart_state(Some(&entry)), AutostartState::Enabled);
         let gnome = entry.replace(
             "X-GNOME-Autostart-enabled=true",
@@ -601,6 +620,18 @@ mod tests {
             Some("\"/opt/Temps de Jeu/temps-de-jeu\" --agent")
         );
         assert_eq!(desktop_exec("[Desktop Entry]\nName=x\n"), None);
+    }
+
+    #[test]
+    fn menu_entry_names_the_image_and_its_icon() {
+        let entry = menu_entry(
+            "Temps de Jeu",
+            "temps-de-jeu",
+            Path::new("/home/a/Mes apps/TempsDeJeu.AppImage"),
+        );
+        assert!(entry.contains("\nExec=\"/home/a/Mes apps/TempsDeJeu.AppImage\"\n"));
+        assert!(entry.contains("\nTryExec=/home/a/Mes apps/TempsDeJeu.AppImage\n"));
+        assert!(entry.contains("\nIcon=temps-de-jeu\n"));
     }
 
     #[test]

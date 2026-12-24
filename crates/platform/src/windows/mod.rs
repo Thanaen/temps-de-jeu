@@ -280,6 +280,22 @@ impl WindowsAutostart {
             command: run_command(&exe, args),
         }
     }
+
+    /// Retire l'entrée si elle lance cet exécutable, pas une autre copie de
+    /// l'app. Rend l'état d'avant. Le choix de la personne
+    /// (`StartupApproved`) reste : réinstallée, l'app le retrouve (FR-016).
+    pub fn unregister(&self) -> io::Result<AutostartState> {
+        let run = HKCU.open_subkey_with_flags(
+            RUN_KEY,
+            winreg::enums::KEY_QUERY_VALUE | winreg::enums::KEY_SET_VALUE,
+        )?;
+        if run.get_value::<String, _>(&self.name).ok().as_ref() != Some(&self.command) {
+            return Ok(AutostartState::NotRegistered);
+        }
+        let before = self.state();
+        run.delete_value(&self.name)?;
+        Ok(before)
+    }
 }
 
 impl Autostart for WindowsAutostart {
@@ -511,6 +527,19 @@ mod tests {
         approved.set_raw_value(&name, &disabled).unwrap();
         assert_eq!(autostart.state(), AutostartState::DisabledByUser);
         // S'inscrire de nouveau ne la réactive pas (FR-016).
+        autostart.register().unwrap();
+        assert_eq!(autostart.state(), AutostartState::DisabledByUser);
+
+        // La désinstallation d'une autre copie n'y touche pas ; celle-ci
+        // retire l'entrée et garde le choix.
+        let other = WindowsAutostart::new(&name, PathBuf::from(r"C:\Autre\tdj.exe"), &["--agent"]);
+        assert_eq!(other.unregister().unwrap(), AutostartState::NotRegistered);
+        assert_eq!(autostart.state(), AutostartState::DisabledByUser);
+        assert_eq!(
+            autostart.unregister().unwrap(),
+            AutostartState::DisabledByUser
+        );
+        assert_eq!(autostart.state(), AutostartState::NotRegistered);
         autostart.register().unwrap();
         assert_eq!(autostart.state(), AutostartState::DisabledByUser);
     }

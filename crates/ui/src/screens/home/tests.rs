@@ -106,6 +106,7 @@ fn playing_on(on: Date, started_on: Date, game: i64, name: &str, today_minutes: 
         degraded: false,
         autostart_disabled: false,
         update_available: None,
+        update_ready: false,
     }
 }
 

@@ -1,0 +1,265 @@
+name: Release
+
+# Publie Temps de Jeu : l'installeur Windows, les AppImages et leurs paquets
+# de mise à jour, dans une version GitHub tirée de main
+# (specs/001-suivi-temps-de-jeu/contracts/packaging.md). Chaque nuit si main a
+# changé, ou tout de suite depuis l'onglet Actions. La toute première version
+# se publie à la main : tant qu'elle n'existe pas, la nuit ne publie rien.
+# Une PR qui touche à la publication construit tout sans rien publier.
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/release.sh
+      - scripts/release-version.sh
+      - scripts/release-notes.sh
+      - crates/notices/**
+      # La version de velopack, donc de vpk.
+      - Cargo.toml
+
+permissions:
+  contents: read
+
+# Deux publications à la fois calculeraient le même numéro, et la seconde son
+# paquet différentiel sur une liste que la première est en train de changer.
+concurrency:
+  group: release-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      sha: ${{ steps.plan.outputs.sha }}
+      previous: ${{ steps.plan.outputs.previous }}
+      build: ${{ steps.plan.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.sha || 'main' }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Version à publier
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          version=$(bash scripts/release-version.sh)
+          # Une lecture ratée arrête tout : elle ne vaut jamais « aucune version ».
+          releases=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts \
+            --limit 1000 --json tagName,isLatest)
+          previous=$(jq -r '.[] | select(.isLatest) | .tagName' <<< "$releases")
+          # Publiée sans être « latest », la version a été retirée à la main au
+          # profit d'une plus ancienne : la nuit ne la remet pas.
+          published=$(jq --arg tag "v$version" 'any(.[]; .tagName == $tag)' <<< "$releases")
+          build=true
+          if [ "$EVENT" != pull_request ]; then
+            if [ "$published" = true ]; then
+              build=false
+              echo "La version $version est déjà publiée." >> "$GITHUB_STEP_SUMMARY"
+            elif [ "$EVENT" = schedule ] && [ -z "$previous" ]; then
+              build=false
+              echo "Aucune version publiée : la première se lance à la main." >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+          # Une version s'installe seule chez tout le monde : jamais sans que
+          # la CI de ce commit ait réussi.
+          if [ "$build" = true ] && [ "$EVENT" != pull_request ]; then
+            passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --event push \
+              --commit "$(git rev-parse HEAD)" --status success --json databaseId --jq length)
+            if [ "$passed" = 0 ]; then
+              echo "::error::La CI de ce commit de main n'a pas réussi : rien n'est publié."
+              exit 1
+            fi
+          fi
+          {
+            echo "version=$version"
+            echo "sha=$(git rev-parse HEAD)"
+            echo "previous=$previous"
+            echo "build=$build"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Paquet (${{ matrix.platform }})
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    strategy:
+      matrix:
+        include:
+          - platform: win-x64
+            runner: windows-latest
+            channel: win
+          # La plus ancienne glibc que l'AppImage accepte : 2.35.
+          - platform: linux-x64
+            runner: ubuntu-22.04
+            channel: linux
+          - platform: linux-arm64
+            runner: ubuntu-22.04-arm
+            channel: linux-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: always
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      # Sous Windows, Git écrirait des CRLF, que Bash ne lit pas.
+      - name: Fins de ligne LF
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # main a pu avancer depuis le plan : le numéro désigne le commit prévu.
+      - name: origin/main sur le commit prévu
+        env:
+          SHA: ${{ needs.plan.outputs.sha }}
+        run: git update-ref refs/remotes/origin/main "$SHA"
+
+      - name: Dépendances système (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
+            libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev \
+            libasound2-dev libssl-dev pkg-config libudev-dev squashfs-tools zstd
+
+      - name: Rust
+        run: rustup toolchain install
+
+      # La version de la crate velopack, dont vient le programme de mise à jour.
+      - name: vpk
+        run: |
+          set -euo pipefail
+          version=$(cargo metadata --locked --format-version 1 \
+            | jq -r '.packages[] | select(.name == "velopack") | .version' | tr -d '\r')
+          dotnet tool install --global vpk --version "$version"
+          echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+
+      # La première version d'un canal n'a pas de paquet différentiel.
+      - name: Version précédente de ce canal
+        id: channel
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS: ${{ needs.plan.outputs.previous }}
+          FEED: releases.${{ matrix.channel }}.json
+        run: |
+          set -euo pipefail
+          first=1
+          if [ -n "$PREVIOUS" ]; then
+            assets=$(gh release view "$PREVIOUS" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+            if grep -qxF "$FEED" <<< "$assets"; then first=; fi
+          fi
+          echo "first=$first" >> "$GITHUB_OUTPUT"
+
+      - name: Construction
+        env:
+          FIRST_RELEASE: ${{ steps.channel.outputs.first }}
+          RELEASE_NO_FETCH: "1"
+          PLATFORM: ${{ matrix.platform }}
+        run: bash scripts/release.sh --target "$PLATFORM" out
+
+      # Le paquet complet précédent, repris pour le différentiel, appartient à
+      # sa propre version. vpk nomme ses fichiers d'après l'identifiant ; ce
+      # qu'on télécharge à la main porte aussi un nom lisible.
+      - name: Fichiers de cette version
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          mkdir dist
+          for file in out/*; do
+            case $file in
+              *.nupkg) [[ $file == *"-$VERSION-"* ]] || continue ;;
+            esac
+            cp "$file" dist/
+          done
+          case $PLATFORM in
+            win-x64) mv dist/*-Setup.exe dist/TempsDeJeu-Setup.exe; mv dist/*-Portable.zip dist/TempsDeJeu-Portable.zip ;;
+            linux-x64) mv dist/*.AppImage dist/TempsDeJeu-x86_64.AppImage ;;
+            linux-arm64) mv dist/*.AppImage dist/TempsDeJeu-aarch64.AppImage ;;
+          esac
+          ls -l dist
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ matrix.platform }}
+          path: dist/
+          retention-days: 7
+          if-no-files-found: error
+
+  # À part, pour que seul ce job ait le droit d'écrire dans le dépôt. Toutes
+  # les plateformes, ou rien.
+  publish:
+    name: Publication
+    needs: [plan, build]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+
+      # `gh attestation verify <fichier> --repo Thanaen/temps-de-jeu` dit
+      # qu'un fichier vient de ce workflow. Ce n'est pas une signature de
+      # code : Windows n'en tient pas compte.
+      - name: Attestation de provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*
+
+      # D'abord un brouillon : la version ne devient « latest », celle que
+      # lisent les copies installées, qu'une fois tous ses paquets envoyés.
+      - name: Version GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          SHA: ${{ needs.plan.outputs.sha }}
+          PREVIOUS: ${{ needs.plan.outputs.previous }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          bash scripts/release-notes.sh "$PREVIOUS" "$SHA" > "$RUNNER_TEMP/notes.md"
+          # Un brouillon resté d'une publication interrompue est refait. Une
+          # version publiée ne l'est jamais : `create` échoue.
+          draft=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName,isDraft \
+            | jq --arg tag "$tag" 'any(.[]; .isDraft and .tagName == $tag)')
+          if [ "$draft" = true ]; then
+            gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes
+          fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --target "$SHA" \
+            --title "Temps de Jeu $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+          gh release upload "$tag" --repo "$GITHUB_REPOSITORY" dist/*
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          cat "$RUNNER_TEMP/notes.md" >> "$GITHUB_STEP_SUMMARY"

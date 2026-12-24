@@ -59,6 +59,10 @@ impl Server {
         local(&self.base)
     }
 
+    pub fn address(&self) -> &str {
+        &self.base
+    }
+
     /// Les requêtes reçues jusqu'ici, dans l'ordre : ligne de requête puis
     /// en-têtes.
     pub fn requests(&self) -> Vec<Vec<String>> {

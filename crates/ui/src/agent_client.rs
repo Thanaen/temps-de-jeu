@@ -616,6 +616,7 @@ mod tests {
             precision: Precision::Full,
             autostart: AutostartState::Enabled,
             update_available: None,
+            update_ready: false,
         }
     }
 

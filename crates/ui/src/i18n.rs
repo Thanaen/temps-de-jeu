@@ -206,6 +206,7 @@ message_ids! {
         WipeConfirm => "wipe-confirm",
         WipeDone => "wipe-done",
         WipeRefused => "wipe-refused",
+        UpdateRefused => "update-refused",
         SettingsDismissed => "settings-dismissed",
         SettingsDismissedNone => "settings-dismissed-none",
         HistoryPeriodLabel => "history-period-label",
@@ -352,6 +353,7 @@ templates! {
         /// [`Template::LiveSinceDate`].
         LiveAria { game, duration, since } => "live-aria",
         UpdateAvailable { version } => "signal-update",
+        UpdateInstall { version } => "update-install",
         ChartDay { date, duration } => "chart-day",
         ChartDayToday { date, duration } => "chart-day-today",
         /// Une barre découpée par jeu (#115) : `day` vient de

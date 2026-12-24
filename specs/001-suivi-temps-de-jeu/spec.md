@@ -40,7 +40,7 @@ Questions soulevées par la conception du design system.
 - Q : À quoi compare-t-on une période en cours ? → R : À la période précédente arrêtée au même jour et à la même heure (FR-012).
 - Q : Que deviennent les sessions d'un jeu déclaré « pas un jeu » ? → R : Elles sont effacées, une fois passé le délai d'annulation (FR-020).
 - Q : Que garde-t-on d'un programme écarté ? → R : Son nom seul, pour ne plus le proposer et pour le lister parmi les programmes écartés (FR-024, FR-042).
-- Q : Un ou plusieurs réglages pour le réseau ? → R : Un seul, qui couvre les jaquettes, les noms officiels et la vérification de mise à jour (FR-036, FR-038).
+- Q : Un ou plusieurs réglages pour le réseau ? → R : Un seul, qui couvre les jaquettes, les noms officiels et les mises à jour (FR-036, FR-038).
 - Q : Les sessions de moins d'une minute sont-elles gardées ? → R : Oui, enregistrées, comptées et affichées (FR-006).
 - Q : À quel jour appartient une session qui passe minuit ? → R : En entier au jour où elle commence (FR-054).
 - Q : « Tout effacer » efface-t-il aussi les réglages, et le temps des launchers est-il réimporté ensuite ? → R : Les réglages sont gardés, et rien n'est réimporté (FR-026, FR-032).
@@ -48,7 +48,8 @@ Questions soulevées par la conception du design system.
 
 ### Session 2026-12-11
 
-- Q : Les requêtes réseau révèlent-elles à quels jeux joue l'utilisateur ? → R : Oui, au service interrogé, avec l'adresse IP. Elles passent donc par un relais du projet, sans journal, qui seul voit l'adresse IP ; les boutiques et GitHub ne voient que le relais (FR-034, FR-038).
+- Q : Les requêtes réseau révèlent-elles à quels jeux joue l'utilisateur ? → R : Oui, au service interrogé, avec l'adresse IP. Elles passent donc par un relais du projet, sans journal, qui seul voit l'adresse IP ; les boutiques ne voient que le relais (FR-034). GitHub voit l'adresse IP seulement quand il fournit les fichiers d'une mise à jour, sans aucun jeu à côté (FR-038).
+- Q : L'app installe-t-elle elle-même ses mises à jour ? → R : Oui, avec Velopack, comme Bientôt (24 décembre 2026). Elle les télécharge en arrière-plan et les installe quand personne ne s'en sert, ou au clic, jamais pendant une session de jeu (FR-038).
 
 ### Session 2026-12-15
 
@@ -244,6 +245,8 @@ Chaque cas renvoie à l'exigence qui le tranche.
 - **FR-036** : L'utilisateur DOIT pouvoir couper tout accès réseau de l'app (FR-034 et FR-038) par un seul réglage ; l'app DOIT alors rester entièrement fonctionnelle.
 - **FR-037** : La détection des jeux DOIT fonctionner sans réseau, et la liste des programmes qui tournent NE DOIT jamais quitter la machine.
 - **FR-038** : Le système PEUT vérifier sur Internet s'il existe une nouvelle version de l'app. Cette requête NE DOIT contenir aucune donnée d'usage ni identifiant de l'utilisateur, DOIT passer par le même relais (FR-034), et NE DOIT PAS avoir lieu plus d'une fois par jour. L'existence d'une nouvelle version DOIT être signalée dans la fenêtre de l'app, jamais par une notification.
+  - Une app installée (contrat : [contracts/packaging.md](./contracts/packaging.md)) PEUT télécharger la nouvelle version, puis l'installer. Le relais renvoie ce téléchargement vers GitHub, qui publie les fichiers et voit donc l'adresse IP de la machine ; la requête NE DOIT contenir ni jeu, ni donnée d'usage, ni identifiant. L'intégrité des paquets DOIT être vérifiée avant leur installation.
+  - L'installation NE DOIT PAS avoir lieu pendant une session de jeu. Elle a lieu d'elle-même quand aucune fenêtre de l'app n'est ouverte, ou quand l'utilisateur la demande dans la fenêtre. Elle NE DOIT toucher ni à l'historique ni aux réglages.
 
 **Posture du produit**
 - **FR-040** : Le système NE DOIT PAS restreindre, bloquer, alerter ni agir sur les jeux ou sur l'utilisateur. Il DOIT présenter les chiffres sans jugement de valeur.
@@ -273,7 +276,7 @@ Exclu de la v1 :
 - Cloud gaming dans un navigateur, jeux mobiles.
 - Identification du jeu joué à l'intérieur d'un émulateur.
 - Lancer un jeu depuis l'app.
-- Installation automatique des mises à jour : la v1 se limite à vérifier qu'une nouvelle version existe (FR-038) ; le mode de distribution reste à décider.
+- Installeur et mises à jour automatiques pour macOS : la nouvelle version y est seulement signalée (écart justifié dans [research.md](./research.md), R15).
 
 ### Entités clés
 

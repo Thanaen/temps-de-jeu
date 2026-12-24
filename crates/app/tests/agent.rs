@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use tdj_core::identity::Title;
 use tdj_core::model::{Launcher, SourceKind};
 use tdj_core::protocol::{
-    AgentMessage, CommandResult, Hello, Outcome, PROTOCOL_VERSION, Setting, UiMessage,
+    AgentMessage, CommandResult, ErrorCode, Hello, Outcome, PROTOCOL_VERSION, Setting, UiMessage,
 };
 use tdj_platform::ipc::{Connection, ENDPOINT_ENV, Endpoint};
 use tdj_store::Store;
@@ -117,6 +117,8 @@ fn second_agent_steps_aside_and_first_quits_on_request() {
     let reply = loop {
         match conn.recv::<AgentMessage>().unwrap() {
             Some(AgentMessage::Live(_)) => live += 1,
+            // Un programme ouvert sur la machine de test s'écrit en base.
+            Some(AgentMessage::DataChanged) => {}
             other => break other,
         }
     };
@@ -188,6 +190,14 @@ fn nothing_leaves_while_internet_access_is_off() {
         );
         thread::sleep(Duration::from_millis(100));
     }
+
+    // Une copie que Velopack n'a pas installée n'a rien à installer.
+    conn.send(&UiMessage::InstallUpdate { request_id: 4 })
+        .unwrap();
+    assert_eq!(
+        reply(&mut conn),
+        result(4, Outcome::Failed(ErrorCode::Invalid))
+    );
 
     conn.send(&UiMessage::Quit { request_id: 3 }).unwrap();
     assert_eq!(reply(&mut conn), result(3, Outcome::Done { undo: None }));

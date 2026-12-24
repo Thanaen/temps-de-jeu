@@ -140,6 +140,7 @@ where
             | UiMessage::WipeAll { .. }
             | UiMessage::SetSetting { .. }
             | UiMessage::RefreshMetadata { .. }
+            | UiMessage::InstallUpdate { .. }
             | UiMessage::Quit { .. } => {
                 debug_assert!(!message.is_correction(), "{message:?}");
                 return None;
