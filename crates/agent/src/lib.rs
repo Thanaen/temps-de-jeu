@@ -24,6 +24,7 @@ mod commands;
 mod covers;
 mod import;
 mod inbox;
+mod install;
 mod ipc;
 mod perso;
 #[cfg(any(windows, target_os = "macos", test))]
@@ -34,6 +35,7 @@ mod system;
 mod tray;
 mod update;
 
+pub use install::run_hooks as run_install_hooks;
 pub use run::{Agent, Tick};
 
 /// Dit une erreur sur la sortie d'erreur : l'agent n'a pas d'autre voie, et ne
@@ -81,11 +83,17 @@ pub fn run(app_version: &'static str) -> ExitCode {
     }
 }
 
+/// La version que l'agent a lancé d'installer de lui-même : une installation
+/// ratée relance l'ancienne version, qui recommencerait sans fin.
+const INSTALL_TRIED: &str = "update_install_tried";
+
 /// Ouvre la base et les sources du système, puis suit sur le fil appelant :
 /// les sources du système n'en sortent pas.
 fn track(server: Arc<Server>, app_version: &'static str) -> Result<(), String> {
     let store = Store::open(&tdj_store::database_path().map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
+    #[cfg(target_os = "linux")]
+    system::settle_menu_entry(&store);
     let (probe, autostart) = system::sources()?;
     let catalogs = tdj_launchers::system_catalogs();
     let agent = Agent::start(probe, autostart, store, catalogs, TimeZone::system())
@@ -112,6 +120,8 @@ struct Running {
     /// `None` sans zone de notification.
     tray: Option<Tray>,
     updates: update::Updates,
+    /// `None` hors d'une copie que Velopack a installée.
+    installer: Option<install::Installer>,
     /// `None` sans dossier de données où ranger les jaquettes.
     covers: Option<covers::Covers>,
     /// « Accès à Internet », relu à chaque sondage et à chaque réglage.
@@ -142,12 +152,14 @@ impl Running {
                 )
             });
         let online = internet_access(agent.store());
+        let installer = install::Installer::of_this_app();
         Running {
             agent,
             server,
             service,
             tray: None,
             updates,
+            installer,
             covers,
             online,
             perso: perso::Perso::load(),
@@ -184,6 +196,14 @@ impl Running {
             perso.poll(self.agent.store(), self.online, Instant::now());
         }
         let online = self.online;
+        if let Some(installer) = &mut self.installer {
+            installer.set_online(online);
+            // Pas de téléchargement lancé pendant une partie, à qui il
+            // prendrait du réseau et du processeur.
+            let available = self.updates.available();
+            let available = available.filter(|_| !self.agent.in_session());
+            installer.poll(available.as_deref(), Instant::now());
+        }
         let named = self
             .covers
             .as_mut()
@@ -205,9 +225,68 @@ impl Running {
     /// Accès coupé, aucune mise à jour n'est signalée, même trouvée avant
     /// (FR-036).
     fn live(&self) -> tdj_core::protocol::Live {
+        let update_available = self.updates.available().filter(|_| self.online);
         tdj_core::protocol::Live {
-            update_available: self.updates.available().filter(|_| self.online),
+            update_ready: self.installable().is_some(),
+            update_available,
             ..self.agent.live()
+        }
+    }
+
+    /// La version annoncée, si elle est téléchargée et que rien n'empêche de
+    /// l'installer : ni accès coupé (FR-036), ni session de jeu, que l'arrêt
+    /// de l'agent couperait. Une version retirée depuis son téléchargement
+    /// n'est plus annoncée, donc ne s'installe pas.
+    fn installable(&self) -> Option<String> {
+        let installer = self.installer.as_ref()?;
+        self.updates
+            .available()
+            .filter(|version| self.online && !self.agent.in_session() && installer.ready(version))
+    }
+
+    /// « Installer la version X » : la fenêtre se ferme à la réponse,
+    /// l'agent s'arrête, et Velopack rouvre la fenêtre.
+    fn install_now(&self) -> Outcome {
+        let Some(version) = self.installable() else {
+            return Outcome::Failed(ErrorCode::Invalid);
+        };
+        match self.apply_update(&version, install::Restart::Window) {
+            true => Outcome::Done { undo: None },
+            false => Outcome::Failed(ErrorCode::Internal),
+        }
+    }
+
+    fn apply_update(&self, version: &str, restart: install::Restart) -> bool {
+        self.installer.as_ref().is_some_and(|installer| {
+            installer
+                .apply(version, restart)
+                .inspect_err(|e| report(format!("installation de la mise à jour : {e}")))
+                .is_ok()
+        })
+    }
+
+    /// Personne ne se sert de l'app : la version téléchargée s'installe
+    /// d'elle-même, une seule fois.
+    fn install_unused(&mut self) -> Flow {
+        let unused = !self.agent.in_session() && !self.service.watched();
+        let quiet = self
+            .installer
+            .as_mut()
+            .is_some_and(|installer| installer.quiet(unused, Instant::now()));
+        let Some(version) = self.installable().filter(|_| quiet) else {
+            return Flow::Continue;
+        };
+        let store = self.agent.store();
+        // Une base qui ne retient pas l'essai laisserait recommencer sans fin.
+        let first = store
+            .app_state(INSTALL_TRIED)
+            .is_ok_and(|tried| tried.as_deref() != Some(version.as_str()))
+            && store.set_app_state(INSTALL_TRIED, &version).is_ok();
+        if first && self.apply_update(&version, install::Restart::Agent) {
+            self.stop();
+            Flow::Stop
+        } else {
+            Flow::Continue
         }
     }
 
@@ -222,17 +301,29 @@ impl Running {
         if let Some(perso) = &self.perso {
             perso.set_online(self.online);
         }
+        if let Some(installer) = &self.installer {
+            installer.set_online(self.online);
+        }
         self.publish(true);
     }
 
     fn handle(&mut self, input: Input) -> Flow {
         let quit = match input {
             Input::Command(command) => {
+                let mut quit = command.is_quit();
                 let result = match &command.message {
                     UiMessage::WipeAll { request_id, .. } => Some(CommandResult {
                         request_id: *request_id,
                         outcome: self.wipe_all(),
                     }),
+                    UiMessage::InstallUpdate { request_id } => {
+                        let outcome = self.install_now();
+                        quit |= matches!(outcome, Outcome::Done { .. });
+                        Some(CommandResult {
+                            request_id: *request_id,
+                            outcome,
+                        })
+                    }
                     message => self.agent.correct(message),
                 };
                 if let Some(result) = result {
@@ -249,7 +340,7 @@ impl Running {
                 if matches!(command.message, UiMessage::SetSetting { .. }) {
                     self.settings_changed();
                 }
-                command.is_quit()
+                quit
             }
             Input::Quit => true,
         };
@@ -273,14 +364,22 @@ impl Running {
         Outcome::Done { undo: None }
     }
 
+    /// Après un sondage : la mise à jour qui attend son moment.
+    fn update_self(&mut self) -> Flow {
+        match self.update_perso() {
+            Flow::Stop => Flow::Stop,
+            Flow::Continue => self.install_unused(),
+        }
+    }
+
     /// Build perso : une nouvelle version attend et aucune session n'est
     /// ouverte. Le nouvel agent est lancé, celui-ci s'arrête.
-    fn update_self(&mut self) -> Flow {
+    fn update_perso(&mut self) -> Flow {
         let agent = &self.agent;
         let restarted = self
             .perso
             .as_mut()
-            .is_some_and(|perso| perso.restart(|| agent.live().current.is_none()));
+            .is_some_and(|perso| perso.restart(|| !agent.in_session()));
         if restarted {
             self.stop();
             Flow::Stop

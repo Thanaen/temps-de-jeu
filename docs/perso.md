@@ -1,6 +1,6 @@
 # Build perso
 
-Le mainteneur se sert de l'app au quotidien dans un build à part, qui se met à jour seul et lui envoie ses données et ses retours, dans un dépôt privé que lui seul lit. Ce build n'est jamais publié ici ; il est compilé avec la fonction Cargo `perso`, éteinte par défaut. Un build public ne compile aucune de ses lignes : FR-030 reste vrai pour lui.
+Le mainteneur se sert de l'app au quotidien dans un build à part, qui se met à jour seul et lui envoie ses données et ses retours, dans un dépôt privé que lui seul lit. Ce build n'est jamais publié ici ; il est compilé avec la fonction Cargo `perso`, éteinte par défaut. Un build public ne compile aucune de ses lignes : FR-030 reste vrai pour lui. Il s'installe à la main et se met à jour comme ci-dessous, sans Velopack, qui ne sert qu'aux versions publiques (research.md R15).
 
 ## Mise à jour
 

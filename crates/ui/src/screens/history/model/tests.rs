@@ -83,6 +83,7 @@ fn playing(started_at: Timestamp, on: Date, started_on: Date, today_minutes: u64
         degraded: false,
         autostart_disabled: false,
         update_available: None,
+        update_ready: false,
     }
 }
 

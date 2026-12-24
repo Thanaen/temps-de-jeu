@@ -463,3 +463,30 @@ fn autostart_follows_the_app_but_never_undoes_a_choice() {
     assert_eq!(autostart.state(), AutostartState::DisabledByUser);
     assert_eq!(std::fs::read_to_string(&moved.path).unwrap(), disabled);
 }
+
+#[test]
+fn the_menu_entry_follows_the_appimage_but_stays_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = |image: &str| {
+        MenuEntry::in_dir(dir.path(), "Temps de Jeu", "temps-de-jeu", Path::new(image))
+    };
+    let entry = at("/home/a/TempsDeJeu.AppImage");
+    entry.settle(true, b"png").unwrap();
+    let written = std::fs::read_to_string(&entry.path).unwrap();
+    assert!(written.contains("\nExec=/home/a/TempsDeJeu.AppImage\n"));
+    assert_eq!(std::fs::read(&entry.icon).unwrap(), b"png");
+
+    // Un détail changé par l'éditeur de menus reste.
+    let edited = written.replace("Name=Temps de Jeu", "Name=Mes jeux");
+    std::fs::write(&entry.path, &edited).unwrap();
+    entry.settle(false, b"png").unwrap();
+    assert_eq!(std::fs::read_to_string(&entry.path).unwrap(), edited);
+
+    let moved = at("/home/a/Apps/TempsDeJeu.AppImage");
+    moved.settle(false, b"png").unwrap();
+    assert_eq!(std::fs::read_to_string(&moved.path).unwrap(), moved.entry);
+
+    std::fs::remove_file(&moved.path).unwrap();
+    moved.settle(false, b"png").unwrap();
+    assert!(!moved.path.exists());
+}

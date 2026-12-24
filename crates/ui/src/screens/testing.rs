@@ -281,6 +281,7 @@ impl Fixture {
                 precision: Precision::Full,
                 autostart: AutostartState::Enabled,
                 update_available: None,
+                update_ready: false,
             }))
             .unwrap();
         cx.run_until_parked();
@@ -303,6 +304,7 @@ impl Fixture {
                 precision: Precision::Full,
                 autostart: AutostartState::Enabled,
                 update_available: None,
+                update_ready: false,
             }))
             .unwrap();
         cx.run_until_parked();

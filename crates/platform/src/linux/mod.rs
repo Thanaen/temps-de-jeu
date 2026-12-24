@@ -33,7 +33,7 @@ use tdj_core::platform::{
 use crate::gamepads::Gamepads;
 use crate::linux_rules::{
     Session, autostart_entry, autostart_state, desktop_exec, desktop_file_name, is_gnome,
-    kde_animations_off, language, session, xwayland_serves,
+    kde_animations_off, language, menu_entry, session, xwayland_serves,
 };
 use x11::{Active, X11Link};
 
@@ -301,27 +301,75 @@ impl LinuxAutostart {
             entry: autostart_entry(name, &exe, args),
         })
     }
+}
 
-    /// Écrit le fichier d'un coup, par un fichier temporaire : jamais à
-    /// moitié. `replace` faux : un fichier apparu entre-temps est gardé.
-    fn write(&self, replace: bool) -> io::Result<()> {
-        let dir = self.path.parent().unwrap_or(Path::new("."));
-        std::fs::create_dir_all(dir)?;
-        let temp = dir.join(format!(".tdj-autostart-{}", std::process::id()));
-        let written = std::fs::File::create(&temp)
-            .and_then(|mut file| file.write_all(self.entry.as_bytes()))
-            .and_then(|()| {
-                if replace {
-                    std::fs::rename(&temp, &self.path)
-                } else {
-                    match std::fs::hard_link(&temp, &self.path) {
-                        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-                        other => other,
-                    }
+/// Écrit `path` d'un coup, par un fichier temporaire : jamais à moitié.
+/// `replace` faux : un fichier apparu entre-temps est gardé.
+fn write_at_once(path: &Path, content: &[u8], replace: bool) -> io::Result<()> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let temp = dir.join(format!(".tdj-{}", std::process::id()));
+    let written = std::fs::File::create(&temp)
+        .and_then(|mut file| file.write_all(content))
+        .and_then(|()| {
+            if replace {
+                std::fs::rename(&temp, path)
+            } else {
+                match std::fs::hard_link(&temp, path) {
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+                    other => other,
                 }
-            });
-        let _ = std::fs::remove_file(&temp);
-        written
+            }
+        });
+    let _ = std::fs::remove_file(&temp);
+    written
+}
+
+/// L'AppImage dans le menu des applications (research.md R15) : un fichier
+/// `.desktop` et son icône, dans le dossier de données de l'utilisateur.
+/// Aucun installeur ne le fait à sa place.
+#[derive(Debug, Clone)]
+pub struct MenuEntry {
+    path: PathBuf,
+    entry: String,
+    icon: PathBuf,
+}
+
+impl MenuEntry {
+    /// `id` est l'`app_id` des fenêtres. `None` hors d'une AppImage, ou sans
+    /// dossier personnel.
+    pub fn of_this_appimage(name: &str, id: &str) -> Option<MenuEntry> {
+        let image = crate::spawn::app_executable().ok()?;
+        if std::env::current_exe().ok()? == image {
+            return None;
+        }
+        Some(MenuEntry::in_dir(&dirs::data_dir()?, name, id, &image))
+    }
+
+    fn in_dir(data: &Path, name: &str, id: &str, image: &Path) -> MenuEntry {
+        MenuEntry {
+            path: data.join("applications").join(format!("{id}.desktop")),
+            entry: menu_entry(name, id, image),
+            icon: data.join(format!("icons/hicolor/256x256/apps/{id}.png")),
+        }
+    }
+
+    /// Au premier lancement (`first`), ajoute l'entrée et son icône, un PNG
+    /// de 256 px. Ensuite, réécrit seulement une entrée qui lance un autre
+    /// fichier (AppImage déplacée) : retirée du menu, elle le reste.
+    pub fn settle(&self, first: bool, icon: &[u8]) -> io::Result<()> {
+        match std::fs::read_to_string(&self.path) {
+            Ok(current) if desktop_exec(&current) == desktop_exec(&self.entry) => return Ok(()),
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if !first {
+                    return Ok(());
+                }
+            }
+            Err(error) => return Err(error),
+        }
+        write_at_once(&self.icon, icon, true)?;
+        write_at_once(&self.path, self.entry.as_bytes(), true)
     }
 }
 
@@ -335,12 +383,14 @@ impl Autostart for LinuxAutostart {
                 if autostart_state(Some(&current)) == AutostartState::Enabled
                     && desktop_exec(&current) != desktop_exec(&self.entry)
                 {
-                    self.write(true)
+                    write_at_once(&self.path, self.entry.as_bytes(), true)
                 } else {
                     Ok(())
                 }
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => self.write(false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                write_at_once(&self.path, self.entry.as_bytes(), false)
+            }
             Err(error) => Err(error),
         }
     }

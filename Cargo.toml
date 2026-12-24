@@ -51,6 +51,11 @@ serde_norway = "0.9"
 ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "gzip"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8"
+# Installation et mises à jour (research.md R15). `vpk` construit les paquets
+# avec la même version, que .github/workflows/release.yml lit dans Cargo.lock :
+# son programme de mise à jour les installe. `public-utils` donne le type du manifeste que
+# reçoit une source.
+velopack = { version = "=1.2.161", features = ["public-utils"] }
 # Linux : versions déjà tirées par GPUI, pour ne pas les compiler deux fois
 # (Dependabot ignore les montées de x11rb : .github/dependabot.yml).
 x11rb = "0.13"

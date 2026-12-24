@@ -47,7 +47,7 @@ mod os {
             activity: LinuxActivity::default(),
             power: LinuxPower::new(),
         };
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let exe = tdj_platform::spawn::app_executable().map_err(|e| e.to_string())?;
         Ok((
             probe,
             if tdj_store::data_dir_overridden() {
@@ -142,6 +142,67 @@ mod os {
             probe,
             (!tdj_store::data_dir_overridden()).then(|| MacAutostart::new(PLIST)),
         ))
+    }
+}
+
+/// À la désinstallation : l'app ne se lance plus à l'ouverture de session.
+/// Réinstallée, elle s'inscrira de nouveau, sauf si la personne l'avait
+/// désactivée (FR-016).
+#[cfg(windows)]
+pub fn forget_autostart() {
+    use tdj_core::platform::AutostartState;
+
+    if tdj_store::data_dir_overridden() {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let autostart = tdj_platform::windows::WindowsAutostart::new(
+        AUTOSTART_NAME,
+        exe,
+        &[tdj_platform::spawn::AGENT_ARG],
+    );
+    if autostart.unregister().ok() == Some(AutostartState::Enabled)
+        && let Ok(database) = tdj_store::database_path()
+        && database.exists()
+        && let Ok(store) = tdj_store::Store::open(&database)
+    {
+        crate::run::forget_autostart(&store);
+    }
+}
+
+/// L'AppImage s'ajoute au menu des applications à son premier lancement.
+#[cfg(target_os = "linux")]
+pub fn settle_menu_entry(store: &tdj_store::Store) {
+    const KEY: &str = "menu_entry_added_at";
+    /// `app_id` des fenêtres (crates/ui/src/lib.rs).
+    const APP_ID: &str = "temps-de-jeu";
+    const ICON: &[u8] =
+        include_bytes!("../../../assets/icons/linux/hicolor/256x256/apps/temps-de-jeu.png");
+
+    if tdj_store::data_dir_overridden() {
+        return;
+    }
+    let Some(entry) = tdj_platform::linux::MenuEntry::of_this_appimage(AUTOSTART_NAME, APP_ID)
+    else {
+        return;
+    };
+    let settled = store
+        .app_state(KEY)
+        .map_err(|e| e.to_string())
+        .and_then(|added| {
+            entry
+                .settle(added.is_none(), ICON)
+                .map_err(|e| e.to_string())?;
+            if added.is_none() {
+                let now = jiff::Timestamp::now().as_millisecond().to_string();
+                store.set_app_state(KEY, &now).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        });
+    if let Err(e) = settled {
+        crate::report(format!("menu des applications : {e}"));
     }
 }
 

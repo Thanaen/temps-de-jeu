@@ -3,7 +3,7 @@
 
 use std::ffi::OsStr;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 /// Argument qui fait de l'exécutable de l'app l'agent en arrière-plan, au
@@ -44,9 +44,31 @@ where
     Ok(())
 }
 
-/// Ouvre la fenêtre de l'app : l'exécutable courant, sans argument, détaché.
+/// Le fichier qui lance l'app : l'exécutable courant, ou, dans une AppImage,
+/// l'AppImage elle-même. L'exécutable y vit dans un montage qui disparaît
+/// avec le processus : ni l'entrée de démarrage ni un processus qui survit à
+/// celui-ci ne peuvent s'y fier.
+pub fn app_executable() -> io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    if cfg!(target_os = "linux")
+        && let (Some(mount), Some(image)) =
+            (std::env::var_os("APPDIR"), std::env::var_os("APPIMAGE"))
+        && let Some(image) = appimage_of(&exe, Path::new(&mount), Path::new(&image))
+    {
+        return Ok(image.to_owned());
+    }
+    Ok(exe)
+}
+
+/// `image`, si `exe` vient de son montage. Sinon, les deux variables sont
+/// celles d'une autre AppImage, qui a lancé l'app et les lui a laissées.
+fn appimage_of<'a>(exe: &Path, mount: &Path, image: &'a Path) -> Option<&'a Path> {
+    (mount.is_absolute() && image.is_absolute() && exe.starts_with(mount)).then_some(image)
+}
+
+/// Ouvre la fenêtre de l'app : son exécutable, sans argument, détaché.
 pub fn open_app() -> io::Result<()> {
-    spawn_detached(&std::env::current_exe()?, std::iter::empty::<&str>())
+    spawn_detached(&app_executable()?, std::iter::empty::<&str>())
 }
 
 /// Lance `command`, que son parent garde : sans console sous Windows, où
@@ -63,4 +85,21 @@ pub fn spawn_attached(command: &mut Command) -> io::Result<Child> {
     #[cfg(windows)]
     crate::windows::allow_foreground(child.id());
     Ok(child)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_appimage_that_holds_the_executable_launches_the_app() {
+        let image = Path::new("/home/a/Apps/TempsDeJeu.AppImage");
+        let mount = Path::new("/tmp/.mount_TempsDabc");
+        let inside = mount.join("usr/bin/temps-de-jeu");
+        assert_eq!(appimage_of(&inside, mount, image), Some(image));
+        // Lancée par l'AppImage d'un autre programme.
+        let outside = Path::new("/opt/tdj/temps-de-jeu");
+        assert_eq!(appimage_of(outside, mount, image), None);
+        assert_eq!(appimage_of(outside, Path::new(""), image), None);
+    }
 }

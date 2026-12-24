@@ -39,6 +39,7 @@ fn live(today_active_ms: i64, current: Option<i64>) -> Live {
         precision: Precision::Full,
         autostart: AutostartState::Enabled,
         update_available: None,
+        update_ready: false,
     }
 }
 

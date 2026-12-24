@@ -1,6 +1,6 @@
 # Relais réseau de Temps de Jeu
 
-Petit serveur Go par lequel passent toutes les requêtes Internet de l'app : nom officiel et jaquette des jeux Steam et GOG, et dernière version publiée. Steam, GOG et GitHub ne voient que l'adresse du relais, jamais celle de l'utilisateur à côté de ses jeux.
+Petit serveur Go par lequel passent toutes les requêtes Internet de l'app : nom officiel et jaquette des jeux Steam et GOG, et dernière version publiée. Steam, GOG et GitHub ne voient que l'adresse du relais, jamais celle de l'utilisateur à côté de ses jeux. Le relais renvoie aussi vers GitHub les fichiers d'une mise à jour (`/updates/`) ; GitHub voit alors l'adresse de l'utilisateur, mais aucun jeu.
 
 Le contrat (adresses, réponses, durées de cache, garanties) est dans [`specs/001-suivi-temps-de-jeu/contracts/proxy.md`](../specs/001-suivi-temps-de-jeu/contracts/proxy.md).
 

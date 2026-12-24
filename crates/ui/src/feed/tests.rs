@@ -32,6 +32,7 @@ fn live(current: bool) -> Live {
         precision: Precision::Degraded,
         autostart: AutostartState::DisabledByUser,
         update_available: Some("0.2.0".into()),
+        update_ready: true,
     }
 }
 
@@ -64,6 +65,7 @@ fn a_session_moves_on_between_two_messages() {
     assert!(now.degraded && now.autostart_disabled);
     assert_eq!(now.unrecognized_pending, 2);
     assert_eq!(now.update_available.as_deref(), Some("0.2.0"));
+    assert!(now.update_ready);
 }
 
 #[test]

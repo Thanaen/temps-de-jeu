@@ -1,8 +1,9 @@
 //! Accès réseau de Temps de Jeu (research.md R11) : un client HTTP, que seul
 //! l'agent appelle, et seulement si « Accès à Internet » est actif (FR-036).
-//! Toutes les requêtes vont au relais du projet (contracts/proxy.md) : Steam,
-//! GOG et GitHub ne voient jamais l'adresse IP de l'utilisateur. Seul le
-//! build perso du mainteneur (fonction `perso`, éteinte par défaut) parle
+//! Toutes les requêtes vont au relais du projet (contracts/proxy.md) : Steam
+//! et GOG ne voient jamais l'adresse IP de l'utilisateur. Seuls les fichiers
+//! d'une mise à jour ([`releases`]) viennent de GitHub, où le relais renvoie.
+//! Le build perso du mainteneur (fonction `perso`, éteinte par défaut) parle
 //! aussi à son dépôt privé.
 
 use std::fmt;
@@ -14,6 +15,7 @@ use serde::de::DeserializeOwned;
 pub mod metadata;
 #[cfg(feature = "perso")]
 pub mod perso;
+pub mod releases;
 pub mod update;
 
 #[cfg(test)]
@@ -47,11 +49,7 @@ pub struct Relay {
 impl Relay {
     /// [`RELAY`], ou l'adresse de [`RELAY_ENV`] dans un build de débogage.
     pub fn new() -> Relay {
-        let base = std::env::var(RELAY_ENV)
-            .ok()
-            .filter(|_| cfg!(debug_assertions))
-            .unwrap_or_else(|| RELAY.to_owned());
-        Relay::at(base, OnceLock::new())
+        Relay::at(relay_address(), OnceLock::new())
     }
 
     fn at(mut base: String, client: OnceLock<Client>) -> Relay {
@@ -68,6 +66,13 @@ impl Relay {
             .get_or_init(|| Client::build(ureq::Proxy::try_from_env(), false));
         client.agent.get(format!("{}{path}", self.base))
     }
+}
+
+fn relay_address() -> String {
+    std::env::var(RELAY_ENV)
+        .ok()
+        .filter(|_| cfg!(debug_assertions))
+        .unwrap_or_else(|| RELAY.to_owned())
 }
 
 impl Default for Relay {
@@ -108,8 +113,9 @@ impl Client {
         Client::build(proxy, true)
     }
 
-    /// `follow_redirects` est faux pour le relais : une redirection vers
-    /// Steam, GOG ou GitHub leur montrerait l'adresse IP (FR-034).
+    /// `follow_redirects` est faux pour les demandes sur les jeux : une
+    /// redirection vers Steam ou GOG leur montrerait l'adresse IP (FR-034).
+    /// Seuls les fichiers d'une mise à jour les suivent (`releases.rs`).
     fn build(proxy: Option<ureq::Proxy>, follow_redirects: bool) -> Client {
         // `ring` n'a pas l'échange de clés post-quantique : sans enjeu pour
         // ce que l'app demande, des données publiques.
@@ -154,8 +160,10 @@ pub enum Error {
     Status(u16),
     /// Réponse illisible.
     Body(serde_json::Error),
-    /// L'accès à Internet a été coupé entre deux requêtes (FR-036) : la
-    /// suivante n'est pas partie.
+    /// Fichier reçu impossible à écrire.
+    Write(std::io::Error),
+    /// L'accès à Internet a été coupé (FR-036) : la requête suivante n'est
+    /// pas partie, ou le téléchargement s'est arrêté en route.
     Cut,
     /// Empreinte absente, illisible, ou différente de celle du fichier reçu
     /// (build perso).
@@ -168,6 +176,7 @@ impl fmt::Display for Error {
             Error::Http(e) => write!(f, "requête : {e}"),
             Error::Status(status) => write!(f, "réponse HTTP {status}"),
             Error::Body(e) => write!(f, "réponse illisible : {e}"),
+            Error::Write(e) => write!(f, "écriture du fichier reçu : {e}"),
             Error::Cut => f.write_str("accès à Internet coupé"),
             Error::Digest => f.write_str("empreinte absente ou différente"),
         }
