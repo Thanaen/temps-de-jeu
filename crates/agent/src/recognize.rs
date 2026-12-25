@@ -265,8 +265,8 @@ impl Recognizer {
                 ProgramState::Unrecognized if verdict == Verdict::Excluded => Decision::Ignore,
                 // Rangé dans un jeu sans l'utilisateur, il n'est plus suivi
                 // une fois exclu par son nom ou par le dossier de Windows.
-                // Les listes seules décident : Java, exclu faute de
-                // catalogue lisible, garde son jeu.
+                // Java n'est pas concerné : rangé dans un jeu, il le garde
+                // même quand le dossier de ce jeu n'est plus lu.
                 ProgramState::Game
                     if !program.decided_by_user
                         && self.lists.excludes(&info.exe_path.to_string_lossy()) =>

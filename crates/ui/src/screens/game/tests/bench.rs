@@ -8,7 +8,7 @@
 
 use std::time::Instant;
 
-use gpui::TestAppContext;
+use gpui::{TestAppContext, VisualTestContext};
 use jiff::ToSpan;
 use jiff::civil::Date;
 
@@ -42,14 +42,15 @@ fn bench_long_sheet(cx: &mut TestAppContext) {
     fixture.open_screen(cx, Screen::Game(game.unwrap(), Tab::Games));
     let sheet = fixture.game(cx);
     println!("{sessions} sessions, {frames} images par palier");
+    let shown = |cx: &mut VisualTestContext| sheet.read_with(cx, |sheet, _| sheet.shown);
     let mut clicked = 0;
     for clicks in CLICKS {
-        while clicked < clicks {
+        while clicked < clicks && shown(cx) < sessions {
             let expander = sheet.read_with(cx, |sheet, _| sheet.expander_focus.clone());
             fixture.press_button(cx, &expander);
             clicked += 1;
         }
-        let shown = sheet.read_with(cx, |sheet, _| sheet.shown.min(sessions));
+        let displayed = shown(cx).min(sessions);
         redraw(cx);
         let mut times: Vec<f64> = (0..frames)
             .map(|_| {
@@ -60,11 +61,15 @@ fn bench_long_sheet(cx: &mut TestAppContext) {
             .collect();
         times.sort_by(f64::total_cmp);
         println!(
-            "{clicks:>2} clics, {shown:>5} sessions affichées : médiane {:.2} ms (min {:.2}, max {:.2})",
+            "{clicked:>2} clics, {displayed:>5} sessions affichées : médiane {:.2} ms (min {:.2}, max {:.2})",
             times[frames / 2],
             times[0],
             times[frames - 1]
         );
+        // Tout est affiché : un clic de plus replierait la liste à 5 sessions.
+        if displayed == sessions {
+            break;
+        }
     }
 }
 
