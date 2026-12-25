@@ -3,7 +3,10 @@
 //!
 //! Le bloc d'en-tête (titre, nombre de jeux, recherche, tri et en-têtes de
 //! colonnes) reste fixe ; seules les lignes défilent, et seules les lignes visibles
-//! sont dessinées (DESIGN.md, règle 31). La liste est relue à `data_changed`.
+//! sont dessinées (DESIGN.md, règle 31). La liste est relue à `data_changed`
+//! tant que l'onglet est affiché, et à son ouverture si les données ont changé
+//! entre-temps : lire toute la bibliothèque est la lecture la plus chère de
+//! l'interface (docs/perf/agregats.md).
 //! « aujourd'hui » et « hier » changent de sens à minuit : l'écran se
 //! réveille chaque minute et se redessine quand le jour a changé.
 //!
@@ -68,6 +71,8 @@ struct Loaded {
 
 pub struct Games {
     feed: Entity<Feed>,
+    /// L'onglet est affiché ; caché, il ne relit rien.
+    on_screen: bool,
     loaded: Option<Loaded>,
     order: LibraryOrder,
     search: SearchField,
@@ -95,8 +100,9 @@ impl Games {
     pub fn new(feed: Entity<Feed>, window: &mut Window, cx: &mut Context<Games>) -> Games {
         cx.observe(&feed, |games, _, cx| games.refresh(cx)).detach();
         let search = SearchField::new(window, cx, Games::set_query);
-        let mut games = Games {
+        Games {
             feed,
+            on_screen: false,
             loaded: None,
             order: LibraryOrder::default(),
             search,
@@ -124,15 +130,20 @@ impl Games {
                     }
                 }
             }),
-        };
-        games.refresh(cx);
-        games
+        }
     }
 
     /// L'onglet s'ouvre en haut, la recherche effacée.
-    pub fn enter(&self, window: &mut Window, cx: &mut App) {
+    pub fn enter(&mut self, window: &mut Window, cx: &mut Context<Games>) {
+        self.on_screen = true;
+        self.refresh(cx);
         self.list.scroll_to_top();
         self.search.clear(window, cx);
+    }
+
+    /// L'onglet n'est plus affiché.
+    pub fn leave(&mut self) {
+        self.on_screen = false;
     }
 
     /// Retour de la fiche de `game` : la recherche et la place dans la liste
@@ -143,6 +154,7 @@ impl Games {
     /// focus va dans le champ de recherche s'il est affiché ; sinon la
     /// coquille le donne à l'onglet.
     pub fn come_back(&mut self, game: GameId, window: &mut Window, cx: &mut Context<Games>) {
+        self.on_screen = true;
         let was = self.shown_games().position(|shown| shown.id == game);
         self.reread(cx);
         let count = self.shown.len();
@@ -230,9 +242,12 @@ impl Games {
         self.sort_focus.clone()
     }
 
-    /// Relit la base si les données ont changé. Une base absente ou
-    /// illisible laisse ce qu'on avait.
+    /// Relit la base si l'onglet est affiché et que les données ont changé.
+    /// Une base absente ou illisible laisse ce qu'on avait.
     fn refresh(&mut self, cx: &mut Context<Games>) {
+        if !self.on_screen {
+            return;
+        }
         let version = self.feed.read(cx).data_version();
         if self.loaded.as_ref().is_some_and(|l| l.version == version) {
             return;
