@@ -93,7 +93,9 @@ impl Lutris {
 
     /// Les jeux de chaque installation qui existe, la première d'abord ; un
     /// jeu (`slug`) déjà vu dans une installation précédente est sauté.
-    fn rows(&self) -> Result<Vec<(Row, &Install)>, CatalogError> {
+    /// Avec eux, l'erreur d'une installation illisible quand une autre a
+    /// des jeux.
+    fn rows(&self) -> Result<Rows<'_>, CatalogError> {
         let existing: Vec<&Install> = self
             .installs
             .iter()
@@ -122,7 +124,7 @@ impl Lutris {
         match error {
             Some(e) if found.is_empty() => Err(e),
             _ if found.is_empty() => Err(CatalogError::NotInstalled),
-            _ => Ok(found),
+            unread => Ok(Rows { found, unread }),
         }
     }
 }
@@ -133,8 +135,10 @@ impl LauncherCatalog for Lutris {
     }
 
     fn installed_games(&self) -> Result<Vec<InstalledGame>, CatalogError> {
-        let mut games: Vec<InstalledGame> = self
-            .rows()?
+        // Une installation illisible ne cache pas les jeux de l'autre.
+        let rows = self.rows()?;
+        let mut games: Vec<InstalledGame> = rows
+            .found
             .into_iter()
             .map(|(row, install)| row.game(install))
             .collect();
@@ -157,14 +161,20 @@ impl LauncherCatalog for Lutris {
         }
         games.retain(|g| !g.executables.is_empty() || !g.install_dirs.is_empty());
         if games.is_empty() {
-            return Err(CatalogError::NotInstalled);
+            return Err(rows.unread.unwrap_or(CatalogError::NotInstalled));
         }
         Ok(games)
     }
 
+    /// L'import n'a lieu qu'une fois : une installation illisible le fait
+    /// attendre, plutôt que d'y perdre son temps.
     fn prior_playtime(&self) -> Result<Vec<PriorPlaytime>, CatalogError> {
-        Ok(self
-            .rows()?
+        let rows = self.rows()?;
+        if let Some(unread) = rows.unread {
+            return Err(unread);
+        }
+        Ok(rows
+            .found
             .into_iter()
             .filter_map(|(row, _)| {
                 let hours = row.playtime.filter(|h| *h > 0.0)?;
@@ -176,6 +186,11 @@ impl LauncherCatalog for Lutris {
             })
             .collect())
     }
+}
+
+struct Rows<'a> {
+    found: Vec<(Row, &'a Install)>,
+    unread: Option<CatalogError>,
 }
 
 /// Un jeu installé de la table `games`.

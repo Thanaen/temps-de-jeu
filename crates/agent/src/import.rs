@@ -32,8 +32,11 @@ pub fn prior_time_once(
         if !to_read.contains(&launcher) {
             continue;
         }
-        let (installed, played) = match (catalog.installed_games(), catalog.prior_playtime()) {
-            (Ok(installed), Ok(played)) => (installed, played),
+        // Le temps d'abord : c'est lui qui signale une installation de Lutris
+        // illisible à côté d'une autre. Lu après les jeux, il manquerait celle
+        // qui se libère entre les deux, et le temps de ses jeux sans nom.
+        let (played, installed) = match (catalog.prior_playtime(), catalog.installed_games()) {
+            (Ok(played), Ok(installed)) => (played, installed),
             (Err(CatalogError::NotInstalled), _) | (_, Err(CatalogError::NotInstalled)) => {
                 continue;
             }
@@ -131,6 +134,24 @@ mod tests {
         }
     }
 
+    /// Un launcher aux deux installations, dont une seule se lit : ses jeux,
+    /// mais pas tout son temps.
+    struct HalfRead(Fake);
+
+    impl LauncherCatalog for HalfRead {
+        fn launcher(&self) -> Launcher {
+            self.0.launcher
+        }
+
+        fn installed_games(&self) -> Result<Vec<InstalledGame>, CatalogError> {
+            self.0.installed_games()
+        }
+
+        fn prior_playtime(&self) -> Result<Vec<PriorPlaytime>, CatalogError> {
+            Err(locked())
+        }
+    }
+
     /// Les catalogues de [`catalogs`], Steam verrouillé.
     fn steam_locked() -> Vec<Box<dyn LauncherCatalog>> {
         let mut catalogs = catalogs(120);
@@ -215,6 +236,31 @@ mod tests {
 
         prior_time_once(&mut store, &catalogs(500), 3).unwrap();
         assert_eq!(imported(&store), vec![gog, hades]);
+    }
+
+    #[test]
+    fn a_launcher_read_in_part_is_imported_once_whole() {
+        let lutris = || Fake {
+            launcher: Launcher::Lutris,
+            games: Some(vec![("hades", "Hades"), ("celeste", "Celeste")]),
+            played: Some(vec![("hades", 60), ("celeste", 30)]),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("t.db")).unwrap();
+        prior_time_once(&mut store, &[Box::new(HalfRead(lutris()))], 1).unwrap();
+        assert_eq!(imported(&store), Vec::new());
+        assert!(!store.prior_time_imported().unwrap());
+
+        for start in 2..4 {
+            prior_time_once(&mut store, &[Box::new(lutris())], start).unwrap();
+            assert_eq!(
+                imported(&store),
+                [
+                    ("Celeste".to_owned(), "lutris".to_owned(), 1_800_000),
+                    ("Hades".to_owned(), "lutris".to_owned(), 3_600_000),
+                ]
+            );
+        }
     }
 
     #[test]
