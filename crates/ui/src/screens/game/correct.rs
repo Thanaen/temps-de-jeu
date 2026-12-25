@@ -859,7 +859,7 @@ impl GameSheet {
         // première session rendue, sinon au « … » de l'en-tête.
         let lost = window
             .focused(cx)
-            .is_none_or(|focus| focus == self.message_button);
+            .is_none_or(|focus| self.on_gone_message(&focus, cx));
         if lost {
             let session = back.iter().find_map(|change| match change {
                 Change::SessionDeleted { id, .. } => self.sessions.buttons(*id),

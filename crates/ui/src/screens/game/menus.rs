@@ -4,8 +4,8 @@
 //! fermeture, le focus revient au bouton qui l'avait ouvert.
 
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, IntoElement, ParentElement as _,
-    Styled as _, Window, div,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, IntoElement,
+    ParentElement as _, Styled as _, Window, div,
 };
 use tdj_core::model::SessionId;
 use tdj_store::{GameSession, LibraryOrder};
@@ -177,11 +177,11 @@ impl GameSheet {
     }
 
     /// Le focus revient au « … » de l'en-tête s'il n'est plus nulle part :
-    /// sur une entrée d'un menu fermé, ou sur un bouton parti.
+    /// sur une entrée d'un menu fermé, ou sur le bouton d'un message parti.
     pub(super) fn refocus_if_lost(&self, window: &mut Window, cx: &mut App) {
         let lost = match window.focused(cx) {
             None => true,
-            Some(focus) => self.menu_focus.holds(&focus) || focus == self.message_button,
+            Some(focus) => self.menu_focus.holds(&focus) || self.on_gone_message(&focus, cx),
         };
         if lost && self.game.is_some() {
             window.focus(&self.more_focus, cx);
@@ -378,13 +378,18 @@ impl GameSheet {
             return;
         };
         let menu_gone = self.floating.popup().is_none() && self.menu_focus.holds(&focused);
+        if menu_gone || self.on_gone_message(&focused, cx) {
+            window.focus(&self.more_focus, cx);
+        }
+    }
+
+    /// `focus` est sur le bouton d'un message parti, sans annulation à
+    /// attendre.
+    pub(super) fn on_gone_message(&self, focus: &FocusHandle, cx: &App) -> bool {
         let button_shown = self
             .message
             .upgrade()
             .is_some_and(|message| message.read(cx).shows_button());
-        let message_gone = !self.undoing && !button_shown && focused == self.message_button;
-        if menu_gone || message_gone {
-            window.focus(&self.more_focus, cx);
-        }
+        !self.undoing && !button_shown && *focus == self.message_button
     }
 }

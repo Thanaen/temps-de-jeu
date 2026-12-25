@@ -99,10 +99,9 @@ impl Shell {
         let history = cx.new(|cx| History::new(feed.clone(), cx));
         let games = cx.new(|cx| Games::new(feed.clone(), window, cx));
         let message = cx.new(|cx| MessageArea::new(window, cx));
-        let message_button = message.read(cx).button_focus().clone();
         let game = cx.new(|cx| GameSheet::new(feed.clone(), &message, cx));
         let settings = cx.new(|cx| Settings::new(feed.clone(), cx));
-        let unrecognized = cx.new(|cx| Unrecognized::new(feed.clone(), message_button, cx));
+        let unrecognized = cx.new(|cx| Unrecognized::new(feed.clone(), message.clone(), cx));
         let dismissed = cx.new(|cx| Dismissed::new(feed.clone(), cx));
         Shell::route_notices(&settings, cx);
         Shell::route_notices(&unrecognized, cx);

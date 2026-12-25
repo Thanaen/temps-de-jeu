@@ -13,7 +13,7 @@ use tdj_store::Store;
 use crate::screens::game::GameSheet;
 use crate::screens::game::menus::Popup;
 use crate::screens::testing::{
-    Answer, Fixture, double_click, marked_game as game, press, redraw, wait,
+    Answer, Fixture, double_click, marked_game as game, played, press, redraw, wait,
 };
 use crate::tab::{Screen, Tab};
 
@@ -915,6 +915,56 @@ fn a_refused_session_deletion_brings_its_row_back(cx: &mut TestAppContext) {
         Some("La session n’a pas été supprimée\u{a0}: la demande n’a pas pu être enregistrée.")
     );
     assert_eq!(fixture.message_button(cx), None);
+}
+
+/// Une suppression refusée pendant que la précédente peut encore se
+/// défaire : le focus reste sur « Annuler », toujours affiché.
+#[gpui::test]
+fn a_refusal_while_an_undo_is_offered_keeps_the_focus_on_it(cx: &mut TestAppContext) {
+    let (fixture, cx, _) = open(cx);
+    let all = rows(&fixture, cx);
+    click(cx, selector("game-session-more", all[0]));
+    click(cx, "menu-delete-session");
+    fixture.late("delete_session", Duration::from_secs(1));
+    fixture.answer_to("delete_session", Answer::Refuse);
+    click(cx, selector("game-session-more", all[1]));
+    click(cx, "menu-delete-session");
+    let (_, undo) = fixture.message_button_focus(cx).unwrap();
+    focus(cx, &undo);
+    assert_eq!(rows(&fixture, cx), [all[2]], "la réponse n'est pas là");
+    wait(Duration::from_secs(1), cx);
+    assert_eq!(
+        rows(&fixture, cx),
+        [all[1], all[2]],
+        "la demande est refusée"
+    );
+    assert_eq!(fixture.message(cx).as_deref(), Some("Session supprimée."));
+    assert!(fixture.focused(cx, &undo), "le focus reste sur « Annuler »");
+}
+
+/// Un jeu supprimé depuis sa fiche se défait encore depuis les programmes
+/// non reconnus : « Annuler » y garde le focus, jusqu'à ce que le message
+/// s'en aille.
+#[gpui::test]
+fn the_undo_of_a_game_keeps_the_focus_on_the_unrecognized_screen(cx: &mut TestAppContext) {
+    let (fixture, cx, _) = open_with(cx, |store, _| {
+        played(store, "TerraNova.x86_64", &[("2026-12-04", 50)]);
+    });
+    click(cx, "game-more");
+    click(cx, "menu-delete");
+    fixture.open_screen(cx, Screen::Unrecognized);
+    let (_, undo) = fixture.message_button_focus(cx).unwrap();
+    focus(cx, &undo);
+    redraw(cx);
+    assert!(fixture.focused(cx, &undo), "le focus reste sur « Annuler »");
+    press(cx, "enter");
+    redraw(cx);
+    assert!(!fixture.focused(cx, &undo), "le message est parti");
+    assert_eq!(fixture.message_button(cx), None);
+    assert!(matches!(
+        fixture.asked().last(),
+        Some(UiMessage::Undo { .. })
+    ));
 }
 
 #[gpui::test]
