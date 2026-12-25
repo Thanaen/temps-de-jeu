@@ -80,6 +80,32 @@ fn the_data_of_the_day_leave_once_a_day_with_a_copy_of_the_base() {
     assert_eq!(jobs.lock().unwrap().len(), 1);
 }
 
+/// Envoyées par une horloge en avance d'un an, corrigée depuis : les données
+/// repartent, puis une fois par jour.
+#[test]
+fn a_sending_dated_in_the_future_does_not_hold_the_next_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(dir.path());
+    let perso = dir.path().join("perso");
+    let (send, jobs) = sender(true);
+    let mut reports = Reports::new(perso.clone(), send);
+    let start = Instant::now();
+    settle(&mut reports, &store, start, wall(T0 + 365 * DAY_MS));
+    assert_eq!(jobs.lock().unwrap().len(), 1);
+
+    let (send, jobs) = sender(true);
+    let mut reports = Reports::new(perso, send);
+    settle(&mut reports, &store, start + LOOK_EVERY, wall(T0));
+    assert_eq!(jobs.lock().unwrap().len(), 1);
+    settle(
+        &mut reports,
+        &store,
+        start + 2 * LOOK_EVERY,
+        wall(T0 + DAY_MS / 2),
+    );
+    assert_eq!(jobs.lock().unwrap().len(), 1);
+}
+
 #[test]
 fn feedback_leaves_and_is_removed_once_sent() {
     let dir = tempfile::tempdir().unwrap();
