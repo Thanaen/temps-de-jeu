@@ -1177,6 +1177,26 @@ fn renaming_again_starts_from_the_name_sent(cx: &mut TestAppContext) {
     assert_eq!(renaming(&fixture, cx).as_deref(), Some("Astéroïde"));
 }
 
+/// Trois renommages avant la première réponse : chaque réponse n'efface que
+/// son nom, et la fiche garde le dernier, même quand il reprend le premier.
+#[gpui::test]
+fn an_answer_does_not_clear_a_newer_name(cx: &mut TestAppContext) {
+    let (fixture, cx, _) = open(cx);
+    fixture.late("rename_game", Duration::from_secs(2));
+    let pencil = pencil(&fixture, cx);
+    for name in ["Astéroïde", "Comète", "Astéroïde"] {
+        fixture.press_button(cx, &pencil);
+        cx.simulate_input(name);
+        key(cx, "enter");
+    }
+    for answered in 1..=3 {
+        wait(Duration::from_secs(2), cx);
+        assert_eq!(fixture.asked().len(), answered);
+        assert_eq!(title(&fixture, cx), "Astéroïde", "réponse {answered}");
+    }
+    assert_eq!(fixture.message(cx), None);
+}
+
 /// Tant que l'agent n'a pas répondu au renommage, « Fusionner avec… » et
 /// la suppression prennent au clic le nom envoyé, comme l'en-tête. Le
 /// message de la suppression, qui part après le renommage, le reprend.
