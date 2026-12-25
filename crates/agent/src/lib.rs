@@ -145,11 +145,15 @@ impl Running {
             .inspect_err(|e| report(format!("jaquettes : {e}")))
             .ok()
             .map(|database| {
+                let doorbell = doorbell.clone();
                 covers::Covers::new(
                     agent.store(),
                     tdj_store::covers_dir(&database),
                     covers::Covers::sources(),
                 )
+                .chained(covers::PACE, move || {
+                    doorbell.post(Input::Covers);
+                })
             });
         let online = internet_access(agent.store());
         let installer = install::Installer::of_this_app();
@@ -204,12 +208,34 @@ impl Running {
             let available = available.filter(|_| !self.agent.in_session());
             installer.poll(available.as_deref(), Instant::now());
         }
+        if tick.wrote
+            && let Some(covers) = &mut self.covers
+        {
+            covers.look_again();
+        }
         let named = self
             .covers
             .as_mut()
             .is_some_and(|covers| covers.poll(self.agent.store(), now_ms, online));
+        if named {
+            self.agent.reread_names();
+        }
         self.publish(tick.wrote || named);
         self.due = Instant::now() + tick.next;
+    }
+
+    /// Une jaquette est arrivée entre deux sondages.
+    fn covers_ready(&mut self) {
+        let now_ms = jiff::Timestamp::now().as_millisecond();
+        let (store, in_session) = (self.agent.store(), self.agent.in_session());
+        let named = self
+            .covers
+            .as_mut()
+            .is_some_and(|covers| covers.woken(store, now_ms, self.online, in_session));
+        if named {
+            self.agent.reread_names();
+            self.publish(true);
+        }
     }
 
     /// Donne l'état en direct à l'icône et à l'interface ; `wrote` : les
@@ -341,6 +367,10 @@ impl Running {
                     self.settings_changed();
                 }
                 quit
+            }
+            Input::Covers => {
+                self.covers_ready();
+                false
             }
             Input::Quit => true,
         };

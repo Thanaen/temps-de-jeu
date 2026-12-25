@@ -659,3 +659,28 @@ fn two_programs_of_one_game_share_one_session_and_its_crash_handler_is_ignored()
         .unwrap();
     assert_eq!(carrier, "LumenHelper");
 }
+
+/// Le nom officiel arrive par les jaquettes, hors du sondage : l'état en
+/// direct le prend sans attendre le point de contrôle suivant.
+#[test]
+fn an_official_name_shows_without_waiting_for_a_checkpoint() {
+    let (_dir, mut world, mut agent) = setup();
+    start_games(&mut world);
+    world.advance(Duration::ZERO);
+    play(&mut agent, &mut world, 10, |_| {});
+    let game = agent.live().current.unwrap().game_id;
+    agent
+        .store
+        .set_metadata(
+            game,
+            &tdj_store::MetadataOutcome {
+                official_name: Some("Hades (officiel)".into()),
+                cover: None,
+            },
+            0,
+        )
+        .unwrap();
+    assert_eq!(name(&agent.live()), Some("Hades"));
+    agent.reread_names();
+    assert_eq!(name(&agent.live()), Some("Hades (officiel)"));
+}

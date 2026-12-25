@@ -576,3 +576,135 @@ fn a_game_its_shop_does_not_know_takes_the_heroic_cover() {
         ]
     );
 }
+
+/// Des jaquettes dont chaque réveil arrive dans la file rendue.
+fn chained(setup: &Setup, fake: &Fake, pace: Duration) -> (Covers, mpsc::Receiver<()>) {
+    let (ring, rings) = mpsc::channel();
+    let covers = setup.covers(fake).chained(pace, move || {
+        let _ = ring.send(());
+    });
+    (covers, rings)
+}
+
+/// Un seul sondage, puis les réveils : toute la bibliothèque arrive, un jeu
+/// à la fois, et plus rien ne réveille l'agent ensuite.
+#[test]
+fn a_whole_library_follows_from_one_poll() {
+    const GAMES: usize = 30;
+    const PACE: Duration = Duration::from_millis(10);
+    let mut setup = Setup::new();
+    for id in 1..=GAMES {
+        setup.game(&format!("jeu {id}"), Launcher::Steam, &id.to_string());
+    }
+    let fake = fake(found("Nom", true));
+    let (mut covers, rings) = chained(&setup, &fake, PACE);
+    let start = Instant::now();
+    covers.poll(&setup.store, 0, true);
+    for served in 1..=GAMES {
+        rings.recv_timeout(Duration::from_secs(5)).expect("réveil");
+        assert!(covers.poll(&setup.store, 0, true));
+        assert_eq!(setup.files().len(), served);
+    }
+    assert!(start.elapsed() >= PACE * GAMES as u32);
+    assert_eq!(fake.asked.lock().unwrap().len(), GAMES);
+    assert!(rings.recv_timeout(Duration::from_millis(100)).is_err());
+}
+
+/// Un sondage tombé entre deux jeux n'accélère pas la file.
+#[test]
+fn polls_do_not_shorten_the_pace() {
+    let mut setup = Setup::new();
+    setup.game("a", Launcher::Steam, "1");
+    setup.game("b", Launcher::Steam, "2");
+    let fake = fake(found("Nom", false));
+    let (mut covers, _rings) = chained(&setup, &fake, Duration::from_secs(3600));
+    for _ in 0..20 {
+        covers.poll(&setup.store, 0, true);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(fake.asked.lock().unwrap().len(), 1);
+}
+
+/// Un relais en panne n'use pas d'un coup l'essai du jour de tous les jeux :
+/// le suivant attend le sondage.
+#[test]
+fn a_failure_does_not_wake_the_agent() {
+    let mut setup = Setup::new();
+    setup.game("a", Launcher::Steam, "1");
+    setup.game("b", Launcher::Steam, "2");
+    let fake = fake(Err("HTTP 503".into()));
+    let (mut covers, rings) = chained(&setup, &fake, Duration::ZERO);
+    covers.poll(&setup.store, 0, true);
+    assert!(rings.recv_timeout(Duration::from_millis(200)).is_err());
+    settle(&mut covers, &setup.store, 10_000);
+    assert_eq!(fake.asked.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_new_game_is_asked_without_waiting_for_the_idle_delay() {
+    let mut setup = Setup::new();
+    let fake = fake(found("Hades", true));
+    let mut covers = setup.covers(&fake);
+    settle(&mut covers, &setup.store, 0);
+    setup.game("hades.exe", Launcher::Steam, "1145360");
+    // Sans écriture annoncée, la base n'est pas relue.
+    settle(&mut covers, &setup.store, 10_000);
+    assert!(fake.asked.lock().unwrap().is_empty());
+    covers.look_again();
+    assert!(settle(&mut covers, &setup.store, 20_000));
+    assert_eq!(fake.asked.lock().unwrap().len(), 1);
+}
+
+/// Une jaquette absente du cache d'un launcher n'a rien demandé au réseau :
+/// le jeu suivant n'attend pas le sondage.
+#[test]
+fn a_cover_missing_from_a_local_cache_wakes_the_agent() {
+    for launcher in [Launcher::Lutris, Launcher::Heroic] {
+        let mut setup = Setup::new();
+        setup.game("a", launcher, "a");
+        setup.game("b", launcher, "b");
+        let fake = fake(Err("pas de jaquette en cache".into()));
+        let (mut covers, rings) = chained(&setup, &fake, Duration::ZERO);
+        covers.poll(&setup.store, 0, true);
+        rings.recv_timeout(Duration::from_secs(5)).expect("réveil");
+        covers.woken(&setup.store, 0, true, false);
+        rings.recv_timeout(Duration::from_secs(5)).expect("réveil");
+        assert_eq!(fake.asked.lock().unwrap().len(), 2);
+    }
+}
+
+/// Pendant une partie ou accès coupé, un réveil ne range ni ne demande rien.
+#[test]
+fn a_wake_does_nothing_in_a_session_or_offline() {
+    for (online, in_session) in [(true, true), (false, false), (false, true)] {
+        let mut setup = Setup::new();
+        setup.game("a", Launcher::Steam, "1");
+        setup.game("b", Launcher::Steam, "2");
+        let fake = fake(found("Nom", true));
+        let (mut covers, rings) = chained(&setup, &fake, Duration::ZERO);
+        covers.poll(&setup.store, 0, true);
+        rings.recv_timeout(Duration::from_secs(5)).expect("réveil");
+        assert!(!covers.woken(&setup.store, 0, online, in_session));
+        assert!(setup.files().is_empty());
+        assert!(rings.recv_timeout(Duration::from_millis(50)).is_err());
+        assert_eq!(fake.asked.lock().unwrap().len(), 1);
+        // La partie finie et l'accès ouvert, la réponse sert.
+        assert!(covers.woken(&setup.store, 0, true, false));
+    }
+}
+
+/// Un sondage a rangé la réponse avant le réveil : la file continue.
+#[test]
+fn a_poll_before_the_wake_does_not_break_the_chain() {
+    const PACE: Duration = Duration::from_millis(300);
+    let mut setup = Setup::new();
+    setup.game("a", Launcher::Steam, "1");
+    setup.game("b", Launcher::Steam, "2");
+    let fake = fake(found("Nom", true));
+    let (mut covers, rings) = chained(&setup, &fake, PACE);
+    assert!(settle(&mut covers, &setup.store, 0));
+    rings.recv_timeout(Duration::from_secs(5)).expect("réveil");
+    covers.woken(&setup.store, 0, true, false);
+    rings.recv_timeout(Duration::from_secs(5)).expect("réveil");
+    assert_eq!(fake.asked.lock().unwrap().len(), 2);
+}

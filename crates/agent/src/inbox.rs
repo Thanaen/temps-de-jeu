@@ -1,7 +1,7 @@
 //! Ce qui réveille la boucle de l'agent entre deux sondages : les commandes
-//! de l'interface et le « Quitter » de l'icône. Les fils du socket et de
-//! l'icône les déposent avec une [`Doorbell`] ; la boucle les prend dans son
-//! [`Inbox`], sur son fil.
+//! de l'interface, le « Quitter » de l'icône et les jaquettes arrivées. Les
+//! fils du socket, de l'icône et des jaquettes les déposent avec une
+//! [`Doorbell`] ; la boucle les prend dans son [`Inbox`], sur son fil.
 
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -12,6 +12,8 @@ use crate::ipc::Command;
 pub enum Input {
     /// Une commande de l'interface, avec la connexion où répondre.
     Command(Command),
+    /// Une jaquette est arrivée, ou une autre peut être demandée.
+    Covers,
     /// « Quitter et arrêter le suivi », depuis le menu de l'icône.
     Quit,
 }
