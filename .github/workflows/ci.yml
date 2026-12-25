@@ -78,11 +78,17 @@ jobs:
         run: cargo test --workspace --locked
 
       # Build perso du mainteneur (docs/perso.md) : la fonction `perso`,
-      # éteinte ci-dessus, compile et passe ses tests.
+      # éteinte ci-dessus, compile et passe ses tests. Il n'est publié
+      # que pour Windows (perso.yml) : ses quelques lignes propres à Unix ne
+      # sont pas vérifiées.
       - name: cargo clippy (build perso)
+        if: runner.os == 'Windows'
         run: cargo clippy -p tdj-agent -p tdj-net -p tdj-ui --all-targets --locked --features tdj-agent/perso,tdj-ui/perso
 
       - name: cargo test (build perso)
+        if: runner.os == 'Windows'
+        # pwsh, le défaut sous Windows, ignore l'échec du premier `cargo test`.
+        shell: bash
         run: |
           cargo test -p tdj-agent -p tdj-net -p tdj-store --locked --features tdj-agent/perso perso
           cargo test -p tdj-ui --locked --features tdj-ui/perso settings::feedback
