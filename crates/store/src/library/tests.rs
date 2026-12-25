@@ -230,3 +230,23 @@ fn a_game_marked_not_a_game_leaves_the_library_at_once() {
         .collect();
     assert!(ids.contains(&history.prototype));
 }
+
+/// « Fusionner avec… » s'offre quand la bibliothèque a un autre jeu : ni un
+/// jeu fusionné, ni un jeu qui attend sa suppression n'en est un.
+#[test]
+fn another_game_exists_exactly_when_the_library_lists_one() {
+    let mut history = history();
+    imported(&mut history, "Potager", 210);
+    let games = library(&history, LibraryOrder::Time);
+    let kept = games[0].id;
+    for (index, other) in games[1..].iter().enumerate() {
+        assert!(history.read.has_other_game(kept).unwrap());
+        if index % 2 == 0 {
+            history.store.merge_games(other.id, kept).unwrap();
+        } else {
+            history.store.delete_game(other.id, 0).unwrap();
+        }
+    }
+    assert_eq!(history.read.library().unwrap().len(), 1);
+    assert!(!history.read.has_other_game(kept).unwrap());
+}

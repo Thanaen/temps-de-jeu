@@ -3,16 +3,19 @@
 //! sa largeur, puis les autres jeux dans l'ordre de l'écran Jeux. Le focus
 //! arrive dans le champ, taper filtre, les flèches choisissent la ligne,
 //! Entrée valide ; Échap vide le champ s'il contient du texte, sinon ferme
-//! le menu. Six lignes visibles au plus, puis la liste défile à l'intérieur.
+//! le menu. Six lignes visibles au plus, puis la liste défile à l'intérieur ;
+//! seules les lignes visibles sont dessinées (docs/perf/menu-corriger.md).
 //!
 //! La fiche l'ouvre et le ferme ; il lui dit le jeu choisi, ou qu'il se
 //! ferme ([`MergeEvent`]).
+
+use std::ops::Range;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, ClickEvent, Context, Div, EventEmitter, FontWeight, InteractiveElement as _, IntoElement,
     MouseDownEvent, ParentElement as _, Pixels, Render, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px, uniform_list,
 };
 use tdj_store::LibraryGame;
 
@@ -22,7 +25,7 @@ use crate::duration::{DurationStyle, duration};
 use crate::i18n::{I18n, Template, Text};
 use crate::menu::panel;
 use crate::name::{NameStyle, name_label};
-use crate::scroll::ScrollArea;
+use crate::scroll::ListArea;
 use crate::search::{Enter, Escape, ICON_INSET, MoveDown, MoveUp, SearchField, echo, matches};
 use crate::shell::{FocusNext, FocusPrevious};
 use crate::theme::{Colors, radius, space, type_size};
@@ -48,9 +51,11 @@ pub(super) struct MergePicker {
     field: SearchField,
     /// La saisie, telle que la compare `search_key`.
     query: String,
+    /// Les jeux que la recherche garde : leurs places dans `games`.
+    shown: Vec<usize>,
     /// La ligne qu'Entrée choisit, parmi celles que la recherche garde.
     active: usize,
-    scroll: ScrollArea,
+    list: ListArea,
 }
 
 impl EventEmitter<MergeEvent> for MergePicker {}
@@ -64,17 +69,19 @@ impl MergePicker {
     ) -> MergePicker {
         let field = SearchField::new(window, cx, |picker: &mut MergePicker, query, cx| {
             picker.query = query;
+            picker.filter();
             picker.active = 0;
-            picker.scroll.scroll_to_top();
+            picker.list.scroll_to_top();
             cx.notify();
         });
         MergePicker {
             source,
+            shown: (0..games.len()).collect(),
             games,
             field,
             query: String::new(),
             active: 0,
-            scroll: ScrollArea::new("merge-list"),
+            list: ListArea::new("merge-list"),
         }
     }
 
@@ -92,25 +99,44 @@ impl MergePicker {
         self.field.focus_and_select(window, cx);
     }
 
-    fn shown(&self) -> impl Iterator<Item = &LibraryGame> {
-        self.games.iter().filter(|game| matches(game, &self.query))
+    /// Recalcule les jeux gardés, après une frappe.
+    fn filter(&mut self) {
+        self.shown = (0..self.games.len())
+            .filter(|&index| matches(&self.games[index], &self.query))
+            .collect();
     }
 
     /// Le jeu qu'Entrée choisirait.
     fn chosen(&self) -> Option<LibraryGame> {
-        self.shown().nth(self.active).cloned()
+        let index = *self.shown.get(self.active)?;
+        Some(self.games[index].clone())
     }
 
     #[cfg(test)]
     pub(super) fn names_for_test(&self) -> Vec<String> {
-        self.shown().map(|game| game.name.clone()).collect()
+        self.shown
+            .iter()
+            .map(|&index| self.games[index].name.clone())
+            .collect()
     }
 
     fn step(&mut self, by: isize) {
-        let count = self.shown().count();
+        let count = self.shown.len();
         if count > 0 {
             self.active = (self.active as isize + by).clamp(0, count as isize - 1) as usize;
+            self.list.reveal(self.active);
         }
+    }
+
+    /// Les lignes `range`, celles que la liste montre.
+    fn rows(&self, range: Range<usize>, cx: &Context<MergePicker>) -> Vec<Stateful<Div>> {
+        let colors = Appearance::colors(cx);
+        range
+            .filter_map(|row| {
+                let game = &self.games[*self.shown.get(row)?];
+                Some(self.row(row, game, &colors, cx))
+            })
+            .collect()
     }
 
     fn row(
@@ -131,6 +157,8 @@ impl MergePicker {
             .role(Role::ListBoxOption)
             .aria_label(SharedString::from(game.name.clone()))
             .aria_selected(index == self.active)
+            // `uniform_list` n'étire pas ses lignes.
+            .w_full()
             .h(px(ROW_HEIGHT))
             // La jaquette s'aligne sur la loupe du champ, au-dessus : même
             // retrait, plus le contour du champ.
@@ -165,15 +193,19 @@ impl MergePicker {
                 },
                 None,
             ))
-            .child(duration(
-                ("merge-time", id.0 as u64),
-                game.active,
-                &DurationStyle {
-                    size: type_size::SMALL,
-                    ..DurationStyle::lead(colors, FontWeight::NORMAL)
-                },
-                i18n,
-            ))
+            .child({
+                let selector = format!("merge-time-{}", id.0);
+                duration(
+                    ("merge-time", id.0 as u64),
+                    game.active,
+                    &DurationStyle {
+                        size: type_size::SMALL,
+                        ..DurationStyle::lead(colors, FontWeight::NORMAL)
+                    },
+                    i18n,
+                )
+                .debug_selector(move || selector.clone())
+            })
     }
 }
 
@@ -191,16 +223,7 @@ impl Render for MergePicker {
         let no_match = i18n.template(Template::GamesNoMatch {
             query: &echo(&typed),
         });
-        let rows: Vec<Stateful<Div>> = self
-            .shown()
-            .enumerate()
-            .map(|(index, game)| self.row(index, game, colors, cx))
-            .collect();
-        let count = rows.len();
-        let focused = self
-            .shown()
-            .nth(self.active)
-            .map(|game| (self.active, game.id.0 as u64));
+        let count = self.shown.len();
         let list = if count == 0 {
             div()
                 .px(space::S2)
@@ -210,13 +233,20 @@ impl Render for MergePicker {
                 .child(SharedString::from(no_match))
                 .into_any_element()
         } else {
+            let rows = uniform_list(
+                "merge-games",
+                count,
+                cx.processor(|picker, range, _, cx| picker.rows(range, cx)),
+            );
             div()
-                .id("merge-games")
-                .role(Role::ListBox)
-                .aria_label(list_label)
+                .debug_selector(|| "merge-games".to_owned())
                 .flex()
                 .h(px(ROW_HEIGHT * count.min(VISIBLE_ROWS) as f32))
-                .child(self.scroll.render_rows(colors, rows, px(0.), focused))
+                .child(
+                    self.list
+                        .render(list_label, colors, rows)
+                        .role(Role::ListBox),
+                )
                 .into_any_element()
         };
         let field = self

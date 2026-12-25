@@ -98,6 +98,20 @@ impl ReadStore {
         Ok(games)
     }
 
+    /// La bibliothèque a un autre jeu que `game`. S'arrête au premier trouvé,
+    /// sans lire de session.
+    pub fn has_other_game(&self, game: GameId) -> Result<bool> {
+        Ok(self.conn.query_row(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM game t
+                                WHERE t.id <> ?1 AND t.merged_into IS NULL AND NOT {ERASING})",
+                ERASING = awaits_erasure!("t")
+            ),
+            [game.0],
+            |row| row.get(0),
+        )?)
+    }
+
     fn library_games(&self) -> Result<Vec<LibraryGame>> {
         let mut statement = self.conn.prepare(&format!(
             "WITH played AS (
