@@ -292,9 +292,14 @@ impl Running {
 
     /// Un réglage vient d'être écrit : la requête de jaquette en route voit
     /// l'accès coupé avant sa requête suivante, l'interface relit la base et
-    /// l'avis de mise à jour suit, sans attendre le sondage.
+    /// l'avis de mise à jour suit, sans attendre le sondage. L'accès rendu
+    /// avance le sondage, qui demande les jaquettes et les noms en attente.
     fn settings_changed(&mut self) {
+        let was_online = self.online;
         self.online = internet_access(self.agent.store());
+        if self.online && !was_online {
+            self.due = Instant::now();
+        }
         if let Some(covers) = &self.covers {
             covers.set_online(self.online);
         }
