@@ -20,7 +20,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-La CI teste aussi la fonction Cargo `perso` et le relais Go de `proxy/` : si le changement y touche, lancer les commandes correspondantes de `.github/workflows/ci.yml`. Un passage sous Linux ne compile pas le code propre à Windows et à macOS : dire dans la PR ce qui n'a pas été essayé.
+La CI teste aussi la fonction Cargo `perso` (sous Windows) et le relais Go de `proxy/` : si le changement y touche, lancer les commandes correspondantes de `.github/workflows/ci.yml`. Un passage sous Linux ne compile pas le code propre à Windows et à macOS : dire dans la PR ce qui n'a pas été essayé.
 
 ## Pièges
 
