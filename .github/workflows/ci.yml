@@ -68,6 +68,8 @@ jobs:
 
       - name: cargo test (build perso)
         if: runner.os == 'Windows'
+        # pwsh, le défaut sous Windows, ignore l'échec du premier `cargo test`.
+        shell: bash
         run: |
           cargo test -p tdj-agent -p tdj-net -p tdj-store --locked --features tdj-agent/perso perso
           cargo test -p tdj-ui --locked --features tdj-ui/perso settings::feedback
