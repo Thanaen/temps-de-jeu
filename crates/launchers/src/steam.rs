@@ -201,11 +201,24 @@ fn is_tool_id(app_id: u32) -> bool {
 }
 
 /// Les versions de Proton et du runtime changent d'identifiant ; leur nom
-/// garde le même début.
+/// garde le même début. « Proton » seul ne suffit pas : des jeux commencent
+/// ainsi (Proton Pulse).
 fn is_tool_name(name: &str) -> bool {
-    ["Proton ", "Steam Linux Runtime", "Steamworks "]
-        .iter()
-        .any(|prefix| name.starts_with(prefix))
+    [
+        "Proton Experimental",
+        "Proton Hotfix",
+        "Proton Next",
+        "Proton EasyAntiCheat",
+        "Proton BattlEye",
+        "Proton Voice Files",
+        "Steam Linux Runtime",
+        "Steamworks ",
+    ]
+    .iter()
+    .any(|prefix| name.starts_with(prefix))
+        || name
+            .strip_prefix("Proton ")
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
 }
 
 fn playtime_at(root: &Path) -> Result<Vec<PriorPlaytime>, CatalogError> {

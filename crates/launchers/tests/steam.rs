@@ -126,6 +126,45 @@ fn installed_games_across_libraries() {
     );
 }
 
+/// Les outils de Proton restent dehors, quelle que soit leur version ; un
+/// jeu dont le titre commence par ce mot est un jeu.
+#[test]
+fn a_game_titled_like_proton_is_not_a_tool() {
+    let tools = [
+        "Proton 3.16 Beta",
+        "Proton 9.0 (Beta)",
+        "Proton 11.0 (ARM64)",
+        "Proton Experimental",
+        "Proton Hotfix",
+        "Proton Next",
+        "Proton EasyAntiCheat Runtime",
+        "Proton BattlEye Runtime",
+        "Proton Voice Files",
+        "Steam Linux Runtime 4.0",
+    ];
+    let games = ["Proton Pulse", "Proton & Electron", "Protonwar"];
+    let dir = tempfile::tempdir().unwrap();
+    let steamapps = dir.path().join("steamapps");
+    fs::create_dir_all(&steamapps).unwrap();
+    for (id, name) in (9_000_001..).zip(tools.iter().chain(&games)) {
+        fs::write(
+            steamapps.join(format!("appmanifest_{id}.acf")),
+            format!(
+                "\"AppState\"\n{{\n\t\"appid\"\t\"{id}\"\n\t\"name\"\t\"{name}\"\n\t\"StateFlags\"\t\"4\"\n\t\"installdir\"\t\"{name}\"\n}}\n"
+            ),
+        )
+        .unwrap();
+    }
+    let mut found: Vec<String> = Steam::new(vec![dir.path().to_owned()])
+        .installed_games()
+        .unwrap()
+        .into_iter()
+        .map(|game| game.name)
+        .collect();
+    found.sort();
+    assert_eq!(found, ["Proton & Electron", "Proton Pulse", "Protonwar"]);
+}
+
 #[test]
 fn legacy_library_folders_are_read() {
     let tree = Tree::new();
