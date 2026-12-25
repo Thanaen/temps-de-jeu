@@ -31,6 +31,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Le disque C: des runners Windows est lent, D: (celui du dépôt) non.
+      # Sur C:, Cargo passait 53 s à préparer les sources des crates (10 s sur
+      # D:), et les bases SQLite des tests y attendaient chaque `fsync`.
+      - name: Cargo et fichiers temporaires sur D (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir -p /d/cargo /d/tmp
+          {
+            echo 'CARGO_HOME=D:\cargo'
+            echo 'TEMP=D:\tmp'
+            echo 'TMP=D:\tmp'
+          } >> "$GITHUB_ENV"
+
       # GPUI, puis les manettes (libudev) ; Xvfb et dbus-daemon, que les tests
       # lancent pour eux seuls (premier plan, inactivité, signaux D-Bus).
       - name: Dépendances système (Linux)
@@ -47,7 +61,12 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      # Sa clé ne suit pas le Cargo.toml de la racine. Quand un réglage de
+      # `[profile.dev]` change, changer `key` : sinon l'ancien cache reste
+      # restauré, et chaque CI recompile toutes les dépendances.
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: debug-lignes
 
       - name: cargo fmt
         run: cargo fmt --all --check
@@ -59,11 +78,17 @@ jobs:
         run: cargo test --workspace --locked
 
       # Build perso du mainteneur (docs/perso.md) : la fonction `perso`,
-      # éteinte ci-dessus, compile et passe ses tests.
+      # éteinte ci-dessus, compile et passe ses tests. Il n'est publié
+      # que pour Windows (perso.yml) : ses quelques lignes propres à Unix ne
+      # sont pas vérifiées.
       - name: cargo clippy (build perso)
+        if: runner.os == 'Windows'
         run: cargo clippy -p tdj-agent -p tdj-net -p tdj-ui --all-targets --locked --features tdj-agent/perso,tdj-ui/perso
 
       - name: cargo test (build perso)
+        if: runner.os == 'Windows'
+        # pwsh, le défaut sous Windows, ignore l'échec du premier `cargo test`.
+        shell: bash
         run: |
           cargo test -p tdj-agent -p tdj-net -p tdj-store --locked --features tdj-agent/perso perso
           cargo test -p tdj-ui --locked --features tdj-ui/perso settings::feedback

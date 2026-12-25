@@ -442,6 +442,64 @@ fn merging_filters_as_you_type_and_a_double_click_merges_once(cx: &mut TestAppCo
     );
 }
 
+/// Sur une grande bibliothèque, seules les lignes visibles sont dessinées ;
+/// la liste suit la ligne choisie au clavier, et Entrée prend bien celle-là.
+#[gpui::test]
+fn the_merge_picker_draws_only_the_rows_in_view(cx: &mut TestAppContext) {
+    let mut others = Vec::new();
+    let (fixture, cx, _) = open_with(cx, |store, _| {
+        for index in 0..60 {
+            others.push(game(
+                store,
+                &format!("Jeu {index:02}"),
+                &[("2026-11-01", 5)],
+            ));
+        }
+    });
+    click(cx, "game-more");
+    click(cx, "menu-merge");
+    let rows: Vec<&'static str> = others
+        .iter()
+        .map(|id| &*Box::leak(format!("merge-row-{}", id.0).into_boxed_str()))
+        .collect();
+    let shown = drawn(cx, &rows);
+    assert!((1..12).contains(&shown.len()), "{shown:?}");
+    let last = rows[rows.len() - 1];
+    assert!(!shown.contains(&last));
+    // Orbite et Cœur de pierre, plus joués, viennent avant.
+    for _ in 0..others.len() + 1 {
+        key(cx, "down");
+    }
+    assert!(drawn(cx, &rows).contains(&last));
+    key(cx, "enter");
+    assert!(matches!(
+        fixture.asked().as_slice(),
+        [UiMessage::MergeGames { target_id, .. }] if target_id == others.last().unwrap()
+    ));
+}
+
+/// Nom court ou très long, chaque ligne prend toute la largeur de la liste :
+/// le survol la couvre, et les temps de jeu s'alignent à droite.
+#[gpui::test]
+fn merge_rows_span_the_list_whatever_the_name(cx: &mut TestAppContext) {
+    let mut long = None;
+    let (_fixture, cx, games) = open_with(cx, |store, _| {
+        let name = "Les Chroniques interminables du royaume oublié ".repeat(4);
+        long = Some(game(store, name.trim(), &[("2026-11-01", 20)]));
+    });
+    click(cx, "game-more");
+    click(cx, "menu-merge");
+    redraw(cx);
+    let list = cx.debug_bounds("merge-games").unwrap();
+    for id in [games.orbite, games.coeur, long.unwrap()] {
+        let leak = |part: &str| &*Box::leak(format!("merge-{part}-{}", id.0).into_boxed_str());
+        let row = cx.debug_bounds(leak("row")).unwrap();
+        assert_eq!((row.left(), row.right()), (list.left(), list.right()));
+        let time = cx.debug_bounds(leak("time")).unwrap();
+        assert_eq!(time.right(), row.right() - crate::theme::space::S2);
+    }
+}
+
 /// Échap vide le champ s'il contient du texte, puis ferme ; le focus
 /// revient au « … ».
 #[gpui::test]

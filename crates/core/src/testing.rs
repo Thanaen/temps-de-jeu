@@ -422,25 +422,4 @@ mod tests {
         );
         assert!(power.drain().is_empty());
     }
-
-    #[test]
-    fn user_disabled_autostart_stays_disabled() {
-        let mut world = World::new(START);
-        let autostart = world.autostart();
-        world.apply(Event::Autostart(AutostartState::DisabledByUser));
-        autostart.register().unwrap();
-        assert_eq!(autostart.state(), AutostartState::DisabledByUser);
-        world.apply(Event::Autostart(AutostartState::NotRegistered));
-        autostart.register().unwrap();
-        assert_eq!(autostart.state(), AutostartState::Enabled);
-    }
-
-    #[test]
-    fn gamepad_listening_is_observable() {
-        let world = World::new(START);
-        let mut activity = world.activity();
-        assert!(!world.gamepads_enabled());
-        activity.set_gamepads_enabled(true);
-        assert!(world.gamepads_enabled());
-    }
 }

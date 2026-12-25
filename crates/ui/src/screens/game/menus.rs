@@ -97,8 +97,8 @@ impl GameSheet {
         // jeu.
         let others = cx
             .global::<Database>()
-            .read(|store| store.library())
-            .is_some_and(|games| games.iter().any(|g| g.id != game));
+            .read(|store| store.has_other_game(game))
+            .unwrap_or(false);
         self.floating = Floating::Menu(Popup::Game { others });
         self.menu_focus.open(&self.more_focus, window, cx);
         cx.notify();
@@ -132,7 +132,7 @@ impl GameSheet {
 
     /// « Fusionner avec… » : les autres jeux, dans l'ordre de l'écran Jeux
     /// par défaut, du plus joué au moins joué.
-    fn open_merge(&mut self, window: &mut Window, cx: &mut Context<GameSheet>) {
+    pub(super) fn open_merge(&mut self, window: &mut Window, cx: &mut Context<GameSheet>) {
         let (Some(game), Some(source)) = (self.game, self.shown_name()) else {
             return;
         };

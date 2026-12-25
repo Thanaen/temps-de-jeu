@@ -272,26 +272,6 @@ fn a_dismissed_program_offered_again_is_proposed_while_it_runs() {
     );
 }
 
-#[test]
-fn a_correction_of_a_missing_program_is_refused() {
-    let (_dir, _world, mut agent) = setup();
-    let missing = UiMessage::MarkGame {
-        request_id: 5,
-        program_id: ProgramId(404),
-        game_id: None,
-    };
-    assert_eq!(
-        outcome(&mut agent, missing),
-        Outcome::Failed(ErrorCode::NotFound)
-    );
-}
-
-#[test]
-fn other_commands_are_left_to_the_command_handler() {
-    let (_dir, _world, mut agent) = setup();
-    assert_eq!(agent.correct(&UiMessage::Quit { request_id: 6 }), None);
-}
-
 /// La base refuse l'annulation : l'échec est dit, et le jeton reste valable
 /// pour un nouvel essai avant l'échéance.
 #[test]

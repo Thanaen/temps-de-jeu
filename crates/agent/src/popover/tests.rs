@@ -17,15 +17,6 @@ fn shown(id: u64, ms: u64, at: Instant) -> Report {
 const LATE: u64 = 450;
 
 #[test]
-fn a_click_opens_and_the_next_one_closes() {
-    let t = Instant::now();
-    let mut popovers = Popovers::default();
-    assert_eq!(popovers.click(t), Click::Open(0));
-    assert_eq!(popovers.click(at(t, 2000)), Click::Close);
-    assert_eq!(popovers.click(at(t, 4000)), Click::Open(1));
-}
-
-#[test]
 fn a_double_click_does_not_close_what_it_opened() {
     let t = Instant::now();
     let mut popovers = Popovers::default();

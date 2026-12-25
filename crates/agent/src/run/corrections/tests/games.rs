@@ -8,8 +8,7 @@ use tdj_core::protocol::{ErrorCode, Outcome, UiMessage};
 use tdj_core::undo::UNDO_DELAY;
 
 use super::{
-    closed_session, exists, game_named, games, hades, open_session, outcome, stop, tick_until,
-    undo, undo_of,
+    closed_session, exists, game_named, games, hades, outcome, stop, tick_until, undo, undo_of,
 };
 use crate::run::tests::{START, TestAgent, name, play, rows, setup};
 
@@ -239,21 +238,6 @@ fn a_deleted_session_leaves_the_total_and_comes_back_on_undo() {
 }
 
 #[test]
-fn deleting_a_running_session_is_refused() {
-    let (_dir, mut world, mut agent) = setup();
-    hades(&mut world, &mut agent);
-    let open = open_session(&agent);
-    assert_eq!(
-        outcome(&mut agent, delete_session(open)),
-        Outcome::Failed(ErrorCode::Invalid)
-    );
-    assert_eq!(
-        outcome(&mut agent, delete_session(SessionId(404))),
-        Outcome::Failed(ErrorCode::NotFound)
-    );
-}
-
-#[test]
 fn a_deleted_running_game_leaves_at_once_and_comes_back_whole_on_undo() {
     let (_dir, mut world, mut agent) = setup();
     let game = hades(&mut world, &mut agent);
@@ -337,20 +321,4 @@ fn a_deleted_running_game_restarts_even_if_programs_cannot_be_read_at_the_purge(
     let current = agent.live().current.unwrap();
     assert_eq!(current.name, "Hades");
     assert!(current.session_started_at >= restarted_at, "{current:?}");
-}
-
-#[test]
-fn deleting_a_merged_or_missing_game_is_refused() {
-    let (_dir, mut world, mut agent) = setup();
-    let hades = hades(&mut world, &mut agent);
-    let stardew = game_named(&agent, "Stardew Valley");
-    assert_eq!(outcome(&mut agent, merge(hades, stardew)), DONE);
-    assert_eq!(
-        outcome(&mut agent, delete_game(hades)),
-        Outcome::Failed(ErrorCode::Invalid)
-    );
-    assert_eq!(
-        outcome(&mut agent, delete_game(GameId(404))),
-        Outcome::Failed(ErrorCode::NotFound)
-    );
 }

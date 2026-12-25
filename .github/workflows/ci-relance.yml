@@ -1,0 +1,91 @@
+name: Relance de la CI
+
+# GitHub manque parfois de runners macOS : le job attend 15 à 25 minutes, puis
+# s'annule sans avoir rien lancé (« The job was not acquired by Runner »), et
+# la CI échoue pour rien. Sur main, ni le build perso ni la version de la nuit
+# ne partent alors. Ce workflow relance ces jobs-là, trois fois au plus ; un
+# vrai échec n'est jamais relancé. Une relance faite par ce workflow ne devrait
+# pas déclencher perso.yml : quand elle réussit sur main, il le lance lui-même.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+# Une seule boucle par run.
+concurrency:
+  group: relance-${{ github.event.workflow_run.id }}
+
+jobs:
+  rerun:
+    name: Jobs restés sans runner
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt <= 3
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN: ${{ github.event.workflow_run.id }}
+      EVENT: ${{ github.event.workflow_run.event }}
+      BRANCH: ${{ github.event.workflow_run.head_branch }}
+    steps:
+      - name: Relancer
+        run: |
+          set -euo pipefail
+          # Relancé, un vieux run annulerait la CI d'un commit plus récent de sa
+          # branche (`concurrency` de ci.yml).
+          newest() {
+            gh run list --workflow ci.yml --branch "$BRANCH" --event "$EVENT" \
+              --limit 1 --json databaseId --jq '.[0].databaseId'
+          }
+          relaunched=0
+          paused=0
+          while true; do
+            # Une lecture ratée se retente au tour suivant.
+            read -r status conclusion attempt < <(gh api "repos/$GH_REPO/actions/runs/$RUN" \
+              --jq '[.status, .conclusion // "-", .run_attempt] | @tsv') || status=inconnu
+            if [ "$status" != completed ]; then
+              sleep 60
+              continue
+            fi
+            if [ "$conclusion" = success ] && [ "$relaunched" = 1 ] && [ "$EVENT" = push ]; then
+              last=$(newest) || { sleep 60; continue; }
+              if [ "$last" = "$RUN" ]; then
+                echo "CI de main réussie après relance : build perso."
+                gh workflow run perso.yml --ref main
+              fi
+              exit 0
+            fi
+            if [ "$conclusion" != failure ] || [ "$attempt" -gt 3 ]; then
+              echo "Essai $attempt : $conclusion, rien à relancer."
+              exit 0
+            fi
+            # Sans runner, un job est annulé sans une seule étape. Un job qui a
+            # tourné et n'a pas réussi est un vrai échec.
+            real=$(gh api "repos/$GH_REPO/actions/runs/$RUN/jobs?per_page=100" --jq \
+              '[.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")
+                | select(.conclusion != "cancelled" or (.steps | length) > 0) | .name] | join(", ")') \
+              || { sleep 60; continue; }
+            if [ -n "$real" ]; then
+              echo "Échec réel : $real."
+              exit 0
+            fi
+            # La pénurie dure souvent : 5, 10 puis 20 minutes de pause, puis l'état
+            # est relu, car quelqu'un a pu relancer la CI entre-temps.
+            if [ "$paused" != "$attempt" ]; then
+              sleep $((300 * 2 ** (attempt - 1)))
+              paused=$attempt
+              continue
+            fi
+            last=$(newest) || { sleep 60; continue; }
+            if [ "$last" != "$RUN" ]; then
+              echo "Un run plus récent existe : $last."
+              exit 0
+            fi
+            echo "Essai $attempt sans runner : relance."
+            if gh run rerun "$RUN" --failed; then relaunched=1; fi
+            sleep 60
+          done

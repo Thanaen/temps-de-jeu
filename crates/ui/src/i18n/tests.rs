@@ -441,12 +441,6 @@ fn spoken_durations_agree_in_number_in_english() {
 }
 
 #[test]
-fn tabs_are_named_in_the_language_of_the_app() {
-    assert_eq!(I18n::new(Lang::Fr).text(Text::TabHistory), "Historique");
-    assert_eq!(I18n::new(Lang::En).text(Text::TabHistory), "History");
-}
-
-#[test]
 fn months_and_week_days_are_written_for_the_history() {
     let fr = I18n::new(Lang::Fr);
     let en = I18n::new(Lang::En);

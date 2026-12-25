@@ -102,5 +102,14 @@ unsafe_code = "deny"
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 
+# De quoi lire les numéros de ligne de nos crates dans une pile d'appels ; les
+# dépendances n'en ont pas. Les informations de débogage complètes faisaient
+# plus de la moitié de `target/`. Pour un débogueur :
+# CARGO_PROFILE_DEV_DEBUG=full (nos crates), et retirer `debug = false`
+# ci-dessous pour entrer aussi dans les dépendances.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.dev.package."*"]
 opt-level = 1
+debug = false

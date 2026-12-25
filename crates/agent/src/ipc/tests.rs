@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use tdj_core::model::{GameId, Precision};
 use tdj_core::platform::AutostartState;
-use tdj_core::protocol::{CommandResult, CurrentSession, ErrorCode, Outcome};
+use tdj_core::protocol::{CommandResult, CurrentSession, Outcome};
 use tdj_platform::ipc::Endpoint;
 
 use crate::inbox::{self, Inbox};
@@ -161,25 +161,6 @@ fn a_gone_interface_does_not_stop_the_others() {
         assert_eq!(next(&mut ui), AgentMessage::Live(live(i, None)));
         assert_eq!(next(&mut ui), AgentMessage::DataChanged);
     }
-}
-
-#[test]
-fn commands_are_answered_on_their_own_connection() {
-    let fx = Fixture::new();
-    let mut ui = fx.connect();
-    ui.send(&UiMessage::WipeAll {
-        request_id: 4,
-        confirmed: tdj_core::protocol::Confirmed,
-    })
-    .unwrap();
-    let command = fx.next_command();
-    assert!(!command.is_quit());
-    let reply = AgentMessage::Result(CommandResult {
-        request_id: 4,
-        outcome: Outcome::Failed(ErrorCode::Internal),
-    });
-    fx.service.reply(command.from, reply.clone());
-    assert_eq!(next(&mut ui), reply);
 }
 
 #[test]

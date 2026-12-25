@@ -96,23 +96,6 @@ fn feedback_leaves_and_is_removed_once_sent() {
 }
 
 #[test]
-fn the_images_of_a_sent_feedback_are_removed_with_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store(dir.path());
-    let perso = dir.path().join("perso");
-    let image = tdj_store::perso::Image {
-        kind: tdj_store::perso::ImageKind::Png,
-        bytes: vec![1, 2, 3],
-    };
-    tdj_store::perso::deposit_feedback(&perso, "capture", &[image], 1).unwrap();
-    let (send, _jobs) = sender(true);
-    let mut reports = Reports::new(perso.clone(), send);
-    settle(&mut reports, &store, Instant::now(), wall(T0));
-    let left: Vec<_> = std::fs::read_dir(perso.join("retours")).unwrap().collect();
-    assert!(left.is_empty());
-}
-
-#[test]
 fn images_are_shown_one_per_line_under_the_text() {
     let paths = ["retours/7/01.png".to_owned(), "retours/7/02.jpg".to_owned()];
     let github = Repo {

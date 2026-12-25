@@ -402,7 +402,7 @@ where
 
     /// Relit le nom et le jeu pour les stats de chaque jeu déjà lu ; un
     /// échec garde la dernière valeur, et `refresh` la relira.
-    fn reread_names(&mut self) {
+    pub(crate) fn reread_names(&mut self) {
         let mut failed = false;
         let games: Vec<GameId> = self.names.keys().copied().collect();
         for game in games {

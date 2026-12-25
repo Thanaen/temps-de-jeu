@@ -64,11 +64,6 @@ fn closed_session(agent: &TestAgent) -> SessionId {
     ))
 }
 
-fn open_session(agent: &TestAgent) -> SessionId {
-    let sql = "SELECT id FROM session WHERE is_open = 1 ORDER BY id LIMIT 1";
-    SessionId(scalar(agent, sql, []))
-}
-
 /// Le résultat de la correction, qui reprend le numéro de la requête.
 fn outcome(agent: &mut TestAgent, message: UiMessage) -> Outcome {
     assert!(message.is_correction(), "pas une correction : {message:?}");

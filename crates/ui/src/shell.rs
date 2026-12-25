@@ -267,6 +267,9 @@ impl Shell {
             if from == Screen::Unrecognized {
                 self.unrecognized.update(cx, |screen, _| screen.leave());
             }
+            if from == Screen::Tab(Tab::Games) {
+                self.games.update(cx, |games, _| games.leave());
+            }
             self.enter(screen, from, window, cx);
             if let Screen::Tab(tab) = screen
                 && from_sheet
