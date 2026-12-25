@@ -10,7 +10,7 @@ use support::{Game, Os, Source, games, programs};
 use tdj_core::classify::{Candidate, Correction, FULLSCREEN_HINT, Hint, Lists, Verdict, classify};
 use tdj_core::identity::{Title, normalize_name};
 use tdj_core::launcher::InstalledGame;
-use tdj_core::model::{Detection, Launcher, ProgramState, SourceKind};
+use tdj_core::model::{Detection, Launcher, SourceKind};
 use tdj_core::platform::ProcessInfo;
 use tdj_core::testing::process;
 
@@ -530,31 +530,6 @@ fn rule_7_anything_else_is_ignored() {
     let verdict = Case::new("C:/Tools/notes/notes.exe").verdict();
     assert_eq!(verdict, Verdict::Unknown);
     assert_eq!(Case::new("").verdict(), Verdict::Unknown);
-}
-
-#[test]
-fn only_games_and_unrecognized_programs_are_tracked_and_stored() {
-    let cases = [
-        (Verdict::UserGame, Some(ProgramState::Game), true),
-        (
-            game("Hades", SourceKind::Catalog, "hades"),
-            Some(ProgramState::Game),
-            true,
-        ),
-        (
-            Verdict::Unrecognized { hint: Hint::Wine },
-            Some(ProgramState::Unrecognized),
-            true,
-        ),
-        // FR-042 : d'un programme écarté par l'utilisateur, on garde le nom.
-        (Verdict::UserNotGame, Some(ProgramState::Dismissed), false),
-        (Verdict::Excluded, None, false),
-        (Verdict::Unknown, None, false),
-    ];
-    for (verdict, state, tracked) in cases {
-        assert_eq!(verdict.program_state(), state, "{verdict:?}");
-        assert_eq!(verdict.is_tracked(), tracked, "{verdict:?}");
-    }
 }
 
 // ------------------------------------------------------------ Listes

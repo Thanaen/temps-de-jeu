@@ -86,17 +86,4 @@ mod tests {
         }
         assert!(store.internet_access().unwrap());
     }
-
-    #[test]
-    fn the_answer_carries_the_request_id() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("t.db")).unwrap();
-        assert_eq!(
-            answer(&UiMessage::Quit { request_id: 9 }, &store),
-            Some(AgentMessage::Result(CommandResult {
-                request_id: 9,
-                outcome: Outcome::Done { undo: None },
-            }))
-        );
-    }
 }

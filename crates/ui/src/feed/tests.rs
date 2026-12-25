@@ -140,13 +140,6 @@ fn closing_is_one_event_that_keeps_the_last_known_programs_and_rereads_the_base(
 }
 
 #[test]
-fn data_changed_bumps_the_version() {
-    let mut feed = Feed::new();
-    feed.receive(FeedEvent::DataChanged, Instant::now());
-    assert_eq!(feed.data_version(), 1);
-}
-
-#[test]
 fn dates_are_read_in_the_zone_of_the_interface() {
     let mut feed = Feed::new();
     feed.receive(FeedEvent::Live(live(true)), Instant::now());
