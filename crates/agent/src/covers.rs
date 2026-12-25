@@ -8,6 +8,12 @@
 //! l'est aussitôt à sa source suivante (un jeu GOG que le relais ignore
 //! prend la jaquette que Heroic a en cache).
 //!
+//! Hors d'une partie, une réponse réveille la boucle ([`Covers::chained`]) :
+//! les jeux d'une bibliothèque se suivent sans attendre un sondage chacun.
+//! Un échec du relais ne la réveille pas : en panne, il n'use pas en quelques
+//! minutes l'essai du jour de toute la bibliothèque. Une jaquette absente du
+//! cache de Lutris ou Heroic la réveille : rien n'est parti sur le réseau.
+//!
 //! Les jaquettes vont dans le dossier `covers` des données, nommées par
 //! l'identifiant du jeu et l'heure de leur arrivée ; la base n'en garde que
 //! le nom de fichier. L'heure rend chaque nom unique : un identifiant repris
@@ -18,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tdj_core::model::{GameId, Launcher};
 use tdj_core::tint::CoverTint;
@@ -39,6 +45,11 @@ const WRITING: Duration = Duration::from_secs(60);
 /// Tout est à jour : la base n'est relue qu'au bout de ce délai.
 const IDLE_MS: i64 = 10 * 60 * 1000;
 
+/// Écart entre deux jeux demandés à la suite. Un jeu prend deux requêtes au
+/// plus : 120 par minute, bien sous les 300 que le relais admet par adresse
+/// IP (contracts/proxy.md).
+pub const PACE: Duration = Duration::from_secs(1);
+
 /// À qui demander, dans l'ordre : les boutiques passent par le relais,
 /// Lutris et Heroic par les fichiers de la machine.
 const SOURCES: [Launcher; 4] = [
@@ -54,12 +65,22 @@ const SOURCES: [Launcher; 4] = [
 pub type Fetch =
     Arc<dyn Fn(&MetadataRequest, &dyn Fn() -> bool) -> Result<Fetched, String> + Send + Sync>;
 
+/// Réveille la boucle de l'agent, depuis le fil de la requête.
+type Wake = Arc<dyn Fn() + Send + Sync>;
+
 pub struct Covers {
     dir: PathBuf,
     fetch: Fetch,
     pending: Option<(MetadataRequest, Receiver<Answer>)>,
     /// Rien à demander avant cette heure, en millisecondes.
     idle_until: i64,
+    /// La base a changé : elle est relue avant `idle_until`.
+    look: bool,
+    /// Ce que fait une réponse arrivée ; `None` : attendre le sondage.
+    wake: Option<Wake>,
+    pace: Duration,
+    /// Départ de la dernière demande.
+    asked_at: Option<Instant>,
     /// « Accès à Internet », partagé avec la requête en cours (FR-036).
     online: Arc<AtomicBool>,
     /// Teintes des jaquettes d'une version d'avant #115, lues au démarrage
@@ -80,6 +101,10 @@ impl Covers {
             fetch,
             pending: None,
             idle_until: i64::MIN,
+            look: false,
+            wake: None,
+            pace: Duration::ZERO,
+            asked_at: None,
             online: Arc::new(AtomicBool::new(false)),
             catch_up: None,
         };
@@ -107,6 +132,23 @@ impl Covers {
             covers.catch_up = Some(tints);
         }
         covers
+    }
+
+    /// `wake` est appelé quand un jeu a été servi et que le suivant peut
+    /// partir, `pace` après le départ du premier ; la boucle appelle alors
+    /// [`Covers::woken`].
+    pub fn chained(self, pace: Duration, wake: impl Fn() + Send + Sync + 'static) -> Covers {
+        Covers {
+            wake: Some(Arc::new(wake)),
+            pace,
+            ..self
+        }
+    }
+
+    /// Le sondage a écrit dans la base, peut-être un jeu nouveau : elle est
+    /// relue sans attendre [`IDLE_MS`].
+    pub fn look_again(&mut self) {
+        self.look = true;
     }
 
     /// Steam et GOG par le relais de `tdj_net`, Lutris et Heroic par leur
@@ -137,9 +179,17 @@ impl Covers {
         self.online.store(online, Ordering::SeqCst);
     }
 
-    /// À chaque sondage : range la réponse arrivée, puis, si l'accès à
-    /// Internet est ouvert, demande le jeu suivant. Rend `true` si un nom,
-    /// une jaquette ou la teinte d'une jaquette vient d'arriver.
+    /// À chaque réveil. Pendant une partie ou accès coupé, rien : la réponse
+    /// attend le sondage, et les demandes ne s'enchaînent pas à côté du jeu.
+    /// Sinon, comme [`Covers::poll`], même si un sondage a déjà rangé la
+    /// réponse : le jeu suivant reste à demander.
+    pub fn woken(&mut self, store: &Store, now_ms: i64, online: bool, in_session: bool) -> bool {
+        online && !in_session && self.poll(store, now_ms, online)
+    }
+
+    /// À chaque sondage et à chaque réveil : range la réponse arrivée, puis,
+    /// si l'accès à Internet est ouvert, demande le jeu suivant. Rend `true`
+    /// si un nom, une jaquette ou la teinte d'une jaquette vient d'arriver.
     pub fn poll(&mut self, store: &Store, now_ms: i64, online: bool) -> bool {
         self.set_online(online);
         let mut changed = self.keep_caught_up(store);
@@ -159,7 +209,8 @@ impl Covers {
         }
         // Accès coupé, rien n'est retenu : rouvert, il sert au sondage
         // suivant.
-        if online && now_ms >= self.idle_until {
+        let paced = self.asked_at.is_none_or(|at| at.elapsed() >= self.pace);
+        if online && paced && (self.look || now_ms >= self.idle_until) {
             self.ask_next(store, now_ms);
         }
         changed
@@ -203,20 +254,28 @@ impl Covers {
             .ok()
             .flatten();
         let Some(request) = next else {
-            self.idle_until = now_ms.saturating_add(IDLE_MS);
-            self.sweep(store);
+            self.look = false;
+            // Le ménage du dossier garde sa cadence : pas à chaque écriture
+            // du suivi.
+            if now_ms >= self.idle_until {
+                self.idle_until = now_ms.saturating_add(IDLE_MS);
+                self.sweep(store);
+            }
             return;
         };
         // Noté avant la requête : un agent arrêté pendant qu'elle part ne
         // la refait pas avant un jour. Sans cette note, pas de requête.
         if let Err(e) = store.note_metadata_attempt(request.game, now_ms) {
             report(format!("jaquette : {e}"));
+            self.look = false;
             self.idle_until = now_ms.saturating_add(IDLE_MS);
             return;
         }
         let (answer, pending) = mpsc::channel();
         let (fetch, online) = (Arc::clone(&self.fetch), Arc::clone(&self.online));
         let asked = request.clone();
+        let (wake, pace, asked_at) = (self.wake.clone(), self.pace, Instant::now());
+        self.asked_at = Some(asked_at);
         std::thread::spawn(move || {
             let answer_with_tint =
                 fetch(&asked, &|| online.load(Ordering::SeqCst)).map(|mut fetched| {
@@ -231,7 +290,13 @@ impl Covers {
                     }
                     (fetched, tint)
                 });
+            let local = matches!(asked.launcher, Launcher::Lutris | Launcher::Heroic);
+            let wake = wake.filter(|_| local || answer_with_tint.is_ok());
             let _ = answer.send(answer_with_tint);
+            if let Some(wake) = wake {
+                std::thread::sleep(pace.saturating_sub(asked_at.elapsed()));
+                wake();
+            }
         });
         self.pending = Some((request, pending));
     }

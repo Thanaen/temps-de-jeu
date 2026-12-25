@@ -44,6 +44,23 @@ Banc des 16 images, 3 exécutions (tailles identiques, temps en somme des média
 
 Garde-fou par comptage (`a_shop_cover_is_shrunk_to_the_saved_width_in_its_format`) : une jaquette de 600 × 900 sort en 192 × 288, l'interface en décode au moins neuf fois moins d'octets, et le fichier fait moins d'un tiers de l'original.
 
+## File des demandes
+
+Passage du 2026-12-25. Secteur : le temps qu'une bibliothèque met à recevoir ses jaquettes et ses noms officiels.
+
+L'agent range une réponse et demande le jeu suivant à chaque sondage : toutes les 10 secondes sans jeu, toutes les 5 secondes en jeu. Une demande prend bien moins d'une seconde ; le reste était de l'attente. De même, un jeu reconnu alors que tout était à jour attendait la relecture de la base, jusqu'à 10 minutes, et son nom officiel n'arrivait dans l'état en direct (icône, accueil) qu'au point de contrôle suivant, jusqu'à 60 secondes plus tard.
+
+Désormais, hors d'une partie (aucune session d'un jeu reconnu n'est ouverte ; un programme non reconnu ne compte pas), une réponse réveille la boucle, et le jeu suivant part une seconde après le précédent (`covers::PACE`). Rien ne change pendant une partie, ni après un échec du relais : en panne, il n'use pas en quelques minutes l'essai du jour de toute la bibliothèque. Une jaquette absente du cache de Lutris ou Heroic, elle, laisse partir le jeu suivant : rien n'est allé sur le réseau. Un sondage qui a écrit dans la base fait chercher un jeu nouveau aussitôt, et un nom arrivé est relu tout de suite.
+
+Les jeux sont toujours servis du plus ancien au plus récent : un jeu nouveau passe après ceux qui attendent encore, par exemple pendant le premier import. Et chaque jaquette arrivée fait relire la base à l'interface : une fenêtre ouverte pendant un grand premier import la relit environ une fois par seconde, au lieu d'une fois par sondage.
+
+| Bibliothèque importée au premier lancement | Avant (un jeu par sondage de 10 s) | Après (un jeu par seconde) |
+| --- | --- | --- |
+| 300 jeux | 50 min | 5 min |
+| 1 000 jeux | 2 h 47 | 17 min |
+
+Ces durées se déduisent des cadences. Vérifié sur neuf jeux et une fausse source qui répond en 300 ms : 90 s avant, 9,1 s après ; `a_whole_library_follows_from_one_poll` garde le compte : un seul sondage suffit à toute la bibliothèque, au lieu d'un par jeu, et plus aucun réveil ne suit la dernière réponse. Chercher un jeu à demander coûte 0,17 à 0,27 ms sur une base de 1 000 à 1 500 jeux, une fois par écriture du suivi (une par minute de jeu).
+
 ## Ce qui reste
 
 - Un PNG à palette sort en couleurs pleines : son fichier peut grossir un peu, sa mémoire décodée baisse quand même dix fois.
