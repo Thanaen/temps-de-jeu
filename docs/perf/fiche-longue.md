@@ -15,7 +15,7 @@ cargo test --release -p tdj-ui --lib screens::game::tests::bench -- --ignored --
 Le code est dans `crates/ui/src/screens/game/tests/bench.rs`. Le banc ouvre la vraie fenêtre de l'app sur la plateforme de test de GPUI (`screens::testing::Fixture`) :
 
 - la base contient un jeu et 1 000 sessions closes, une par jour (`TDJ_BENCH_SESSIONS`) ;
-- le banc presse le vrai bouton de la liste 0, 1, 5 puis 20 fois ;
+- le banc presse le vrai bouton de la liste 0, 1, 5 puis 20 fois. Il s'arrête dès que toutes les sessions sont affichées, car un clic de plus replierait la liste : avec 955 sessions ou moins, le dernier palier mesuré compte donc moins de 20 clics ;
 - à chaque palier, il chronomètre 30 images complètes (`TDJ_BENCH_FRAMES`) : `window.refresh()` puis `run_until_parked`, c'est-à-dire rendu des vues, mise en page, prépeinture et peinture ;
 - il donne la médiane, le minimum et le maximum de chaque palier.
 
@@ -40,7 +40,7 @@ Le coût croît avec le nombre de lignes : environ 33 µs par session affichée 
 
 ## Ce qui limite
 
-Profil callgrind d'une exécution complète du banc : les quatre paliers, chacun avec 32 images (celle du changement, celle de chauffe, puis les 30 mesurées). Les pourcentages qui suivent sont des parts des instructions de toute l'exécution, remplissage de la base compris. Un compte d'instructions n'est pas un temps : il indique la répartition, pas un gain.
+Profil callgrind d'une exécution complète du banc : les quatre paliers, chacun avec 32 images (celle du changement, celle de chauffe, puis les 30 mesurées), plus l'image de chaque clic intermédiaire (3 entre 1 et 5 clics, 14 entre 5 et 20) et deux de plus au premier clic (prise du focus du bouton, passage au clavier), soit 147 images de la fiche, auxquelles s'ajoutent 3 images de l'onglet Jeux à l'ouverture : 150 en tout. Les pourcentages qui suivent sont des parts des instructions de toute l'exécution, remplissage de la base compris. Un compte d'instructions n'est pas un temps : il indique la répartition, pas un gain.
 
 - `Window::draw`, le dessin des images, fait 92 % des instructions.
 - `GameSheet::render`, le code de l'app qui construit les éléments de la fiche, en fait 33 %. Ses deux grandes parties :
