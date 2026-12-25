@@ -13,6 +13,7 @@
 //! délai, et ce que la fiche a d'autre à dire attend qu'il s'en aille.
 
 use std::mem::{discriminant, replace};
+use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{App, Context, Window};
@@ -429,7 +430,8 @@ impl GameSheet {
     pub(super) fn shown_name(&self) -> Option<String> {
         self.pending
             .name
-            .clone()
+            .as_deref()
+            .map(str::to_owned)
             .or_else(|| self.detail().map(|d| d.name.clone()))
     }
 
@@ -458,7 +460,8 @@ impl GameSheet {
         if typed.is_empty() || typed == old {
             return;
         }
-        self.pending.name = Some(typed.clone());
+        let sent: Rc<str> = typed.as_str().into();
+        self.pending.name = Some(Rc::clone(&sent));
         let message = UiMessage::RenameGame {
             request_id: 1,
             game_id: game,
@@ -466,7 +469,12 @@ impl GameSheet {
         };
         self.ask(message, window, cx, move |sheet, outcome, _, cx| {
             log("renommage", &outcome);
-            if sheet.showing(game) {
+            if sheet
+                .pending
+                .name
+                .as_ref()
+                .is_some_and(|name| Rc::ptr_eq(name, &sent))
+            {
                 sheet.pending.name = None;
                 cx.notify();
             }

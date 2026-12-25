@@ -23,6 +23,7 @@ mod rename;
 #[cfg(test)]
 mod tests;
 
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
@@ -93,8 +94,9 @@ struct Loaded {
 /// repart de rien.
 #[derive(Default)]
 struct Pending {
-    /// Le nom envoyé, montré en attendant la réponse.
-    name: Option<String>,
+    /// Le dernier nom envoyé, montré en attendant sa réponse, qui le
+    /// reconnaît par son pointeur : un envoi plus ancien peut avoir le même.
+    name: Option<Rc<str>>,
     /// Une suppression, un écart ou une fusion du jeu : le menu ne s'ouvre
     /// plus.
     leaving: bool,
@@ -386,8 +388,9 @@ impl GameSheet {
         let name = self
             .pending
             .name
-            .clone()
-            .unwrap_or_else(|| detail.name.clone());
+            .as_deref()
+            .unwrap_or(&detail.name)
+            .to_owned();
         exposed("game-name", name)
             .debug_selector(|| "game-name".to_owned())
             .role(Role::Heading)
