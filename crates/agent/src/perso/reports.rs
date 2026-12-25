@@ -99,9 +99,11 @@ impl Reports {
         }
         self.next = now + LOOK_EVERY;
         let feedback = tdj_store::perso::waiting_feedback(&self.dir);
+        // Un dernier envoi dans le futur vient d'une horloge alors en avance :
+        // il ne compte pas, sinon rien ne partirait avant cette date.
         let due = self
             .sent_at
-            .is_none_or(|at| wall.as_millisecond() - at >= DAY_MS);
+            .is_none_or(|at| !(0..DAY_MS).contains(&(wall.as_millisecond() - at)));
         // La copie se fait dans le fil d'envoi, par une connexion à elle :
         // sur une grosse base, elle prendrait plus que l'intervalle de
         // sondage et l'agent y verrait une mise en veille.
