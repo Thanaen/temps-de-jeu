@@ -664,3 +664,60 @@ fn prior_time_all_measured_already_writes_nothing() {
     assert!(prior_rows(&store).is_empty());
     assert!(store.prior_time_imported().unwrap());
 }
+
+#[test]
+fn prior_time_titles_join_the_games_created_by_the_same_import() {
+    let (_dir, mut store) = store();
+    let times = [
+        ("Prey".to_owned(), prior(Launcher::Steam, "1", 10)),
+        ("Prey".to_owned(), prior(Launcher::Gog, "a", 20)),
+        // Une même source distingue deux jeux du même nom.
+        ("Prey".to_owned(), prior(Launcher::Steam, "2", 40)),
+        // Le premier Prey a déjà son GOG : celui-ci rejoint le second.
+        ("Prey".to_owned(), prior(Launcher::Gog, "b", 80)),
+    ];
+    store.import_prior_time(&times, &[], 5).unwrap();
+    let game_of = |source: &str, id: &str| -> i64 {
+        store
+            .conn
+            .query_row(
+                "SELECT game_id FROM game_source WHERE launcher = ?1 AND external_id = ?2",
+                [source, id],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(game_of("steam", "1"), game_of("gog", "a"));
+    assert_ne!(game_of("steam", "1"), game_of("steam", "2"));
+    assert_eq!(game_of("steam", "2"), game_of("gog", "b"));
+    let games: i64 = store
+        .conn
+        .query_row("SELECT COUNT(*) FROM game", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(games, 2);
+}
+
+/// Garde-fou de docs/perf/import-temps.md : chaque titre coûte le même
+/// travail à SQLite, quel que soit le nombre de jeux déjà créés.
+#[test]
+fn prior_time_import_does_not_reread_the_games_for_each_title() {
+    let steps = |count: usize| {
+        let (_dir, mut store) = store();
+        let times: Vec<_> = (0..count)
+            .map(|i| {
+                (
+                    format!("Jeu {i}"),
+                    prior(Launcher::Steam, &i.to_string(), 60),
+                )
+            })
+            .collect();
+        crate::test_history::vm_steps(&mut store, |store| {
+            store.import_prior_time(&times, &[], 5).unwrap();
+        })
+    };
+    let (short, long) = (steps(100), steps(400));
+    assert!(
+        long < short * 6,
+        "{short} pas pour 100 titres, {long} pour 400"
+    );
+}

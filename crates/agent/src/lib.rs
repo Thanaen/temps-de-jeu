@@ -35,6 +35,9 @@ mod system;
 mod tray;
 mod update;
 
+/// Pour le banc de l'import du temps antérieur (docs/perf/import-temps.md).
+#[doc(hidden)]
+pub use import::prior_time_once;
 pub use install::run_hooks as run_install_hooks;
 pub use run::{Agent, Tick};
 
