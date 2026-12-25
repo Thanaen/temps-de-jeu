@@ -31,6 +31,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Le disque C: des runners Windows est lent, D: (celui du dépôt) non.
+      # Sur C:, Cargo passait 53 s à préparer les sources des crates (10 s sur
+      # D:), et les bases SQLite des tests y attendaient chaque `fsync`.
+      - name: Cargo et fichiers temporaires sur D (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir -p /d/cargo /d/tmp
+          {
+            echo 'CARGO_HOME=D:\cargo'
+            echo 'TEMP=D:\tmp'
+            echo 'TMP=D:\tmp'
+          } >> "$GITHUB_ENV"
+
       # GPUI, puis les manettes (libudev) ; Xvfb et dbus-daemon, que les tests
       # lancent pour eux seuls (premier plan, inactivité, signaux D-Bus).
       - name: Dépendances système (Linux)
