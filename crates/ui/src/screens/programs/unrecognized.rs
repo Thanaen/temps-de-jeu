@@ -41,7 +41,7 @@ use crate::data::Database;
 use crate::feed::Feed;
 use crate::i18n::{Counted, I18n, Template, Text};
 use crate::link::back_link;
-use crate::message::{MessageEvent, Notice, Subject};
+use crate::message::{MessageArea, MessageEvent, Notice, Subject};
 use crate::screens::rows::Rows;
 use crate::screens::teller::{self, Teller};
 use crate::screens::undo_offer::{UndoOffer, UndoScreen, Undoable};
@@ -228,8 +228,8 @@ impl teller::Told for Told {
 pub struct Unrecognized {
     scroll: ScrollArea,
     back_focus: FocusHandle,
-    /// Le bouton du message, que la coquille affiche.
-    message_button: FocusHandle,
+    /// Le message, que la coquille affiche, et son bouton.
+    message: Entity<MessageArea>,
     /// L'écran est celui que montre la coquille.
     on_screen: bool,
     data_version: u64,
@@ -248,7 +248,7 @@ impl EventEmitter<Notice> for Unrecognized {}
 impl Unrecognized {
     pub fn new(
         feed: Entity<Feed>,
-        message_button: FocusHandle,
+        message: Entity<MessageArea>,
         cx: &mut Context<Unrecognized>,
     ) -> Unrecognized {
         cx.observe(&feed, |screen, feed, cx| {
@@ -262,7 +262,7 @@ impl Unrecognized {
         let mut screen = Unrecognized {
             scroll: ScrollArea::new("screen-unrecognized"),
             back_focus: cx.focus_handle().tab_stop(true),
-            message_button,
+            message,
             on_screen: false,
             data_version: feed.read(cx).data_version(),
             rows: Rows::new(),
@@ -460,16 +460,19 @@ impl Unrecognized {
     }
 
     /// Où est le focus, pour savoir s'il revient à la liste. Rien n'est à
-    /// prendre quand l'écran est caché. Sur le bouton du message, il est
-    /// perdu : aucun « Annuler » plus récent ne peut être proposé avant la
-    /// réponse à l'annulation, les commandes partant dans l'ordre.
+    /// prendre quand l'écran est caché. Sur le bouton d'un message parti, il
+    /// est perdu ; un autre écran peut avoir proposé « Annuler » depuis, et le
+    /// focus y reste.
     fn focus(&self, window: &Window, cx: &App) -> Focus {
         if !self.on_screen {
             return Focus::Elsewhere;
         }
+        let message = self.message.read(cx);
         match window.focused(cx) {
             None => Focus::Lost,
-            Some(focus) if focus == self.message_button => Focus::Lost,
+            Some(focus) if focus == *message.button_focus() && !message.shows_button() => {
+                Focus::Lost
+            }
             Some(focus)
                 if focus == self.back_focus
                     || self
@@ -556,11 +559,12 @@ impl UndoScreen for Unrecognized {
 
 impl Render for Unrecognized {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Unrecognized>) -> impl IntoElement {
-        // « Annuler » avait le focus et le message est parti sans réponse
-        // à attendre (délai échu, ou remplacé) : GPUI laisserait le focus
-        // sur un bouton qui n'est plus dessiné, et Tab repartirait du haut
-        // de la fenêtre. Il revient à la première ligne.
-        if self.on_screen && self.message_button.is_focused(window) && !self.offer.is_some() {
+        // « Annuler » avait le focus et le message est parti : GPUI laisserait
+        // le focus sur un bouton qui n'est plus dessiné, et Tab repartirait
+        // du haut de la fenêtre. Il revient à la première ligne. Le bouton
+        // d'un message encore affiché, même d'un autre écran, garde le focus.
+        let message = self.message.read(cx);
+        if self.on_screen && message.button_focus().is_focused(window) && !message.shows_button() {
             let first = self.rows.visible().next().map(|program| program.id);
             self.focus_row_or_back(first, Decision::NotGame, window, cx);
         }
