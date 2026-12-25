@@ -34,6 +34,24 @@ Avec un jeu en cours, l'interface consomme 2,7 fois moins (−62 %), et ses fils
 
 Le rendu logiciel grossit le coût de chaque image. Sur un vrai processeur graphique, un redessin coûte moins de temps CPU, mais la mise en page de tout l'écran reste à faire à chaque fois : le gain relatif sera plus petit, et les redessins évités restent évités. Windows et macOS ne sont pas mesurés. Le minuteur du flux est le même sur les trois systèmes, mais la boucle de rafraîchissement de chaque système est différente.
 
+## Écritures de l'agent et onglets cachés
+
+Passage du 2026-12-25. L'agent annonce chacune de ses écritures (`data_changed`) : une par minute de jeu, une par correction, une par jaquette arrivée. Tous les écrans relisaient alors la base sur le fil de l'interface, même cachés. Une seule de ces lectures coûte cher, celle de toute la bibliothèque par l'onglet Jeux ; les autres prennent moins de 0,5 ms chacune, sauf la fiche affichée.
+
+L'onglet Jeux ne relit donc plus la base tant qu'il est caché. À son ouverture, il la relit si les données ont changé depuis. Il ne la lit plus non plus au lancement de l'app, qui s'ouvre sur l'accueil.
+
+Une écriture vue depuis l'accueil, historique synthétique de six sessions par jour (Windows 11, release, plateforme de test de GPUI, trois séries avant et après entrelacées, médianes de 21 mesures) :
+
+| Bibliothèque | Avant | Après |
+| --- | --- | --- |
+| 50 jeux, 5 ans | 2,7 ms | 0,7 à 0,8 ms |
+| 300 jeux, 5 ans | 2,9 à 3,0 ms | 0,8 ms |
+| 1 000 jeux, 10 ans | 5,5 ms | 0,8 ms |
+
+En échange, ouvrir l'onglet Jeux après une écriture coûte cette lecture (2 à 5 ms sur ce banc) à ce moment-là. L'onglet affiché relit à chaque écriture, comme avant.
+
+`cargo test --release -p tdj-ui --lib screens::games::tests::bench -- --ignored --nocapture` donne ces chiffres, accueil et onglet Jeux ; le banc range les sessions jeu par jeu, alors qu'une vraie base les écrit dans l'ordre du temps ; `the_library_is_read_when_the_tab_shows` garde le comportement.
+
 ## Ce qui reste
 
 - **Boucle de rafraîchissement de GPUI sous X11** : 60 tours par seconde fenêtre visible, même sans rien à dessiner. Elle se règle dans GPUI, pas dans l'app. À revoir si une version de GPUI l'arrête quand la fenêtre n'a rien à dessiner, et à mesurer sous Wayland, Windows et macOS.
