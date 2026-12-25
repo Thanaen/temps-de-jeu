@@ -75,6 +75,8 @@ Transitions :
 
 (*) Promotion automatique, sans l'utilisateur : un programme `unrecognized` dont `decided_by_user = 0` devient `game` quand un catalogue ou un launcher le reconnaît ensuite (jeu installé après son premier lancement, catalogue relu toutes les 15 minutes). Ses sessions sans jeu d'origine prennent ce jeu, comme pour « C'est un jeu ». Le principe II ne protège que les décisions de l'utilisateur : un programme tranché (`decided_by_user = 1`) ou `dismissed` n'est jamais promu.
 
+Un programme `game` dont `decided_by_user = 0` et qu'une version plus récente exclut ensuite, par son nom ou parce qu'il vit dans le dossier de Windows (R8), n'est plus suivi : sans changer d'état, la ligne garde son jeu et ses sessions, mais l'agent ne lui ouvre plus de session.
+
 Un programme `dismissed` ne garde que `identity` et `display_name` (FR-042) : ses sessions sont purgées à l'échéance du délai d'annulation.
 
 (**) « Proposer de nouveau » : la ligne redevient `unrecognized`, sans jeu ni `purge_after`, et garde `decided_by_user = 1` : un catalogue qui le connaît ne la promeut pas, c'est à l'utilisateur de trancher. Elle n'a aucune session : la liste des programmes non reconnus et leur compte (`unrecognized_pending`) ne retiennent que les programmes qui ont au moins une session hors effacement, et le programme y revient donc la prochaine fois qu'il tourne, avec ce temps-là seulement.
