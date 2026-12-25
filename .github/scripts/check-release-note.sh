@@ -11,7 +11,7 @@ if ! [[ "$TITLE" =~ ^(feat|fix|perf)(\(.+\))?!?: ]]; then
 fi
 
 # Sans version publiée, aucune note ne l'est.
-published=$(git describe --tags --abbrev=0 --match 'v*' "$BASE" 2>/dev/null || true)
+published=$(git describe --tags --abbrev=0 --match 'v*' HEAD 2>/dev/null || true)
 status=0
 found=0
 for f in $(git diff --name-only --diff-filter=AM "$BASE"...HEAD -- 'changes/*.md' ':!changes/README.md'); do
