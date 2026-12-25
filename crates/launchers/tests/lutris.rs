@@ -167,6 +167,49 @@ fn the_first_installation_wins() {
     );
 }
 
+/// Une installation illisible à côté d'une autre : les jeux de l'autre se
+/// reconnaissent, mais le temps attend que les deux se lisent.
+#[test]
+fn an_unreadable_installation_holds_the_playtime_not_the_games() {
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let readable = install(&first);
+    let damaged = Install {
+        database: second.path().join("pga.db"),
+        game_configs: Vec::new(),
+    };
+    std::fs::write(&damaged.database, "pas une base SQLite").unwrap();
+    for installs in [
+        vec![readable.clone(), damaged.clone()],
+        vec![damaged.clone(), readable.clone()],
+    ] {
+        let lutris = Lutris::new(installs);
+        assert_eq!(lutris.installed_games().unwrap().len(), 6);
+        assert!(matches!(
+            lutris.prior_playtime(),
+            Err(CatalogError::Format { .. })
+        ));
+    }
+
+    // Le seul jeu lisible n'a ni exécutable ni dossier à déclarer : Lutris
+    // n'en est pas absent pour autant.
+    let bare = tempfile::tempdir().unwrap();
+    let mut wine_only = install(&bare);
+    wine_only.game_configs = Vec::new();
+    rusqlite::Connection::open(&wine_only.database)
+        .unwrap()
+        .execute("DELETE FROM games WHERE runner != 'wine'", [])
+        .unwrap();
+    assert!(matches!(
+        Lutris::new(vec![wine_only, damaged.clone()]).installed_games(),
+        Err(CatalogError::Format { .. })
+    ));
+
+    std::fs::remove_file(&damaged.database).unwrap();
+    let lutris = Lutris::new(vec![readable, install(&second)]);
+    assert_eq!(lutris.prior_playtime().unwrap().len(), 3);
+}
+
 #[test]
 fn without_its_database_lutris_is_not_installed() {
     let dir = tempfile::tempdir().unwrap();
