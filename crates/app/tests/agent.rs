@@ -180,9 +180,9 @@ fn nothing_leaves_while_internet_access_is_off() {
     conn.send(&Setting::InternetAccess(true).message(2))
         .unwrap();
     assert_eq!(reply(&mut conn), result(2, Outcome::Done { undo: None }));
-    // Au sondage suivant, dix secondes au plus ; la marge couvre une
-    // machine de CI chargée.
-    let deadline = Instant::now() + Duration::from_secs(25);
+    // Sans attendre le sondage suivant, dix secondes plus tard hors
+    // session ; la marge couvre une machine de CI chargée.
+    let deadline = Instant::now() + Duration::from_secs(6);
     while asked.load(Ordering::SeqCst) == 0 {
         assert!(
             Instant::now() < deadline,
