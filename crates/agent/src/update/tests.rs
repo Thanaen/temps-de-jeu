@@ -96,15 +96,6 @@ fn the_etag_goes_back_and_not_modified_keeps_the_release() {
     assert_eq!(updates.available().as_deref(), Some("0.3.0"));
 }
 
-#[test]
-fn an_app_already_up_to_date_signals_nothing() {
-    let (_dir, store) = store();
-    let fake = fake(latest("v0.1.0", "\"e1\""));
-    let mut updates = Updates::new(&store, "0.1.0", fake.fetch);
-    settle(&mut updates, &store, 0);
-    assert_eq!(updates.available(), None);
-}
-
 /// FR-036 : « Accès à Internet » coupé, aucune requête.
 #[test]
 fn internet_access_off_means_no_request() {

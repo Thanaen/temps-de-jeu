@@ -16,7 +16,7 @@ use serde::Deserialize;
 
 use crate::identity::Title;
 use crate::launcher::InstalledGame;
-use crate::model::{Launcher, ProgramState, SourceKind};
+use crate::model::{Launcher, SourceKind};
 use crate::path::ExePath;
 use crate::platform::ProcessInfo;
 
@@ -73,26 +73,6 @@ pub enum Verdict {
     /// Règle 7 : aucun indice pour l'instant. Seul ce cas peut changer avec
     /// le temps passé en plein écran.
     Unknown,
-}
-
-impl Verdict {
-    /// État du programme à enregistrer ; `None` : rien n'est gardé (FR-042).
-    pub fn program_state(&self) -> Option<ProgramState> {
-        match self {
-            Verdict::UserGame | Verdict::Game(_) => Some(ProgramState::Game),
-            Verdict::Unrecognized { .. } => Some(ProgramState::Unrecognized),
-            Verdict::UserNotGame => Some(ProgramState::Dismissed),
-            Verdict::Excluded | Verdict::Unknown => None,
-        }
-    }
-
-    /// Le programme est-il suivi (une session s'ouvre pendant qu'il tourne) ?
-    pub fn is_tracked(&self) -> bool {
-        matches!(
-            self.program_state(),
-            Some(ProgramState::Game | ProgramState::Unrecognized)
-        )
-    }
 }
 
 /// Ce que les listes embarquées disent d'un exécutable.
