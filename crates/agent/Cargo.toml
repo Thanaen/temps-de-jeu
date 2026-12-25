@@ -59,5 +59,10 @@ harness = false
 name = "agent_start"
 harness = false
 
+# Banc de l'import du temps antérieur : docs/perf/import-temps.md.
+[[bench]]
+name = "prior_import"
+harness = false
+
 [lints]
 workspace = true

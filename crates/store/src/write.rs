@@ -165,9 +165,10 @@ impl Store {
         if done {
             return Ok(());
         }
+        let mut known = KnownGames::default();
         let mut totals: BTreeMap<(i64, Launcher), i64> = BTreeMap::new();
         for (name, time) in times {
-            let game = game_for_title(
+            let game = known.game_for_title(
                 &tx,
                 &Title {
                     name: name.clone(),
@@ -430,35 +431,65 @@ pub(crate) fn game_for_title(
     title: &Title,
     now_ms: i64,
 ) -> Result<GameId> {
-    let exact: Option<i64> = tx
-        .query_row(
-            "SELECT game_id FROM game_source WHERE launcher = ?1 AND external_id = ?2",
-            params![title.source.as_str(), title.external_id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let id = if let Some(id) = exact {
-        GameId(id)
-    } else {
-        let known = known_games(tx)?;
-        let by_name = find_game(title, &known);
-        let id = match by_name {
+    KnownGames::default().game_for_title(tx, title, now_ms)
+}
+
+/// Les jeux auxquels des titres se rattachent par leur nom, pour une suite
+/// de titres dans une même transaction : lus en base au premier titre qui en
+/// a besoin, puis tenus à jour de chaque ligne ajoutée. Un import de
+/// centaines de titres ne relit plus la base à chacun
+/// (docs/perf/import-temps.md).
+#[derive(Default)]
+struct KnownGames {
+    loaded: Option<Vec<KnownGame>>,
+}
+
+impl KnownGames {
+    fn game_for_title(
+        &mut self,
+        tx: &rusqlite::Connection,
+        title: &Title,
+        now_ms: i64,
+    ) -> Result<GameId> {
+        let exact: Option<i64> = tx
+            .prepare_cached(
+                "SELECT game_id FROM game_source WHERE launcher = ?1 AND external_id = ?2",
+            )?
+            .query_row(params![title.source.as_str(), title.external_id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        if let Some(id) = exact {
+            return Ok(GameId(id));
+        }
+        let known = match &mut self.loaded {
+            Some(known) => known,
+            empty => empty.insert(known_games(tx)?),
+        };
+        let id = match find_game(title, known) {
             Some(id) => id,
             None => {
-                tx.execute(
-                    "INSERT INTO game (detected_name, created_at) VALUES (?1, ?2)",
-                    params![title.name, now_ms],
-                )?;
-                GameId(tx.last_insert_rowid())
+                tx.prepare_cached("INSERT INTO game (detected_name, created_at) VALUES (?1, ?2)")?
+                    .execute(params![title.name, now_ms])?;
+                let id = GameId(tx.last_insert_rowid());
+                known.push(KnownGame {
+                    id,
+                    name: title.name.clone(),
+                    sources: Vec::new(),
+                });
+                id
             }
         };
-        tx.execute(
+        tx.prepare_cached(
             "INSERT INTO game_source (game_id, launcher, external_id) VALUES (?1, ?2, ?3)",
-            params![id.0, title.source.as_str(), title.external_id],
-        )?;
-        id
-    };
-    Ok(id)
+        )?
+        .execute(params![id.0, title.source.as_str(), title.external_id])?;
+        let game = known.iter_mut().find(|game| game.id == id);
+        game.expect("jeu connu ou ajouté ci-dessus")
+            .sources
+            .push((title.source, title.external_id.clone()));
+        Ok(id)
+    }
 }
 
 #[cfg(test)]

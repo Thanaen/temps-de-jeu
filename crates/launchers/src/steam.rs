@@ -20,7 +20,7 @@ use tdj_core::launcher::{InstalledGame, PriorPlaytime};
 use tdj_core::model::Launcher;
 
 use crate::registry::{Registry, SystemRegistry};
-use crate::vdf::{self, get_obj, get_str};
+use crate::vdf::{self, get_str};
 use crate::{CatalogError, LauncherCatalog, installer_path};
 
 /// Steam, lu depuis une ou plusieurs racines d'installation.
@@ -219,7 +219,8 @@ fn playtime_at(root: &Path) -> Result<Vec<PriorPlaytime>, CatalogError> {
         .join(account.to_string())
         .join("config")
         .join("localconfig.vdf");
-    Ok(playtimes(&vdf::read(&config)?))
+    let apps = vdf::read_at(&config, &["Software", "Valve", "Steam", "apps"])?;
+    Ok(apps.as_ref().map(playtimes).unwrap_or_default())
 }
 
 /// Compte utilisé en dernier (`MostRecent`, sinon le plus récent
@@ -242,15 +243,9 @@ fn most_recent_account(users: &Obj<'_>) -> Option<u64> {
         .map(|(_, account)| account)
 }
 
-/// Temps par appli dans `localconfig.vdf` (`Playtime`, en minutes), sans les
-/// outils ni les temps nuls.
-fn playtimes(config: &Obj<'_>) -> Vec<PriorPlaytime> {
-    let apps = ["Software", "Valve", "Steam", "apps"]
-        .iter()
-        .try_fold(config, |obj, key| get_obj(obj, key));
-    let Some(apps) = apps else {
-        return Vec::new();
-    };
+/// Temps par appli de `Software/Valve/Steam/apps` dans `localconfig.vdf`
+/// (`Playtime`, en minutes), sans les outils ni les temps nuls.
+fn playtimes(apps: &Obj<'_>) -> Vec<PriorPlaytime> {
     apps.iter()
         .filter_map(|(id, values)| {
             let app_id: u32 = id.parse().ok()?;
@@ -331,9 +326,7 @@ mod tests {
 
     #[test]
     fn an_absurd_playtime_does_not_overflow() {
-        let config = parse(
-            "\"UserLocalConfigStore\"\n{\n\"Software\"\n{\n\"Valve\"\n{\n\"Steam\"\n{\n\"apps\"\n{\n\"10\"\n{\n\"Playtime\"\t\"18446744073709551615\"\n}\n}\n}\n}\n}\n}\n",
-        );
-        assert_eq!(playtimes(&config)[0].total, Duration::from_secs(u64::MAX));
+        let apps = parse("\"apps\"\n{\n\"10\"\n{\n\"Playtime\"\t\"18446744073709551615\"\n}\n}\n");
+        assert_eq!(playtimes(&apps)[0].total, Duration::from_secs(u64::MAX));
     }
 }

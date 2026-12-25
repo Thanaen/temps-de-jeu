@@ -256,3 +256,24 @@ fn catalog_feeds_the_classifier() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn a_local_config_cut_short_after_the_apps_still_gives_their_times() {
+    let tree = Tree::new().with_account();
+    // Fichier coupé en pleine écriture, après l'objet des applis.
+    let config = tree.root.join("userdata/39734273/config/localconfig.vdf");
+    let text = fs::read_to_string(&config).unwrap();
+    let end = text.rfind('}').unwrap();
+    fs::write(
+        &config,
+        format!("{}\t\"friends\"\n\t{{\n\t\t\"1\"", &text[..end]),
+    )
+    .unwrap();
+
+    let mut times = Steam::new(vec![tree.root.clone()])
+        .prior_playtime()
+        .unwrap();
+    times.sort_by(|a, b| a.external_id.cmp(&b.external_id));
+    let found: Vec<&str> = times.iter().map(|t| t.external_id.as_str()).collect();
+    assert_eq!(found, ["1145360", "1245620"]);
+}
