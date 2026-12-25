@@ -61,7 +61,12 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      # Sa clé ne suit pas le Cargo.toml de la racine. Quand un réglage de
+      # `[profile.dev]` change, changer `key` : sinon l'ancien cache reste
+      # restauré, et chaque CI recompile toutes les dépendances.
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: debug-lignes
 
       - name: cargo fmt
         run: cargo fmt --all --check
