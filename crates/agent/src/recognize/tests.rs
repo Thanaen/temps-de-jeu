@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tdj_core::launcher::PriorPlaytime;
@@ -9,9 +10,10 @@ use super::*;
 
 const NOW: Timestamp = Timestamp(1_765_000_000_000);
 
-/// Catalogue Steam dont on change le contenu en cours de route.
+/// Catalogue Steam dont on change le contenu en cours de route, et qui compte
+/// ses lectures.
 #[derive(Clone, Default)]
-struct FakeSteam(Arc<Mutex<Vec<InstalledGame>>>);
+struct FakeSteam(Arc<Mutex<Vec<InstalledGame>>>, Arc<AtomicUsize>);
 
 impl LauncherCatalog for FakeSteam {
     fn launcher(&self) -> Launcher {
@@ -19,6 +21,7 @@ impl LauncherCatalog for FakeSteam {
     }
 
     fn installed_games(&self) -> Result<Vec<InstalledGame>, CatalogError> {
+        self.1.fetch_add(1, Ordering::Relaxed);
         Ok(self.0.lock().unwrap().clone())
     }
 
@@ -67,6 +70,18 @@ impl Fixture {
     ) -> Option<ProgramKey> {
         self.recognizer
             .key_for(&mut self.store, info, fullscreen_for, NOW, Monotonic(mono))
+    }
+
+    /// Un sondage de l'agent : l'échéance des catalogues, puis le programme.
+    fn poll(
+        &mut self,
+        info: &ProcessInfo,
+        fullscreen_for: Duration,
+        secs: u64,
+    ) -> Option<ProgramKey> {
+        let mono = Duration::from_secs(secs);
+        self.recognizer.refresh_if_due(Monotonic(mono));
+        self.key_at(info, fullscreen_for, mono)
     }
 
     fn count(&self, table: &str) -> i64 {
@@ -457,6 +472,7 @@ fn an_unrecognized_program_becomes_a_game_once_a_catalog_knows_it() {
     let steam = FakeSteam::default();
     let mut fx = Fixture::new(vec![Box::new(steam.clone())]);
     let hades = wine_hades();
+    // Vu dès la première lecture : il n'en demande pas d'autre avant l'heure.
     let key = fx.key_at(&hades, NO_FULLSCREEN, Duration::ZERO).unwrap();
     assert_eq!(fx.recognizer.tracked(&key).unwrap().game, None);
     assert_eq!(program_state(&fx), ("unrecognized".into(), None));
@@ -497,10 +513,9 @@ fn a_fresh_game_without_a_steam_id_is_recognized_on_the_next_poll() {
         ..hades_on_steam()
     });
 
-    let key = fx
-        .key_at(&jeu, NO_FULLSCREEN, Duration::from_secs(120))
-        .unwrap();
-    fx.key_at(&jeu, NO_FULLSCREEN, Duration::from_secs(125));
+    let key = fx.poll(&jeu, NO_FULLSCREEN, 120).unwrap();
+    assert_eq!(program_state(&fx).0, "unrecognized");
+    fx.poll(&jeu, NO_FULLSCREEN, 125);
     let tracked = fx.recognizer.tracked(&key).unwrap();
     assert!(tracked.game.is_some());
     assert_eq!(tracked.detection, Detection::Launcher(Launcher::Steam));
@@ -515,31 +530,43 @@ fn a_fresh_game_in_a_steam_library_is_recognized_without_any_hint() {
     let mut fx = Fixture::new(vec![Box::new(steam.clone())]);
     steam.0.lock().unwrap().push(hades_on_steam());
     let jeu = process(1, "/jeux/steamapps/common/Hades/Hades2");
-    assert_eq!(
-        fx.key_at(&jeu, NO_FULLSCREEN, Duration::from_secs(120)),
-        None
-    );
-    assert!(
-        fx.key_at(&jeu, NO_FULLSCREEN, Duration::from_secs(130))
-            .is_some()
-    );
+    assert_eq!(fx.poll(&jeu, NO_FULLSCREEN, 120), None);
+    assert!(fx.poll(&jeu, NO_FULLSCREEN, 130).is_some());
+    assert_eq!(program_state(&fx).0, "game");
+}
+
+/// En attente faute d'indice, un jeu que le plein écran fait suivre fait
+/// alors relire les catalogues.
+#[test]
+fn a_fresh_game_tracked_for_its_fullscreen_is_recognized_on_the_next_poll() {
+    let steam = FakeSteam::default();
+    let mut fx = Fixture::new(vec![Box::new(steam.clone())]);
+    steam.0.lock().unwrap().push(InstalledGame {
+        install_dirs: vec!["/jeux/ailleurs/Hades".into()],
+        ..hades_on_steam()
+    });
+    let jeu = process(1, "/jeux/ailleurs/Hades/Hades2");
+    assert_eq!(fx.poll(&jeu, NO_FULLSCREEN, 100), None);
+    assert!(fx.poll(&jeu, FULLSCREEN_HINT, 220).is_some());
+    fx.poll(&jeu, FULLSCREEN_HINT, 225);
     assert_eq!(program_state(&fx).0, "game");
 }
 
 /// Un programme qu'aucun catalogue ne connaît ne les fait relire qu'une fois,
-/// même s'il tourne des heures.
+/// même s'il tourne longtemps.
 #[test]
-fn a_program_no_catalog_knows_reloads_them_only_once() {
-    let mut fx = Fixture::new(Vec::new());
+fn programs_no_catalog_knows_reload_them_only_once() {
+    let steam = FakeSteam::default();
+    let mut fx = Fixture::new(vec![Box::new(steam.clone())]);
     let mut unknown = process(1, "/opt/x/x.bin");
     unknown.runs_under_wine = true;
     let tool = process(2, "/jeux/steamapps/common/Outil/outil");
-    for at in [120, 125, 190, 260, 600] {
-        for info in [&unknown, &tool] {
-            fx.key_at(info, NO_FULLSCREEN, Duration::from_secs(at));
-        }
+    for secs in [120, 125, 190, 260, 600] {
+        fx.poll(&unknown, NO_FULLSCREEN, secs);
+        fx.poll(&tool, NO_FULLSCREEN, secs);
     }
-    assert_eq!(fx.recognizer.loaded_at, Monotonic(Duration::from_secs(125)));
+    // La lecture de départ, et une seule autre.
+    assert_eq!(steam.1.load(Ordering::Relaxed), 2);
 }
 
 #[test]

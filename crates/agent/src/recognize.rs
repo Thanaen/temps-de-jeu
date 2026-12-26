@@ -46,6 +46,18 @@ pub enum Decision {
     Pending,
 }
 
+impl Decision {
+    /// Un catalogue peut encore en faire un jeu : aucun ne le connaît, et
+    /// l'utilisateur n'a pas tranché.
+    fn is_open(&self) -> bool {
+        match self {
+            Decision::Pending => true,
+            Decision::Track(t) => t.game.is_none() && t.detection != Detection::User,
+            Decision::Ignore => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tracked {
     pub program: ProgramId,
@@ -63,21 +75,9 @@ pub struct Recognizer {
     /// catalogues. Leur ancienne décision sert jusque-là : une session
     /// ouverte garde son programme.
     stale: HashSet<String>,
-    /// Identités apparues depuis la dernière lecture des catalogues et
-    /// peut-être installées depuis : chacune les fait relire une fois.
-    newcomers: HashSet<String>,
-}
-
-impl Decision {
-    /// Un catalogue peut encore en faire un jeu : aucun ne le connaît, et
-    /// l'utilisateur n'a pas tranché.
-    fn is_open(&self) -> bool {
-        match self {
-            Decision::Pending => true,
-            Decision::Track(t) => t.game.is_none() && t.detection != Detection::User,
-            Decision::Ignore => false,
-        }
-    }
+    /// Un programme peut-être installé depuis la dernière lecture des
+    /// catalogues est apparu : ils sont à relire sans attendre l'échéance.
+    newcomer: bool,
 }
 
 impl Recognizer {
@@ -89,15 +89,21 @@ impl Recognizer {
             loaded_at: now,
             cache: HashMap::new(),
             stale: HashSet::new(),
-            newcomers: HashSet::new(),
+            newcomer: false,
         };
         recognizer.reload(now);
         recognizer
     }
 
-    /// Relit les catalogues s'ils datent de plus de 15 minutes.
+    /// Relit les catalogues s'ils datent de plus de 15 minutes, ou d'une
+    /// minute quand un programme peut-être installé depuis est apparu.
     pub fn refresh_if_due(&mut self, now: Monotonic) {
-        if now.since(self.loaded_at) >= CATALOG_REFRESH {
+        let due = if self.newcomer {
+            CATALOG_RELOAD_MIN
+        } else {
+            CATALOG_REFRESH
+        };
+        if now.since(self.loaded_at) >= due {
             self.reload(now);
         }
     }
@@ -107,7 +113,7 @@ impl Recognizer {
     /// les non reconnus que l'utilisateur n'a pas tranchés.
     fn reload(&mut self, now: Monotonic) {
         self.loaded_at = now;
-        self.newcomers.clear();
+        self.newcomer = false;
         // Un catalogue absent ou illisible ne dit rien (FR-032).
         self.installed = self
             .catalogs
@@ -176,18 +182,17 @@ impl Recognizer {
         let stale = self.stale.contains(&identity);
         let cached = self.cache.get(&identity);
         let tracked = matches!(cached, Some(Decision::Track(_)));
-        // Un jeu installé depuis la dernière lecture manque aux catalogues.
-        // Un identifiant Steam inconnu les fait relire tant que le programme
-        // n'est pas suivi ; sans identifiant (Windows, macOS, autres
-        // launchers), un programme nouveau les fait relire une fois.
-        let unknown_steam_app = !tracked
+        // Un jeu Steam installé depuis la dernière lecture manque aux
+        // catalogues : ils sont relus, au plus une fois par minute, tant que
+        // le programme n'est pas suivi. Seul Linux donne cet identifiant ;
+        // ailleurs, `newcomer` les fait relire.
+        let reload = !tracked
             && info
                 .steam_app_id
-                .is_some_and(|id| !self.knows_steam_app(id));
-        let reload = (unknown_steam_app || self.newcomers.contains(&identity))
+                .is_some_and(|id| !self.knows_steam_app(id))
             && mono.since(self.loaded_at) >= CATALOG_RELOAD_MIN;
         match cached {
-            Some(Decision::Track(_)) if !stale && !reload => return Some(identity),
+            Some(Decision::Track(_)) if !stale => return Some(identity),
             Some(Decision::Ignore) => return None,
             Some(Decision::Pending) if !stale && !reload && fullscreen_for < FULLSCREEN_HINT => {
                 return None;
@@ -201,15 +206,14 @@ impl Recognizer {
         match self.examine(store, &identity, info, new, fullscreen_for, wall) {
             Ok(decision) => {
                 self.stale.remove(&identity);
+                let was_tracked = tracked;
                 let tracked = matches!(decision, Decision::Track(_));
                 // Sans indice de jeu, seul un programme d'une bibliothèque
                 // Steam compte : le système en lance trop d'autres.
-                if new
-                    && self.loaded_at < mono
-                    && decision.is_open()
-                    && (tracked || in_steam_library(&info.exe_path))
-                {
-                    self.newcomers.insert(identity.clone());
+                let appeared =
+                    (tracked && !was_tracked) || (new && in_steam_library(&info.exe_path));
+                if appeared && decision.is_open() && self.loaded_at < mono {
+                    self.newcomer = true;
                 }
                 self.cache.insert(identity.clone(), decision);
                 tracked.then_some(identity)
