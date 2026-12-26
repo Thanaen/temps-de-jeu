@@ -4,7 +4,9 @@ use gpui::{TestAppContext, VisualTestContext};
 use tdj_core::protocol::NotGameTarget;
 
 use super::*;
-use crate::screens::testing::{Answer, Fixture, played, press, redraw, wait};
+use crate::screens::testing::{
+    Answer, Fixture, frame_timings, played, press, redraw, setting, wait, without_fsync,
+};
 use crate::theme::motion;
 
 /// La fenêtre, active, ouverte sur l'écran des programmes non reconnus.
@@ -506,4 +508,27 @@ fn a_refusal_is_not_told_while_the_program_is_decided_again(cx: &mut TestAppCont
     assert_eq!(fixture.message(cx), None);
     wait(Duration::from_secs(2), cx);
     assert_eq!(fixture.message(cx).as_deref(), Some(BLENDER_GAME));
+}
+
+/// Le coût d'une image selon la longueur de la liste
+/// (docs/perf/non-reconnus.md). Ignoré par défaut :
+/// `cargo test --release -p tdj-ui --lib bench_unrecognized -- --ignored --nocapture`.
+/// `TDJ_BENCH_PROGRAMS` (200) et `TDJ_BENCH_FRAMES` (30) règlent la taille.
+#[gpui::test]
+#[ignore = "banc"]
+fn bench_unrecognized(cx: &mut TestAppContext) {
+    let programs = setting("TDJ_BENCH_PROGRAMS", 200);
+    let frames = setting("TDJ_BENCH_FRAMES", 30);
+    let (fixture, cx) = Fixture::open(cx, Screen::Unrecognized, |store| {
+        without_fsync(store);
+        for i in 0..programs {
+            let name = format!("outil-{i:04}.exe");
+            played(store, &name, &[("2026-12-01", 30), ("2026-12-03", 20)]);
+        }
+    });
+    assert_eq!(fixture.shown(cx).len(), programs);
+    println!(
+        "{programs} programmes non reconnus, une image : {}",
+        frame_timings(frames, cx)
+    );
 }

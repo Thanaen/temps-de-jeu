@@ -6,7 +6,10 @@ use tdj_core::model::ProgramState;
 use super::super::unrecognized::Decision;
 use super::*;
 use crate::i18n::I18n;
-use crate::screens::testing::{Answer, Fixture, dismissed_for_good, played, press, redraw, wait};
+use crate::screens::testing::{
+    Answer, Fixture, dismissed_for_good, frame_timings, played, press, redraw, setting, wait,
+    without_fsync,
+};
 use crate::theme::motion;
 
 /// La fenêtre, active, ouverte sur l'écran des programmes écartés. Trois
@@ -412,4 +415,26 @@ fn a_long_list_follows_the_focus(cx: &mut TestAppContext) {
     let previous = fixture.button(cx, "programme-135.exe");
     assert!(fixture.focused(cx, &previous));
     assert!(in_view(&fixture, cx, "programme-135.exe"));
+}
+
+/// Le coût d'une image selon la longueur de la liste
+/// (docs/perf/non-reconnus.md). Ignoré par défaut :
+/// `cargo test --release -p tdj-ui --lib bench_dismissed -- --ignored --nocapture`.
+/// `TDJ_BENCH_PROGRAMS` (200) et `TDJ_BENCH_FRAMES` (30) règlent la taille.
+#[gpui::test]
+#[ignore = "banc"]
+fn bench_dismissed(cx: &mut TestAppContext) {
+    let programs = setting("TDJ_BENCH_PROGRAMS", 200);
+    let frames = setting("TDJ_BENCH_FRAMES", 30);
+    let names: Vec<String> = (0..programs).map(|i| format!("outil-{i:04}.exe")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (fixture, cx) = Fixture::open(cx, Screen::Dismissed, |store| {
+        without_fsync(store);
+        dismissed_for_good(store, &names);
+    });
+    assert_eq!(fixture.shown(cx).len(), programs);
+    println!(
+        "{programs} programmes écartés, une image : {}",
+        frame_timings(frames, cx)
+    );
 }

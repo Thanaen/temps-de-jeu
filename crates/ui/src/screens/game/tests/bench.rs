@@ -6,24 +6,17 @@
 //! `bench_correct_menu` (docs/perf/menu-corriger.md) mesure le menu Corriger
 //! et « Fusionner avec… » ; `TDJ_BENCH_GAMES` (1 000) règle la bibliothèque.
 
-use std::time::Instant;
-
 use gpui::{TestAppContext, VisualTestContext};
 use jiff::ToSpan;
 use jiff::civil::Date;
 
-use crate::screens::testing::{Fixture, marked_game, redraw};
+use crate::screens::testing::{
+    Fixture, Timings, frame_timings, marked_game, setting, without_fsync,
+};
 use crate::tab::{Screen, Tab};
 
 /// Les paliers, en clics depuis la fiche ouverte.
 const CLICKS: [usize; 4] = [0, 1, 5, 20];
-
-fn setting(name: &str, default: usize) -> usize {
-    std::env::var(name)
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(default)
-}
 
 #[gpui::test]
 #[ignore = "banc"]
@@ -51,39 +44,15 @@ fn bench_long_sheet(cx: &mut TestAppContext) {
             clicked += 1;
         }
         let displayed = shown(cx).min(sessions);
-        redraw(cx);
-        let mut times: Vec<f64> = (0..frames)
-            .map(|_| {
-                let start = Instant::now();
-                redraw(cx);
-                start.elapsed().as_secs_f64() * 1_000.
-            })
-            .collect();
-        times.sort_by(f64::total_cmp);
         println!(
-            "{clicked:>2} clics, {displayed:>5} sessions affichées : médiane {:.2} ms (min {:.2}, max {:.2})",
-            times[frames / 2],
-            times[0],
-            times[frames - 1]
+            "{clicked:>2} clics, {displayed:>5} sessions affichées : {}",
+            frame_timings(frames, cx)
         );
         // Tout est affiché : un clic de plus replierait la liste à 5 sessions.
         if displayed == sessions {
             break;
         }
     }
-}
-
-/// La médiane de `frames` exécutions de `run`, en millisecondes.
-fn median(frames: usize, mut run: impl FnMut()) -> f64 {
-    let mut times: Vec<f64> = (0..frames)
-        .map(|_| {
-            let start = Instant::now();
-            run();
-            start.elapsed().as_secs_f64() * 1_000.
-        })
-        .collect();
-    times.sort_by(f64::total_cmp);
-    times[frames / 2]
 }
 
 #[gpui::test]
@@ -96,11 +65,7 @@ fn bench_correct_menu(cx: &mut TestAppContext) {
     let played: Vec<(&str, i64)> = days.iter().map(|day| (day.as_str(), 45)).collect();
     let mut game = None;
     let (fixture, cx) = Fixture::open(cx, Screen::Tab(Tab::Games), |store| {
-        // Un `fsync` par session prendrait des minutes.
-        store
-            .connection()
-            .execute_batch("PRAGMA synchronous = OFF")
-            .unwrap();
+        without_fsync(store);
         for index in 0..games {
             game = Some(marked_game(store, &format!("Astérie {index}"), &played));
         }
@@ -108,19 +73,21 @@ fn bench_correct_menu(cx: &mut TestAppContext) {
     fixture.open_screen(cx, Screen::Game(game.unwrap(), Tab::Games));
     let sheet = fixture.game(cx);
     println!("{games} jeux, {} sessions", games * played.len());
-    let menu = median(frames, || {
+    let menu = Timings::of(frames, || {
         sheet.update_in(cx, |sheet, window, cx| {
             sheet.close_popup(window, cx);
             sheet.toggle_game_menu(window, cx);
         });
         cx.run_until_parked();
-    });
+    })
+    .median();
     println!("ouvrir le menu Corriger : médiane {menu:.2} ms");
     sheet.update_in(cx, |sheet, window, cx| sheet.open_merge(window, cx));
     cx.run_until_parked();
-    let arrow = median(frames, || {
+    let arrow = Timings::of(frames, || {
         cx.simulate_keystrokes("down");
         cx.run_until_parked();
-    });
+    })
+    .median();
     println!("une flèche dans « Fusionner avec… » : médiane {arrow:.2} ms");
 }

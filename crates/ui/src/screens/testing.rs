@@ -3,9 +3,10 @@
 //! vrai, la fenêtre ouverte sur un écran, et les gestes de l'utilisateur.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_channel::Sender;
 use gpui::{
@@ -548,4 +549,63 @@ pub(crate) fn double_click(
 pub(crate) fn redraw(cx: &mut VisualTestContext) {
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
+}
+
+/// Un réglage de banc lu dans l'environnement, `default` sinon.
+pub(crate) fn setting(name: &str, default: usize) -> usize {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(default)
+}
+
+/// Coupe les `fsync` d'une base de banc : `Store::open` en fait un par
+/// écriture (FR-007), et remplir des milliers de sessions prendrait des
+/// minutes.
+pub(crate) fn without_fsync(store: &Store) {
+    store
+        .connection()
+        .execute_batch("PRAGMA synchronous = OFF")
+        .unwrap();
+}
+
+/// Les durées de plusieurs exécutions d'un banc, en millisecondes, triées.
+pub(crate) struct Timings(Vec<f64>);
+
+impl Timings {
+    pub(crate) fn of(runs: usize, mut run: impl FnMut()) -> Timings {
+        assert!(runs > 0, "un banc chronomètre au moins une exécution");
+        let mut times: Vec<f64> = (0..runs)
+            .map(|_| {
+                let start = Instant::now();
+                run();
+                start.elapsed().as_secs_f64() * 1_000.
+            })
+            .collect();
+        times.sort_by(f64::total_cmp);
+        Timings(times)
+    }
+
+    pub(crate) fn median(&self) -> f64 {
+        self.0[self.0.len() / 2]
+    }
+}
+
+impl fmt::Display for Timings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "médiane {:.2} ms (min {:.2}, max {:.2})",
+            self.median(),
+            self.0[0],
+            self.0[self.0.len() - 1]
+        )
+    }
+}
+
+/// `frames` images complètes de l'écran ouvert, après une première qui
+/// chauffe.
+pub(crate) fn frame_timings(frames: usize, cx: &mut VisualTestContext) -> Timings {
+    redraw(cx);
+    Timings::of(frames, || redraw(cx))
 }
