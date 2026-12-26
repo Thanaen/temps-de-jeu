@@ -457,9 +457,7 @@ fn an_unrecognized_program_becomes_a_game_once_a_catalog_knows_it() {
     let steam = FakeSteam::default();
     let mut fx = Fixture::new(vec![Box::new(steam.clone())]);
     let hades = wine_hades();
-    let key = fx
-        .key_at(&hades, NO_FULLSCREEN, Duration::from_secs(30))
-        .unwrap();
+    let key = fx.key_at(&hades, NO_FULLSCREEN, Duration::ZERO).unwrap();
     assert_eq!(fx.recognizer.tracked(&key).unwrap().game, None);
     assert_eq!(program_state(&fx), ("unrecognized".into(), None));
 
@@ -481,6 +479,67 @@ fn an_unrecognized_program_becomes_a_game_once_a_catalog_knows_it() {
     let (state, game) = program_state(&fx);
     assert_eq!((state.as_str(), game), ("game", tracked.game.map(|g| g.0)));
     assert_eq!(fx.store.unrecognized_pending().unwrap(), 0);
+}
+
+/// Windows ne donne pas l'identifiant Steam du processus : un jeu Unity lancé
+/// juste après son installation est d'abord non reconnu, puis devient un jeu
+/// au sondage suivant, sans attendre les 15 minutes.
+#[test]
+fn a_fresh_game_without_a_steam_id_is_recognized_on_the_next_poll() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("UnityPlayer.dll"), b"").unwrap();
+    let exe = dir.path().join("jeu.exe");
+    let jeu = process(1, exe.to_str().unwrap());
+    let steam = FakeSteam::default();
+    let mut fx = Fixture::new(vec![Box::new(steam.clone())]);
+    steam.0.lock().unwrap().push(InstalledGame {
+        install_dirs: vec![dir.path().to_owned()],
+        ..hades_on_steam()
+    });
+
+    let key = fx
+        .key_at(&jeu, NO_FULLSCREEN, Duration::from_secs(120))
+        .unwrap();
+    fx.key_at(&jeu, NO_FULLSCREEN, Duration::from_secs(125));
+    let tracked = fx.recognizer.tracked(&key).unwrap();
+    assert!(tracked.game.is_some());
+    assert_eq!(tracked.detection, Detection::Launcher(Launcher::Steam));
+    assert_eq!(program_state(&fx).0, "game");
+}
+
+/// Sans indice de moteur, un jeu d'une bibliothèque Steam ne perd pas non
+/// plus ses 15 premières minutes.
+#[test]
+fn a_fresh_game_in_a_steam_library_is_recognized_without_any_hint() {
+    let steam = FakeSteam::default();
+    let mut fx = Fixture::new(vec![Box::new(steam.clone())]);
+    steam.0.lock().unwrap().push(hades_on_steam());
+    let jeu = process(1, "/jeux/steamapps/common/Hades/Hades2");
+    assert_eq!(
+        fx.key_at(&jeu, NO_FULLSCREEN, Duration::from_secs(120)),
+        None
+    );
+    assert!(
+        fx.key_at(&jeu, NO_FULLSCREEN, Duration::from_secs(130))
+            .is_some()
+    );
+    assert_eq!(program_state(&fx).0, "game");
+}
+
+/// Un programme qu'aucun catalogue ne connaît ne les fait relire qu'une fois,
+/// même s'il tourne des heures.
+#[test]
+fn a_program_no_catalog_knows_reloads_them_only_once() {
+    let mut fx = Fixture::new(Vec::new());
+    let mut unknown = process(1, "/opt/x/x.bin");
+    unknown.runs_under_wine = true;
+    let tool = process(2, "/jeux/steamapps/common/Outil/outil");
+    for at in [120, 125, 190, 260, 600] {
+        for info in [&unknown, &tool] {
+            fx.key_at(info, NO_FULLSCREEN, Duration::from_secs(at));
+        }
+    }
+    assert_eq!(fx.recognizer.loaded_at, Monotonic(Duration::from_secs(125)));
 }
 
 #[test]

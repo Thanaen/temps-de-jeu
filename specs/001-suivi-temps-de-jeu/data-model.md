@@ -73,7 +73,7 @@ Transitions :
 
 (a) « Pas un jeu ». (b) Retiré de la liste des programmes écartés (FR-024) (**).
 
-(*) Promotion automatique, sans l'utilisateur : un programme `unrecognized` dont `decided_by_user = 0` devient `game` quand un catalogue ou un launcher le reconnaît ensuite (jeu installé après son premier lancement, catalogue relu toutes les 15 minutes). Ses sessions sans jeu d'origine prennent ce jeu, comme pour « C'est un jeu ». Le principe II ne protège que les décisions de l'utilisateur : un programme tranché (`decided_by_user = 1`) ou `dismissed` n'est jamais promu.
+(*) Promotion automatique, sans l'utilisateur : un programme `unrecognized` dont `decided_by_user = 0` devient `game` quand un catalogue ou un launcher le reconnaît ensuite (jeu installé après son premier lancement, catalogue relu toutes les 15 minutes, ou plus tôt quand un programme nouveau apparaît). Ses sessions sans jeu d'origine prennent ce jeu, comme pour « C'est un jeu ». Le principe II ne protège que les décisions de l'utilisateur : un programme tranché (`decided_by_user = 1`) ou `dismissed` n'est jamais promu.
 
 Un programme `game` dont `decided_by_user = 0` et qu'une version plus récente exclut ensuite, par son nom ou parce qu'il vit dans le dossier de Windows (R8), n'est plus suivi : sans changer d'état, la ligne garde son jeu et ses sessions, mais l'agent ne lui ouvre plus de session.
 

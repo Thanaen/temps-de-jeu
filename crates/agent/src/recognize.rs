@@ -26,8 +26,8 @@ use crate::report;
 /// Les catalogues des launchers sont relus à cette cadence : un jeu installé
 /// pendant que l'agent tourne est reconnu sans le relancer.
 const CATALOG_REFRESH: Duration = Duration::from_secs(15 * 60);
-/// Un jeu Steam que les catalogues ne connaissent pas encore (installé depuis
-/// moins de 15 minutes) les fait relire, au plus à cette cadence.
+/// Un programme peut-être installé depuis leur dernière lecture fait relire
+/// les catalogues plus tôt, au plus à cette cadence.
 const CATALOG_RELOAD_MIN: Duration = Duration::from_secs(60);
 
 /// Ce que l'agent a conclu d'une identité de programme.
@@ -63,6 +63,21 @@ pub struct Recognizer {
     /// catalogues. Leur ancienne décision sert jusque-là : une session
     /// ouverte garde son programme.
     stale: HashSet<String>,
+    /// Identités apparues depuis la dernière lecture des catalogues et
+    /// peut-être installées depuis : chacune les fait relire une fois.
+    newcomers: HashSet<String>,
+}
+
+impl Decision {
+    /// Un catalogue peut encore en faire un jeu : aucun ne le connaît, et
+    /// l'utilisateur n'a pas tranché.
+    fn is_open(&self) -> bool {
+        match self {
+            Decision::Pending => true,
+            Decision::Track(t) => t.game.is_none() && t.detection != Detection::User,
+            Decision::Ignore => false,
+        }
+    }
 }
 
 impl Recognizer {
@@ -74,6 +89,7 @@ impl Recognizer {
             loaded_at: now,
             cache: HashMap::new(),
             stale: HashSet::new(),
+            newcomers: HashSet::new(),
         };
         recognizer.reload(now);
         recognizer
@@ -91,6 +107,7 @@ impl Recognizer {
     /// les non reconnus que l'utilisateur n'a pas tranchés.
     fn reload(&mut self, now: Monotonic) {
         self.loaded_at = now;
+        self.newcomers.clear();
         // Un catalogue absent ou illisible ne dit rien (FR-032).
         self.installed = self
             .catalogs
@@ -111,11 +128,7 @@ impl Recognizer {
         self.stale.extend(
             self.cache
                 .iter()
-                .filter(|(_, decision)| match decision {
-                    Decision::Pending => true,
-                    Decision::Track(t) => t.game.is_none() && t.detection != Detection::User,
-                    Decision::Ignore => false,
-                })
+                .filter(|(_, decision)| decision.is_open())
                 .map(|(identity, _)| identity.clone()),
         );
     }
@@ -163,16 +176,18 @@ impl Recognizer {
         let stale = self.stale.contains(&identity);
         let cached = self.cache.get(&identity);
         let tracked = matches!(cached, Some(Decision::Track(_)));
-        // Un jeu Steam installé depuis la dernière lecture manque aux
-        // catalogues : ils sont relus, au plus une fois par minute, tant que
-        // le programme n'est pas suivi.
-        let reload = !tracked
+        // Un jeu installé depuis la dernière lecture manque aux catalogues.
+        // Un identifiant Steam inconnu les fait relire tant que le programme
+        // n'est pas suivi ; sans identifiant (Windows, macOS, autres
+        // launchers), un programme nouveau les fait relire une fois.
+        let unknown_steam_app = !tracked
             && info
                 .steam_app_id
-                .is_some_and(|id| !self.knows_steam_app(id))
+                .is_some_and(|id| !self.knows_steam_app(id));
+        let reload = (unknown_steam_app || self.newcomers.contains(&identity))
             && mono.since(self.loaded_at) >= CATALOG_RELOAD_MIN;
         match cached {
-            Some(Decision::Track(_)) if !stale => return Some(identity),
+            Some(Decision::Track(_)) if !stale && !reload => return Some(identity),
             Some(Decision::Ignore) => return None,
             Some(Decision::Pending) if !stale && !reload && fullscreen_for < FULLSCREEN_HINT => {
                 return None;
@@ -187,6 +202,15 @@ impl Recognizer {
             Ok(decision) => {
                 self.stale.remove(&identity);
                 let tracked = matches!(decision, Decision::Track(_));
+                // Sans indice de jeu, seul un programme d'une bibliothèque
+                // Steam compte : le système en lance trop d'autres.
+                if new
+                    && self.loaded_at < mono
+                    && decision.is_open()
+                    && (tracked || in_steam_library(&info.exe_path))
+                {
+                    self.newcomers.insert(identity.clone());
+                }
                 self.cache.insert(identity.clone(), decision);
                 tracked.then_some(identity)
             }
@@ -299,6 +323,14 @@ impl Recognizer {
             detection,
         }))
     }
+}
+
+/// L'exécutable est-il dans le dossier des jeux d'une bibliothèque Steam ?
+fn in_steam_library(exe: &Path) -> bool {
+    let text = exe.to_string_lossy();
+    ExePath::parse(&text).parts().windows(2).any(|pair| {
+        pair[0].eq_ignore_ascii_case("steamapps") && pair[1].eq_ignore_ascii_case("common")
+    })
 }
 
 /// Nom donné au programme à son enregistrement : l'exécutable sans son
