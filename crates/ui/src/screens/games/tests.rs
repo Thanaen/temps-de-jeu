@@ -5,7 +5,7 @@ use tdj_core::format::{Lang, search_key};
 use tdj_store::AbsorbedGame;
 
 use super::*;
-use crate::screens::testing::{Fixture, marked_game};
+use crate::screens::testing::{Fixture, marked_game, without_fsync};
 
 #[test]
 fn time_before_tracking_is_written_in_whole_hours() {
@@ -106,11 +106,7 @@ fn bench_data_changed(cx: &mut TestAppContext) {
     for (games, years) in [(50, 5), (300, 5), (1_000, 10)] {
         let sessions = years * 365 * PER_DAY;
         let (fixture, cx) = Fixture::open(cx, Screen::Tab(Tab::Home), |store| {
-            // Un `fsync` par session prendrait des minutes.
-            store
-                .connection()
-                .execute_batch("PRAGMA synchronous = OFF")
-                .unwrap();
+            without_fsync(store);
             let days: Vec<String> = (0..sessions)
                 .map(|n| (last - jiff::ToSpan::days((n / PER_DAY) as i64)).to_string())
                 .collect();
