@@ -1,6 +1,7 @@
 //! Build perso (fonction `perso`, éteinte dans les builds publics,
-//! docs/perso.md) : son dossier dans les données, sa configuration, et la
-//! boîte des retours que l'interface remplit et que l'agent vide.
+//! docs/perso.md) : son dossier dans les données, sa configuration, la
+//! copie de la base à envoyer, et la boîte des retours que l'interface
+//! remplit et que l'agent vide.
 
 use std::path::{Path, PathBuf};
 
@@ -25,6 +26,29 @@ pub fn installed() -> Option<(PathBuf, PathBuf)> {
     data.join(CONFIG_FILE)
         .exists()
         .then(|| (data.clone(), data.join(DIR)))
+}
+
+/// Copie cohérente de la base `database` dans `target`, où un numéro remplace
+/// le nom et l'identifiant de chaque ami : les temps servent à juger l'essai,
+/// l'identité ne quitte jamais la machine (specs/002-amis-de-jeu, FR-008).
+/// Faite par SQLite pendant que l'agent écrit, qui n'attend pas. La copie est
+/// récrite ensuite : aucun nom ne reste dans ses pages libres.
+pub fn copy_with_anonymous_friends(database: &Path, target: &Path) -> crate::Result<()> {
+    let path = target
+        .to_str()
+        .ok_or_else(|| crate::Error::Io(std::io::Error::other("chemin de la copie illisible")))?;
+    crate::ReadStore::open(database)?
+        .connection()
+        .execute("VACUUM INTO ?1", [path])?;
+    let masked = rusqlite::Connection::open(target).and_then(|copy| {
+        copy.execute_batch(
+            "UPDATE friend SET external_id = 'ami ' || id, name = 'ami ' || id; VACUUM;",
+        )
+    });
+    if masked.is_err() {
+        let _ = std::fs::remove_file(target);
+    }
+    Ok(masked?)
 }
 
 /// Le plus d'images jointes à un retour.

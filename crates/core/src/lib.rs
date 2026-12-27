@@ -13,6 +13,7 @@ pub const VERSION: &str = match option_env!("TDJ_VERSION") {
 pub mod classify;
 pub mod clock;
 pub mod format;
+pub mod friends;
 pub mod identity;
 pub mod launcher;
 pub mod logo;

@@ -6,7 +6,7 @@
 //! est dans `lib.rs`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use jiff::tz::TimeZone;
 use tdj_core::classify::Lists;
@@ -21,6 +21,7 @@ use tdj_core::tracker::{Measure, Observation, Probe, ProgramKey, Tracker, Tracke
 use tdj_launchers::LauncherCatalog;
 use tdj_store::{GameName, NewSession, SessionProgress, Store};
 
+use crate::friends::{Friends, Playing};
 use crate::recognize::Recognizer;
 use crate::report;
 
@@ -472,6 +473,29 @@ where
     /// ouvrir : une mise à jour l'interromprait.
     pub fn in_session(&self) -> bool {
         !self.unopened.is_empty() || self.open.values().any(|open| open.game.is_some())
+    }
+
+    /// Fait avancer le relevé des amis de la partie Steam en cours. L'écran
+    /// relit la base au point de contrôle suivant, dans la minute.
+    pub(crate) fn poll_friends(&mut self, friends: &mut Friends, now: Instant) {
+        let (open, tracker) = (&self.open, &self.tracker);
+        let playing = |store: &Store| {
+            let session = |(key, open): (&String, &OpenSession)| {
+                let apps = store
+                    .steam_apps(open.game?)
+                    .inspect_err(|e| report(e))
+                    .ok()?;
+                (!apps.is_empty()).then_some(())?;
+                Some(Playing {
+                    apps,
+                    session: open.id,
+                    started_at: open.started_at,
+                    active_ms: tracker.settled_active_ms(key)?,
+                })
+            };
+            open.iter().filter_map(session).collect()
+        };
+        friends.poll(&mut self.store, playing, now);
     }
 
     pub fn store(&self) -> &Store {

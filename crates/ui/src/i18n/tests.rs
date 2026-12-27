@@ -141,6 +141,18 @@ fn templates() -> Vec<Template<'static>> {
             from: "20:12",
             duration: "41\u{a0}minutes",
         },
+        Template::SessionWith {
+            names: "Ada et Noé",
+        },
+        Template::SessionWithAria {
+            session: "samedi 5 décembre",
+            with: "avec Ada et Noé",
+        },
+        Template::FriendAria {
+            name: "Ada",
+            detail: "2 sessions ensemble",
+            duration: "3 heures",
+        },
         Template::ChartMonthCurrent {
             date: "novembre",
             duration: "48 h 37",
@@ -203,6 +215,7 @@ fn templates() -> Vec<Template<'static>> {
         },
         Template::SettingsExportDoneCsv {
             folder: "Documents",
+            count: "3",
         },
         Template::SettingsExportFailed {
             folder: "Documents",

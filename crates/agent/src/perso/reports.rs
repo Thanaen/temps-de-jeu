@@ -1,6 +1,6 @@
 //! Données du jour et retours, envoyés au dépôt privé. Une fois par jour,
-//! une copie complète de la base, le journal de l'agent et quelques
-//! informations sur la machine partent en un seul commit. Chaque retour écrit
+//! une copie de la base (sans l'identité des amis de jeu), le journal de
+//! l'agent et quelques informations sur la machine partent en un seul commit. Chaque retour écrit
 //! depuis l'interface (un fichier texte dans `perso/retours`) y devient une
 //! issue ; ses captures d'écran partent d'abord dans le dépôt, sous
 //! `retours/`, et l'issue les affiche.
@@ -163,18 +163,12 @@ impl Reports {
     }
 }
 
-/// Copie cohérente de la base, faite par SQLite pendant que l'agent écrit
-/// (journal WAL : la lecture ne le bloque pas).
+/// La copie de la base à envoyer, sans l'identité des amis.
 fn snapshot(database: &Path, dir: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let path = dir.join(SNAPSHOT_FILE);
     let _ = std::fs::remove_file(&path);
-    let target = path.to_str().ok_or("chemin illisible")?;
-    tdj_store::ReadStore::open(database)
-        .map_err(|e| e.to_string())?
-        .connection()
-        .execute("VACUUM INTO ?1", [target])
-        .map_err(|e| e.to_string())?;
+    tdj_store::perso::copy_with_anonymous_friends(database, &path).map_err(|e| e.to_string())?;
     Ok(path)
 }
 

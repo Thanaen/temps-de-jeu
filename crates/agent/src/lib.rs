@@ -22,6 +22,7 @@ use tray::{Texts, Tray};
 
 mod commands;
 mod covers;
+mod friends;
 mod import;
 mod inbox;
 mod install;
@@ -35,6 +36,7 @@ mod system;
 mod tray;
 mod update;
 
+pub use friends::run_reading as run_friends_reading;
 /// Pour le banc de l'import du temps antérieur (docs/perf/import-temps.md).
 #[doc(hidden)]
 pub use import::prior_time_once;
@@ -131,6 +133,8 @@ struct Running {
     online: bool,
     /// `None` hors du build perso installé (docs/perso.md).
     perso: Option<perso::Perso>,
+    /// `None` hors de l'essai (specs/002-amis-de-jeu).
+    friends: Option<friends::Friends>,
     due: Instant,
     stopped: bool,
 }
@@ -170,6 +174,7 @@ impl Running {
             covers,
             online,
             perso: perso::Perso::load(),
+            friends: friends::Friends::of_this_app(),
             due: Instant::now(),
             stopped: false,
         }
@@ -196,6 +201,9 @@ impl Running {
 
     fn tick(&mut self) {
         let tick = self.agent.tick();
+        if let Some(friends) = &mut self.friends {
+            self.agent.poll_friends(friends, Instant::now());
+        }
         let now_ms = jiff::Timestamp::now().as_millisecond();
         self.online = internet_access(self.agent.store());
         self.updates.poll(self.agent.store(), now_ms);

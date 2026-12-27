@@ -342,6 +342,31 @@ day-on = on { $date }
 session-day = { $weekday }, { $date }
 session-aria = { $day }, { $from } to { $to }: { $duration }
 session-aria-ongoing = { $day }, since { $from }, ongoing: { $duration }
+# Friends seen in the same lobby or on the same server, after the hours: “with Ada and Noé”.
+session-with = with { $names }
+# Past three friends; the tooltip names them.
+session-with-friends =
+    { $count ->
+        [one] with { $number } friend
+       *[other] with { $number } friends
+    }
+session-with-aria = { $session }, { $with }
+# Friends seen on this game.
+game-friends = Friends
+friend-sessions =
+    { $count ->
+        [one] { $number } session together
+       *[other] { $number } sessions together
+    }
+# Expands a game's friends.
+game-all-friends =
+    { $count ->
+        [one] The friend
+       *[other] All { $number } friends
+    }
+friend-possible = playing at the same time
+friend-possible-tip = The game doesn’t say whether you were in the same match.
+friend-aria = { $name }, { $detail }: { $duration }
 game-all-sessions =
     { $count ->
         [one] The session
@@ -497,7 +522,7 @@ settings-export-json-aria = Export history as JSON
 # The button that confirms the chosen folder, in the system picker.
 settings-export-pick = Export here
 settings-export-done-json = History exported to { $folder }: { $file }.
-settings-export-done-csv = History exported to { $folder }: 2 CSV files.
+settings-export-done-csv = History exported to { $folder }: { $count } CSV files.
 settings-export-failed = The history couldn’t be written to { $folder }: nothing was exported.
 settings-export-unreadable = The history couldn’t be read: nothing was exported.
 settings-export-no-picker = The folder picker couldn’t open: nothing was exported.

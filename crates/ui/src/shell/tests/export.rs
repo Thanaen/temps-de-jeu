@@ -209,3 +209,48 @@ fn what_was_erased_meanwhile_is_not_exported(cx: &mut TestAppContext) {
         Some("Rien à exporter pour l’instant.")
     );
 }
+
+/// Des amis vus : un troisième fichier les donne, et le message le compte.
+#[gpui::test]
+fn csv_counts_the_file_of_the_friends(cx: &mut TestAppContext) {
+    use tdj_core::friends::{Friend, Reading, Tie};
+    let (mut fixture, cx) = open(cx, SATURDAY_EVENING);
+    fixture.play("Astérie", "2026-12-05", 3_600_000);
+    let session: i64 = fixture
+        .store
+        .connection()
+        .query_row("SELECT id FROM session", [], |row| row.get(0))
+        .unwrap();
+    let reading = Reading {
+        app: 1,
+        placed: true,
+        friends: vec![Friend {
+            external_id: "9".into(),
+            name: "Ada".into(),
+            tie: Tie::Together,
+        }],
+    };
+    fixture
+        .store
+        .add_friends(tdj_core::model::SessionId(session), &reading, 60_000)
+        .unwrap();
+    open_settings(&fixture, cx);
+    let folder = tempfile::tempdir().unwrap();
+    press_export(&fixture, cx, Format::Csv);
+    choose(cx, Some(folder.path()));
+    assert_eq!(
+        names(folder.path()),
+        [
+            "temps-de-jeu-amis.csv",
+            "temps-de-jeu-sessions.csv",
+            "temps-de-jeu-temps-anterieur.csv",
+        ]
+    );
+    let folder_name = folder.path().file_name().unwrap().to_string_lossy();
+    assert_eq!(
+        message(&fixture, cx),
+        Some(format!(
+            "Historique exporté dans {folder_name}\u{a0}: 3\u{a0}fichiers CSV."
+        ))
+    );
+}

@@ -14,6 +14,7 @@ use super::model::Row;
 use crate::cover::Covers;
 use crate::duration::{DurationStyle, duration};
 use crate::focus::inset_focus_ring;
+use crate::friends::{hours_with_friends, spoken_with_friends};
 use crate::i18n::{I18n, Template, Text};
 use crate::name::{NameStyle, name_label};
 use crate::text::{gap_line, label};
@@ -22,9 +23,6 @@ use crate::theme::{Colors, radius, size, space, type_size};
 /// Le fond du survol d'une ligne déborde de 12 px de chaque côté ; le contenu
 /// ne bouge pas.
 pub(super) const ROW_BLEED: gpui::Pixels = px(12.);
-
-/// Place du bouton « … » d'une session, réservée (DESIGN.md, règle 1).
-const MORE_WIDTH: gpui::Pixels = px(32.);
 
 /// « Temps de jeu », le total de la période et son écart avec la période
 /// d'avant.
@@ -52,7 +50,7 @@ pub fn period_total(
         .child(gap_line("history-compare", gap, i18n, colors))
 }
 
-/// Une session : jaquette, nom, heures, place du « … », durée. Un clic, ou
+/// Une session : jaquette, nom, heures, durée. Un clic, ou
 /// Entrée quand elle a le focus, ouvre la fiche du jeu.
 fn session_row(
     index: usize,
@@ -87,6 +85,7 @@ fn session_row(
             }),
         )
     };
+    let aria = spoken_with_friends(aria, &session.friends, i18n);
     let name = NameStyle {
         size: type_size::LEAD,
         weight: FontWeight::MEDIUM,
@@ -106,6 +105,13 @@ fn session_row(
             }
         })
         .child(SharedString::from(times));
+    let hours = hours_with_friends(
+        ("history-session-with", index),
+        hours,
+        &session.friends,
+        i18n,
+        colors,
+    );
     let ring = inset_focus_ring(colors);
     div()
         .id(("history-session", index))
@@ -147,7 +153,6 @@ fn session_row(
                         ))
                         .child(hours),
                 )
-                .child(div().flex_none().w(MORE_WIDTH))
                 .child(duration(
                     ("history-session-time", index),
                     row.active,

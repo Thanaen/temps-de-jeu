@@ -271,7 +271,7 @@ Exclu par choix de produit, pas seulement en v1 :
 
 Exclu de la v1 :
 - Synchronisation entre plusieurs machines, compte en ligne.
-- Fonctions sociales (partage, classements, amis).
+- Fonctions sociales (partage, classements, amis). Retenir en local les amis avec qui l'on a joué est étudié à part : [002-amis-de-jeu](../002-amis-de-jeu/spec.md).
 - Succès et trophées des jeux.
 - Cloud gaming dans un navigateur, jeux mobiles.
 - Identification du jeu joué à l'intérieur d'un émulateur.

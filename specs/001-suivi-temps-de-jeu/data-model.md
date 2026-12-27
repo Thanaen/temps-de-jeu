@@ -100,6 +100,7 @@ Une période continue pendant laquelle un programme suivi (jeu ou non reconnu) t
 | `precision` | TEXT NOT NULL | `full` ou `degraded` (FR-056 : sans premier plan ou sans activité) |
 | `is_open` | INTEGER NOT NULL | 1 tant que le jeu tourne |
 | `purge_after` | INTEGER NULL | suppression annulable en cours (FR-023) |
+| `placed_ms` | INTEGER NULL | temps actif où Steam a dit dans quelle partie était le joueur ([002](../002-amis-de-jeu/data-model.md)) |
 
 Règles :
 - `0 <= active_ms <= launched_ms` et `started_at <= ended_at`. Les durées viennent d'une horloge monotone et les instants de l'horloge murale : si celle-ci recule pendant la session, `launched_ms` peut dépasser `ended_at - started_at`, et la fin n'est jamais placée avant le début.

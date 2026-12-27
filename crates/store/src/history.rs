@@ -91,6 +91,8 @@ pub struct DaySession {
     /// Encore en cours : sa fin et son temps sont ceux du dernier point de
     /// contrôle.
     pub is_open: bool,
+    /// Les amis vus dans le même salon ou sur le même serveur.
+    pub friends: Vec<String>,
 }
 
 impl ReadStore {
@@ -127,17 +129,23 @@ impl ReadStore {
     /// Les sessions du jour `date` (la date locale où elles ont commencé),
     /// dans l'ordre où elles ont commencé.
     fn day_sessions(&self, date: Date) -> Result<Vec<DaySession>> {
+        let day = date.to_string();
+        let mut friends = self.friends_of(
+            &format!("SELECT s.id {COUNTED_FROM} AND s.local_date = ?1"),
+            &[&day],
+        )?;
         let mut statement = self.conn.prepare(&format!(
             "SELECT s.id, t.id, {GAME_NAME}, s.started_at, s.ended_at, s.utc_offset_min,
                     s.active_ms, s.is_open
              {COUNTED_FROM} AND s.local_date = ?1
              ORDER BY s.started_at, s.id"
         ))?;
-        let rows = statement.query_map([date.to_string()], |row| {
+        let rows = statement.query_map([day], |row| {
             let offset_ms = row.get::<_, i64>(5)? * 60_000;
             let started_at: i64 = row.get(3)?;
+            let session = SessionId(row.get(0)?);
             Ok(DaySession {
-                id: SessionId(row.get(0)?),
+                id: session,
                 game: GameId(row.get(1)?),
                 name: row.get(2)?,
                 started_at: timestamp(started_at, 3)?,
@@ -145,6 +153,7 @@ impl ReadStore {
                 ended: wall_time(row.get::<_, i64>(4)? + offset_ms, 4)?,
                 active: millis(row.get(6)?),
                 is_open: row.get(7)?,
+                friends: friends.remove(&session).unwrap_or_default(),
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)

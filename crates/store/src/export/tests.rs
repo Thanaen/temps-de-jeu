@@ -228,6 +228,7 @@ fn json_reads_back_as_the_contract_says() {
             "launched_seconds": 10800,
             "detection": "catalog",
             "precision": "full",
+            "friends": [],
         })
     );
     assert_eq!(

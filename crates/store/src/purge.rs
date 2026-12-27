@@ -7,6 +7,7 @@
 
 use rusqlite::params;
 
+use crate::friends::forget_unseen;
 use crate::{Result, Store};
 
 /// Ce qu'une purge a retiré.
@@ -101,6 +102,7 @@ impl Store {
             ))?
             .query_map(params![now_ms], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?;
+        forget_unseen(&tx)?;
         let mut games = tx.execute("DELETE FROM game WHERE purge_after <= ?1", params![now_ms])?;
         for game in emptied {
             games += tx.execute(

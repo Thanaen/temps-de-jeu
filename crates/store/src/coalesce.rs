@@ -20,6 +20,7 @@ use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use tdj_core::model::{Precision, SessionId};
 use tdj_core::tracker::RELAUNCH_GAP;
 
+use crate::friends::move_friends;
 use crate::{Result, Store};
 
 /// Une session close, telle que la fusion la lit et l'écrit.
@@ -211,6 +212,7 @@ impl Store {
         for group in groups.filter(|group| group.len() > 1) {
             let merged = merge(group);
             for row in group.iter().filter(|row| row.id != merged.id) {
+                move_friends(&tx, row.id, merged.id)?;
                 tx.execute("DELETE FROM session WHERE id = ?1", [row.id])?;
             }
             tx.execute(

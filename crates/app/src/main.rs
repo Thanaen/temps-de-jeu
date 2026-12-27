@@ -3,7 +3,9 @@
 //! Un seul exécutable, deux processus (plan, research.md R2) : sans argument,
 //! l'interface ; avec `--agent`, le suivi en arrière-plan, qui ne charge
 //! jamais GPUI. Avec `--popover`, l'interface réduite au popover de la zone
-//! de notification, que l'agent lance au clic sur l'icône.
+//! de notification, que l'agent lance au clic sur l'icône. Avec
+//! `--steam-friends`, un relevé des amis de la partie en cours, que l'agent
+//! lance lui aussi.
 
 // Sans console sous Windows, hors build de débogage : l'interface et l'agent
 // n'ont rien à y écrire.
@@ -21,6 +23,10 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|arg| arg == AGENT_ARG) {
         return tdj_agent::run(tdj_core::VERSION);
+    }
+    // Un relevé des amis de la partie en cours, lancé par l'agent.
+    if let Some(done) = tdj_agent::run_friends_reading(&args) {
+        return done;
     }
     // Le popover de la zone de notification, lancé par l'agent au clic sur
     // l'icône.

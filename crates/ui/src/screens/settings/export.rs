@@ -146,8 +146,9 @@ impl Exporter {
         };
         let i18n = cx.global::<I18n>();
         let text = match said {
-            Said::Csv { folder } => i18n.template(Template::SettingsExportDoneCsv {
+            Said::Csv { folder, files } => i18n.template(Template::SettingsExportDoneCsv {
                 folder: &folder_name(&folder),
+                count: &files.to_string(),
             }),
             Said::Json { folder, file } => i18n.template(Template::SettingsExportDoneJson {
                 folder: &folder_name(&folder),
@@ -168,6 +169,8 @@ impl Exporter {
 enum Said {
     Csv {
         folder: PathBuf,
+        /// Combien ont été écrits.
+        files: usize,
     },
     Json {
         folder: PathBuf,
@@ -221,7 +224,10 @@ async fn export(
         .await;
     match written {
         Ok(mut names) => match format {
-            Format::Csv => Said::Csv { folder },
+            Format::Csv => Said::Csv {
+                folder,
+                files: names.len(),
+            },
             Format::Json => Said::Json {
                 folder,
                 file: names.remove(0),
