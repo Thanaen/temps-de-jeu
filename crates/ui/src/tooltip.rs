@@ -152,7 +152,8 @@ fn wrapped_lines(window: &Window, text: &SharedString, size: Pixels, width: Pixe
 /// Donne à `element` une infobulle ancrée. `text` décide, à chaque image où
 /// l'infobulle est ouverte, du texte à dire (ou de rien dire) selon les bornes
 /// de l'élément : un élément fait de plusieurs parties n'a qu'une infobulle,
-/// qui suit le pointeur de l'une à l'autre.
+/// qui suit le pointeur de l'une à l'autre si chaque partie se redessine au
+/// survol. L'infobulle ouverte garde le `text` de son ouverture.
 pub fn with_tooltip(
     element: Stateful<Div>,
     anchor: Anchor,

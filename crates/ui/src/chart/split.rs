@@ -163,14 +163,12 @@ fn heights(actives: &[Duration], height: f32) -> Vec<f32> {
 pub(super) struct PartTips(Vec<(BoundsCell, SharedString)>);
 
 impl PartTips {
-    /// Le texte du morceau sous `pointer`. L'écart au-dessus d'un morceau
-    /// compte pour lui, pour que rien d'autre ne passe entre deux morceaux.
+    /// Le texte du morceau sous `pointer`.
     pub(super) fn at(&self, pointer: Point<Pixels>) -> Option<SharedString> {
         self.0.iter().find_map(|(cell, tip)| {
-            let mut part = cell.get()?;
-            part.origin.y -= px(PART_GAP);
-            part.size.height += px(PART_GAP);
-            part.contains(&pointer).then(|| tip.clone())
+            cell.get()
+                .is_some_and(|part| part.contains(&pointer))
+                .then(|| tip.clone())
         })
     }
 }
@@ -199,25 +197,28 @@ pub(super) fn split_bar(
                 tips.push((bounds, SharedString::from(tip)));
                 measuring
             });
+            // L'écart au-dessus d'un morceau, sauf du dernier, fait partie de
+            // sa zone : rien d'autre ne se pointe entre deux morceaux. Le
+            // survol redessine, donc l'infobulle change de texte avec lui.
+            let gap = if k == top { 0. } else { PART_GAP };
             div()
                 .id(("chart-part", k))
                 .debug_selector(move || format!("chart-part-{k}"))
-                .flex_none()
-                .h(px(h))
-                .bg(piece.fill)
                 .relative()
+                .flex_none()
+                .h(px(h + gap))
+                .pt(px(gap))
                 .children(measuring)
-                .hover(|bar| bar.opacity(PART_HOVERED))
-                .when(k == top, |bar| {
+                .hover(|part| part.opacity(PART_HOVERED))
+                .child(div().size_full().bg(piece.fill).when(k == top, |bar| {
                     bar.rounded_tl(radius::SM).rounded_tr(radius::SM)
-                })
+                }))
         })
         .collect();
     let bar = div()
         .relative()
         .flex()
         .flex_col_reverse()
-        .gap(px(PART_GAP))
         .children(bars)
         .when(slot.current, |bar| {
             bar.child(
