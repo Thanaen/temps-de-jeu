@@ -25,7 +25,7 @@ Le mainteneur se sert de l'app au quotidien dans un build à part, qui se met à
 
 En essai dans ce build seulement ([specs/002-amis-de-jeu](../specs/002-amis-de-jeu/spec.md)) : pendant un jeu Steam, l'agent relève une fois par minute les amis présents dans la même partie. Cela ne passe pas par Internet et ne dépend ni de `perso.toml` ni de « Accès à Internet ».
 
-L'essai se juge sur la copie envoyée : elle garde le temps passé avec chaque ami (`session_friend`), sous le nom « ami 1 », « ami 2 », et `session.placed_ms`, à comparer à `active_ms` pour savoir quels jeux sont couverts. Un relevé faux ou manquant se signale par « Envoyer un retour » ; une capture de la fiche montre, elle, les vrais noms.
+L'essai se juge sur la copie envoyée : elle garde le temps passé avec chaque ami (`session_friend`), sous le nom « ami 1 », « ami 2 », et `session.placed_ms`, à comparer à `active_ms` pour savoir quels jeux sont couverts (un minimum : les pauses en retirent). Un relevé faux ou manquant se signale par « Envoyer un retour » ; une capture de la fiche montre, elle, les vrais noms.
 
 ## Quand il ne se passe rien
 

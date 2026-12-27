@@ -19,7 +19,7 @@ Migration `0005_friends.sql`, additive. Conventions de la v1 : durées en millis
 | `together_ms` | temps certain (FR-002) |
 | `possible_ms` | temps possible (FR-003) |
 
-**`session.placed_ms`** : temps actif pendant lequel Steam a dit où était l'utilisateur (FR-011). `NULL` : jamais demandé. `0` : demandé, jamais dit.
+**`session.placed_ms`** : temps actif pendant lequel Steam a dit où était l'utilisateur (FR-011), au moins : les pauses en retirent (research.md R4). `NULL` : jamais demandé. `0` : demandé, jamais dit.
 
 ## Ce que vaut un relevé
 
