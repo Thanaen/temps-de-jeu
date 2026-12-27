@@ -16,7 +16,7 @@ En release, GPUI ne garde pas les sélecteurs de débogage (`debug_selector`) : 
 
 Conditions : conteneur Linux, 4 cœurs Xeon à 2,1 GHz, build release, sans autre charge. Deux séries par taille.
 
-La plateforme de test de GPUI ne met pas le texte en forme (`NoopTextSystem`) et n'envoie rien au GPU. Les durées comptent donc le travail de l'app et de GPUI sur le processeur, sans le texte ni le GPU : sur une vraie machine, une image coûte plus.
+La plateforme de test de GPUI ne met pas le texte en forme (`NoopTextSystem`) et n'envoie rien au GPU. Le banc n'enregistre pas non plus de jaquette : chaque ligne ne dessine que les initiales du jeu, alors qu'un jeu qui a une jaquette ajoute un élément image à sa ligne (`Covers::visual`, `crates/ui/src/cover.rs`). Les durées comptent donc le travail de l'app et de GPUI sur le processeur, sans le texte, le GPU ni les jaquettes : sur une vraie machine, une image coûte plus.
 
 ## Résultats
 
@@ -47,7 +47,7 @@ Comme pour les autres écrans, le temps est surtout dans le dessin de GPUI, prop
 Aucun changement de code.
 
 - Le mois et l'année repliée, les vues de tous les jours, restent sous 1 ms quelle que soit la bibliothèque.
-- Dépliée, l'année tient dans le budget de 16 ms d'une image à 60 Hz jusqu'à 500 jeux joués dans l'année, sans compter le texte ni le GPU. L'écran se redessine à chaque pas de défilement, à chaque message de l'agent pendant une partie, au changement de minute et au survol : au-delà de 500 jeux, un défilement perdrait des images.
+- Dépliée, l'année tient dans le budget de 16 ms d'une image à 60 Hz jusqu'à 500 jeux joués dans l'année, sans compter le texte, le GPU ni les jaquettes ; avec eux, la limite réelle est plus basse. L'écran se redessine à chaque pas de défilement, à chaque message de l'agent pendant une partie, au changement de minute et au survol : au-delà de 500 jeux, un défilement perdrait des images.
 - Jouer plusieurs centaines de jeux différents en un an est rare ; à 50 jeux, l'image dépliée prend moins de 2 ms.
 - Comme pour les écrans de programmes, seule une liste virtuelle rendrait le coût indépendant de la longueur de la liste. La colonne de droite a déjà un en-tête fixe et seules ses lignes défilent (`ScrollArea::render_rows`), mais `rank_list` y entre comme une seule ligne : il faudrait d'abord en faire une ligne par jeu.
 
