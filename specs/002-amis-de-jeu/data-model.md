@@ -29,7 +29,7 @@ Migration `0005_friends.sql`, additive. Conventions de la v1 : durées en millis
 | salons (ou serveurs) connus et différents | rien |
 | l'un des deux inconnu | `possible_ms` |
 
-Le temps actif acquis de la session depuis le relevé précédent va aux amis du relevé, si les deux sont à 150 s au plus l'un de l'autre (FR-009). Le temps d'un ami ne dépasse donc jamais le temps actif de la session. Le premier relevé d'une session n'ajoute rien.
+Le temps actif acquis de la session depuis le relevé précédent, sans dépasser le temps écoulé entre les deux, va aux amis du relevé, si les deux sont à 150 s au plus l'un de l'autre (FR-009). Le temps d'un ami ne dépasse donc jamais le temps actif de la session. Le premier relevé d'une session n'ajoute rien.
 
 ## Opérations
 

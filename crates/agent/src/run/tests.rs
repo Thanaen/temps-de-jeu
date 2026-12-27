@@ -686,8 +686,7 @@ fn an_official_name_shows_without_waiting_for_a_checkpoint() {
 }
 
 /// Sous Windows, un processus ne dit pas de quel jeu Steam il vient : le
-/// relevé des amis part du jeu reconnu
-/// (specs/002-amis-de-jeu).
+/// relevé des amis part du jeu reconnu (specs/002-amis-de-jeu).
 #[test]
 fn friends_are_read_for_a_steam_game_known_only_by_its_path() {
     use tdj_core::friends::{Friend, Reading, Tie};

@@ -102,9 +102,7 @@ impl Store {
             ))?
             .query_map(params![now_ms], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?;
-        if sessions > 0 {
-            forget_unseen(&tx)?;
-        }
+        forget_unseen(&tx)?;
         let mut games = tx.execute("DELETE FROM game WHERE purge_after <= ?1", params![now_ms])?;
         for game in emptied {
             games += tx.execute(

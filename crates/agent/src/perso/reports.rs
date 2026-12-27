@@ -1,6 +1,6 @@
 //! Données du jour et retours, envoyés au dépôt privé. Une fois par jour,
-//! une copie complète de la base, le journal de l'agent et quelques
-//! informations sur la machine partent en un seul commit. Chaque retour écrit
+//! une copie de la base (sans l'identité des amis de jeu), le journal de
+//! l'agent et quelques informations sur la machine partent en un seul commit. Chaque retour écrit
 //! depuis l'interface (un fichier texte dans `perso/retours`) y devient une
 //! issue ; ses captures d'écran partent d'abord dans le dépôt, sous
 //! `retours/`, et l'issue les affiche.

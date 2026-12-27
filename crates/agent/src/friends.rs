@@ -7,8 +7,8 @@
 //!
 //! Le temps joué entre deux relevés va à la session et aux amis du second :
 //! le temps actif, comme partout ailleurs, pour qu'un ami n'ait jamais plus
-//! de temps que la session. Un ami
-//! qui n'est pas dans la liste n'est nommé nulle part, journal compris.
+//! de temps que la session. Un ami qui n'est pas dans la liste n'est nommé
+//! nulle part, journal compris.
 //!
 //! En essai : seulement dans le build perso, sous Windows ([`ENABLED`]).
 
@@ -44,8 +44,10 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 pub type ReadFn = Arc<dyn Fn() -> Option<Reading> + Send + Sync>;
 
 /// La session ouverte d'un jeu Steam.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Playing {
+    /// Les identifiants Steam du jeu : plusieurs s'il en réunit d'autres.
+    pub apps: Vec<u32>,
     pub session: SessionId,
     /// Distingue deux sessions au même numéro : la base redonne celui de la
     /// dernière effacée.
@@ -55,7 +57,7 @@ pub struct Playing {
 }
 
 /// Le dernier relevé reçu.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 struct Last {
     playing: Playing,
     /// Quand il a été demandé.
@@ -64,9 +66,8 @@ struct Last {
 
 pub struct Friends {
     read: ReadFn,
-    /// Le relevé en route, et quand il a été demandé.
-    pending: Option<(Instant, Receiver<Option<Reading>>)>,
-    /// Le dernier relevé demandé.
+    /// Le relevé en route, demandé à `asked`.
+    pending: Option<Receiver<Option<Reading>>>,
     asked: Option<Instant>,
     last: Option<Last>,
 }
@@ -99,22 +100,22 @@ impl Friends {
     }
 
     /// Reprend le relevé arrivé, puis en demande un s'il est temps.
-    /// `playing` donne la session ouverte d'un jeu Steam par son identifiant
-    /// (`None` : n'importe lequel).
+    /// `playing` donne les sessions ouvertes de jeux Steam.
     pub fn poll(
         &mut self,
         store: &mut Store,
-        playing: impl Fn(&Store, Option<u32>) -> Option<Playing>,
+        playing: impl Fn(&Store) -> Vec<Playing>,
         now: Instant,
     ) {
-        if let Some((at, inbox)) = &self.pending {
-            let at = *at;
+        if let (Some(inbox), Some(at)) = (&self.pending, self.asked) {
             match inbox.try_recv() {
                 Err(TryRecvError::Empty) => return,
                 Ok(reading) => {
                     self.pending = None;
                     if let Some(reading) = reading
-                        && let Some(playing) = playing(store, Some(reading.app))
+                        && let Some(playing) = playing(store)
+                            .into_iter()
+                            .find(|playing| playing.apps.contains(&reading.app))
                     {
                         self.add(store, playing, &reading, at);
                     }
@@ -125,24 +126,36 @@ impl Friends {
         let due = self
             .asked
             .is_none_or(|asked| now.saturating_duration_since(asked) >= PACE);
-        if due && playing(store, None).is_some() {
+        if due && !playing(store).is_empty() {
             self.asked = Some(now);
             let (outbox, inbox) = mpsc::channel();
             let read = Arc::clone(&self.read);
             std::thread::spawn(move || outbox.send(read()));
-            self.pending = Some((now, inbox));
+            self.pending = Some(inbox);
         }
     }
 
     /// Le premier relevé d'une session ne compte pas de temps : il n'y a
     /// rien avant lui à quoi le rapporter.
     fn add(&mut self, store: &mut Store, playing: Playing, reading: &Reading, at: Instant) {
-        let before = self.last.filter(|last| {
-            (last.playing.session, last.playing.started_at) == (playing.session, playing.started_at)
-        });
-        let elapsed_ms = before
-            .filter(|last| at.saturating_duration_since(last.at) <= LONGEST_GAP)
-            .map_or(0, |last| playing.active_ms - last.playing.active_ms);
+        let elapsed_ms = self
+            .last
+            .as_ref()
+            .filter(|last| {
+                (last.playing.session, last.playing.started_at)
+                    == (playing.session, playing.started_at)
+            })
+            .map(|last| {
+                let gap = at.saturating_duration_since(last.at);
+                (gap, playing.active_ms - last.playing.active_ms)
+            })
+            .filter(|(gap, _)| *gap <= LONGEST_GAP)
+            // Des minutes sans action, comptées d'un coup au retour du
+            // joueur, datent d'avant le relevé précédent : un ami arrivé
+            // depuis n'y était pas.
+            .map_or(0, |(gap, active_ms)| {
+                active_ms.min(i64::try_from(gap.as_millis()).unwrap_or(i64::MAX))
+            });
         match store.add_friends(playing.session, reading, elapsed_ms) {
             Ok(()) => self.last = Some(Last { playing, at }),
             // Le relevé suivant rattrape ce temps.
@@ -167,12 +180,7 @@ fn read_apart(exe: &Path) -> Option<Reading> {
             command.env_remove(name);
         }
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt as _;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
+    tdj_platform::spawn::without_console(&mut command);
     let mut child = command
         .spawn()
         .inspect_err(|e| report(format!("amis : lancement du relevé : {e}")))

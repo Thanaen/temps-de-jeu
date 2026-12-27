@@ -31,7 +31,7 @@ La DLL est celle que Steam déclare au registre. Ses interfaces se demandent par
 
 **Choix** : le temps actif de la session entre deux relevés. Le temps écoulé aurait donné à un ami deux heures sur une session qui en affiche quarante minutes, quand le jeu reste ouvert derrière autre chose.
 
-Seul le temps acquis compte. Le suivi garde en attente les minutes sans action, puis les confirme au retour de l'utilisateur ou les retire au bout de cinq minutes. Confirmées, elles vont aux amis du relevé suivant ; encore en attente à la fermeture du jeu, à personne. Un ami peut donc avoir un peu moins de temps que la session, jamais plus.
+Seul le temps acquis compte. Le suivi garde en attente les minutes sans action, puis les confirme au retour de l'utilisateur ou les retire au bout de cinq minutes. Confirmées d'un coup, elles peuvent dater d'avant le relevé précédent, quand l'ami n'était pas encore là : un relevé ne donne donc jamais plus que le temps écoulé depuis le précédent, et le reste ne va à personne. Un ami peut avoir moins de temps que la session (une longue cinématique), jamais plus.
 
 ## R5. Risques
 

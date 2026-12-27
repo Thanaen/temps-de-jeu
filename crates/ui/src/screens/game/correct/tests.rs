@@ -1480,3 +1480,41 @@ fn the_friends_block_follows_the_sessions(cx: &mut TestAppContext) {
     fixture.data_changed(cx);
     assert_eq!(shown(cx), (true, true));
 }
+
+/// Des amis dont rien ne dit qu'ils étaient dans la partie : le bloc les
+/// montre, aucune session ne les nomme, et la liste se déplie au-delà de
+/// cinq (specs/002-amis-de-jeu).
+#[gpui::test]
+fn friends_only_possible_name_no_session_and_the_list_unfolds(cx: &mut TestAppContext) {
+    let (fixture, cx, _) = open_with(cx, |store, games| {
+        let session: i64 = store
+            .connection()
+            .query_row(
+                "SELECT id FROM session WHERE origin_game_id = ?1",
+                [games.asterie.0],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let friend = |n: u32| Friend {
+            external_id: n.to_string(),
+            name: format!("Ami {n}"),
+            tie: Tie::Possible,
+        };
+        let reading = Reading {
+            app: 1,
+            placed: false,
+            friends: (1..=7).map(friend).collect(),
+        };
+        store
+            .add_friends(SessionId(session), &reading, 60_000)
+            .unwrap();
+    });
+    redraw(cx);
+    assert!(cx.debug_bounds("session-with").is_none());
+    let folded = cx.debug_bounds("game-friends").unwrap().size.height;
+    let expander = read(&fixture, cx, |sheet| sheet.friends_focus.clone());
+    fixture.press_button(cx, &expander);
+    redraw(cx);
+    let unfolded = cx.debug_bounds("game-friends").unwrap().size.height;
+    assert_eq!(unfolded / 7., folded / 5.);
+}

@@ -50,7 +50,7 @@ pub fn period_total(
         .child(gap_line("history-compare", gap, i18n, colors))
 }
 
-/// Une session : jaquette, nom, heures, place du « … », durée. Un clic, ou
+/// Une session : jaquette, nom, heures, durée. Un clic, ou
 /// Entrée quand elle a le focus, ouvre la fiche du jeu.
 fn session_row(
     index: usize,

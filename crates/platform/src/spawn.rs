@@ -75,16 +75,24 @@ pub fn open_app() -> io::Result<()> {
 /// l'enfant peut aussi prendre le premier plan, que le clic sur l'icône a
 /// donné à l'agent et qu'il lui passe.
 pub fn spawn_attached(command: &mut Command) -> io::Result<Child> {
+    without_console(command);
+    let child = command.spawn()?;
+    #[cfg(windows)]
+    crate::windows::allow_foreground(child.id());
+    Ok(child)
+}
+
+/// Évite qu'une console s'ouvre avec `command` sous Windows. Sans effet
+/// ailleurs.
+pub fn without_console(command: &mut Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    let child = command.spawn()?;
-    #[cfg(windows)]
-    crate::windows::allow_foreground(child.id());
-    Ok(child)
+    #[cfg(not(windows))]
+    let _ = command;
 }
 
 #[cfg(all(test, unix))]

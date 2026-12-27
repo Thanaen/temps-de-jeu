@@ -75,8 +75,7 @@ impl Fixture {
 
     fn poll_playing(&mut self, seconds: u64, open: Option<Playing>) {
         let now = self.start + Duration::from_secs(seconds);
-        let playing =
-            |_: &Store, app: Option<u32>| open.filter(|_| app.is_none_or(|app| app == APP));
+        let playing = |_: &Store| open.iter().cloned().collect();
         self.friends.poll(&mut self.store, playing, now);
         while !self.friends.is_settled() {
             std::thread::yield_now();
@@ -97,6 +96,7 @@ impl Fixture {
 
 fn playing(session: SessionId, started_at: i64, active: u64) -> Playing {
     Playing {
+        apps: vec![APP],
         session,
         started_at: Timestamp(started_at),
         active_ms: i64::try_from(active).unwrap() * 1000,
@@ -171,6 +171,25 @@ fn only_active_time_counts() {
         fx.poll_playing(seconds, Some(playing(session, 0, active)));
         assert_eq!(fx.with_ada(), ada, "à {seconds} s");
     }
+}
+
+/// Cinq minutes de cinématique, comptées d'un coup à la première action : Ada,
+/// arrivée au dernier relevé, n'en reçoit que la dernière minute.
+#[test]
+fn a_friend_gets_no_time_from_before_the_last_reading() {
+    let mut fx = Fixture::new();
+    let session = fx.session();
+    let alone = Reading {
+        friends: Vec::new(),
+        ..together(APP)
+    };
+    fx.steam.lock().unwrap().0 = Some(alone);
+    for seconds in [0, 60, 120, 180, 240] {
+        fx.poll_playing(seconds, Some(playing(session, 0, 0)));
+    }
+    fx.steam.lock().unwrap().0 = Some(together(APP));
+    fx.poll_playing(300, Some(playing(session, 0, 300)));
+    assert_eq!(fx.with_ada(), Some(60));
 }
 
 /// « Tout effacer » pendant une partie : la base redonne le même numéro à la

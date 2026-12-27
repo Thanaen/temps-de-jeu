@@ -1,6 +1,7 @@
 //! Build perso (fonction `perso`, éteinte dans les builds publics,
-//! docs/perso.md) : son dossier dans les données, sa configuration, et la
-//! boîte des retours que l'interface remplit et que l'agent vide.
+//! docs/perso.md) : son dossier dans les données, sa configuration, la
+//! copie de la base à envoyer, et la boîte des retours que l'interface
+//! remplit et que l'agent vide.
 
 use std::path::{Path, PathBuf};
 

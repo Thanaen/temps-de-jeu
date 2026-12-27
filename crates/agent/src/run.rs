@@ -479,22 +479,21 @@ where
     /// relit la base au point de contrôle suivant, dans la minute.
     pub(crate) fn poll_friends(&mut self, friends: &mut Friends, now: Instant) {
         let (open, tracker) = (&self.open, &self.tracker);
-        let playing = |store: &Store, app: Option<u32>| {
-            open.iter().find_map(|(key, open)| {
+        let playing = |store: &Store| {
+            let session = |(key, open): (&String, &OpenSession)| {
                 let apps = store
                     .steam_apps(open.game?)
                     .inspect_err(|e| report(e))
                     .ok()?;
-                let is_it = app.map_or(!apps.is_empty(), |app| apps.contains(&app));
-                if !is_it {
-                    return None;
-                }
+                (!apps.is_empty()).then_some(())?;
                 Some(Playing {
+                    apps,
                     session: open.id,
                     started_at: open.started_at,
                     active_ms: tracker.settled_active_ms(key)?,
                 })
-            })
+            };
+            open.iter().filter_map(session).collect()
         };
         friends.poll(&mut self.store, playing, now);
     }
