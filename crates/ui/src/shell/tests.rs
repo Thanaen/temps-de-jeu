@@ -21,6 +21,7 @@ use crate::Env;
 use crate::commands::Commands;
 use crate::feed::{FeedEvent, Loss};
 use crate::search::SearchField;
+use crate::theme::motion;
 
 const ENV: Env = Env {
     lang: Lang::Fr,
@@ -1056,3 +1057,71 @@ fn the_cover_file_follows_the_data(cx: &mut TestAppContext) {
 mod export;
 mod update;
 mod wipe;
+
+fn hover(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>) {
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    cx.run_until_parked();
+}
+
+fn wait(cx: &mut VisualTestContext, by: Duration) {
+    cx.executor().advance_clock(by);
+    cx.run_until_parked();
+}
+
+/// Vendredi, seul jour joué de la semaine, partagé entre deux jeux : une
+/// barre de 140 px en deux morceaux, dans la moitié droite du graphique.
+fn a_day_of_two_games(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
+    let (mut fixture, cx) = open(cx, "2026-12-05T21:36:00Z");
+    fixture.play("Chroniques d'Aldéria", "2026-12-04", 9_000_000);
+    fixture.play("Orbite", "2026-12-04", 6_000_000);
+    fixture.send(cx, FeedEvent::DataChanged);
+    (fixture, cx)
+}
+
+/// L'infobulle ouverte en arrivant sur un morceau par la valeur au-dessus de
+/// la barre est tout de suite celle du morceau : aucune autre ne la remplace.
+#[gpui::test]
+fn a_bar_part_reached_from_above_opens_a_single_tooltip(cx: &mut TestAppContext) {
+    let (_fixture, cx) = a_day_of_two_games(cx);
+    let part = cx.debug_bounds("chart-part-1").unwrap();
+    hover(
+        cx,
+        part.center() - point(px(0.), part.size.height / 2. + px(8.)),
+    );
+    wait(cx, motion::TOOLTIP_DELAY / 2);
+    hover(cx, part.center());
+    wait(cx, motion::TOOLTIP_DELAY / 2);
+    let first = cx.debug_bounds("tooltip").expect("infobulle affichée");
+    wait(cx, motion::TOOLTIP_DELAY);
+    assert_eq!(cx.debug_bounds("tooltip"), Some(first));
+}
+
+/// D'un morceau à l'autre, l'infobulle change de texte sur place, sans
+/// disparaître ni laisser voir celle du jour.
+#[gpui::test]
+fn the_tooltip_follows_the_pointed_bar_part_in_place(cx: &mut TestAppContext) {
+    let (_fixture, cx) = a_day_of_two_games(cx);
+    let below = cx.debug_bounds("chart-part-0").unwrap();
+    let above = cx.debug_bounds("chart-part-1").unwrap();
+    hover(cx, above.center());
+    wait(cx, motion::TOOLTIP_DELAY);
+    let orbite = cx.debug_bounds("tooltip").expect("infobulle affichée");
+
+    // Entre les deux morceaux, elle reste celle d'un morceau.
+    hover(cx, point(below.center().x, below.top() - px(1.)));
+    let gap = cx.debug_bounds("tooltip").expect("infobulle affichée");
+    assert_eq!(gap.size.height, orbite.size.height);
+
+    hover(cx, below.center());
+    let alderia = cx.debug_bounds("tooltip").expect("infobulle affichée");
+    assert!(alderia.size.width > orbite.size.width);
+    assert_eq!(alderia.top_right(), orbite.top_right());
+    wait(cx, motion::TOOLTIP_DELAY * 2);
+    assert_eq!(cx.debug_bounds("tooltip"), Some(alderia));
+
+    // Sous la barre, le nom du jour rend le texte du jour entier.
+    hover(cx, point(below.center().x, below.bottom() + px(12.)));
+    let day = cx.debug_bounds("tooltip").expect("infobulle affichée");
+    assert!(day.size.width > alderia.size.width);
+    assert_eq!(day.top_right(), alderia.top_right());
+}

@@ -180,6 +180,7 @@ pub(super) fn split_bar(
         .map(|(k, (piece, h))| {
             let bar = div()
                 .id(("chart-part", k))
+                .debug_selector(move || format!("chart-part-{k}"))
                 .flex_none()
                 .h(px(h))
                 .bg(piece.fill)
