@@ -1053,6 +1053,7 @@ fn the_cover_file_follows_the_data(cx: &mut TestAppContext) {
     assert_eq!(file(cx), Some(covers.join("1-1000.jpg")));
 }
 
+mod chart_tooltip;
 mod export;
 mod update;
 mod wipe;

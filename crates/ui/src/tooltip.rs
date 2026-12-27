@@ -15,7 +15,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyView, App, AppContext as _, Bounds, BoxShadow, Context, Div, Font, FontFeatures, FontStyle,
-    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
+    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render,
     SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, TextRun, Window, canvas,
     div, point, px, relative,
 };
@@ -149,9 +149,11 @@ fn wrapped_lines(window: &Window, text: &SharedString, size: Pixels, width: Pixe
         .unwrap_or(1)
 }
 
-/// Donne à `element` une infobulle ancrée. `text` décide, au moment d'ouvrir
-/// l'infobulle, du texte à dire (ou de rien dire) selon les bornes de
-/// l'élément.
+/// Donne à `element` une infobulle ancrée. `text` décide, à chaque image où
+/// l'infobulle est ouverte, du texte à dire (ou de rien dire) selon les bornes
+/// de l'élément : un élément fait de plusieurs parties n'a qu'une infobulle,
+/// qui suit le pointeur de l'une à l'autre si chaque partie se redessine au
+/// survol. L'infobulle ouverte garde le `text` de son ouverture.
 pub fn with_tooltip(
     element: Stateful<Div>,
     anchor: Anchor,
@@ -159,49 +161,52 @@ pub fn with_tooltip(
 ) -> Stateful<Div> {
     let own = BoundsCell::default();
     let measuring = measure(&own);
+    let frame = Rc::new(move |window: &Window| {
+        let bounds = own.get()?;
+        let text = text(window, bounds)?;
+        let floor = anchor
+            .below
+            .as_ref()
+            .and_then(|b| b.get())
+            .unwrap_or(bounds);
+        let place = match anchor.beside.as_ref().and_then(|b| b.get()) {
+            Some(menu) => Place::Beside(menu),
+            None => Place::Below {
+                floor,
+                align: anchor.align,
+            },
+        };
+        Some(Frame::placed(text, bounds, place, window))
+    });
     element
         .relative()
         .child(measuring)
         .tooltip_show_delay(motion::TOOLTIP_DELAY)
         .tooltip(move |window: &mut Window, cx: &mut App| -> AnyView {
-            let placed = own.get().and_then(|bounds| {
-                let text = text(window, bounds)?;
-                let floor = anchor
-                    .below
-                    .as_ref()
-                    .and_then(|b| b.get())
-                    .unwrap_or(bounds);
-                let place = match anchor.beside.as_ref().and_then(|b| b.get()) {
-                    Some(menu) => Place::Beside(menu),
-                    None => Place::Below {
-                        floor,
-                        align: anchor.align,
-                    },
-                };
-                Some(Tooltip::placed(text, bounds, place, window, cx))
-            });
-            match placed {
-                Some(tooltip) => cx.new(|_| tooltip).into(),
-                None => cx.new(|_| NoTooltip).into(),
-            }
+            let tooltip = Tooltip {
+                frame: frame.clone(),
+                // GPUI pose le point à 1 px du curseur et l'y laisse.
+                origin: window.mouse_position() + point(px(1.), px(1.)),
+            };
+            cx.new(|_| tooltip).into()
         })
 }
 
-/// Infobulle vide : rien ne s'affiche, ni cadre ni ombre.
-struct NoTooltip;
+/// Le cadre à dessiner ; aucun : rien ne s'affiche, ni cadre ni ombre.
+type FrameFn = Rc<dyn Fn(&Window) -> Option<Frame>>;
 
-impl Render for NoTooltip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-    }
+struct Tooltip {
+    frame: FrameFn,
+    /// Le point que GPUI a posé contre le curseur à l'ouverture.
+    origin: Point<Pixels>,
 }
 
-pub struct Tooltip {
+/// Le cadre de l'infobulle, dans la fenêtre.
+struct Frame {
     text: SharedString,
     width: Pixels,
-    /// Décalage du cadre depuis le point que GPUI pose contre le curseur.
-    dx: Pixels,
-    dy: Pixels,
+    left: Pixels,
+    top: Pixels,
 }
 
 /// Où se pose le cadre.
@@ -236,15 +241,8 @@ fn top_of(floor_bottom: Pixels, element_top: Pixels, height: Pixels, window: Pix
     }
 }
 
-impl Tooltip {
-    fn placed(
-        text: SharedString,
-        element: Bounds<Pixels>,
-        place: Place,
-        window: &Window,
-        cx: &App,
-    ) -> Tooltip {
-        let _ = cx;
+impl Frame {
+    fn placed(text: SharedString, element: Bounds<Pixels>, place: Place, window: &Window) -> Frame {
         let frame = space::S2 * 2. + px(2.);
         let width =
             (text_width(window, &text, type_size::SMALL, FontWeight::NORMAL) + frame + px(1.))
@@ -275,27 +273,26 @@ impl Tooltip {
                 (beside_left(menu, width, viewport.width), top)
             }
         };
-        // GPUI pose le point à 1 px du curseur.
-        let origin = window.mouse_position() + point(px(1.), px(1.));
-        Tooltip {
+        Frame {
             text,
             width,
-            dx: left - origin.x,
-            dy: top - origin.y,
+            left,
+            top,
         }
     }
 }
 
 impl Render for Tooltip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = Appearance::colors(cx);
-        div().relative().size_0().child(
+        let frame = (self.frame)(window);
+        div().relative().size_0().children(frame.map(|frame| {
             div()
                 .debug_selector(|| "tooltip".to_owned())
                 .absolute()
-                .left(self.dx)
-                .top(self.dy)
-                .w(self.width)
+                .left(frame.left - self.origin.x)
+                .top(frame.top - self.origin.y)
+                .w(frame.width)
                 .px(space::S2)
                 .py(space::S1)
                 .rounded(radius::MD)
@@ -313,8 +310,8 @@ impl Render for Tooltip {
                     spread_radius: px(0.),
                     inset: false,
                 }])
-                .child(self.text.clone()),
-        )
+                .child(frame.text)
+        }))
     }
 }
 

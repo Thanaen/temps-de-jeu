@@ -219,7 +219,7 @@ function splitBar(T, d, i, split, capW, barH, hot) {
   const C = T.color;
   const { own, folded, rest } = daySegments(d, i, split);
   const parts = [...own.map((p) => ({ ...p, title: `${games[p.game].name}${NB}: ${dur(p.min)}` })), ...(rest > 0.5 ? [{ game: null, min: rest, title: `${restName(folded, own.length === 0)}${NB}: ${dur(rest)}` }] : [])];
-  // Une barre courte ne grandit pas : elle garde ses premiers jeux et réunit les suivants en un segment gris, sans infobulle à lui.
+  // Une barre courte ne grandit pas : elle garde ses premiers jeux et réunit les suivants en un segment gris, sans texte à lui dans l’infobulle.
   const fit = Math.max(1, Math.floor((barH + SEG_GAP) / (3 + SEG_GAP)));
   if (parts.length > fit) { const rest = parts.splice(fit - 1); parts.push({ game: null, min: rest.reduce((a, p) => a + p.min, 0), title: '' }); }
   // 3 px par segment d'abord, puis le reste au prorata (plus forts restes) : les segments font exactement la barre, jamais plus.

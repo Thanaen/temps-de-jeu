@@ -39,7 +39,7 @@ use crate::focus::focus_ring;
 use crate::i18n::{I18n, Template, Text};
 use crate::text::small;
 use crate::theme::{Colors, radius, size, space, type_size};
-use crate::tooltip::{Align, Anchor, BoundsCell, measure, with_tooltip};
+use crate::tooltip::{Anchor, with_tooltip};
 
 /// Un jour du graphique.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -338,33 +338,29 @@ fn column(
         .items_center()
         .gap(space::S1);
     if let Some(active) = slot.active {
+        let h = bar_height(active, scale, height);
+        let tip = SharedString::from(column_text(slot, chart.period, active, i18n, false));
+        let bar = if slot.parts.is_empty() {
+            column = with_tooltip(column, Anchor::start(), move |_, _| Some(tip.clone()));
+            bar(slot, active, h, colors)
+        } else {
+            let (bar, parts) = split_bar(slot, h, i18n, colors);
+            // Du côté du milieu du graphique, pour ne pas en sortir.
+            let anchor = if 2 * index + 1 > chart.columns.len() {
+                Anchor::end()
+            } else {
+                Anchor::start()
+            };
+            // Une seule infobulle pour la colonne : deux, l'une dans l'autre,
+            // s'ouvriraient chacune à son heure et se remplaceraient.
+            column = with_tooltip(column, anchor, move |window, _| {
+                Some(parts.at(window.mouse_position()).unwrap_or(tip.clone()))
+            });
+            bar
+        };
         plot = plot
             .child(value(slot, active, rounded, i18n, colors, index))
-            .child({
-                let h = bar_height(active, scale, height);
-                if slot.parts.is_empty() {
-                    bar(slot, active, h, colors)
-                } else {
-                    // Les infobulles des morceaux passent sous la colonne, du
-                    // côté du milieu du graphique pour ne pas en sortir.
-                    let floor = BoundsCell::default();
-                    column = column.relative().child(measure(&floor));
-                    let anchor = Anchor {
-                        align: if 2 * index + 1 > chart.columns.len() {
-                            Align::End
-                        } else {
-                            Align::Start
-                        },
-                        below: Some(floor),
-                        beside: None,
-                    };
-                    split_bar(slot, h, &anchor, i18n, colors)
-                }
-                .w_full()
-                .max_w(chart.bar_max_width)
-            });
-        let tip = SharedString::from(column_text(slot, chart.period, active, i18n, false));
-        column = with_tooltip(column, Anchor::start(), move |_, _| Some(tip.clone()));
+            .child(bar.w_full().max_w(chart.bar_max_width));
         if let Some(select) = &chart.select {
             let focus = select.focus[index].clone().tab_stop(slot.selected);
             let ring = focus_ring(colors, colors.bg_app);
