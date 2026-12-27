@@ -5,13 +5,15 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
-use gpui::{Div, InteractiveElement, ParentElement, Rgba, SharedString, Styled, div, px};
+use gpui::{
+    Div, InteractiveElement, ParentElement, Pixels, Point, Rgba, SharedString, Styled, div, px,
+};
 use tdj_store::{GameId, GameTotal};
 
 use super::ChartColumn;
 use crate::i18n::{Counted, I18n, Template};
 use crate::theme::{Colors, radius};
-use crate::tooltip::{Anchor, with_tooltip};
+use crate::tooltip::{BoundsCell, measure};
 
 /// Un morceau de barre : un jeu de la liste, ou les autres jeux du jour
 /// réunis, en gris.
@@ -34,10 +36,8 @@ const AXIS: f32 = 1.;
 const TODAY_MARK: f32 = 3.;
 /// … et son écart avec l'axe.
 const TODAY_MARK_GAP: f32 = 2.;
-/// Le groupe de survol des morceaux d'une barre.
-const BAR_GROUP: &str = "chart-bar";
-/// L'opacité des autres morceaux quand un morceau est survolé.
-const PART_DIMMED: f32 = 0.4;
+/// L'opacité du morceau survolé.
+const PART_HOVERED: f32 = 0.7;
 
 /// Les morceaux d'un jour : un par jeu de la liste (`week[..shown]`, du plus
 /// joué de la semaine en bas), puis les autres jeux du jour en un seul
@@ -104,7 +104,7 @@ pub(super) fn part_text(part: &BarPart, i18n: &I18n, spoken: bool) -> String {
 }
 
 /// Un morceau tel qu'il se dessine ; `tip` vide : celui qui réunit ce qui
-/// ne tenait pas, sans infobulle à lui (celle de la colonne dit tout).
+/// ne tenait pas, sans texte à lui (celui du jour dit tout).
 #[derive(Debug, PartialEq)]
 struct Piece {
     fill: Rgba,
@@ -159,46 +159,61 @@ fn heights(actives: &[Duration], height: f32) -> Vec<f32> {
     heights.iter().map(|h| h + PART_MIN).collect()
 }
 
+/// Le texte de chaque morceau d'une barre, et où il se pointe.
+pub(super) struct PartTips(Vec<(BoundsCell, SharedString)>);
+
+impl PartTips {
+    /// Le texte du morceau sous `pointer`. L'écart au-dessus d'un morceau
+    /// compte pour lui, pour que rien d'autre ne passe entre deux morceaux.
+    pub(super) fn at(&self, pointer: Point<Pixels>) -> Option<SharedString> {
+        self.0.iter().find_map(|(cell, tip)| {
+            let mut part = cell.get()?;
+            part.origin.y -= px(PART_GAP);
+            part.size.height += px(PART_GAP);
+            part.contains(&pointer).then(|| tip.clone())
+        })
+    }
+}
+
 /// Une barre découpée par jeu, de bas en haut, chaque morceau à la couleur
-/// de son jeu. Le morceau survolé garde sa couleur, les autres pâlissent, et
-/// son infobulle se pose à `anchor` (sous la colonne, pour ne cacher aucune
-/// valeur). Aujourd'hui, un trait d'accent sous l'axe.
+/// de son jeu, et leurs textes pour l'infobulle de la colonne. Le morceau
+/// survolé s'estompe. Aujourd'hui, un trait d'accent sous l'axe.
 pub(super) fn split_bar(
     slot: &ChartColumn,
     height: f32,
-    anchor: &Anchor,
     i18n: &I18n,
     colors: &Colors,
-) -> Div {
+) -> (Div, PartTips) {
     let pieces = pieces(&slot.parts, height, i18n, colors.data_bar);
     let actives: Vec<Duration> = pieces.iter().map(|piece| piece.active).collect();
     let top = pieces.len() - 1;
-    let bars = pieces
+    let mut tips = Vec::new();
+    let bars: Vec<_> = pieces
         .into_iter()
         .zip(heights(&actives, height))
         .enumerate()
         .map(|(k, (piece, h))| {
-            let bar = div()
+            let measuring = piece.tip.map(|tip| {
+                let bounds = BoundsCell::default();
+                let measuring = measure(&bounds);
+                tips.push((bounds, SharedString::from(tip)));
+                measuring
+            });
+            div()
                 .id(("chart-part", k))
                 .debug_selector(move || format!("chart-part-{k}"))
                 .flex_none()
                 .h(px(h))
                 .bg(piece.fill)
-                .group_hover(BAR_GROUP, |bar| bar.opacity(PART_DIMMED))
-                .hover(|bar| bar.opacity(1.))
+                .relative()
+                .children(measuring)
+                .hover(|bar| bar.opacity(PART_HOVERED))
                 .when(k == top, |bar| {
                     bar.rounded_tl(radius::SM).rounded_tr(radius::SM)
-                });
-            match piece.tip {
-                Some(tip) => {
-                    let tip = SharedString::from(tip);
-                    with_tooltip(bar, anchor.clone(), move |_, _| Some(tip.clone()))
-                }
-                None => bar,
-            }
-        });
-    div()
-        .group(BAR_GROUP)
+                })
+        })
+        .collect();
+    let bar = div()
         .relative()
         .flex()
         .flex_col_reverse()
@@ -214,7 +229,8 @@ pub(super) fn split_bar(
                     .h(px(TODAY_MARK))
                     .bg(colors.accent),
             )
-        })
+        });
+    (bar, PartTips(tips))
 }
 
 #[cfg(test)]
