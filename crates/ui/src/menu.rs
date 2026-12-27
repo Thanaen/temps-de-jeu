@@ -19,7 +19,7 @@ use gpui::{
 };
 
 use crate::icon::Icon;
-use crate::name::{NameStyle, menu_label};
+use crate::name::{NameStyle, line, menu_label};
 use crate::shell::{FocusNext, FocusPrevious};
 use crate::theme::{Colors, radius, space, type_size};
 use crate::tooltip::{Anchor, BoundsCell, measure_bordered, with_tooltip};
@@ -46,8 +46,9 @@ pub struct Item {
     /// En `danger` : ce qui supprime.
     pub danger: bool,
     /// Ce que l'entrée explique en infobulle (« Ce n'est pas un jeu »,
-    /// « Supprimer le jeu ») ; sans elle, l'infobulle donne le nom entier
-    /// quand le libellé est coupé, et seulement alors.
+    /// « Supprimer le jeu »), sur toute l'entrée : son libellé n'a alors pas
+    /// la sienne, et `name` n'y sert pas. Sans elle, l'infobulle donne le nom
+    /// entier quand le libellé est coupé, et seulement alors.
     pub tip: Option<String>,
     /// Le nom que l'infobulle donne quand le libellé est coupé : le jeu seul
     /// de « Séparer Prototype Lumen ». Le libellé entier, sans lui.
@@ -319,21 +320,28 @@ fn item_element(
     let label_selector = format!("{selector}-label");
     let icon_selector = format!("{selector}-icon");
     let label = SharedString::from(item.label.clone());
-    let text = menu_label(
-        (item.id.clone(), "label"),
-        &item.label,
-        item.name.as_deref().unwrap_or(&item.label),
-        NameStyle {
-            size: type_size::SMALL,
-            weight: FontWeight::MEDIUM,
-            color,
-            // Le libellé occupe toute la hauteur de l'entrée : l'infobulle
-            // d'un nom coupé, posée à côté du menu, s'aligne sur le haut de
-            // l'entrée.
-            line_height: ITEM_HEIGHT / type_size::SMALL,
-        },
-        menu,
-    )
+    let style = NameStyle {
+        size: type_size::SMALL,
+        weight: FontWeight::MEDIUM,
+        color,
+        // Le libellé occupe toute la hauteur de l'entrée : l'infobulle
+        // d'un nom coupé, posée à côté du menu, s'aligne sur le haut de
+        // l'entrée.
+        line_height: ITEM_HEIGHT / type_size::SMALL,
+    };
+    // L'explication couvre toute l'entrée : une infobulle sur le libellé la
+    // masquerait (voir `with_tooltip`).
+    let text = if item.tip.is_some() {
+        line((item.id.clone(), "label"), label.clone(), style)
+    } else {
+        menu_label(
+            (item.id.clone(), "label"),
+            &item.label,
+            item.name.as_deref().unwrap_or(&item.label),
+            style,
+            menu,
+        )
+    }
     .debug_selector(move || label_selector.clone());
     let row = div()
         .id(item.id)

@@ -667,6 +667,31 @@ fn a_menu_tooltip_sits_8_px_left_of_the_menu_border(cx: &mut TestAppContext) {
     assert_eq!(tooltip.top(), entry.top());
 }
 
+/// « Ce n'est pas un jeu » et « Supprimer le jeu » donnent leur explication
+/// au survol de leur libellé, qui occupe presque toute l'entrée, et pas
+/// seulement de leur icône.
+#[gpui::test]
+fn an_explained_entry_shows_its_tip_over_its_label(cx: &mut TestAppContext) {
+    let (_fixture, cx, _) = open(cx);
+    for (entry, tip) in [
+        ("menu-not-game", "infobulle de « Ce n'est pas un jeu »"),
+        ("menu-delete", "infobulle de « Supprimer le jeu »"),
+    ] {
+        click(cx, "game-more");
+        let row = cx.debug_bounds(entry).unwrap();
+        let label = Box::leak(format!("{entry}-label").into_boxed_str());
+        let label = cx.debug_bounds(label).unwrap();
+        cx.simulate_mouse_move(label.center(), None, Modifiers::none());
+        wait(crate::theme::motion::TOOLTIP_DELAY * 2, cx);
+        redraw(cx);
+        let menu = cx.debug_bounds("game-menu").unwrap();
+        let shown = cx.debug_bounds("tooltip").expect(tip);
+        assert_eq!(shown.right() + gpui::px(8.), menu.left(), "{tip}");
+        assert_eq!(shown.top(), row.top(), "{tip}");
+        key(cx, "escape");
+    }
+}
+
 /// Le titre d'un menu et celui de « Fusionner avec… » commencent dans la
 /// colonne des icônes et des jaquettes en dessous.
 #[gpui::test]
