@@ -4,7 +4,7 @@ FR-031, US 7 scénario 1 : toutes les sessions avec les champs de l'entité Sess
 
 ## CSV
 
-Deux fichiers, pour garder un tableau simple par fichier : `temps-de-jeu-sessions.csv` et `temps-de-jeu-temps-anterieur.csv`. UTF-8 avec BOM (ouverture correcte dans un tableur), séparateur virgule, en-têtes en anglais.
+Un tableau simple par fichier : `temps-de-jeu-sessions.csv` et `temps-de-jeu-temps-anterieur.csv`, et `temps-de-jeu-amis.csv` si des amis ont été vus ([002-amis-de-jeu](../../002-amis-de-jeu/data-model.md)). UTF-8 avec BOM (ouverture correcte dans un tableur), séparateur virgule, en-têtes en anglais.
 
 `temps-de-jeu-sessions.csv` :
 
@@ -21,6 +21,8 @@ Deux fichiers, pour garder un tableau simple par fichier : `temps-de-jeu-session
 
 `temps-de-jeu-temps-anterieur.csv` : `game`, `launcher`, `total_seconds`, `imported_at`.
 
+`temps-de-jeu-amis.csv`, une ligne par ami et par session : `game`, `start` (celui de la session), `friend`, `launcher`, `external_id`, `together_seconds`, `possible_seconds`.
+
 ## JSON
 
 Un fichier `temps-de-jeu.json` :
@@ -36,7 +38,9 @@ Un fichier `temps-de-jeu.json` :
   "sessions": [
     {"game_id": 12, "start": "…", "end": "…", "local_date": "2026-12-06",
      "active_seconds": 5390, "launched_seconds": 6098,
-     "detection": "launcher:steam", "precision": "full"}
+     "detection": "launcher:steam", "precision": "full",
+     "friends": [{"launcher": "steam", "external_id": "7656…", "name": "Ada",
+                  "together_seconds": 5100, "possible_seconds": 0}]}
   ],
   "prior_time": [
     {"game_id": 12, "launcher": "steam", "total_seconds": 151200, "imported_at": "…"}
