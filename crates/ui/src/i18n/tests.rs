@@ -215,6 +215,7 @@ fn templates() -> Vec<Template<'static>> {
         },
         Template::SettingsExportDoneCsv {
             folder: "Documents",
+            count: "3",
         },
         Template::SettingsExportFailed {
             folder: "Documents",

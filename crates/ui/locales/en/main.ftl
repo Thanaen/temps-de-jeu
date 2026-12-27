@@ -522,7 +522,7 @@ settings-export-json-aria = Export history as JSON
 # The button that confirms the chosen folder, in the system picker.
 settings-export-pick = Export here
 settings-export-done-json = History exported to { $folder }: { $file }.
-settings-export-done-csv = History exported to { $folder }: 2 CSV files.
+settings-export-done-csv = History exported to { $folder }: { $count } CSV files.
 settings-export-failed = The history couldn’t be written to { $folder }: nothing was exported.
 settings-export-unreadable = The history couldn’t be read: nothing was exported.
 settings-export-no-picker = The folder picker couldn’t open: nothing was exported.

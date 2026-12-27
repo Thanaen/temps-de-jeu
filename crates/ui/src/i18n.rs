@@ -448,7 +448,8 @@ templates! {
         /// Après un export : `folder` est le nom du dossier choisi, `file`
         /// celui du fichier écrit.
         SettingsExportDoneJson { folder, file } => "settings-export-done-json",
-        SettingsExportDoneCsv { folder } => "settings-export-done-csv",
+        /// `count` : le nombre de fichiers écrits, deux au moins.
+        SettingsExportDoneCsv { folder, count } => "settings-export-done-csv",
         SettingsExportFailed { folder } => "settings-export-failed",
         /// « Corriger Astérie » : le « … » de la fiche, lu (DESIGN.md, règle 21).
         GameCorrectAria { name } => "game-correct-aria",

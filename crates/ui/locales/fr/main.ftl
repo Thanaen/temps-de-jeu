@@ -531,7 +531,7 @@ settings-export-json-aria = Exporter l’historique en JSON
 # Le bouton qui valide le dossier choisi, dans le sélecteur du système.
 settings-export-pick = Exporter ici
 settings-export-done-json = Historique exporté dans { $folder } : { $file }.
-settings-export-done-csv = Historique exporté dans { $folder } : 2 fichiers CSV.
+settings-export-done-csv = Historique exporté dans { $folder } : { $count } fichiers CSV.
 settings-export-failed = L’historique n’a pas pu être écrit dans { $folder } : rien n’a été exporté.
 settings-export-unreadable = L’historique n’a pas pu être lu : rien n’a été exporté.
 settings-export-no-picker = La fenêtre de choix du dossier n’a pas pu s’ouvrir : rien n’a été exporté.
