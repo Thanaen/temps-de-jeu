@@ -17,6 +17,7 @@ use super::model::{HistoryView, View};
 use super::*;
 use crate::commands::Commands;
 use crate::feed::{FeedEvent, FeedHandle};
+use crate::screens::testing::{frame_timings, setting};
 
 const SATURDAY: Date = date(2026, 12, 5);
 
@@ -665,4 +666,46 @@ fn tab_to_the_year_expander_brings_it_into_view(cx: &mut TestAppContext) {
     assert!(tab_to(cx, &expander));
     cx.run_until_parked();
     assert!(!below(cx), "le bouton est revenu à l'écran");
+}
+
+/// Le coût d'une image de l'Historique selon le nombre de jeux joués dans
+/// l'année (docs/perf/historique.md) : le mois, puis l'année repliée et
+/// dépliée. Ignoré par défaut :
+/// `cargo test --release -p tdj-ui --lib bench_history -- --ignored --nocapture`.
+/// `TDJ_BENCH_GAMES` (300) et `TDJ_BENCH_FRAMES` (30) règlent la taille.
+#[gpui::test]
+#[ignore = "banc"]
+fn bench_history(cx: &mut TestAppContext) {
+    let games = setting("TDJ_BENCH_GAMES", 300);
+    let frames = setting("TDJ_BENCH_FRAMES", 30);
+    // Un jeu par jour en remontant depuis aujourd'hui, jusqu'au 1er janvier
+    // (339 jours) ; au-delà, plusieurs jeux partagent un jour.
+    let played: Vec<(String, String)> = (0..games)
+        .map(|n| {
+            let day = SATURDAY - jiff::ToSpan::days((n % 339) as i64);
+            (format!("Astérie {n:04}"), format!("{day}T18:00:00"))
+        })
+        .collect();
+    let sessions: Vec<(&str, &str, i64)> = played
+        .iter()
+        .enumerate()
+        .map(|(n, (name, start))| (name.as_str(), start.as_str(), 30 + (n % 90) as i64))
+        .collect();
+    let (fixture, cx) = open(cx, SATURDAY_EVENING, &sessions);
+    println!("{games} jeux joués en 2026");
+    println!("mois : {}", frame_timings(frames, cx));
+    fixture
+        .history
+        .update(cx, |history, cx| history.show(View::Year, cx));
+    cx.run_until_parked();
+    assert_eq!(shown_screen(&fixture, cx).games.len(), games);
+    println!("année repliée : {}", frame_timings(frames, cx));
+    // En release, GPUI ne garde pas les sélecteurs de débogage : pas de
+    // clic par `click`, on déplie comme le fait le bouton.
+    fixture.history.update(cx, |history, cx| {
+        history.expanded = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    println!("année dépliée : {}", frame_timings(frames, cx));
 }
