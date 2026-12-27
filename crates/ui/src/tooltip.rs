@@ -153,7 +153,9 @@ fn wrapped_lines(window: &Window, text: &SharedString, size: Pixels, width: Pixe
 /// l'infobulle est ouverte, du texte à dire (ou de rien dire) selon les bornes
 /// de l'élément : un élément fait de plusieurs parties n'a qu'une infobulle,
 /// qui suit le pointeur de l'une à l'autre si chaque partie se redessine au
-/// survol. L'infobulle ouverte garde le `text` de son ouverture.
+/// survol. L'infobulle ouverte garde le `text` de son ouverture. GPUI ne
+/// montre que l'infobulle la plus intérieure : une partie qui a la sienne
+/// masque celle de l'élément, même quand elle ne dit rien.
 pub fn with_tooltip(
     element: Stateful<Div>,
     anchor: Anchor,

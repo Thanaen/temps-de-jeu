@@ -116,7 +116,11 @@ pub fn menu_label(
 }
 
 /// Le texte sur une ligne, coupé par la fin.
-fn line(id: impl Into<ElementId>, shown: SharedString, style: NameStyle) -> Stateful<Div> {
+pub(crate) fn line(
+    id: impl Into<ElementId>,
+    shown: SharedString,
+    style: NameStyle,
+) -> Stateful<Div> {
     div()
         .id(id)
         .flex_1()
