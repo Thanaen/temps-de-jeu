@@ -40,4 +40,4 @@ Le temps actif acquis de la session depuis le relevé précédent va aux amis du
 | Relance qui rejoint une session (#110) | Les temps s'additionnent |
 | Fusionner ou séparer des jeux | Rien à faire : les amis suivent les sessions |
 | Tout effacer | Les deux tables sont vidées |
-| Copie du build perso | Faite sans les deux tables, puis récrite pour n'en laisser aucun octet |
+| Copie du build perso | `name` et `external_id` y deviennent « ami » et le numéro de la ligne, puis la copie est récrite pour n'en laisser aucun octet. Les temps restent |

@@ -51,7 +51,7 @@ L'export garde un seul contrat, celui de la v1 : [export.md](../001-suivi-temps-
 | --- | --- |
 | `core` | `friends.rs` : `Place`, `Tie::between` (la règle « ensemble »), `Reading` |
 | `platform` | `windows/steam.rs` : le relevé auprès de Steam |
-| `store` | `migrations/0005_friends.sql`, `friends.rs`, export, copie perso sans les amis |
+| `store` | `migrations/0005_friends.sql`, `friends.rs`, export, copie perso sans l'identité des amis |
 | `agent` | `friends.rs` : un relevé par minute dans un processus à part |
 | `app` | l'argument `--steam-friends` |
 | `ui` | `friends.rs` (« avec … » sur une session), `screens/game/friends.rs` (bloc « Amis ») |
@@ -62,6 +62,6 @@ La base, l'export et les écrans sont dans tous les builds. Seul le relevé dép
 
 | Écart | Pourquoi | Pourquoi pas plus simple |
 | --- | --- | --- |
-| III : l'app retient autre chose que « actif ou inactif », et sur d'autres personnes | C'est la demande | Le strict nécessaire : amis sur le même jeu seulement, un nom et un identifiant, jamais envoyés |
+| III : l'app retient autre chose que « actif ou inactif », et sur d'autres personnes | C'est la demande | Le strict nécessaire : amis sur le même jeu seulement, un nom et un identifiant, jamais envoyés (la copie perso les remplace par un numéro) |
 | IV : l'information vient du client Steam, pas d'une interface publique de l'OS | Ni l'OS ni les fichiers de Steam ne la donnent | Limité à l'essai ; la constitution doit changer avant une version publique |
 | V : Windows seulement | L'essai tourne sur la machine du mainteneur | Linux et macOS ont une bibliothèque équivalente, à essayer si l'essai est concluant |

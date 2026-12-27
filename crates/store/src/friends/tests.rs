@@ -256,7 +256,7 @@ fn the_export_names_the_friends_of_each_session() {
 
 #[cfg(feature = "perso")]
 #[test]
-fn perso_the_copy_sent_away_has_no_trace_of_friends() {
+fn perso_the_copy_sent_away_keeps_times_but_no_identity() {
     let mut h = history();
     let session = friday(&h);
     let friends = [friend("76561190000000009", "Adalovelace", Tie::Together)];
@@ -264,7 +264,7 @@ fn perso_the_copy_sent_away_has_no_trace_of_friends() {
         .add_friends(session, &reading(true, &friends), MIN)
         .unwrap();
     let copy = h._dir.path().join("copie.db");
-    crate::perso::copy_without_friends(&h._dir.path().join("t.db"), &copy).unwrap();
+    crate::perso::copy_with_anonymous_friends(&h._dir.path().join("t.db"), &copy).unwrap();
 
     let bytes = std::fs::read(&copy).unwrap();
     for trace in ["Adalovelace", "76561190000000009"] {
@@ -272,7 +272,14 @@ fn perso_the_copy_sent_away_has_no_trace_of_friends() {
     }
     assert_eq!(count(&h, "friend"), 1, "la base garde les siens");
     let copied = ReadStore::open(&copy).unwrap();
-    assert!(copied.game_detail(h.asterie).unwrap().is_some());
+    let seen = copied.game_friends(h.asterie).unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].name, "ami 1");
+    assert_eq!(
+        seen[0].together,
+        millis(MIN),
+        "le temps sert à juger l'essai"
+    );
 }
 
 /// Un jeu fusionné dans un autre répond aussi pour lui, dans les deux sens.

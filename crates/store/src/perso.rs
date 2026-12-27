@@ -27,24 +27,27 @@ pub fn installed() -> Option<(PathBuf, PathBuf)> {
         .then(|| (data.clone(), data.join(DIR)))
 }
 
-/// Copie cohérente de la base `database` dans `target`, sans les amis : ils
-/// ne quittent jamais la machine (specs/002-amis-de-jeu, FR-008). Faite par
-/// SQLite pendant que l'agent écrit, qui n'attend pas. La copie est récrite
-/// après le retrait : rien d'eux ne reste dans ses pages libres.
-pub fn copy_without_friends(database: &Path, target: &Path) -> crate::Result<()> {
+/// Copie cohérente de la base `database` dans `target`, où un numéro remplace
+/// le nom et l'identifiant de chaque ami : les temps servent à juger l'essai,
+/// l'identité ne quitte jamais la machine (specs/002-amis-de-jeu, FR-008).
+/// Faite par SQLite pendant que l'agent écrit, qui n'attend pas. La copie est
+/// récrite ensuite : aucun nom ne reste dans ses pages libres.
+pub fn copy_with_anonymous_friends(database: &Path, target: &Path) -> crate::Result<()> {
     let path = target
         .to_str()
         .ok_or_else(|| crate::Error::Io(std::io::Error::other("chemin de la copie illisible")))?;
     crate::ReadStore::open(database)?
         .connection()
         .execute("VACUUM INTO ?1", [path])?;
-    let stripped = rusqlite::Connection::open(target).and_then(|copy| {
-        copy.execute_batch("DELETE FROM session_friend; DELETE FROM friend; VACUUM;")
+    let masked = rusqlite::Connection::open(target).and_then(|copy| {
+        copy.execute_batch(
+            "UPDATE friend SET external_id = 'ami ' || id, name = 'ami ' || id; VACUUM;",
+        )
     });
-    if stripped.is_err() {
+    if masked.is_err() {
         let _ = std::fs::remove_file(target);
     }
-    Ok(stripped?)
+    Ok(masked?)
 }
 
 /// Le plus d'images jointes à un retour.

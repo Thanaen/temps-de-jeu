@@ -43,12 +43,12 @@ description: "Tâches de la fonctionnalité Amis de jeu"
 
 ## Phase 5 : User Story 3, ces données restent à moi (P1)
 
-**But** : les amis suivent leurs sessions et ne partent jamais seuls. **Test indépendant** : supprimer, annuler, exporter, tout effacer.
+**But** : les amis suivent leurs sessions, et leur identité ne part jamais seule. **Test indépendant** : supprimer, annuler, exporter, tout effacer.
 
 - [x] T014 [P] [US3] Additionner les amis de deux sessions réunies dans `crates/store/src/coalesce.rs`
 - [x] T015 [P] [US3] Oublier les amis que plus rien ne cite dans `crates/store/src/purge.rs`, et vider les tables dans `crates/store/src/wipe.rs`
 - [x] T016 [P] [US3] Exporter les amis dans `crates/store/src/export.rs`, selon `specs/001-suivi-temps-de-jeu/contracts/export.md`
-- [x] T017 [P] [US3] Retirer les amis de la copie du build perso dans `crates/store/src/perso.rs` et `crates/agent/src/perso/reports.rs`
+- [x] T017 [P] [US3] Remplacer noms et identifiants des amis par un numéro dans la copie du build perso dans `crates/store/src/perso.rs` et `crates/agent/src/perso/reports.rs`
 
 ## Phase 6 : Finitions
 

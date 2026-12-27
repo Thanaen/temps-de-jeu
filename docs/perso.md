@@ -12,7 +12,7 @@ Le mainteneur se sert de l'app au quotidien dans un build à part, qui se met à
 
 `crates/agent/src/perso/reports.rs` :
 
-- Une fois par jour, une copie de la base (`VACUUM INTO`) sans les amis de jeu, qui ne quittent jamais la machine, le journal de l'agent et `infos.json` (numéro de build, version, système) partent en un seul commit dans `donnees/` de la branche `main` du dépôt privé.
+- Une fois par jour, une copie de la base (`VACUUM INTO`) où un numéro remplace le nom et l'identifiant Steam des amis de jeu, qui ne quittent jamais la machine, le journal de l'agent et `infos.json` (numéro de build, version, système) partent en un seul commit dans `donnees/` de la branche `main` du dépôt privé.
 - Réglages gagne un champ « Envoyer un retour ». Le texte est déposé dans `perso/retours` du dossier de données ; l'agent en fait une issue du dépôt privé dans la minute, puis supprime le fichier.
 - Un retour peut porter jusqu'à 10 captures d'écran : « Coller une capture » prend l'image du presse-papiers, « Joindre une image… » une image du disque (PNG, JPEG, GIF, WebP, ou BMP converti en PNG ; 20 Mio au plus chacune). Chaque retour est un dossier `perso/retours/<heure>/` (le texte et les images), écrit sous un nom provisoire puis renommé d'un coup. L'agent écrit les images en un commit sous `retours/<heure>/` du dépôt privé avant d'ouvrir l'issue, qui les affiche par leur lien `?raw=true` : visible de qui peut lire le dépôt, et de personne d'autre. Une fois ce commit fait, le retour en garde la marque : un nouvel essai, si l'issue échoue, ne renvoie pas les images.
 - Le journal (`perso/agent.log`, 1 Mio au plus, puis `agent.log.1`) reçoit les erreurs de l'agent et ses paniques : l'agent n'a pas de sortie d'erreur visible.
@@ -25,7 +25,7 @@ Le mainteneur se sert de l'app au quotidien dans un build à part, qui se met à
 
 En essai dans ce build seulement ([specs/002-amis-de-jeu](../specs/002-amis-de-jeu/spec.md)) : pendant un jeu Steam, l'agent relève une fois par minute les amis présents dans la même partie. Cela ne passe pas par Internet et ne dépend ni de `perso.toml` ni de « Accès à Internet ».
 
-Pour savoir quels jeux sont couverts, comparer `session.placed_ms` à `active_ms` : la copie envoyée garde cette colonne, sans aucun nom.
+L'essai se juge sur la copie envoyée : elle garde le temps passé avec chaque ami (`session_friend`), sous le nom « ami 1 », « ami 2 », et `session.placed_ms`, à comparer à `active_ms` pour savoir quels jeux sont couverts. Un relevé faux ou manquant se signale par « Envoyer un retour ».
 
 ## Quand il ne se passe rien
 

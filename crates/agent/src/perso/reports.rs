@@ -163,12 +163,12 @@ impl Reports {
     }
 }
 
-/// La copie de la base à envoyer, sans les amis.
+/// La copie de la base à envoyer, sans l'identité des amis.
 fn snapshot(database: &Path, dir: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let path = dir.join(SNAPSHOT_FILE);
     let _ = std::fs::remove_file(&path);
-    tdj_store::perso::copy_without_friends(database, &path).map_err(|e| e.to_string())?;
+    tdj_store::perso::copy_with_anonymous_friends(database, &path).map_err(|e| e.to_string())?;
     Ok(path)
 }
 

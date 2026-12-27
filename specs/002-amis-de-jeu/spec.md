@@ -16,7 +16,7 @@ Tranchées sans question : le mainteneur a demandé une conception autonome.
 - Q : Où le montrer ? → R : Sur la session et sur la fiche du jeu, là où l'on cherche déjà « quand j'ai joué ». Pas d'écran « Amis ».
 - Q : Quel temps compter avec un ami ? → R : Le temps actif, comme partout ailleurs. Un ami n'a jamais plus de temps que la session.
 - Q : Un réglage ? → R : Pas pendant l'essai. Il est obligatoire avant une version publique.
-- Q : Que faire des amis dans la copie quotidienne du build perso ? → R : Les retirer. Ce sont les données d'autres personnes.
+- Q : Que faire des amis dans la copie quotidienne du build perso ? → R : Garder les temps, qui servent à juger l'essai, et remplacer chaque nom et identifiant par un numéro. L'identité d'autres personnes n'a pas à partir.
 
 ## Scénarios utilisateur et tests *(obligatoire)*
 
@@ -64,7 +64,7 @@ J'ouvre un jeu ou un jour passé, et je lis avec qui j'y étais.
 2. **Quand** plus aucune session ne cite un ami, **alors** son nom disparaît de la base.
 3. **Quand** je choisis « Tout effacer », **alors** il ne reste aucun ami.
 4. **Quand** j'exporte, **alors** les amis de chaque session y sont, le certain séparé du possible.
-5. **Quand** le build perso envoie sa copie quotidienne de la base, **alors** elle ne contient aucun ami.
+5. **Quand** le build perso envoie sa copie quotidienne de la base, **alors** elle donne les temps passés avec « ami 1 », « ami 2 », sans aucun nom ni identifiant Steam.
 
 ### Cas limites
 
@@ -89,7 +89,7 @@ J'ouvre un jeu ou un jour passé, et je lis avec qui j'y étais.
 - **FR-005** : Un relevé NE DOIT ni bloquer ni arrêter le suivi du temps, ni ouvrir ou lire le jeu.
 - **FR-006** : Un ami qui n'est pas sur le jeu en cours NE DOIT laisser aucune trace, journal compris.
 - **FR-007** : Les amis DOIVENT suivre leurs sessions : suppression, annulation, relance, fusion et séparation de jeux, « Tout effacer », export.
-- **FR-008** : Les amis NE DOIVENT quitter la machine que par un export demandé par l'utilisateur.
+- **FR-008** : Le nom et l'identifiant d'un ami NE DOIVENT quitter la machine que par un export demandé par l'utilisateur.
 - **FR-009** : Le temps entre deux relevés NE DOIT être attribué que si les deux sont assez proches (150 s au plus) ; sinon il n'est attribué à personne.
 - **FR-010** : La fiche d'un jeu DOIT donner, pour chaque ami, le nombre de sessions et le temps ; la fiche et l'Historique DOIVENT nommer les amis certains de chaque session, ou les compter au-delà de trois.
 - **FR-011** : Le système DOIT retenir si Steam a dit où était l'utilisateur, pour savoir quels jeux sont couverts.
