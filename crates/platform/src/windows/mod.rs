@@ -8,8 +8,10 @@
 #![allow(unsafe_code)]
 
 mod processes;
+mod steam;
 
 pub use processes::WindowsProcesses;
+pub use steam::read_friends;
 
 use std::ffi::c_void;
 use std::io;

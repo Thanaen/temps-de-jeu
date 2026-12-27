@@ -8,7 +8,9 @@ use crate::write::close_prior_time;
 use crate::{ReadStore, Result, Store};
 
 /// Les tables vidées, des feuilles vers le jeu, pour les clés étrangères.
-const WIPED: [&str; 6] = [
+const WIPED: [&str; 8] = [
+    "session_friend",
+    "friend",
     "session",
     "prior_time",
     "game_metadata",

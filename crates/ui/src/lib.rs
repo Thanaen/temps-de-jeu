@@ -29,6 +29,7 @@ pub mod env;
 pub mod feed;
 mod focus;
 mod fonts;
+mod friends;
 pub mod i18n;
 mod icon;
 mod instance;

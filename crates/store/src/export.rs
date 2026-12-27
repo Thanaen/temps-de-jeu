@@ -29,6 +29,8 @@ const JSON_FILE: &str = "temps-de-jeu.json";
 const SESSIONS_CSV_FILE: &str = "temps-de-jeu-sessions.csv";
 /// Fichier CSV des temps d'avant le suivi.
 const PRIOR_TIME_CSV_FILE: &str = "temps-de-jeu-temps-anterieur.csv";
+/// Fichier CSV des amis, écrit s'il y en a.
+const FRIENDS_CSV_FILE: &str = "temps-de-jeu-amis.csv";
 
 /// Version du format JSON : elle augmente à chaque changement incompatible.
 const JSON_VERSION: u32 = 1;
@@ -36,7 +38,7 @@ const JSON_VERSION: u32 = 1;
 /// Les deux formats de l'export (contracts/export.md).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
-    /// Deux fichiers : les sessions, et les temps d'avant le suivi.
+    /// Les sessions et les temps d'avant le suivi, et les amis s'il y en a.
     Csv,
     /// Un fichier.
     Json,
@@ -78,6 +80,17 @@ struct ExportedSession {
     detection: String,
     /// `full` ou `degraded`.
     precision: String,
+    /// Les amis vus pendant la session, du plus présent au moins présent.
+    friends: Vec<ExportedFriend>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ExportedFriend {
+    launcher: String,
+    external_id: String,
+    name: String,
+    together_ms: i64,
+    possible_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,9 +161,10 @@ impl ReadStore {
     }
 
     fn exported_sessions(&self) -> Result<Vec<ExportedSession>> {
+        let mut friends = self.exported_friends()?;
         let mut statement = self.conn.prepare(&format!(
             "SELECT t.id, s.started_at, s.ended_at, s.utc_offset_min, s.local_date,
-                    s.active_ms, s.launched_ms, s.detection, s.precision
+                    s.active_ms, s.launched_ms, s.detection, s.precision, s.id
              {COUNTED_FROM} AND {VISIBLE}
              ORDER BY s.started_at, s.id"
         ))?;
@@ -165,9 +179,38 @@ impl ReadStore {
                 launched_ms: row.get(6)?,
                 detection: row.get(7)?,
                 precision: row.get(8)?,
+                friends: friends.remove(&row.get(9)?).unwrap_or_default(),
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Les amis de chaque session, par identifiant de session.
+    fn exported_friends(&self) -> Result<HashMap<i64, Vec<ExportedFriend>>> {
+        let mut statement = self.conn.prepare(
+            "SELECT sf.session_id, f.launcher, f.external_id, f.name, sf.together_ms,
+                    sf.possible_ms
+             FROM session_friend sf JOIN friend f ON f.id = sf.friend_id
+             ORDER BY sf.together_ms DESC, sf.possible_ms DESC, f.name, f.id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                ExportedFriend {
+                    launcher: row.get(1)?,
+                    external_id: row.get(2)?,
+                    name: row.get(3)?,
+                    together_ms: row.get(4)?,
+                    possible_ms: row.get(5)?,
+                },
+            ))
+        })?;
+        let mut friends: HashMap<i64, Vec<ExportedFriend>> = HashMap::new();
+        for row in rows {
+            let (session, friend) = row?;
+            friends.entry(session).or_default().push(friend);
+        }
+        Ok(friends)
     }
 
     /// Les temps d'avant le suivi, sous le jeu qui les affiche : deux jeux
@@ -206,10 +249,16 @@ impl Export {
     /// à `now` : ses instants sans session prennent ce fuseau.
     pub fn files(&self, format: Format, now: &ZonedDateTime) -> Vec<(&'static str, String)> {
         match format {
-            Format::Csv => vec![
-                (SESSIONS_CSV_FILE, self.sessions_csv()),
-                (PRIOR_TIME_CSV_FILE, self.prior_time_csv(now.time_zone())),
-            ],
+            Format::Csv => {
+                let mut files = vec![
+                    (SESSIONS_CSV_FILE, self.sessions_csv()),
+                    (PRIOR_TIME_CSV_FILE, self.prior_time_csv(now.time_zone())),
+                ];
+                if self.sessions.iter().any(|s| !s.friends.is_empty()) {
+                    files.push((FRIENDS_CSV_FILE, self.friends_csv()));
+                }
+                files
+            }
             Format::Json => vec![(JSON_FILE, self.json(now))],
         }
     }
@@ -233,6 +282,19 @@ impl Export {
             .sessions
             .iter()
             .map(|s| {
+                let friends: Vec<_> = s
+                    .friends
+                    .iter()
+                    .map(|f| {
+                        json!({
+                            "launcher": f.launcher,
+                            "external_id": f.external_id,
+                            "name": f.name,
+                            "together_seconds": seconds(f.together_ms),
+                            "possible_seconds": seconds(f.possible_ms),
+                        })
+                    })
+                    .collect();
                 json!({
                     "game_id": s.game_id.0,
                     "start": at_offset(s.start, s.utc_offset_min),
@@ -242,6 +304,7 @@ impl Export {
                     "launched_seconds": seconds(s.launched_ms),
                     "detection": s.detection,
                     "precision": s.precision,
+                    "friends": friends,
                 })
             })
             .collect();
@@ -309,6 +372,35 @@ impl Export {
                 &seconds(p.total_ms).to_string(),
                 &in_zone(p.imported_at, tz),
             ]);
+        }
+        csv.finish()
+    }
+
+    /// `temps-de-jeu-amis.csv` : une ligne par ami et par session.
+    fn friends_csv(&self) -> String {
+        let names = self.names();
+        let mut csv = Csv::new(&[
+            "game",
+            "start",
+            "friend",
+            "launcher",
+            "external_id",
+            "together_seconds",
+            "possible_seconds",
+        ]);
+        for s in &self.sessions {
+            let start = at_offset(s.start, s.utc_offset_min);
+            for f in &s.friends {
+                csv.row(&[
+                    names[&s.game_id],
+                    &start,
+                    &f.name,
+                    &f.launcher,
+                    &f.external_id,
+                    &seconds(f.together_ms).to_string(),
+                    &seconds(f.possible_ms).to_string(),
+                ]);
+            }
         }
         csv.finish()
     }

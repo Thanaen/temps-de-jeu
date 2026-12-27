@@ -342,6 +342,31 @@ day-on = on { $date }
 session-day = { $weekday }, { $date }
 session-aria = { $day }, { $from } to { $to }: { $duration }
 session-aria-ongoing = { $day }, since { $from }, ongoing: { $duration }
+# Friends seen in the same lobby or on the same server, after the hours: “with Ada and Noé”.
+session-with = with { $names }
+# Past three friends; the tooltip names them.
+session-with-friends =
+    { $count ->
+        [one] with { $number } friend
+       *[other] with { $number } friends
+    }
+session-with-aria = { $session }, { $with }
+# Friends seen on this game.
+game-friends = Friends
+friend-sessions =
+    { $count ->
+        [one] { $number } session together
+       *[other] { $number } sessions together
+    }
+# Expands a game's friends.
+game-all-friends =
+    { $count ->
+        [one] The friend
+       *[other] All { $number } friends
+    }
+friend-possible = playing at the same time
+friend-possible-tip = The game doesn’t say whether you were in the same match.
+friend-aria = { $name }, { $detail }: { $duration }
 game-all-sessions =
     { $count ->
         [one] The session

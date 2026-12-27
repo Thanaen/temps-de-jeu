@@ -14,6 +14,7 @@ mod coalesce;
 mod corrections;
 mod counted;
 mod export;
+mod friends;
 mod game_detail;
 mod history;
 mod library;
@@ -31,6 +32,7 @@ mod write;
 
 pub use corrections::{Erasure, Refused};
 pub use export::{Export, Format};
+pub use friends::GameFriend;
 pub use game_detail::{GameDetail, GameSession, PriorTime};
 pub use history::{DaySession, HistoryDetail, HistoryPeriod};
 pub use library::{AbsorbedGame, LastSession, LibraryGame, LibraryOrder};
@@ -58,6 +60,7 @@ static MIGRATIONS: LazyLock<Migrations<'static>> = LazyLock::new(|| {
         M::up(include_str!("migrations/0002_cover_tint.sql")),
         M::up(include_str!("migrations/0003_source_unknown.sql")),
         M::up(include_str!("migrations/0004_session_purge.sql")),
+        M::up(include_str!("migrations/0005_friends.sql")),
     ])
 });
 

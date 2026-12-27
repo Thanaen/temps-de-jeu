@@ -163,18 +163,12 @@ impl Reports {
     }
 }
 
-/// Copie cohérente de la base, faite par SQLite pendant que l'agent écrit
-/// (journal WAL : la lecture ne le bloque pas).
+/// La copie de la base à envoyer, sans les amis.
 fn snapshot(database: &Path, dir: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let path = dir.join(SNAPSHOT_FILE);
     let _ = std::fs::remove_file(&path);
-    let target = path.to_str().ok_or("chemin illisible")?;
-    tdj_store::ReadStore::open(database)
-        .map_err(|e| e.to_string())?
-        .connection()
-        .execute("VACUUM INTO ?1", [target])
-        .map_err(|e| e.to_string())?;
+    tdj_store::perso::copy_without_friends(database, &path).map_err(|e| e.to_string())?;
     Ok(path)
 }
 

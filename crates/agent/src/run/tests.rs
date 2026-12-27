@@ -684,3 +684,94 @@ fn an_official_name_shows_without_waiting_for_a_checkpoint() {
     agent.reread_names();
     assert_eq!(name(&agent.live()), Some("Hades (officiel)"));
 }
+
+/// Sous Windows, un processus ne dit pas de quel jeu Steam il vient : le
+/// relevé des amis part du jeu reconnu
+/// (specs/002-amis-de-jeu).
+#[test]
+fn friends_are_read_for_a_steam_game_known_only_by_its_path() {
+    use tdj_core::friends::{Friend, Reading, Tie};
+    let dir = tempfile::tempdir().unwrap();
+    let mut world = World::new(START);
+    let steam = FakeSteam::default();
+    steam
+        .0
+        .lock()
+        .unwrap()
+        .push(tdj_core::launcher::InstalledGame {
+            launcher: tdj_core::model::Launcher::Steam,
+            external_id: "4000".into(),
+            name: "Prototype Lumen".into(),
+            install_dirs: vec!["C:/Steam/steamapps/common/Lumen".into()],
+            executables: Vec::new(),
+        });
+    let mut agent = agent_full(&dir, &world, world.autostart(), vec![Box::new(steam)]);
+    let mut friends = Friends::new(Arc::new(|| {
+        Some(Reading {
+            app: 4000,
+            placed: true,
+            friends: vec![Friend {
+                external_id: "9".into(),
+                name: "Ada".into(),
+                tie: Tie::Together,
+            }],
+        })
+    }));
+    let start = Instant::now();
+    let mut poll = |agent: &mut TestAgent, seconds: u64| {
+        let now = start + Duration::from_secs(seconds);
+        agent.poll_friends(&mut friends, now);
+        while !friends.is_settled() {
+            std::thread::yield_now();
+            agent.poll_friends(&mut friends, now);
+        }
+    };
+    let together = |agent: &TestAgent| -> Option<i64> {
+        agent
+            .store
+            .connection()
+            .query_row("SELECT SUM(together_ms) FROM session_friend", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    };
+    world
+        .at(
+            Duration::ZERO,
+            Event::Start(process(1, "C:/Jeux/Hades/Hades.exe")),
+        )
+        .at(Duration::ZERO, Event::Foreground(Foreground::Process(1)));
+    world.advance(Duration::ZERO);
+    play(&mut agent, &mut world, 60, |_| {});
+    poll(&mut agent, 0);
+    play(&mut agent, &mut world, 60, |_| {});
+    poll(&mut agent, 60);
+    assert_eq!(together(&agent), None, "Hades ne vient pas de Steam");
+
+    world
+        .at(Duration::ZERO, Event::Stop(1))
+        .at(
+            Duration::ZERO,
+            Event::Start(process(2, "C:/Steam/steamapps/common/Lumen/Lumen.exe")),
+        )
+        .at(Duration::ZERO, Event::Foreground(Foreground::Process(2)));
+    world.advance(Duration::ZERO);
+    play(&mut agent, &mut world, 60, |_| {});
+    poll(&mut agent, 120);
+    play(&mut agent, &mut world, 60, |_| {});
+    poll(&mut agent, 180);
+    assert_eq!(together(&agent), Some(60_000));
+
+    // Dix minutes sans rien toucher, le jeu devant : le suivi les compte
+    // d'abord, puis les retire. Ada ne les a jamais eues.
+    for minute in 4..14 {
+        let mut waited = Duration::ZERO;
+        while waited < Duration::from_secs(60) {
+            let next = agent.tick().next;
+            world.advance(next);
+            waited += next;
+        }
+        poll(&mut agent, minute * 60);
+    }
+    assert_eq!(together(&agent), Some(60_000));
+}

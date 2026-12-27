@@ -159,6 +159,9 @@ message_ids! {
         GameOpen => "game-open",
         GameOpenTip => "game-open-tip",
         GameNoSession => "game-no-session",
+        GameFriends => "game-friends",
+        FriendPossible => "friend-possible",
+        FriendPossibleTip => "friend-possible-tip",
         GameChartWeeks => "game-chart-weeks",
         GameChartDays => "game-chart-days",
         GameGroupLabel => "game-group-label",
@@ -245,6 +248,9 @@ message_ids! {
         SpokenMinutes => "duration-spoken-minutes",
         GameAllSessions => "game-all-sessions",
         GameMoreSessions => "game-more-sessions",
+        FriendSessions => "friend-sessions",
+        SessionWithFriends => "session-with-friends",
+        GameAllFriends => "game-all-friends",
         ProgramsDismissed => "programs-dismissed",
         ProgramsStillDismissed => "programs-still-dismissed",
         DismissedPrograms => "dismissed-programs",
@@ -318,6 +324,9 @@ impl Counted {
             | Counted::UnrecognizedWaiting
             | Counted::GameAllSessions
             | Counted::GameMoreSessions
+            | Counted::FriendSessions
+            | Counted::SessionWithFriends
+            | Counted::GameAllFriends
             | Counted::ProgramsDismissed
             | Counted::ProgramsStillDismissed
             | Counted::DismissedPrograms
@@ -399,6 +408,14 @@ templates! {
         /// n'abrège rien.
         SessionAria { day, from, to, duration } => "session-aria",
         SessionAriaOngoing { day, from, duration } => "session-aria-ongoing",
+        /// « avec Ada et Noé », après les heures d'une session : `names` vient
+        /// de [`I18n::list`].
+        SessionWith { names } => "session-with",
+        /// La même session, lue : `session` vient de [`Template::SessionAria`]
+        /// ou de ses semblables, `with` de [`Template::SessionWith`].
+        SessionWithAria { session, with } => "session-with-aria",
+        /// Un ami de la fiche, lu : « Ada, 4 sessions ensemble : 3 heures ».
+        FriendAria { name, detail, duration } => "friend-aria",
         ChartMonthCurrent { date, duration } => "chart-month-current",
         /// « Calendrier, novembre 2026 » : `month` vient de
         /// [`I18n::month_year`].

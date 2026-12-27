@@ -234,6 +234,12 @@ impl Tracker {
         self.sessions.get(key).map(|session| session.measure(at))
     }
 
+    /// Temps actif acquis d'une session ouverte, sans les minutes en attente
+    /// que le suivi peut encore retirer : il ne recule jamais.
+    pub fn settled_active_ms(&self, key: &str) -> Option<i64> {
+        self.sessions.get(key).map(|session| millis(session.active))
+    }
+
     /// Date locale de `at`, `AAAA-MM-JJ` (FR-054).
     pub fn local_date(&self, at: Timestamp) -> String {
         jiff::Timestamp::from_millisecond(at.0)

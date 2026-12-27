@@ -16,6 +16,7 @@
 //! ([`correct`]).
 
 mod correct;
+mod friends;
 mod menus;
 mod merge;
 mod model;
@@ -44,6 +45,7 @@ use crate::cover::Covers;
 use crate::duration::{DurationStyle, approximate, baseline_offset, duration, numeral};
 use crate::env::Env;
 use crate::feed::Feed;
+use crate::friends::{hours_with_friends, spoken_with_friends};
 use crate::i18n::{Counted, I18n, Template, Text};
 use crate::icon::Icon;
 use crate::link::{back_link, expander};
@@ -119,6 +121,9 @@ pub struct GameSheet {
     back_focus: FocusHandle,
     group_focus: [FocusHandle; 2],
     expander_focus: FocusHandle,
+    /// La liste des amis est dépliée.
+    friends_open: bool,
+    friends_focus: FocusHandle,
     /// Le jour du dernier dessin.
     today: Date,
     _minute: Task<()>,
@@ -177,6 +182,8 @@ impl GameSheet {
                 cx.focus_handle().tab_stop(true),
             ],
             expander_focus: cx.focus_handle().tab_stop(true),
+            friends_open: false,
+            friends_focus: cx.focus_handle().tab_stop(true),
             today: cx.global::<Clock>().now().date(),
             _minute: cx.spawn(async move |sheet, cx| {
                 loop {
@@ -207,7 +214,7 @@ impl GameSheet {
         }
     }
 
-    /// Ouvre la fiche de `game`, en haut, par semaine, la liste repliée.
+    /// Ouvre la fiche de `game`, en haut, par semaine, les listes repliées.
     pub fn show(&mut self, game: GameId, back: Tab, cx: &mut Context<GameSheet>) {
         self.loaded = None;
         self.floating = Floating::None;
@@ -216,6 +223,7 @@ impl GameSheet {
         self.back = back;
         self.period = Grouping::Weeks;
         self.shown = SHOWN_SESSIONS;
+        self.friends_open = false;
         self.game = Some(game);
         self.scroll.scroll_to_top();
         self.refresh(cx);
@@ -278,7 +286,7 @@ impl GameSheet {
                 detail.sessions[..shown]
                     .iter()
                     .filter(|session| !session.is_open)
-                    .copied()
+                    .cloned()
                     .collect()
             })
             .unwrap_or_default();
@@ -401,6 +409,36 @@ impl GameSheet {
             .into_any_element()
     }
 
+    /// La colonne de gauche : le graphique, puis les amis s'il y en a.
+    fn left_column(
+        &self,
+        view: &SheetView<'_>,
+        i18n: &I18n,
+        colors: &Colors,
+        cx: &Context<GameSheet>,
+    ) -> Div {
+        let toggle = cx.listener(|sheet, _: &ClickEvent, _, cx| {
+            sheet.friends_open = !sheet.friends_open;
+            cx.notify();
+        });
+        div()
+            .flex_grow(1.2)
+            .flex_basis(px(360.))
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(space::S8)
+            .child(self.chart_block(view, i18n, colors, cx))
+            .children(friends::block(
+                &view.detail.friends,
+                self.friends_open,
+                &self.friends_focus,
+                i18n,
+                colors,
+                toggle,
+            ))
+    }
+
     fn chart_block(
         &self,
         view: &SheetView<'_>,
@@ -451,9 +489,6 @@ impl GameSheet {
         );
         let title = i18n.text(title);
         div()
-            .flex_grow(1.2)
-            .flex_basis(px(360.))
-            .min_w_0()
             .flex()
             .flex_col()
             .gap(space::S4)
@@ -736,6 +771,7 @@ fn session_row(
             duration: &spoken,
         })
     };
+    let aria = spoken_with_friends(aria, &session.friends, i18n);
     let hours = div()
         .whitespace_nowrap()
         .text_size(type_size::SMALL)
@@ -749,6 +785,13 @@ fn session_row(
             }
         })
         .child(SharedString::from(times));
+    let hours = hours_with_friends(
+        ("game-session-with", session.id.0 as u64),
+        hours,
+        &session.friends,
+        i18n,
+        colors,
+    );
     let element = div()
         .id(("game-session", session.id.0 as u64))
         .role(Role::ListItem)
@@ -856,7 +899,7 @@ impl Render for GameSheet {
                         .flex_wrap()
                         .gap_x(space::S12)
                         .gap_y(space::S8)
-                        .child(self.chart_block(&view, i18n, &colors, cx))
+                        .child(self.left_column(&view, i18n, &colors, cx))
                         .child(self.sessions_block(&view, session_popup, i18n, &colors, cx)),
                 )
             };

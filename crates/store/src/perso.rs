@@ -27,6 +27,26 @@ pub fn installed() -> Option<(PathBuf, PathBuf)> {
         .then(|| (data.clone(), data.join(DIR)))
 }
 
+/// Copie cohérente de la base `database` dans `target`, sans les amis : ils
+/// ne quittent jamais la machine (specs/002-amis-de-jeu, FR-008). Faite par
+/// SQLite pendant que l'agent écrit, qui n'attend pas. La copie est récrite
+/// après le retrait : rien d'eux ne reste dans ses pages libres.
+pub fn copy_without_friends(database: &Path, target: &Path) -> crate::Result<()> {
+    let path = target
+        .to_str()
+        .ok_or_else(|| crate::Error::Io(std::io::Error::other("chemin de la copie illisible")))?;
+    crate::ReadStore::open(database)?
+        .connection()
+        .execute("VACUUM INTO ?1", [path])?;
+    let stripped = rusqlite::Connection::open(target).and_then(|copy| {
+        copy.execute_batch("DELETE FROM session_friend; DELETE FROM friend; VACUUM;")
+    });
+    if stripped.is_err() {
+        let _ = std::fs::remove_file(target);
+    }
+    Ok(stripped?)
+}
+
 /// Le plus d'images jointes à un retour.
 pub const FEEDBACK_MAX_IMAGES: usize = 10;
 /// La plus grosse image jointe : une capture d'un écran 4K en PNG pèse

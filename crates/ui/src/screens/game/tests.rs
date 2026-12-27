@@ -32,6 +32,7 @@ fn session(id: i64, start: &str, active: u64, is_open: bool) -> GameSession {
         active: minutes(active),
         launched: minutes(active + 5),
         is_open,
+        friends: Vec::new(),
     }
 }
 
@@ -57,6 +58,7 @@ fn detail(sessions: Vec<GameSession>) -> GameDetail {
         before_tracking: Vec::new(),
         days,
         sessions,
+        friends: Vec::new(),
         absorbed: Vec::new(),
         has_programs: true,
     }
@@ -171,7 +173,10 @@ fn the_days_of_the_current_week_stop_at_today_and_at_the_first_session() {
 #[test]
 fn the_session_in_progress_advances_with_the_live_state() {
     let open = session(2, "2026-12-10T20:00", 10, true);
-    let game = detail(vec![open, session(1, "2026-12-09T20:00", 30, false)]);
+    let game = detail(vec![
+        open.clone(),
+        session(1, "2026-12-09T20:00", 30, false),
+    ]);
     let now = live(open.started_at, 25, 1);
     let view = SheetView::new(&game, Some(&now));
     assert_eq!(view.active(), minutes(55));
@@ -229,7 +234,7 @@ fn the_live_session_is_found_even_when_it_is_not_the_latest() {
     // Un jeu fusionné et le sien ouverts ensemble : le direct mesure le plus ancien.
     let newer = session(3, "2026-12-10T20:30", 5, true);
     let older = session(2, "2026-12-10T20:00", 10, true);
-    let game = detail(vec![newer, older]);
+    let game = detail(vec![newer, older.clone()]);
     let now = live(older.started_at, 25, 1);
     let view = SheetView::new(&game, Some(&now));
     assert!(view.is_ongoing(1) && !view.is_ongoing(0));

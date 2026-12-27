@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 use gpui::{FocusHandle, Modifiers, TestAppContext, VisualTestContext};
+use tdj_core::friends::{Friend, Reading, Tie};
 use tdj_core::identity::Title;
 use tdj_core::model::{GameId, Launcher, SessionId, SourceKind};
 use tdj_core::protocol::{NotGameTarget, UiMessage};
@@ -1434,4 +1435,48 @@ fn renaming_moves_nothing_below(cx: &mut TestAppContext) {
     let whole = |length: gpui::Pixels| f32::from(length).fract() == 0.;
     assert!(whole(name.top() - slot.top()), "{name:?} {slot:?}");
     assert!(whole(slot.bottom() - name.bottom()), "{name:?} {slot:?}");
+}
+
+/// Les amis suivent leurs sessions : supprimer la seule jouée avec eux
+/// retire le bloc, l'annuler le ramène (specs/002-amis-de-jeu).
+#[gpui::test]
+fn the_friends_block_follows_the_sessions(cx: &mut TestAppContext) {
+    let (fixture, cx, _) = open_with(cx, |store, games| {
+        let last: i64 = store
+            .connection()
+            .query_row(
+                "SELECT id FROM session WHERE origin_game_id = ?1 ORDER BY started_at DESC",
+                [games.asterie.0],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let reading = Reading {
+            app: 1,
+            placed: true,
+            friends: vec![Friend {
+                external_id: "9".into(),
+                name: "Ada".into(),
+                tie: Tie::Together,
+            }],
+        };
+        store
+            .add_friends(SessionId(last), &reading, 60_000)
+            .unwrap();
+    });
+    let shown = |cx: &mut VisualTestContext| {
+        redraw(cx);
+        (
+            cx.debug_bounds("session-with").is_some(),
+            cx.debug_bounds("game-friends").is_some(),
+        )
+    };
+    assert_eq!(shown(cx), (true, true));
+    let last = rows(&fixture, cx)[0];
+    click(cx, selector("game-session-more", last));
+    click(cx, "menu-delete-session");
+    fixture.data_changed(cx);
+    assert_eq!(shown(cx), (false, false));
+    fixture.ctrl_z(cx);
+    fixture.data_changed(cx);
+    assert_eq!(shown(cx), (true, true));
 }

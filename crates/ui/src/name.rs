@@ -68,6 +68,16 @@ pub fn name_label(
     label(id, name.clone(), name, style, below)
 }
 
+/// Un texte qui résume `full`, dit en infobulle.
+pub fn short_label(
+    id: impl Into<ElementId>,
+    shown: String,
+    full: String,
+    style: NameStyle,
+) -> Stateful<Div> {
+    label(id, shown.into(), full.into(), style, None)
+}
+
 /// Un nom d'exécutable, coupé au milieu ([`middle_cut`]), puis par la fin si
 /// la place manque encore ; son nom complet en infobulle s'il est coupé.
 pub fn program_label(id: impl Into<ElementId>, name: &str, style: NameStyle) -> Stateful<Div> {

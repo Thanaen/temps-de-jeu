@@ -15,6 +15,7 @@ use rusqlite::OptionalExtension;
 use tdj_core::model::{GameId, Launcher, SessionId};
 
 use crate::counted::{COUNTED_FROM, GAME_NAME, OF_GAME, awaits_erasure, game_programs};
+use crate::friends::GameFriend;
 use crate::library::AbsorbedGame;
 use crate::stats::{DayTotal, date_column, millis, timestamp, wall_time};
 use crate::{ReadStore, Result};
@@ -39,6 +40,9 @@ pub struct GameDetail {
     pub days: Vec<DayTotal>,
     /// Ses sessions, de la plus récente à la plus ancienne.
     pub sessions: Vec<GameSession>,
+    /// Les amis vus dans ses sessions, ceux avec qui on y a le plus joué
+    /// d'abord.
+    pub friends: Vec<GameFriend>,
     /// Les jeux fusionnés dans le sien, qu'on peut en séparer (FR-025).
     pub absorbed: Vec<AbsorbedGame>,
     /// Il a au moins un programme suivi : « Ce n'est pas un jeu » a de quoi
@@ -55,7 +59,7 @@ pub struct PriorTime {
 }
 
 /// Une session de la fiche.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GameSession {
     pub id: SessionId,
     /// L'instant où elle a commencé : l'ordre des sessions, même jouées sous
@@ -69,6 +73,8 @@ pub struct GameSession {
     /// Encore en cours : sa fin et ses durées sont celles du dernier point
     /// de contrôle.
     pub is_open: bool,
+    /// Les amis vus dans le même salon ou sur le même serveur.
+    pub friends: Vec<String>,
 }
 
 impl GameDetail {
@@ -102,6 +108,7 @@ impl ReadStore {
             before_tracking: self.detail_prior_time(id)?,
             days: self.detail_days(id)?,
             sessions,
+            friends: self.game_friends(id)?,
             absorbed: self
                 .absorbed_games(Some(id))?
                 .remove(&id)
@@ -133,6 +140,8 @@ impl ReadStore {
     }
 
     fn detail_sessions(&self, id: GameId) -> Result<Vec<GameSession>> {
+        let mut friends =
+            self.friends_of(&format!("SELECT s.id {COUNTED_FROM} {OF_GAME}"), &[&id.0])?;
         let mut statement = self.conn.prepare(&format!(
             "SELECT s.id, s.started_at, s.ended_at, s.utc_offset_min, s.active_ms,
                     s.launched_ms, s.is_open
@@ -143,14 +152,16 @@ impl ReadStore {
             let started_at: i64 = row.get(1)?;
             let ended_at: i64 = row.get(2)?;
             let offset_ms = row.get::<_, i64>(3)? * 60_000;
+            let session = SessionId(row.get(0)?);
             Ok(GameSession {
-                id: SessionId(row.get(0)?),
+                id: session,
                 started_at: timestamp(started_at, 1)?,
                 started: wall_time(started_at + offset_ms, 1)?,
                 ended: wall_time(ended_at + offset_ms, 2)?,
                 active: millis(row.get(4)?),
                 launched: millis(row.get(5)?),
                 is_open: row.get(6)?,
+                friends: friends.remove(&session).unwrap_or_default(),
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
