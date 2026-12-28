@@ -130,10 +130,6 @@ impl ReadStore {
     /// dans l'ordre où elles ont commencé.
     fn day_sessions(&self, date: Date) -> Result<Vec<DaySession>> {
         let day = date.to_string();
-        let mut friends = self.friends_of(
-            &format!("SELECT s.id {COUNTED_FROM} AND s.local_date = ?1"),
-            &[&day],
-        )?;
         let mut statement = self.conn.prepare(&format!(
             "SELECT s.id, t.id, {GAME_NAME}, s.started_at, s.ended_at, s.utc_offset_min,
                     s.active_ms, s.is_open
@@ -143,9 +139,8 @@ impl ReadStore {
         let rows = statement.query_map([day], |row| {
             let offset_ms = row.get::<_, i64>(5)? * 60_000;
             let started_at: i64 = row.get(3)?;
-            let session = SessionId(row.get(0)?);
             Ok(DaySession {
-                id: session,
+                id: SessionId(row.get(0)?),
                 game: GameId(row.get(1)?),
                 name: row.get(2)?,
                 started_at: timestamp(started_at, 3)?,
@@ -153,10 +148,17 @@ impl ReadStore {
                 ended: wall_time(row.get::<_, i64>(4)? + offset_ms, 4)?,
                 active: millis(row.get(6)?),
                 is_open: row.get(7)?,
-                friends: friends.remove(&session).unwrap_or_default(),
+                friends: Vec::new(),
             })
         })?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        let mut sessions: Vec<DaySession> = rows.collect::<std::result::Result<_, _>>()?;
+        let mut named = self
+            .friends_seen(sessions.iter().map(|s| s.id))?
+            .by_session();
+        for session in &mut sessions {
+            session.friends = named.remove(&session.id).unwrap_or_default();
+        }
+        Ok(sessions)
     }
 }
 

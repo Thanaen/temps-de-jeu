@@ -5,14 +5,14 @@
 //! Tout est rattaché à la session : supprimée, elle emporte ses amis, et un
 //! ami que plus aucune session ne cite est oublié.
 
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::time::Duration;
 
-use rusqlite::{Connection, ToSql, params};
+use rusqlite::{Connection, params};
 use tdj_core::friends::{Reading, Tie};
 use tdj_core::model::{GameId, SessionId};
 
-use crate::counted::{COUNTED_FROM, OF_GAME};
 use crate::stats::millis;
 use crate::{ReadStore, Result, Store};
 
@@ -133,49 +133,98 @@ pub(crate) fn forget_unseen(conn: &Connection) -> rusqlite::Result<usize> {
     )
 }
 
-impl ReadStore {
-    /// Les amis avec qui chaque session de `sessions` (une sous-requête
-    /// d'identifiants) a été jouée, du plus présent au moins présent.
-    pub(crate) fn friends_of(
-        &self,
-        sessions: &str,
-        params: &[&dyn ToSql],
-    ) -> Result<HashMap<SessionId, Vec<String>>> {
-        let mut statement = self.conn.prepare(&format!(
-            "SELECT sf.session_id, f.name
-             FROM session_friend sf JOIN friend f ON f.id = sf.friend_id
-             WHERE sf.together_ms > 0 AND sf.session_id IN ({sessions})
-             ORDER BY sf.together_ms DESC, f.name, f.id"
-        ))?;
-        let rows = statement.query_map(params, |row| Ok((SessionId(row.get(0)?), row.get(1)?)))?;
-        let mut friends: HashMap<SessionId, Vec<String>> = HashMap::new();
-        for row in rows {
-            let (session, name) = row?;
-            friends.entry(session).or_default().push(name);
-        }
-        Ok(friends)
-    }
+/// Les amis vus dans des sessions déjà lues, avec leurs temps.
+pub(crate) struct Seen(Vec<SeenRow>);
 
-    /// Les amis vus dans les sessions comptées du jeu, ceux avec qui on y a
-    /// le plus joué d'abord.
-    pub(crate) fn game_friends(&self, game: GameId) -> Result<Vec<GameFriend>> {
+/// Une ligne de `session_friend`, avec le nom de l'ami.
+struct SeenRow {
+    session: SessionId,
+    friend: i64,
+    name: String,
+    together_ms: i64,
+    possible_ms: i64,
+}
+
+impl ReadStore {
+    /// Les amis vus dans `sessions`, en une requête sur leurs identifiants.
+    /// La fiche et l'Historique viennent de lire ces sessions : les
+    /// retrouver par une sous-requête coûtait plus que les amis eux-mêmes,
+    /// même sans aucun ami (docs/perf/amis.md).
+    pub(crate) fn friends_seen(
+        &self,
+        sessions: impl IntoIterator<Item = SessionId>,
+    ) -> Result<Seen> {
+        // Des `i64` : rien à échapper.
+        let ids = sessions
+            .into_iter()
+            .map(|session| session.0.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        if ids.is_empty() {
+            return Ok(Seen(Vec::new()));
+        }
         let mut statement = self.conn.prepare(&format!(
-            "SELECT f.name, SUM(sf.together_ms > 0), SUM(sf.together_ms), SUM(sf.possible_ms)
+            "SELECT sf.session_id, f.id, f.name, sf.together_ms, sf.possible_ms
              FROM session_friend sf JOIN friend f ON f.id = sf.friend_id
-             WHERE sf.session_id IN (SELECT s.id {COUNTED_FROM} {OF_GAME})
-             GROUP BY f.id
-             HAVING SUM(sf.together_ms) + SUM(sf.possible_ms) > 0
-             ORDER BY SUM(sf.together_ms) DESC, SUM(sf.possible_ms) DESC, f.name, f.id"
+             WHERE sf.session_id IN ({ids})"
         ))?;
-        let rows = statement.query_map([game.0], |row| {
-            Ok(GameFriend {
-                name: row.get(0)?,
-                sessions: row.get(1)?,
-                together: millis(row.get(2)?),
-                possible: millis(row.get(3)?),
+        let rows = statement.query_map([], |row| {
+            Ok(SeenRow {
+                session: SessionId(row.get(0)?),
+                friend: row.get(1)?,
+                name: row.get(2)?,
+                together_ms: row.get(3)?,
+                possible_ms: row.get(4)?,
             })
         })?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        Ok(Seen(rows.collect::<std::result::Result<_, _>>()?))
+    }
+}
+
+impl Seen {
+    /// Les amis avec qui chaque session a été jouée, du plus présent au
+    /// moins présent. Un ami seulement « possible » n'y est pas.
+    pub(crate) fn by_session(&self) -> HashMap<SessionId, Vec<String>> {
+        let mut together: Vec<&SeenRow> = self.0.iter().filter(|r| r.together_ms > 0).collect();
+        together.sort_by_key(|r| (Reverse(r.together_ms), r.name.as_str(), r.friend));
+        let mut friends: HashMap<SessionId, Vec<String>> = HashMap::new();
+        for row in together {
+            friends
+                .entry(row.session)
+                .or_default()
+                .push(row.name.clone());
+        }
+        friends
+    }
+
+    /// Les amis vus sur toutes ces sessions, ceux avec qui on a le plus joué
+    /// d'abord.
+    pub(crate) fn totals(&self) -> Vec<GameFriend> {
+        let mut totals: HashMap<i64, GameFriend> = HashMap::new();
+        for row in &self.0 {
+            let total = totals.entry(row.friend).or_insert_with(|| GameFriend {
+                name: row.name.clone(),
+                sessions: 0,
+                together: Duration::ZERO,
+                possible: Duration::ZERO,
+            });
+            total.sessions += u32::from(row.together_ms > 0);
+            total.together += millis(row.together_ms);
+            total.possible += millis(row.possible_ms);
+        }
+        let mut totals: Vec<(i64, GameFriend)> = totals
+            .into_iter()
+            .filter(|(_, t)| !(t.together + t.possible).is_zero())
+            .collect();
+        totals.sort_by(|(a_id, a), (b_id, b)| {
+            (Reverse(a.together), Reverse(a.possible), &a.name, a_id).cmp(&(
+                Reverse(b.together),
+                Reverse(b.possible),
+                &b.name,
+                b_id,
+            ))
+        });
+        totals.into_iter().map(|(_, total)| total).collect()
     }
 }
 
