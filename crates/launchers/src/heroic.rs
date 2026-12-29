@@ -37,6 +37,8 @@ use sha2::{Digest as _, Sha256};
 use tdj_core::launcher::{InstalledGame, PriorPlaytime};
 use tdj_core::model::Launcher;
 
+mod library;
+
 use crate::{
     CatalogError, LauncherCatalog, installer_path, is_generic_runner, launcher_executable,
 };
@@ -140,18 +142,11 @@ const LIBRARIES: [(&str, &str, &str); 3] = [
     ("sideload_apps/library.json", "games", ""),
 ];
 
-#[derive(Deserialize)]
-struct Art {
-    app_name: String,
-    #[serde(default)]
-    art_square: Option<String>,
-}
-
 fn cover(root: &Path, app_name: &str) -> Option<PathBuf> {
     LIBRARIES.into_iter().find_map(|(file, key, grid)| {
-        let art = entries::<Art>(field(root, file, key))
+        let art = library::listed(&root.join(file), key)
             .into_iter()
-            .find(|art| art.app_name == app_name)?
+            .find(|game| game.app_name.as_deref() == Some(app_name))?
             .art_square
             .filter(|url| url.starts_with("http"))?;
         let digest = Sha256::digest(format!("{art}{grid}"));
@@ -238,19 +233,19 @@ fn epic(root: &Path) -> Vec<InstalledGame> {
         .collect()
 }
 
-#[derive(Deserialize)]
-struct Titled {
-    app_name: String,
-    title: String,
-}
-
 fn gog(root: &Path) -> Vec<InstalledGame> {
+    let installed = entries::<Installed>(field(root, "gog_store/installed.json", "installed"));
+    // La bibliothèque compte aussi les jeux non installés : rien à y
+    // chercher sans jeu installé.
+    if installed.is_empty() {
+        return Vec::new();
+    }
     let titles: BTreeMap<String, String> =
-        entries::<Titled>(field(root, "store_cache/gog_library.json", "games"))
+        library::listed(&root.join("store_cache/gog_library.json"), "games")
             .into_iter()
-            .map(|t| (t.app_name, t.title))
+            .filter_map(|game| Some((game.app_name?, game.title?)))
             .collect();
-    entries::<Installed>(field(root, "gog_store/installed.json", "installed"))
+    installed
         .into_iter()
         .filter_map(|game| game.game(&titles))
         .collect()

@@ -19,7 +19,9 @@ serde_norway.workspace = true
 sha2.workspace = true
 
 [features]
-# Doublure du registre (`testing::RegFile`), pour les tests.
+# Doublure du registre (`testing::RegFile`), pour les tests, et allocateur qui
+# compte (`testing::CountingAllocator`), pour le banc et le garde-fou de
+# docs/perf/catalogues.md.
 testing = []
 
 [target.'cfg(windows)'.dependencies]
