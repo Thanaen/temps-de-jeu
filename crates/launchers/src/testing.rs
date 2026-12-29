@@ -1,6 +1,9 @@
-//! Doublures pour les tests de ce crate et des autres (fonction `testing`).
+//! Doublures et mesures pour les tests de ce crate et des autres (fonction
+//! `testing`).
 
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 use crate::registry::Registry;
 
@@ -76,5 +79,81 @@ impl Registry for RegFile {
             .iter()
             .find(|(n, _)| *n == name)
             .map(|(_, v)| v.clone())
+    }
+}
+
+/// Un allocateur qui compte la mémoire allouée, pour mesurer le pic d'un
+/// appel (banc et garde-fou de docs/perf/catalogues.md). Se déclare par
+/// `#[global_allocator]`, dans un programme qui ne mesure qu'une chose à la
+/// fois. Il ne compte que pendant [`CountingAllocator::peak_during`] : le
+/// reste du temps, il ne coûte qu'une lecture de plus par allocation.
+pub struct CountingAllocator;
+
+static COUNTING: AtomicBool = AtomicBool::new(false);
+/// Octets alloués depuis le début de la mesure en cours (libérer ce qui
+/// l'était avant le fait descendre sous zéro, d'où le signe).
+static ALLOCATED: AtomicIsize = AtomicIsize::new(0);
+static PEAK: AtomicIsize = AtomicIsize::new(0);
+
+impl CountingAllocator {
+    /// Ce que rend `f`, et le plus d'octets qu'il a eus alloués à la fois,
+    /// en plus de ce qui l'était avant lui.
+    pub fn peak_during<T>(f: impl FnOnce() -> T) -> (T, usize) {
+        ALLOCATED.store(0, Ordering::Relaxed);
+        PEAK.store(0, Ordering::Relaxed);
+        COUNTING.store(true, Ordering::SeqCst);
+        let value = f();
+        COUNTING.store(false, Ordering::SeqCst);
+        let peak = PEAK.load(Ordering::Relaxed).max(0);
+        (value, usize::try_from(peak).unwrap_or(0))
+    }
+
+    fn add(bytes: usize) {
+        if COUNTING.load(Ordering::Relaxed) {
+            let bytes = isize::try_from(bytes).unwrap_or(isize::MAX);
+            let now = ALLOCATED.fetch_add(bytes, Ordering::Relaxed) + bytes;
+            PEAK.fetch_max(now, Ordering::Relaxed);
+        }
+    }
+
+    fn remove(bytes: usize) {
+        if COUNTING.load(Ordering::Relaxed) {
+            let bytes = isize::try_from(bytes).unwrap_or(isize::MAX);
+            ALLOCATED.fetch_sub(bytes, Ordering::Relaxed);
+        }
+    }
+}
+
+// Un allocateur ne s'écrit pas sans `unsafe` ; celui-ci ne fait que compter.
+// SAFETY: chaque méthode délègue à `System`, sous le même contrat.
+#[allow(unsafe_code)]
+unsafe impl GlobalAlloc for CountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: même contrat que `System::alloc`.
+        let ptr = unsafe { System.alloc(layout) };
+        if !ptr.is_null() {
+            CountingAllocator::add(layout.size());
+        }
+        ptr
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: même contrat que `System::dealloc`.
+        unsafe { System.dealloc(ptr, layout) };
+        CountingAllocator::remove(layout.size());
+    }
+
+    // Celui de `System`, qui peut agrandir sur place, plutôt que celui par
+    // défaut, qui copie toujours : le banc chronomètre sous cet allocateur.
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // SAFETY: même contrat que `System::realloc`.
+        let new = unsafe { System.realloc(ptr, layout, new_size) };
+        if !new.is_null() {
+            // Ancien et nouveau bloc comptés ensemble, comme quand il
+            // déplace.
+            CountingAllocator::add(new_size);
+            CountingAllocator::remove(layout.size());
+        }
+        new
     }
 }

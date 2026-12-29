@@ -160,3 +160,94 @@ fn the_cover_is_the_grid_image_heroic_already_cached() {
     assert_eq!(heroic.cover("1453375253"), None);
     assert_eq!(heroic.cover("Inconnu"), None);
 }
+
+#[test]
+fn a_strange_library_entry_does_not_hide_the_others() {
+    // Des jeux GOG installés, nommés par la bibliothèque : une entrée qui
+    // n'est pas un objet, ou dont le nom n'est pas un texte, est sautée.
+    let root = with_images(
+        &[
+            (
+                "gog_store/installed.json",
+                r#"{"installed": [
+                    {"appName": "1", "install_path": "/jeux/un"},
+                    {"appName": "2", "install_path": "/jeux/deux"},
+                    {"appName": "3", "install_path": "/jeux/trois"}]}"#,
+            ),
+            (
+                "store_cache/gog_library.json",
+                r#"{"autre": {"games": []}, "games": [
+                    5, "texte", null, [1, {"app_name": "1"}],
+                    {"app_name": "1", "title": 7, "extra": {"about": {"title": "Pas lui"}}},
+                    {"app_name": "2", "title": "Deuxième", "art_square": null},
+                    {"title": "Sans identifiant"},
+                    {"app_name": "3", "title": "Troisième", "extra": [{"title": "Pas lui"}]}]}"#,
+            ),
+        ],
+        &[],
+    );
+    let names: Vec<String> = Heroic::new(vec![root.path().to_owned()])
+        .installed_games()
+        .unwrap()
+        .into_iter()
+        .map(|game| game.name)
+        .collect();
+    assert_eq!(names, ["un", "Deuxième", "Troisième"]);
+
+    // Une bibliothèque abîmée ne donne aucun nom : le dossier le remplace.
+    std::fs::write(
+        root.path().join("store_cache/gog_library.json"),
+        r#"{"games": [{"app_name": "2", "title": "Deuxième"}"#,
+    )
+    .unwrap();
+    let names: Vec<String> = Heroic::new(vec![root.path().to_owned()])
+        .installed_games()
+        .unwrap()
+        .into_iter()
+        .map(|game| game.name)
+        .collect();
+    assert_eq!(names, ["un", "deux", "trois"]);
+}
+
+#[test]
+fn a_library_may_list_its_games_by_name() {
+    let marelle = "3ff6364e8ac2ac44d927ea4e0fe9da028eb097f02b054ea99841f6e2a82daf68";
+    let root = with_images(
+        &[(
+            "store_cache/legendary_library.json",
+            r#"{"library": {"Marelle": {"app_name": "Marelle",
+                "art_square": "https://cdn1.epicgames.com/marelle-tall.jpg"}, "Autre": 3}}"#,
+        )],
+        &[marelle],
+    );
+    let heroic = Heroic::new(vec![root.path().to_owned()]);
+    assert_eq!(
+        heroic.cover("Marelle"),
+        Some(root.path().join("images-cache").join(marelle))
+    );
+}
+
+#[test]
+fn a_broken_store_page_does_not_hide_the_names() {
+    // Une description coupée au milieu d'un emoji : `JSON.stringify` écrit
+    // la moitié qui reste telle quelle, ce que `serde_json` refuse de lire
+    // comme texte. Elle n'est que survolée.
+    let root = with_images(
+        &[
+            (
+                "gog_store/installed.json",
+                r#"{"installed": [{"appName": "1", "install_path": "/jeux/un"}]}"#,
+            ),
+            (
+                "store_cache/gog_library.json",
+                r#"{"games": [{"app_name": "1", "title": "Premier",
+                    "extra": {"about": {"description": "Un monde \ud83c"}}}]}"#,
+            ),
+        ],
+        &[],
+    );
+    let games = Heroic::new(vec![root.path().to_owned()])
+        .installed_games()
+        .unwrap();
+    assert_eq!(games[0].name, "Premier");
+}
