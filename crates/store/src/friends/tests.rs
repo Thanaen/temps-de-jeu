@@ -272,7 +272,7 @@ fn perso_the_copy_sent_away_keeps_times_but_no_identity() {
     }
     assert_eq!(count(&h, "friend"), 1, "la base garde les siens");
     let copied = ReadStore::open(&copy).unwrap();
-    let seen = copied.game_friends(h.asterie).unwrap();
+    let seen = copied.game_detail(h.asterie).unwrap().unwrap().friends;
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].name, "ami 1");
     assert_eq!(
@@ -280,6 +280,53 @@ fn perso_the_copy_sent_away_keeps_times_but_no_identity() {
         millis(MIN),
         "le temps sert à juger l'essai"
     );
+}
+
+/// Sur une session comme sur le jeu, l'ami le plus présent passe d'abord,
+/// puis l'ordre des noms à temps égal ; sur le jeu, à temps ensemble égal,
+/// le temps « possible » départage, et un ami seulement « possible » vient
+/// après ceux vus ensemble.
+#[test]
+fn friends_come_most_present_first_then_by_name() {
+    let mut h = history();
+    let session = friday(&h);
+    let together = |id: &str, name: &str| friend(id, name, Tie::Together);
+    let add = |h: &mut History, friends: &[Friend]| {
+        h.store
+            .add_friends(session, &reading(true, friends), MIN)
+            .unwrap();
+    };
+    add(
+        &mut h,
+        &[
+            together("3", "Zoé"),
+            together("2", "Bob"),
+            together("1", "Ada"),
+        ],
+    );
+    add(
+        &mut h,
+        &[together("3", "Zoé"), friend("4", "Chloé", Tie::Possible)],
+    );
+    add(
+        &mut h,
+        &[
+            friend("4", "Chloé", Tie::Possible),
+            friend("2", "Bob", Tie::Possible),
+        ],
+    );
+    let detail = h.read.game_detail(h.asterie).unwrap().unwrap();
+    assert_eq!(detail.sessions[0].friends, ["Zoé", "Ada", "Bob"]);
+    let order: Vec<&str> = detail.friends.iter().map(|f| f.name.as_str()).collect();
+    // Bob, une minute ensemble comme Ada, a aussi une minute « possible ».
+    assert_eq!(order, ["Zoé", "Bob", "Ada", "Chloé"]);
+    let day = jiff::civil::date(2026, 12, 4);
+    let period = tdj_core::stats::Period::week(crate::test_history::this_week());
+    let history = h
+        .read
+        .history_period(period, day.at(23, 0, 0, 0), HistoryDetail::Day(day))
+        .unwrap();
+    assert_eq!(history.sessions[1].friends, ["Zoé", "Ada", "Bob"]);
 }
 
 /// Un jeu fusionné dans un autre répond aussi pour lui, dans les deux sens.
@@ -324,4 +371,67 @@ fn a_reading_without_played_time_keeps_no_friend() {
         .add_friends(session, &reading(true, &friends), 0)
         .unwrap();
     assert_eq!((placed_ms(&h, session), count(&h, "friend")), (Some(0), 0));
+}
+
+/// Garde-fou (docs/perf/amis.md) : les amis se lisent sur les sessions que
+/// la fiche vient de lire. Leur coût ne grandit pas avec les amis des
+/// autres jeux, et sans ami il reste sous celui d'une relecture de ces
+/// sessions.
+#[test]
+fn a_game_page_finds_friends_without_reading_other_sessions() {
+    use crate::counted::{COUNTED_FROM, OF_GAME};
+    use crate::test_history::{long_history, vm_steps};
+    // Un ami sur chaque session du jeu 2, une par jour ; le jeu 1 en a dix.
+    let with_friends = |days| {
+        let (dir, read) = long_history(days);
+        let conn = rusqlite::Connection::open(dir.path().join("t.db")).unwrap();
+        conn.execute_batch(
+            "INSERT INTO friend (id, launcher, external_id, name) VALUES (1, 'steam', '1', 'Ada');
+             INSERT INTO session_friend (session_id, friend_id, together_ms, possible_ms)
+             SELECT id, 1, 60000, 0 FROM session WHERE origin_game_id = 2;",
+        )
+        .unwrap();
+        (dir, read)
+    };
+    let page = |days| {
+        let (_dir, mut read) = with_friends(days);
+        vm_steps(&mut read, |read| {
+            let detail = read.game_detail(GameId(1)).unwrap().unwrap();
+            assert_eq!(detail.sessions.len(), 10);
+        })
+    };
+    let (short, long) = (page(200), page(2000));
+    assert!(
+        long < short * 2,
+        "{short} pas sur 200 jours, {long} sur 2 000"
+    );
+
+    // Sans ami, comme dans un build public : rien à lire, rien de relu.
+    let (_dir, mut read) = long_history(2000);
+    let game = GameId(2);
+    let sessions: Vec<SessionId> = read
+        .game_detail(game)
+        .unwrap()
+        .unwrap()
+        .sessions
+        .iter()
+        .map(|s| s.id)
+        .collect();
+    assert_eq!(sessions.len(), 2000);
+    let once = vm_steps(&mut read, |read| {
+        let ids: Vec<i64> = read
+            .conn
+            .prepare(&format!("SELECT s.id {COUNTED_FROM} {OF_GAME}"))
+            .unwrap()
+            .query_map([game.0], |row| row.get(0))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        assert_eq!(ids.len(), 2000);
+    });
+    let friends = vm_steps(&mut read, |read| {
+        let seen = read.friends_seen(sessions.iter().copied()).unwrap();
+        assert!(seen.totals().is_empty());
+    });
+    assert!(friends < once, "amis {friends} pas, une relecture {once}");
 }

@@ -7,9 +7,9 @@
 //! reproductible.
 //!
 //! `cargo run --release -p tdj-store --example bench-stats -- [années] [jeux]
-//! [sessions par jour] [répétitions]`. Rend, par requête, la médiane, le
-//! minimum et le maximum en microsecondes, puis la taille de chaque fichier
-//! exporté en Kio.
+//! [sessions par jour] [répétitions] [% de sessions avec des amis]`. Rend,
+//! par requête, la médiane, le minimum et le maximum en microsecondes, puis
+//! la taille de chaque fichier exporté en Kio.
 
 use std::time::{Duration, Instant};
 
@@ -45,15 +45,19 @@ fn main() {
     let games = arg(2, 300);
     let per_day = arg(3, 6);
     let runs = arg(4, 31).max(1) as usize;
+    let friends = arg(5, 0).min(100);
     let dir = std::env::temp_dir().join(format!("tdj-bench-stats-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("bench.db");
     let today = Date::new(2026, 12, 10).unwrap();
     let sessions = fill(&path, years, games, per_day, today);
+    let seen = add_friends(&path, friends);
 
     let read = ReadStore::open(&path).unwrap();
     let now = today.at(21, 30, 0, 0);
-    println!("historique : {years} ans, {games} jeux, {sessions} sessions ; {runs} exécutions");
+    println!(
+        "historique : {years} ans, {games} jeux, {sessions} sessions, {seen} lignes d'amis ; {runs} exécutions"
+    );
     println!(
         "{:<18} {:>10} {:>10} {:>10}",
         "requête", "médiane µs", "min µs", "max µs"
@@ -213,6 +217,60 @@ fn fill(path: &std::path::Path, years: u64, games: u64, per_day: u64, today: Dat
         }
     }
     drop(insert);
+    tx.commit().unwrap();
+    count
+}
+
+/// Des amis vus sur `percent` % des sessions, un à trois parmi quarante, comme
+/// le relevé du build perso (docs/perf/amis.md). Rend le nombre de lignes
+/// `session_friend`.
+fn add_friends(path: &std::path::Path, percent: u64) -> u64 {
+    if percent == 0 {
+        return 0;
+    }
+    let mut conn = rusqlite::Connection::open(path).unwrap();
+    let tx = conn.transaction().unwrap();
+    for f in 1..=40 {
+        tx.execute(
+            "INSERT INTO friend (id, launcher, external_id, name) VALUES (?1, 'steam', ?2, ?3)",
+            params![
+                f,
+                (76_561_190_000_000_000_i64 + f).to_string(),
+                format!("Ami {f}")
+            ],
+        )
+        .unwrap();
+    }
+    let sessions: Vec<i64> = tx
+        .prepare("SELECT id FROM session ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let mut rng = Lcg(7);
+    let mut count = 0;
+    for session in sessions {
+        if rng.next(100) >= percent {
+            continue;
+        }
+        let first = 1 + rng.next(40) as i64;
+        for n in 0..1 + rng.next(3) as i64 {
+            let together = rng.next(3) as i64 * 600_000;
+            tx.execute(
+                "INSERT INTO session_friend (session_id, friend_id, together_ms, possible_ms)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    session,
+                    1 + (first + n) % 40,
+                    together,
+                    300_000 - together.min(300_000)
+                ],
+            )
+            .unwrap();
+            count += 1;
+        }
+    }
     tx.commit().unwrap();
     count
 }

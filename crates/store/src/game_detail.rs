@@ -98,7 +98,12 @@ impl ReadStore {
         let Some(name) = self.detail_name(id)? else {
             return Ok(None);
         };
-        let sessions = self.detail_sessions(id)?;
+        let mut sessions = self.detail_sessions(id)?;
+        let seen = self.friends_seen(sessions.iter().map(|s| s.id))?;
+        let mut named = seen.by_session();
+        for session in &mut sessions {
+            session.friends = named.remove(&session.id).unwrap_or_default();
+        }
         let detail = GameDetail {
             id,
             name,
@@ -108,7 +113,7 @@ impl ReadStore {
             before_tracking: self.detail_prior_time(id)?,
             days: self.detail_days(id)?,
             sessions,
-            friends: self.game_friends(id)?,
+            friends: seen.totals(),
             absorbed: self
                 .absorbed_games(Some(id))?
                 .remove(&id)
@@ -140,8 +145,6 @@ impl ReadStore {
     }
 
     fn detail_sessions(&self, id: GameId) -> Result<Vec<GameSession>> {
-        let mut friends =
-            self.friends_of(&format!("SELECT s.id {COUNTED_FROM} {OF_GAME}"), &[&id.0])?;
         let mut statement = self.conn.prepare(&format!(
             "SELECT s.id, s.started_at, s.ended_at, s.utc_offset_min, s.active_ms,
                     s.launched_ms, s.is_open
@@ -152,16 +155,16 @@ impl ReadStore {
             let started_at: i64 = row.get(1)?;
             let ended_at: i64 = row.get(2)?;
             let offset_ms = row.get::<_, i64>(3)? * 60_000;
-            let session = SessionId(row.get(0)?);
             Ok(GameSession {
-                id: session,
+                id: SessionId(row.get(0)?),
                 started_at: timestamp(started_at, 1)?,
                 started: wall_time(started_at + offset_ms, 1)?,
                 ended: wall_time(ended_at + offset_ms, 2)?,
                 active: millis(row.get(4)?),
                 launched: millis(row.get(5)?),
                 is_open: row.get(6)?,
-                friends: friends.remove(&session).unwrap_or_default(),
+                // `game_detail` les ajoute : il en tire aussi les totaux.
+                friends: Vec::new(),
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
