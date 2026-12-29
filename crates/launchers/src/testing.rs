@@ -98,6 +98,7 @@ static PEAK: AtomicIsize = AtomicIsize::new(0);
 impl CountingAllocator {
     /// Ce que rend `f`, et le plus d'octets qu'il a eus alloués à la fois,
     /// en plus de ce qui l'était avant lui.
+    /// Borne haute : un bloc agrandi compte l'ancienne et la nouvelle taille.
     pub fn peak_during<T>(f: impl FnOnce() -> T) -> (T, usize) {
         ALLOCATED.store(0, Ordering::Relaxed);
         PEAK.store(0, Ordering::Relaxed);
@@ -150,7 +151,8 @@ unsafe impl GlobalAlloc for CountingAllocator {
         let new = unsafe { System.realloc(ptr, layout, new_size) };
         if !new.is_null() {
             // Ancien et nouveau bloc comptés ensemble, comme quand il
-            // déplace.
+            // déplace : le pic est une borne haute quand il agrandit sur
+            // place.
             CountingAllocator::add(new_size);
             CountingAllocator::remove(layout.size());
         }
