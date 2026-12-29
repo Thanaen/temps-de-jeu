@@ -81,11 +81,14 @@ mod tests {
         let possible = Some(Tie::Possible);
         for (mine, theirs, tie) in [
             (place(1, 0), place(1, 0), together),
-            (place(1, 0), place(2, 0), None),
+            // Chacun son salon, sans serveur pour trancher.
+            (place(1, 0), place(2, 0), possible),
             (place(0, 7), place(0, 7), together),
             (place(0, 7), place(0, 8), None),
             // Deux escouades, chacune son salon, sur le même serveur.
             (place(1, 7), place(2, 7), together),
+            (place(1, 7), place(2, 8), None),
+            (place(1, 7), place(2, 0), possible),
             // Un endroit inconnu, ou de deux sortes : on ne sait pas.
             (place(0, 0), place(0, 0), possible),
             (place(1, 0), place(0, 0), possible),
