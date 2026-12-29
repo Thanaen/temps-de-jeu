@@ -8,7 +8,7 @@ L'agent lance son propre exécutable avec `--steam-friends`. Ce processus fait u
 ```
 
 - `null` : Steam fermé, déconnecté ou d'une version inconnue, ou aucun jeu Steam en cours.
-- `tie` : `together` ou `possible`. Un ami dans une autre partie, ou sur un autre jeu, n'est pas dans la liste.
+- `tie` : `together` ou `possible`. Un ami sur un autre serveur sans salon commun, ou sur un autre jeu, n'est pas dans la liste.
 - `placed` : Steam dit où est l'utilisateur.
 
 | Règle | Valeur |

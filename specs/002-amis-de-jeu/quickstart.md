@@ -22,7 +22,7 @@ Construire avec `cargo build -p temps-de-jeu --features perso`. Définir `TDJ_DA
 | Scénario | Attendu |
 | --- | --- |
 | US 1, 1 : 10 minutes dans la partie d'un ami | la session le nomme, avec 8 à 10 minutes ensemble |
-| US 1, 2 : un ami dans une autre partie du même jeu | il n'apparaît pas |
+| US 1, 2 : un ami sur un autre serveur du même jeu | il n'apparaît pas |
 | US 1, 4 : un jeu qui ne dit rien des parties | l'ami est « sur le jeu en même temps », et la session ne le nomme pas |
 | US 1, 5 : fermer Steam pendant un jeu sans protection Steam | le temps continue |
 | US 3, 1 : supprimer la session, puis annuler | les amis partent, puis reviennent |

@@ -25,20 +25,23 @@ impl Place {
 pub enum Tie {
     /// Même salon ou même serveur.
     Together,
-    /// Le jeu ne dit pas où est l'un des deux : rien ne permet de trancher.
+    /// Rien ne permet de trancher : ni salon ni serveur commun, et pas deux
+    /// serveurs connus à comparer.
     Possible,
 }
 
 impl Tie {
-    /// `None` : les deux endroits sont connus et différents, ils ne jouent
-    /// pas ensemble.
+    /// `None` : ils sont sur deux serveurs différents, donc pas ensemble.
+    /// Deux salons différents ne le disent pas : un jeu peut garder un salon
+    /// par joueur ou par escouade dans une même partie (WARDOGS,
+    /// specs/002-amis-de-jeu/research.md, R2).
     pub fn between(mine: &Place, theirs: &Place) -> Option<Tie> {
         let lobby = mine.lobby.zip(theirs.lobby).map(|(a, b)| a == b);
         let server = mine.server.zip(theirs.server).map(|(a, b)| a == b);
         match (lobby, server) {
             (Some(true), _) | (_, Some(true)) => Some(Tie::Together),
-            (None, None) => Some(Tie::Possible),
-            _ => None,
+            (_, Some(false)) => None,
+            (_, None) => Some(Tie::Possible),
         }
     }
 }
