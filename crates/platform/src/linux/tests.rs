@@ -182,10 +182,7 @@ fn active_window_of_a_process() {
     x11.conn.sync().unwrap();
     assert_eq!(foreground.current(), Foreground::Other);
 
-    // Serveur perdu : inconnu.
-    drop(server);
-    assert_eq!(foreground.current(), Foreground::Unknown);
-    assert_eq!(foreground.is_fullscreen(pid), None);
+    assert_unknown_after_loss(server, foreground);
 }
 
 /// Sous Wayland, XWayland désigne ses fenêtres ; quand aucune n'a le
@@ -249,10 +246,22 @@ fn xwayland_window_under_wayland() {
     set_active(window);
     assert_eq!(foreground.current(), Foreground::Process(pid));
 
-    // XWayland perdu : inconnu.
+    // XWayland perdu.
+    assert_unknown_after_loss(server, foreground);
+}
+
+/// Arrête le serveur : premier plan et plein écran deviennent inconnus.
+/// Chaque observateur, connecté avant l'arrêt, ne sonde qu'une fois : une
+/// seconde sonde rouvrirait la connexion, vers le serveur qui reprend le plus
+/// souvent ce numéro d'écran, comme `_next` ici (#229).
+fn assert_unknown_after_loss(server: PrivateX, mut foreground: LinuxForeground) {
+    let pid = std::process::id();
+    let mut fullscreen = server.foreground(foreground.session);
+    assert!(fullscreen.is_fullscreen(pid).is_some());
     drop(server);
+    let _next = PrivateX::start();
     assert_eq!(foreground.current(), Foreground::Unknown);
-    assert_eq!(foreground.is_fullscreen(pid), None);
+    assert_eq!(fullscreen.is_fullscreen(pid), None);
 }
 
 /// Sous Wayland, tant que XWayland ne tourne pas, aucun client X, et
