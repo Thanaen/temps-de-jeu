@@ -1,5 +1,6 @@
 //! Ce que les stats comptent, écrit une seule fois pour toutes les requêtes
-//! (l'agent et l'interface doivent s'accorder sur le total du jour).
+//! (l'agent et l'interface doivent s'accorder sur le total du jour). La
+//! bibliothèque en a une seconde lecture, en Rust : voir [`COUNTED_FROM`].
 
 /// Les sessions comptées, avec leur jeu pour les stats. Il se termine par
 /// `WHERE` : l'appelant ajoute ses conditions avec `AND`.
@@ -9,6 +10,11 @@
 /// `g`) et `md` (les métadonnées de `t`). Ni la session, ni son jeu, ni le jeu
 /// où il a été fusionné ne sont en cours d'effacement. Une session non
 /// reconnue n'a pas de jeu d'origine : elle n'y est pas.
+///
+/// La bibliothèque applique les mêmes règles en Rust, sans jointure
+/// (`ReadStore::played`, crates/store/src/library.rs) : changer l'une
+/// demande de changer l'autre. `the_library_adds_up_the_counted_sessions`
+/// les compare.
 pub(crate) const COUNTED_FROM: &str = "FROM session s
      JOIN game g ON g.id = s.origin_game_id
      LEFT JOIN game m ON m.id = g.merged_into

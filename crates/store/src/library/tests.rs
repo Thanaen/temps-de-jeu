@@ -4,6 +4,7 @@ use tdj_core::identity::Title;
 use tdj_core::model::{Launcher, SourceKind};
 
 use super::*;
+use crate::counted::COUNTED_FROM;
 use crate::test_history::*;
 
 /// Ce que l'onglet Jeux montre d'un jeu : nom, temps en demi-heures, date et
@@ -249,4 +250,128 @@ fn another_game_exists_exactly_when_the_library_lists_one() {
     }
     assert_eq!(history.read.library().unwrap().len(), 1);
     assert!(!history.read.has_other_game(kept).unwrap());
+}
+
+/// Le temps et la dernière session de chaque jeu sont ceux de ses sessions
+/// comptées (`COUNTED_FROM`, comme l'accueil et la fiche), y compris quand
+/// un jeu fusionné, une session ou un jeu attend d'être effacé.
+#[test]
+fn the_library_adds_up_the_counted_sessions() {
+    let mut history = history();
+    let potager = imported(&mut history, "Potager", 0);
+    let ruche = imported(&mut history, "Ruche", 0);
+    let program = |game: GameId| {
+        history
+            .store
+            .find_or_create_program(&format!("exe-{}", game.0), "exe", Some(game))
+            .unwrap()
+            .id
+    };
+    let (potager_exe, ruche_exe) = (program(potager), program(ruche));
+    history.session(potager_exe, "2026-12-05", SATURDAY + 2 * HOUR, 60, HOUR);
+    history.session(ruche_exe, "2026-12-05", SATURDAY + 3 * HOUR, 0, 2 * HOUR);
+    // Le prototype et la ruche sont fusionnés dans Orbite basse ; la ruche
+    // attend d'être effacée, comme une session d'Astérie.
+    history.sql(
+        "UPDATE game SET merged_into = ?1 WHERE id IN (?2, ?3)",
+        params![history.orbite.0, history.prototype.0, ruche.0],
+    );
+    history.sql(
+        "UPDATE game SET purge_after = 9 WHERE id = ?1",
+        params![ruche.0],
+    );
+    history.sql(
+        "UPDATE session SET purge_after = 9
+         WHERE id = (SELECT MAX(id) FROM session WHERE origin_game_id = ?1)",
+        params![history.asterie.0],
+    );
+    // Une session sans jeu d'origine ne compte pour personne.
+    history.sql(
+        "UPDATE session SET origin_game_id = NULL
+         WHERE id = (SELECT MIN(id) FROM session WHERE origin_game_id = ?1)",
+        params![history.asterie.0],
+    );
+    // Avec un seul MAX, SQLite prend le décalage dans la ligne du maximum.
+    let expected: HashMap<GameId, (Duration, Option<(i64, i64)>)> = {
+        let mut statement = history
+            .read
+            .conn
+            .prepare(&format!(
+                "SELECT t.id, SUM(s.active_ms), MAX(s.started_at), s.utc_offset_min
+                 {COUNTED_FROM} GROUP BY t.id"
+            ))
+            .unwrap();
+        statement
+            .query_map([], |row| {
+                Ok((
+                    GameId(row.get(0)?),
+                    (millis(row.get(1)?), Some((row.get(2)?, row.get(3)?))),
+                ))
+            })
+            .unwrap()
+            .map(|row| row.unwrap())
+            .collect()
+    };
+    let games = history.read.library().unwrap();
+    let mut ids: Vec<GameId> = games.iter().map(|g| g.id).collect();
+    ids.sort();
+    assert_eq!(ids, [history.asterie, history.orbite, potager]);
+    for game in &games {
+        let shown = (
+            game.active,
+            game.last_session.map(|l| {
+                let at = l.at.as_millisecond();
+                let wall = jiff::tz::TimeZone::UTC
+                    .to_timestamp(l.wall)
+                    .unwrap()
+                    .as_millisecond();
+                (at, (wall - at) / 60_000)
+            }),
+        );
+        let counted = expected.get(&game.id).copied().unwrap_or_default();
+        assert_eq!(shown, counted, "{}", game.name);
+    }
+    let potager = games.iter().find(|g| g.id == potager).unwrap();
+    assert_eq!(
+        potager.last_session.map(|l| l.wall.to_string()),
+        Some("2026-12-05T03:00:00".into())
+    );
+}
+
+/// Garde-fou (docs/perf/bibliotheque.md) : la bibliothèque relit chaque
+/// session comptée, mais sans jointure ni tri par jeu.
+#[test]
+fn the_library_reads_each_session_once() {
+    let steps = |days| {
+        let (_dir, mut read) = long_history(days);
+        vm_steps(&mut read, |read| {
+            assert_eq!(read.library().unwrap().len(), 2);
+        })
+    };
+    // Une session par jour : 1 800 sessions de plus. 10 pas par session ;
+    // 49 quand SQLite les joignait à leurs jeux et les triait par jeu.
+    let (short, long) = (steps(200), steps(2000));
+    let per_session = (long - short) / (2000 - 200);
+    assert!(
+        per_session <= 20,
+        "{short} pas sur 200 jours, {long} sur 2 000 : {per_session} par session"
+    );
+}
+
+/// Garde-fou : les sessions se lisent dans l'ordre de la table. Par l'index
+/// du jeu d'origine, chaque ligne serait cherchée dans la table, ce que les
+/// pas de SQLite ne comptent presque pas (7,7 ms au lieu de 1,5 ms sur dix
+/// ans, docs/perf/bibliotheque.md).
+#[test]
+fn the_library_scans_the_sessions_in_table_order() {
+    let (_dir, read) = long_history(200);
+    let plan: Vec<String> = read
+        .conn
+        .prepare(&format!("EXPLAIN QUERY PLAN {SESSIONS_PLAYED}"))
+        .unwrap()
+        .query_map([], |row| row.get(3))
+        .unwrap()
+        .map(|row| row.unwrap())
+        .collect();
+    assert_eq!(plan, ["SCAN session"]);
 }
