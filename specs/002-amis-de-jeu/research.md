@@ -17,7 +17,7 @@
 ## R2. Ce que les essais ont montré
 
 - **BOMBANANA**, 26/12/2026, 23 h 19 à 0 h 41, un relevé toutes les 15 s : même salon que deux amis du début à la fin, amis sur d'autres jeux jamais confondus, aucun échec. Le salon disparaît une quinzaine de secondes avant le jeu : lire en fin de partie serait trop tard.
-- **WARDOGS** : 40 adresses `steam://joinlobby` en trois mois, donc le jeu a un salon Steam. Un même salon a été rejoint à plus de 1 h 20 d'écart. Non vérifié : que Steam nous montre dans ce salon une fois en match.
+- **WARDOGS** : 40 adresses `steam://joinlobby` en trois mois, donc le jeu a un salon Steam. Un même salon a été rejoint à plus de 1 h 20 d'écart. Le 28/12/2026, de 22 h 13 à 0 h 58, avec un ami dans la partie : Steam a dit où était l'utilisateur pendant toute la session, avant même que l'ami arrive, mais jamais au même endroit que lui. L'ami a été relevé comme possible 10 minutes, puis absent des relevés pendant deux heures ; un relevé ne disait pas pourquoi. Même suite de relevés avec un autre ami les 27 et 28/12. Le plus probable est que chaque joueur, ou chaque escouade, garde son salon. Deux salons différents ne prouvent donc pas deux parties : sans deux serveurs à comparer, l'ami est possible. Et `placed_ms` ne suffit pas à dire qu'un jeu est couvert. À confirmer à la prochaine partie : son temps possible doit suivre celui de la session.
 
 ## R3. Un processus à part, une fois par minute
 

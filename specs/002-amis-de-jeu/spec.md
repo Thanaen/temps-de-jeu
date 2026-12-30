@@ -31,9 +31,9 @@ Je joue à un jeu Steam avec des amis. L'app retient lesquels, et combien de tem
 **Scénarios d'acceptation** :
 
 1. **Étant donné** un ami dans ma partie, **quand** elle dure, **alors** le temps passé ensemble s'ajoute à la session.
-2. **Étant donné** un ami sur le même jeu dans une autre partie que la mienne, **quand** les deux parties sont connues, **alors** il n'est pas noté.
+2. **Étant donné** un ami sur le même jeu sur un autre serveur que le mien et hors de mon salon, **alors** il n'est pas noté.
 3. **Étant donné** un ami en ligne sur un autre jeu ou sur aucun, **alors** il n'est pas noté.
-4. **Étant donné** un jeu qui ne dit pas dans quelle partie sont les joueurs, **quand** un ami y joue en même temps que moi, **alors** il est noté comme possible.
+4. **Étant donné** un jeu qui ne dit pas dans quelle partie sont les joueurs, ou qui les montre dans deux salons différents sans donner les deux serveurs, **quand** un ami y joue en même temps que moi, **alors** il est noté comme possible.
 5. **Étant donné** Steam fermé ou qui ne répond pas, **quand** je joue, **alors** le suivi du temps continue comme avant.
 
 ### User Story 2 : Je retrouve avec qui j'ai joué (Priorité : P1)
@@ -75,7 +75,7 @@ J'ouvre un jeu ou un jour passé, et je lis avec qui j'y étais.
 - Rencontre de moins de deux minutes : elle peut manquer (FR-009).
 - Pseudo changé : le dernier vu remplace l'ancien partout, passé compris.
 - Deux amis au même pseudo : ils restent deux lignes.
-- Ami dans ma partie pendant une moitié de la session, puis dans une autre : seule la première moitié compte (FR-002).
+- Ami dans ma partie pendant une moitié de la session, puis dans une autre : seule la première moitié compte comme ensemble (FR-002).
 - Jeux fusionnés ou séparés : les amis suivent les sessions (FR-007).
 
 ## Exigences *(obligatoire)*
