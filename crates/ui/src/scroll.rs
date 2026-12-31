@@ -67,22 +67,25 @@ impl ScrollArea {
     }
 
     /// `edge`, le filet du bord haut, tant que le contenu a défilé (quelque
-    /// chose passe sous ce bord) ; à poser après la zone dans son parent.
-    /// Le rendu lit le décalage de l'image précédente : quand la fenêtre
-    /// grandit, GPUI le ramène dans les bornes en plaçant la zone, après le
-    /// rendu. Le filet relit alors le décalage et redessine `view` s'il ne
-    /// devait plus être là, ou devait y être.
+    /// chose passe sous ce bord). Le rendu lit le décalage de l'image
+    /// précédente, borné par la hauteur qu'elle laissait défiler : quand la
+    /// fenêtre grandit, GPUI ne le ramène dans les nouvelles bornes qu'en
+    /// plaçant la zone, après le rendu. Un témoin relit donc le décalage au
+    /// dessin, une fois toutes les zones placées, et redessine `view` si le
+    /// filet ne devait plus être là, ou devait y être. Le témoin se pose
+    /// dans `edge`, ou à sa place s'il n'est pas dessiné : un parent de plus
+    /// changerait le bloc contre lequel `edge` se positionne.
     pub fn top_edge(&self, view: EntityId, edge: Div) -> Div {
-        let scrolled = |handle: &ScrollHandle| handle.offset().y < px(0.);
-        let drawn = scrolled(&self.handle);
-        let handle = self.handle.clone();
+        let handle = &self.handle;
+        let drawn = handle.offset().y.max(-handle.max_offset().y) < px(0.);
+        let handle = handle.clone();
         let check = canvas(
-            move |_, _, cx| {
-                if scrolled(&handle) != drawn {
+            |_, _, _| {},
+            move |_, _, _, cx| {
+                if (handle.offset().y < px(0.)) != drawn {
                     cx.defer(move |cx| cx.notify(view));
                 }
             },
-            |_, _, _, _| {},
         )
         .absolute();
         if drawn {

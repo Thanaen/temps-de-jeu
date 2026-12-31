@@ -633,7 +633,7 @@ fn the_week_bars_leave_the_list_where_the_calendar_left_it(cx: &mut TestAppConte
 }
 
 /// La colonne de gauche a défilé dans une fenêtre basse, puis la fenêtre
-/// s'agrandit : la colonne tient, revient en haut, et son filet s'en va.
+/// s'agrandit assez pour qu'elle tienne : son filet s'en va.
 #[gpui::test]
 fn the_left_column_edge_leaves_when_the_window_grows(cx: &mut TestAppContext) {
     let (_fixture, cx) = open(
