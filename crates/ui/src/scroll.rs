@@ -11,9 +11,9 @@
 //! en-tête fixe au-dessus de ses lignes (DESIGN.md, règle 31).
 
 use gpui::{
-    Div, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, Rgba, Role,
+    Div, ElementId, EntityId, InteractiveElement as _, IntoElement, ParentElement as _, Rgba, Role,
     ScrollHandle, ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, UniformList, UniformListScrollHandle, div, point, px,
+    Styled as _, UniformList, UniformListScrollHandle, canvas, div, point, px,
 };
 use gpui_component::scroll::{
     Scrollbar, ScrollbarHandle, ScrollbarMode, ScrollbarThumbStyle, ScrollbarTrackStyle,
@@ -66,9 +66,30 @@ impl ScrollArea {
         self.handle.offset().y
     }
 
-    /// Le contenu a défilé : quelque chose passe sous le bord du haut.
-    pub fn is_scrolled(&self) -> bool {
-        self.handle.offset().y < px(0.)
+    /// `edge`, le filet du bord haut, tant que le contenu a défilé (quelque
+    /// chose passe sous ce bord) ; à poser après la zone dans son parent.
+    /// Le rendu lit le décalage de l'image précédente : quand la fenêtre
+    /// grandit, GPUI le ramène dans les bornes en plaçant la zone, après le
+    /// rendu. Le filet relit alors le décalage et redessine `view` s'il ne
+    /// devait plus être là, ou devait y être.
+    pub fn top_edge(&self, view: EntityId, edge: Div) -> Div {
+        let scrolled = |handle: &ScrollHandle| handle.offset().y < px(0.);
+        let drawn = scrolled(&self.handle);
+        let handle = self.handle.clone();
+        let check = canvas(
+            move |_, _, cx| {
+                if scrolled(&handle) != drawn {
+                    cx.defer(move |cx| cx.notify(view));
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute();
+        if drawn {
+            edge.child(check)
+        } else {
+            div().absolute().child(check)
+        }
     }
 
     /// La zone prend la place qu'on lui laisse (`flex_1`) ; `content` prend

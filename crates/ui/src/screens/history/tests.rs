@@ -632,6 +632,35 @@ fn the_week_bars_leave_the_list_where_the_calendar_left_it(cx: &mut TestAppConte
     assert_eq!(cx.debug_bounds("history-session-0").unwrap(), month);
 }
 
+/// La colonne de gauche a défilé dans une fenêtre basse, puis la fenêtre
+/// s'agrandit : la colonne tient, revient en haut, et son filet s'en va.
+#[gpui::test]
+fn the_left_column_edge_leaves_when_the_window_grows(cx: &mut TestAppContext) {
+    let (_fixture, cx) = open(
+        cx,
+        SATURDAY_EVENING,
+        &[("Astérie", "2026-12-05T18:00:00", 20)],
+    );
+    cx.simulate_resize(gpui::size(gpui::px(820.), gpui::px(420.)));
+    cx.run_until_parked();
+    let day = cx
+        .debug_bounds("history-day-1")
+        .expect("le calendrier est à l'écran");
+    cx.simulate_event(gpui::ScrollEvent {
+        position: day.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-300.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("history-left-edge").is_some(),
+        "la colonne de gauche n'a pas défilé"
+    );
+    cx.simulate_resize(gpui::size(gpui::px(820.), gpui::px(1000.)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("history-left-edge").is_none());
+}
+
 /// L'année dépliée dépasse la fenêtre : Tab jusqu'au bouton « Réduire »
 /// fait défiler la liste pour le montrer.
 #[gpui::test]
