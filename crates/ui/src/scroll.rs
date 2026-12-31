@@ -10,6 +10,8 @@
 //! ce qui défile : la coquille ne défile pas, ce qui laisse à un écran un
 //! en-tête fixe au-dessus de ses lignes (DESIGN.md, règle 31).
 
+use std::cell::Cell;
+
 use gpui::{
     Div, ElementId, EntityId, InteractiveElement as _, IntoElement, ParentElement as _, Rgba, Role,
     ScrollHandle, ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement as _,
@@ -39,7 +41,7 @@ pub struct ScrollArea {
     /// La clé de la ligne qui avait le focus au dernier dessin de
     /// [`ScrollArea::render_rows`] : la zone ne la montre qu'à son arrivée,
     /// la molette reste libre ensuite.
-    followed: Option<u64>,
+    followed: Cell<Option<u64>>,
 }
 
 impl ScrollArea {
@@ -48,7 +50,7 @@ impl ScrollArea {
         ScrollArea {
             id: id.into(),
             handle: ScrollHandle::new(),
-            followed: None,
+            followed: Cell::new(None),
         }
     }
 
@@ -107,18 +109,18 @@ impl ScrollArea {
     /// suit), défile juste assez pour se montrer quand il y arrive. Tab ne
     /// mène ainsi jamais à un bouton caché sous le bord.
     pub fn render_rows(
-        &mut self,
+        &self,
         colors: &Colors,
         rows: impl IntoIterator<Item = impl IntoElement>,
         bottom: gpui::Pixels,
         focused: Option<(usize, u64)>,
     ) -> Div {
         if let Some((index, key)) = focused
-            && self.followed != Some(key)
+            && self.followed.get() != Some(key)
         {
             self.handle.scroll_to_item(index);
         }
-        self.followed = focused.map(|(_, key)| key);
+        self.followed.set(focused.map(|(_, key)| key));
         self.framed(self.scrolled().pb(bottom).children(rows), colors)
     }
 
