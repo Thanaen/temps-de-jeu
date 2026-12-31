@@ -30,6 +30,18 @@ pub struct GameFriend {
     pub possible: Duration,
 }
 
+/// Les amis qu'une session nomme : ceux vus dans la partie, sinon ceux
+/// restés sur le jeu pendant au moins la moitié du temps actif. Bien des
+/// jeux ne disent jamais où sont leurs joueurs (research.md, R2) : sans ces
+/// derniers, une soirée jouée ensemble se lirait comme jouée seul.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionFriends {
+    /// Le même pour tous.
+    pub tie: Tie,
+    /// Du plus présent au moins présent, jamais vide.
+    pub names: Vec<String>,
+}
+
 impl Store {
     /// Les identifiants Steam du jeu `game` et de ceux fusionnés avec lui.
     pub fn steam_apps(&self, game: GameId) -> Result<Vec<u32>> {
@@ -182,17 +194,46 @@ impl ReadStore {
 }
 
 impl Seen {
-    /// Les amis avec qui chaque session a été jouée, du plus présent au
-    /// moins présent. Un ami seulement « possible » n'y est pas.
-    pub(crate) fn by_session(&self) -> HashMap<SessionId, Vec<String>> {
-        let mut together: Vec<&SeenRow> = self.0.iter().filter(|r| r.together_ms > 0).collect();
-        together.sort_by_key(|r| (Reverse(r.together_ms), r.name.as_str(), r.friend));
-        let mut friends: HashMap<SessionId, Vec<String>> = HashMap::new();
-        for row in together {
-            friends
-                .entry(row.session)
-                .or_default()
-                .push(row.name.clone());
+    /// Les amis que nomme chacune des `sessions`, données avec leur temps
+    /// actif. Une session où un ami a été vu dans la partie ne nomme pas
+    /// ceux qui n'étaient que sur le jeu.
+    pub(crate) fn by_session(
+        &self,
+        sessions: impl IntoIterator<Item = (SessionId, Duration)>,
+    ) -> HashMap<SessionId, SessionFriends> {
+        if self.0.is_empty() {
+            return HashMap::new();
+        }
+        let active: HashMap<SessionId, Duration> = sessions.into_iter().collect();
+        let stayed = |r: &SeenRow| {
+            r.possible_ms > 0
+                && active
+                    .get(&r.session)
+                    .is_some_and(|active| millis(r.possible_ms) * 2 >= *active)
+        };
+        let mut named: Vec<(&SeenRow, Tie, i64)> = self
+            .0
+            .iter()
+            .filter_map(|r| match r.together_ms {
+                1.. => Some((r, Tie::Together, r.together_ms)),
+                _ if stayed(r) => Some((r, Tie::Possible, r.possible_ms)),
+                _ => None,
+            })
+            .collect();
+        // Les amis certains d'abord : le premier fixe le lien de la session.
+        named.sort_by_key(|(r, tie, ms)| {
+            let possible = *tie == Tie::Possible;
+            (possible, Reverse(*ms), r.name.as_str(), r.friend)
+        });
+        let mut friends: HashMap<SessionId, SessionFriends> = HashMap::new();
+        for (row, tie, _) in named {
+            let session = friends.entry(row.session).or_insert(SessionFriends {
+                tie,
+                names: Vec::new(),
+            });
+            if session.tie == tie {
+                session.names.push(row.name.clone());
+            }
         }
         friends
     }

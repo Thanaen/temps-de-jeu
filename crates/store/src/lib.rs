@@ -32,7 +32,7 @@ mod write;
 
 pub use corrections::{Erasure, Refused};
 pub use export::{Export, Format};
-pub use friends::GameFriend;
+pub use friends::{GameFriend, SessionFriends};
 pub use game_detail::{GameDetail, GameSession, PriorTime};
 pub use history::{DaySession, HistoryDetail, HistoryPeriod};
 pub use library::{AbsorbedGame, LastSession, LibraryGame, LibraryOrder};

@@ -356,6 +356,14 @@ session-with-friends =
         [one] avec { $number } ami
        *[other] avec { $number } amis
     }
+# Les amis sur le jeu en même temps, quand rien ne dit s'ils étaient dans la partie : « aussi en jeu : Ada et Noé ».
+session-also-playing = aussi en jeu : { $names }
+# Au-delà de trois amis ; leurs noms sont dans l'infobulle.
+session-also-playing-friends =
+    { $count ->
+        [one] aussi en jeu : { $number } ami
+       *[other] aussi en jeu : { $number } amis
+    }
 session-with-aria = { $session }, { $with }
 # Les amis vus sur ce jeu.
 game-friends = Amis

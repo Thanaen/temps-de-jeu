@@ -15,7 +15,7 @@ use rusqlite::OptionalExtension;
 use tdj_core::model::{GameId, Launcher, SessionId};
 
 use crate::counted::{COUNTED_FROM, GAME_NAME, OF_GAME, awaits_erasure, game_programs};
-use crate::friends::GameFriend;
+use crate::friends::{GameFriend, SessionFriends};
 use crate::library::AbsorbedGame;
 use crate::stats::{DayTotal, date_column, millis, timestamp, wall_time};
 use crate::{ReadStore, Result};
@@ -73,8 +73,8 @@ pub struct GameSession {
     /// Encore en cours : sa fin et ses durées sont celles du dernier point
     /// de contrôle.
     pub is_open: bool,
-    /// Les amis vus dans le même salon ou sur le même serveur.
-    pub friends: Vec<String>,
+    /// `None` : aucun à nommer.
+    pub friends: Option<SessionFriends>,
 }
 
 impl GameDetail {
@@ -100,9 +100,9 @@ impl ReadStore {
         };
         let mut sessions = self.detail_sessions(id)?;
         let seen = self.friends_seen(sessions.iter().map(|s| s.id))?;
-        let mut named = seen.by_session();
+        let mut named = seen.by_session(sessions.iter().map(|s| (s.id, s.active)));
         for session in &mut sessions {
-            session.friends = named.remove(&session.id).unwrap_or_default();
+            session.friends = named.remove(&session.id);
         }
         let detail = GameDetail {
             id,
@@ -164,7 +164,7 @@ impl ReadStore {
                 launched: millis(row.get(5)?),
                 is_open: row.get(6)?,
                 // `game_detail` les ajoute : il en tire aussi les totaux.
-                friends: Vec::new(),
+                friends: None,
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)

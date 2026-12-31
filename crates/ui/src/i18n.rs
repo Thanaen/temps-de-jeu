@@ -250,6 +250,7 @@ message_ids! {
         GameMoreSessions => "game-more-sessions",
         FriendSessions => "friend-sessions",
         SessionWithFriends => "session-with-friends",
+        SessionAlsoPlayingFriends => "session-also-playing-friends",
         GameAllFriends => "game-all-friends",
         ProgramsDismissed => "programs-dismissed",
         ProgramsStillDismissed => "programs-still-dismissed",
@@ -326,6 +327,7 @@ impl Counted {
             | Counted::GameMoreSessions
             | Counted::FriendSessions
             | Counted::SessionWithFriends
+            | Counted::SessionAlsoPlayingFriends
             | Counted::GameAllFriends
             | Counted::ProgramsDismissed
             | Counted::ProgramsStillDismissed
@@ -411,8 +413,10 @@ templates! {
         /// « avec Ada et Noé », après les heures d'une session : `names` vient
         /// de [`I18n::list`].
         SessionWith { names } => "session-with",
+        SessionAlsoPlaying { names } => "session-also-playing",
         /// La même session, lue : `session` vient de [`Template::SessionAria`]
-        /// ou de ses semblables, `with` de [`Template::SessionWith`].
+        /// ou de ses semblables, `with` de [`Template::SessionWith`] ou de
+        /// [`Template::SessionAlsoPlaying`].
         SessionWithAria { session, with } => "session-with-aria",
         /// Un ami de la fiche, lu : « Ada, 4 sessions ensemble : 3 heures ».
         FriendAria { name, detail, duration } => "friend-aria",
