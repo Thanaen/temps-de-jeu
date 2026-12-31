@@ -144,6 +144,9 @@ fn templates() -> Vec<Template<'static>> {
         Template::SessionWith {
             names: "Ada et Noé",
         },
+        Template::SessionAlsoPlaying {
+            names: "Ada et Noé",
+        },
         Template::SessionWithAria {
             session: "samedi 5 décembre",
             with: "avec Ada et Noé",

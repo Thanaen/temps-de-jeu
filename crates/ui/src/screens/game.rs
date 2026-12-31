@@ -771,7 +771,7 @@ fn session_row(
             duration: &spoken,
         })
     };
-    let aria = spoken_with_friends(aria, &session.friends, i18n);
+    let aria = spoken_with_friends(aria, session.friends.as_ref(), i18n);
     let hours = div()
         .whitespace_nowrap()
         .text_size(type_size::SMALL)
@@ -788,7 +788,7 @@ fn session_row(
     let hours = hours_with_friends(
         ("game-session-with", session.id.0 as u64),
         hours,
-        &session.friends,
+        session.friends.as_ref(),
         i18n,
         colors,
     );

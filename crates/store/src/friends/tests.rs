@@ -25,6 +25,15 @@ fn reading(placed: bool, friends: &[Friend]) -> Reading {
     }
 }
 
+fn named(tie: Tie, names: &[&str]) -> Option<SessionFriends> {
+    let names = names.iter().map(|n| (*n).to_owned()).collect();
+    Some(SessionFriends { tie, names })
+}
+
+fn together(names: &[&str]) -> Option<SessionFriends> {
+    named(Tie::Together, names)
+}
+
 /// La dernière session d'Astérie, celle du vendredi 4 décembre.
 fn friday(h: &History) -> SessionId {
     let detail = h.read.game_detail(h.asterie).unwrap().unwrap();
@@ -66,9 +75,9 @@ fn readings_add_up_on_the_session_and_on_the_game() {
             .unwrap();
     }
     let detail = h.read.game_detail(h.asterie).unwrap().unwrap();
-    // Seul un ami vu ensemble est nommé sur la session.
-    assert_eq!(detail.sessions[0].friends, ["Ada"]);
-    assert!(detail.sessions[1].friends.is_empty());
+    // Noé, vu une minute sans qu'on puisse trancher, n'y est pas nommé.
+    assert_eq!(detail.sessions[0].friends, together(&["Ada"]));
+    assert_eq!(detail.sessions[1].friends, None);
     let minutes = |n: u64| Duration::from_secs(n * 60);
     assert_eq!(
         detail.friends,
@@ -100,10 +109,7 @@ fn readings_add_up_on_the_session_and_on_the_game() {
         .collect();
     assert_eq!(
         named,
-        [
-            ("Orbite basse", Vec::new()),
-            ("Astérie", vec!["Ada".to_owned()])
-        ]
+        [("Orbite basse", None), ("Astérie", together(&["Ada"]))]
     );
 }
 
@@ -134,10 +140,10 @@ fn a_friend_keeps_their_last_known_name() {
         let detail = h.read.game_detail(h.asterie).unwrap().unwrap();
         detail.sessions[0].friends.clone()
     };
-    assert_eq!(seen_as("[unknown]"), ["9"]);
-    assert_eq!(seen_as("Ada"), ["Ada"]);
-    assert_eq!(seen_as(""), ["Ada"]);
-    assert_eq!(seen_as("Ada L."), ["Ada L."]);
+    assert_eq!(seen_as("[unknown]"), together(&["9"]));
+    assert_eq!(seen_as("Ada"), together(&["Ada"]));
+    assert_eq!(seen_as(""), together(&["Ada"]));
+    assert_eq!(seen_as("Ada L."), together(&["Ada L."]));
     assert_eq!(count(&h, "friend"), 1);
 }
 
@@ -212,7 +218,7 @@ fn a_relaunch_brings_its_friends_to_the_session_it_joins() {
 
     let detail = h.read.game_detail(h.orbite).unwrap().unwrap();
     assert_eq!(detail.sessions[0].id, last);
-    assert_eq!(detail.sessions[0].friends, ["Ada", "Noé"]);
+    assert_eq!(detail.sessions[0].friends, together(&["Ada", "Noé"]));
     assert_eq!(detail.friends[0].together, Duration::from_secs(120));
     assert_eq!(detail.friends[0].sessions, 1);
     assert_eq!(placed_ms(&h, last), Some(2 * MIN));
@@ -290,7 +296,7 @@ fn perso_the_copy_sent_away_keeps_times_but_no_identity() {
 fn friends_come_most_present_first_then_by_name() {
     let mut h = history();
     let session = friday(&h);
-    let together = |id: &str, name: &str| friend(id, name, Tie::Together);
+    let seen = |id: &str, name: &str| friend(id, name, Tie::Together);
     let add = |h: &mut History, friends: &[Friend]| {
         h.store
             .add_friends(session, &reading(true, friends), MIN)
@@ -298,15 +304,11 @@ fn friends_come_most_present_first_then_by_name() {
     };
     add(
         &mut h,
-        &[
-            together("3", "Zoé"),
-            together("2", "Bob"),
-            together("1", "Ada"),
-        ],
+        &[seen("3", "Zoé"), seen("2", "Bob"), seen("1", "Ada")],
     );
     add(
         &mut h,
-        &[together("3", "Zoé"), friend("4", "Chloé", Tie::Possible)],
+        &[seen("3", "Zoé"), friend("4", "Chloé", Tie::Possible)],
     );
     add(
         &mut h,
@@ -316,7 +318,7 @@ fn friends_come_most_present_first_then_by_name() {
         ],
     );
     let detail = h.read.game_detail(h.asterie).unwrap().unwrap();
-    assert_eq!(detail.sessions[0].friends, ["Zoé", "Ada", "Bob"]);
+    assert_eq!(detail.sessions[0].friends, together(&["Zoé", "Ada", "Bob"]));
     let order: Vec<&str> = detail.friends.iter().map(|f| f.name.as_str()).collect();
     // Bob, une minute ensemble comme Ada, a aussi une minute « possible ».
     assert_eq!(order, ["Zoé", "Bob", "Ada", "Chloé"]);
@@ -326,7 +328,47 @@ fn friends_come_most_present_first_then_by_name() {
         .read
         .history_period(period, day.at(23, 0, 0, 0), HistoryDetail::Day(day))
         .unwrap();
-    assert_eq!(history.sessions[1].friends, ["Zoé", "Ada", "Bob"]);
+    assert_eq!(
+        history.sessions[1].friends,
+        together(&["Zoé", "Ada", "Bob"])
+    );
+}
+
+/// We Were Here, 31/12/2026 : Steam ne place personne une fois la partie
+/// lancée, alors que l'ami est sur le jeu du début à la fin. La session le
+/// nomme sans dire « ensemble » ; un ami de passage n'y est pas.
+#[test]
+fn a_session_names_the_friends_on_the_game_when_it_places_nobody() {
+    let mut h = history();
+    let session = friday(&h);
+    let active_ms: i64 = h
+        .store
+        .connection()
+        .query_row(
+            "SELECT active_ms FROM session WHERE id = ?1",
+            [session.0],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let mut named_after = |friends: &[Friend], elapsed_ms: i64| {
+        h.store
+            .add_friends(session, &reading(false, friends), elapsed_ms)
+            .unwrap();
+        let detail = h.read.game_detail(h.asterie).unwrap().unwrap();
+        detail.sessions[0].friends.clone()
+    };
+    let ada = friend("9", "Ada", Tie::Possible);
+    let noe = friend("7", "Noé", Tie::Possible);
+    let short = active_ms / 2 - MIN;
+    let both = [ada.clone(), noe];
+    assert_eq!(named_after(&both, short), None);
+    assert_eq!(named_after(&[ada], MIN), named(Tie::Possible, &["Ada"]));
+    // Un autre vu dans la partie : lui seul est nommé.
+    let zoe = friend("3", "Zoé", Tie::Together);
+    let zoe = [zoe];
+    assert_eq!(named_after(&zoe, MIN), together(&["Zoé"]));
+    // Même devenue plus présente qu'Ada.
+    assert_eq!(named_after(&zoe, active_ms), together(&["Zoé"]));
 }
 
 /// Un jeu fusionné dans un autre répond aussi pour lui, dans les deux sens.

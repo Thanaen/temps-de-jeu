@@ -6,7 +6,8 @@ Les textes sont dans les deux catalogues ; les valeurs de mise en page viennent 
 
 « 21:00 – 22:55 · avec Ada et Noé », sur la ligne des heures.
 
-- Seuls les amis certains sont nommés, du plus présent au moins présent. Au-delà de trois, ils sont comptés : « avec 5 amis ».
+- Les amis certains sont nommés, du plus présent au moins présent. Au-delà de trois, ils sont comptés : « avec 5 amis ».
+- Sans ami certain, ceux dont le temps possible atteint la moitié du temps actif : « 12:03 – 13:15 · aussi en jeu : Ada et Noé », ou « aussi en jeu : 5 amis ». Un ami de passage n'est que dans le bloc « Amis ».
 - Les noms se coupent, pas les heures ni la durée ; coupés ou comptés, ils sont tous dans l'infobulle.
 - Lu : « samedi 26 décembre, de 21:00 à 22:55 : 1 heure 55 minutes, avec Ada et Noé ».
 

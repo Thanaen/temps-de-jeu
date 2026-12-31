@@ -1506,11 +1506,11 @@ fn the_friends_block_follows_the_sessions(cx: &mut TestAppContext) {
     assert_eq!(shown(cx), (true, true));
 }
 
-/// Des amis dont rien ne dit qu'ils étaient dans la partie : le bloc les
-/// montre, aucune session ne les nomme, et la liste se déplie au-delà de
-/// cinq (specs/002-amis-de-jeu).
+/// Des amis de passage, dont rien ne dit qu'ils étaient dans la partie : le
+/// bloc les montre, la session ne les nomme pas, et la liste se déplie
+/// au-delà de cinq (specs/002-amis-de-jeu).
 #[gpui::test]
-fn friends_only_possible_name_no_session_and_the_list_unfolds(cx: &mut TestAppContext) {
+fn friends_passing_by_name_no_session_and_the_list_unfolds(cx: &mut TestAppContext) {
     let (fixture, cx, _) = open_with(cx, |store, games| {
         let session: i64 = store
             .connection()

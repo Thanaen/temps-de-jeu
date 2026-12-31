@@ -1,0 +1,2 @@
+fr: Quand un jeu ne dit pas si vous étiez dans la même partie, la session nomme quand même les amis qui y jouaient en même temps que vous ; les amis de jeu sont encore à l'essai et restent désactivés dans cette version.
+en: When a game doesn't say whether you were in the same match, the session still names the friends who were playing it at the same time as you; game friends are still being tested and stay off in this version.

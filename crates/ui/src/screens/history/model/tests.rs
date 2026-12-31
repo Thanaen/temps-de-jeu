@@ -65,7 +65,7 @@ fn day_session(id: i64, start: &str, active: u64, is_open: bool) -> DaySession {
         ended: started + minutes(active),
         active: minutes(active),
         is_open,
-        friends: Vec::new(),
+        friends: None,
     }
 }
 

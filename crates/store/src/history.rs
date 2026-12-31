@@ -15,6 +15,7 @@ use tdj_core::model::{GameId, SessionId};
 use tdj_core::stats::{Period, Previous};
 
 use crate::counted::{COUNTED_FROM, GAME_NAME};
+use crate::friends::SessionFriends;
 use crate::stats::{DayTotal, GameTotal, OpenSession, millis, timestamp, wall_time};
 use crate::{ReadStore, Result};
 
@@ -91,8 +92,8 @@ pub struct DaySession {
     /// Encore en cours : sa fin et son temps sont ceux du dernier point de
     /// contrôle.
     pub is_open: bool,
-    /// Les amis vus dans le même salon ou sur le même serveur.
-    pub friends: Vec<String>,
+    /// `None` : aucun à nommer.
+    pub friends: Option<SessionFriends>,
 }
 
 impl ReadStore {
@@ -148,15 +149,15 @@ impl ReadStore {
                 ended: wall_time(row.get::<_, i64>(4)? + offset_ms, 4)?,
                 active: millis(row.get(6)?),
                 is_open: row.get(7)?,
-                friends: Vec::new(),
+                friends: None,
             })
         })?;
         let mut sessions: Vec<DaySession> = rows.collect::<std::result::Result<_, _>>()?;
         let mut named = self
             .friends_seen(sessions.iter().map(|s| s.id))?
-            .by_session();
+            .by_session(sessions.iter().map(|s| (s.id, s.active)));
         for session in &mut sessions {
-            session.friends = named.remove(&session.id).unwrap_or_default();
+            session.friends = named.remove(&session.id);
         }
         Ok(sessions)
     }

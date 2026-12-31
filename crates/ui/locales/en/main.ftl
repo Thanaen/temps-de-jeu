@@ -350,6 +350,14 @@ session-with-friends =
         [one] with { $number } friend
        *[other] with { $number } friends
     }
+# Friends on the game at the same time, when nothing says whether they were in the same match: “also playing: Ada and Noé”.
+session-also-playing = also playing: { $names }
+# Past three friends; the tooltip names them.
+session-also-playing-friends =
+    { $count ->
+        [one] also playing: { $number } friend
+       *[other] also playing: { $number } friends
+    }
 session-with-aria = { $session }, { $with }
 # Friends seen on this game.
 game-friends = Friends

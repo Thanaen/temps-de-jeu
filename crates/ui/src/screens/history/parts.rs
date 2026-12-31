@@ -85,7 +85,7 @@ fn session_row(
             }),
         )
     };
-    let aria = spoken_with_friends(aria, &session.friends, i18n);
+    let aria = spoken_with_friends(aria, session.friends.as_ref(), i18n);
     let name = NameStyle {
         size: type_size::LEAD,
         weight: FontWeight::MEDIUM,
@@ -108,7 +108,7 @@ fn session_row(
     let hours = hours_with_friends(
         ("history-session-with", index),
         hours,
-        &session.friends,
+        session.friends.as_ref(),
         i18n,
         colors,
     );

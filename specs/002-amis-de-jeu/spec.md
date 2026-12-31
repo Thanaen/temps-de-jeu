@@ -15,6 +15,7 @@ Tranchées sans question : le mainteneur a demandé une conception autonome.
 - Q : Et quand on ne sait pas s'il était dans ma partie ? → R : On le retient comme possible, séparé du certain, dans les données comme à l'écran.
 - Q : Où le montrer ? → R : Sur la session et sur la fiche du jeu, là où l'on cherche déjà « quand j'ai joué ». Pas d'écran « Amis ».
 - Q : Quel temps compter avec un ami ? → R : Le temps actif, comme partout ailleurs. Un ami n'a jamais plus de temps que la session.
+- Q : Et sur la session, l'ami possible ? → R : D'abord tu ; nommé depuis le 31/12/2026, quand il était sur le jeu pendant au moins la moitié du temps actif, et sans dire « avec ». Bien des jeux ne disent jamais où sont leurs joueurs : tu, une soirée à deux se lisait comme jouée seul ([research.md](research.md), R2).
 - Q : Un réglage ? → R : Pas pendant l'essai. Il est obligatoire avant une version publique.
 - Q : Que faire des amis dans la copie quotidienne du build perso ? → R : Garder les temps, qui servent à juger l'essai, et remplacer chaque nom et identifiant par un numéro. L'identité d'autres personnes n'a pas à partir.
 
@@ -48,7 +49,7 @@ J'ouvre un jeu ou un jour passé, et je lis avec qui j'y étais.
 
 1. **Étant donné** une session jouée avec Ada et Noé, **quand** j'ouvre la fiche du jeu ou ce jour dans l'Historique, **alors** leurs noms suivent les heures de la session.
 2. **Étant donné** un jeu où des amis ont été vus, **quand** j'ouvre sa fiche, **alors** un bloc « Amis » donne pour chacun le nombre de sessions et le temps, du plus long au plus court.
-3. **Étant donné** un ami seulement possible, **alors** le bloc « Amis » le dit, et aucune session ne le nomme.
+3. **Étant donné** un ami seulement possible, **alors** le bloc « Amis » le dit. S'il était sur le jeu pendant au moins la moitié du temps actif d'une session où aucun ami n'est certain, elle le nomme « aussi en jeu », jamais « avec ».
 4. **Étant donné** un jeu ou une session sans ami vu, **alors** rien ne s'ajoute à l'écran, et rien ne dit que j'étais seul.
 5. **Étant donné** plus de noms que la ligne n'en peut montrer, **alors** ils se coupent, ou sont comptés au-delà de trois ; les heures et la durée restent entières, et le survol donne tous les noms.
 
@@ -91,7 +92,7 @@ J'ouvre un jeu ou un jour passé, et je lis avec qui j'y étais.
 - **FR-007** : Les amis DOIVENT suivre leurs sessions : suppression, annulation, relance, fusion et séparation de jeux, « Tout effacer », export.
 - **FR-008** : Le nom et l'identifiant d'un ami NE DOIVENT quitter la machine que par un export demandé par l'utilisateur.
 - **FR-009** : Le temps entre deux relevés NE DOIT être attribué que si les deux sont assez proches (150 s au plus) ; sinon il n'est attribué à personne.
-- **FR-010** : La fiche d'un jeu DOIT donner, pour chaque ami, le nombre de sessions et le temps ; la fiche et l'Historique DOIVENT nommer les amis certains de chaque session, ou les compter au-delà de trois.
+- **FR-010** : La fiche d'un jeu DOIT donner, pour chaque ami, le nombre de sessions et le temps ; la fiche et l'Historique DOIVENT nommer les amis certains de chaque session ou, sans ami certain, ceux qui étaient sur le jeu pendant au moins la moitié de son temps actif, en disant la différence ; au-delà de trois, les compter.
 - **FR-011** : Le système DOIT retenir si Steam a dit où était l'utilisateur, pour savoir quels jeux sont couverts.
 - **FR-012** : Pendant l'essai, le relevé NE DOIT exister que dans le build perso sous Windows. Ailleurs, rien ne change pour l'utilisateur.
 
