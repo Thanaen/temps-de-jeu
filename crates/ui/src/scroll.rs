@@ -11,9 +11,9 @@
 //! en-tête fixe au-dessus de ses lignes (DESIGN.md, règle 31).
 
 use gpui::{
-    Div, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, Rgba, Role,
+    Div, ElementId, EntityId, InteractiveElement as _, IntoElement, ParentElement as _, Rgba, Role,
     ScrollHandle, ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, UniformList, UniformListScrollHandle, div, point, px,
+    Styled as _, UniformList, UniformListScrollHandle, canvas, div, point, px,
 };
 use gpui_component::scroll::{
     Scrollbar, ScrollbarHandle, ScrollbarMode, ScrollbarThumbStyle, ScrollbarTrackStyle,
@@ -66,9 +66,33 @@ impl ScrollArea {
         self.handle.offset().y
     }
 
-    /// Le contenu a défilé : quelque chose passe sous le bord du haut.
-    pub fn is_scrolled(&self) -> bool {
-        self.handle.offset().y < px(0.)
+    /// `edge`, le filet du bord haut, tant que le contenu a défilé (quelque
+    /// chose passe sous ce bord). Le rendu lit le décalage de l'image
+    /// précédente, borné par la hauteur qu'elle laissait défiler : quand la
+    /// fenêtre grandit, GPUI ne le ramène dans les nouvelles bornes qu'en
+    /// plaçant la zone, après le rendu. Un témoin relit donc le décalage au
+    /// dessin, une fois toutes les zones placées, et redessine `view` si le
+    /// filet ne devait plus être là, ou devait y être. Le témoin se pose
+    /// dans `edge`, ou à sa place s'il n'est pas dessiné : un parent de plus
+    /// changerait le bloc contre lequel `edge` se positionne.
+    pub fn top_edge(&self, view: EntityId, edge: Div) -> Div {
+        let handle = &self.handle;
+        let drawn = handle.offset().y.max(-handle.max_offset().y) < px(0.);
+        let handle = handle.clone();
+        let check = canvas(
+            |_, _, _| {},
+            move |_, _, _, cx| {
+                if (handle.offset().y < px(0.)) != drawn {
+                    cx.defer(move |cx| cx.notify(view));
+                }
+            },
+        )
+        .absolute();
+        if drawn {
+            edge.child(check)
+        } else {
+            div().absolute().child(check)
+        }
     }
 
     /// La zone prend la place qu'on lui laisse (`flex_1`) ; `content` prend

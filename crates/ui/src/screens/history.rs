@@ -24,7 +24,6 @@ mod tests;
 use std::rc::Rc;
 use std::time::Instant;
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _,
@@ -736,17 +735,19 @@ impl Render for History {
                     .ml(-ROW_BLEED)
                     .mr(-bar_half),
             )
-            .when(self.left_scroll.is_scrolled(), |left| {
-                left.child(
+            .child(
+                self.left_scroll.top_edge(
+                    cx.entity_id(),
                     div()
+                        .debug_selector(|| "history-left-edge".into())
                         .absolute()
                         .top_0()
                         .left_0()
                         .right(half_gutter)
                         .h(px(1.))
                         .bg(colors.border_subtle),
-                )
-            });
+                ),
+            );
         // La liste déborde de la colonne : à gauche pour le fond du survol
         // des lignes, à droite jusqu'au bord du contenu, où se pose sa barre.
         // Son contenu reste dans la colonne.
