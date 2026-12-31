@@ -504,19 +504,29 @@ impl History {
         colors: &Colors,
         window: &Window,
         cx: &Context<History>,
-    ) -> (Div, Body) {
+    ) -> Div {
         let header = div().flex().flex_col().gap(space::S3);
+        // L'en-tête de la colonne, puis ce qui le suit.
+        let column = |header: Div| {
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .min_h_0()
+                .pl(size::COLUMN_GUTTER / 2.)
+                .child(header.pb(space::S3))
+        };
         match self.view {
             View::Year => {
                 let header = header.child(label("history-top", i18n.text(Text::HomeTop), colors));
-                let body = if view.games.is_empty() {
+                if view.games.is_empty() {
                     let year = period.first.year().to_string();
                     let text = if period.last >= self.today {
                         Template::HistoryNoGamesYearCurrent { year: &year }
                     } else {
                         Template::HistoryNoGamesYear { year: &year }
                     };
-                    Body::Notice(notice(
+                    column(header).child(notice(
                         "history-no-games",
                         i18n.template(text),
                         colors.text_secondary,
@@ -524,13 +534,8 @@ impl History {
                 } else {
                     let (rows, focused) =
                         self.top_games(&view.games, period.first, i18n, colors, window, cx);
-                    Body::Rows {
-                        rows,
-                        focused,
-                        sessions: false,
-                    }
-                };
-                (header, body)
+                    self.with_list(column(header), rows, focused, None, colors)
+                }
             }
             View::Week | View::Month => {
                 let header = header
@@ -551,12 +556,11 @@ impl History {
                     } else {
                         Text::HistoryNoSessionDay
                     };
-                    let body = Body::Notice(notice(
+                    return column(header).child(notice(
                         "history-no-session",
                         i18n.text(text),
                         colors.text_secondary,
                     ));
-                    return (header, body);
                 }
                 let opened: Vec<_> = view
                     .rows
@@ -590,15 +594,45 @@ impl History {
                     .into_iter()
                     .map(IntoElement::into_any_element)
                     .collect();
-                (
-                    header,
-                    Body::Rows {
-                        rows,
-                        focused,
-                        sessions: true,
-                    },
-                )
+                let label = SharedString::from(i18n.text(Text::GameSessions));
+                self.with_list(column(header), rows, focused, Some(label), colors)
             }
+        }
+    }
+
+    /// `column` suivie de ce qui défile sous son en-tête, ligne à ligne, et
+    /// de la ligne qui a le focus (son rang et une clé qui la suit) : la
+    /// liste défile pour la montrer quand il y arrive. Un filet, posé avant,
+    /// marque le bord sous lequel la liste passe ; la phrase d'une liste
+    /// vide n'en a pas et ne défile pas. La liste déborde de la colonne : à
+    /// gauche pour le fond du survol des lignes, à droite jusqu'au bord du
+    /// contenu, où se pose sa barre. Son contenu reste dans la colonne. Les
+    /// sessions du jour (`sessions`, le nom de la liste) s'annoncent comme
+    /// une liste.
+    fn with_list(
+        &self,
+        column: Div,
+        rows: Vec<gpui::AnyElement>,
+        focused: Option<(usize, u64)>,
+        sessions: Option<SharedString>,
+        colors: &Colors,
+    ) -> Div {
+        let rows = rows
+            .into_iter()
+            .map(|row| div().pl(ROW_BLEED).pr(size::PAGE_MARGIN).child(row));
+        let list = self
+            .list_scroll
+            .render_rows(colors, rows, size::PAGE_MARGIN, focused)
+            .ml(-ROW_BLEED)
+            .mr(-size::PAGE_MARGIN);
+        let column = column.child(div().flex_none().h(px(1.)).bg(colors.border_subtle));
+        match sessions {
+            Some(label) => column.child(
+                list.id("history-sessions")
+                    .role(Role::List)
+                    .aria_label(label),
+            ),
+            None => column.child(list),
         }
     }
 }
@@ -606,21 +640,6 @@ impl History {
 /// La clé qui suit le bouton qui déplie les jeux de l'année : aucune session
 /// n'a cet id.
 const EXPANDER_KEY: u64 = u64::MAX;
-
-/// Ce qui suit l'en-tête de la colonne de droite.
-enum Body {
-    /// Une phrase : rien ne défile.
-    Notice(gpui::Stateful<Div>),
-    /// Ce qui défile, ligne à ligne, et la ligne qui a le focus (son rang et
-    /// une clé qui la suit) : la liste défile pour la montrer quand il y
-    /// arrive. Les sessions du jour (`sessions`), une par ligne ; ou les jeux
-    /// de l'année, puis le bouton qui déplie les autres.
-    Rows {
-        rows: Vec<gpui::AnyElement>,
-        focused: Option<(usize, u64)>,
-        sessions: bool,
-    },
-}
 
 impl History {
     /// Les cinq jeux les plus joués de l'année, puis un bouton qui déplie
@@ -704,7 +723,7 @@ impl Render for History {
         let i18n = cx.global::<I18n>();
         let header = self.header(shown.first, i18n, &colors, cx);
         let left = self.left(&view, period, i18n, &colors, cx);
-        let (right_header, body) = self.right(&view, period, i18n, &colors, window, cx);
+        let right = self.right(&view, period, i18n, &colors, window, cx);
 
         // L'en-tête de l'écran (flèches, période, sélecteur), la colonne de
         // gauche et l'en-tête de la colonne de droite restent fixes ; seule la
@@ -748,47 +767,6 @@ impl Render for History {
                         .bg(colors.border_subtle),
                 ),
             );
-        // La liste déborde de la colonne : à gauche pour le fond du survol
-        // des lignes, à droite jusqu'au bord du contenu, où se pose sa barre.
-        // Son contenu reste dans la colonne.
-        let bleed = |list: Div| list.ml(-ROW_BLEED).mr(-size::PAGE_MARGIN);
-        let inset =
-            |content: gpui::AnyElement| div().pl(ROW_BLEED).pr(size::PAGE_MARGIN).child(content);
-        // Un filet sous l'en-tête de la colonne de droite marque le bord sous
-        // lequel la liste passe ; la phrase d'une liste vide (Body::Notice)
-        // n'en a pas et ne défile pas.
-        let filet = || div().flex_none().h(px(1.)).bg(colors.border_subtle);
-        let right = div()
-            .flex()
-            .flex_col()
-            .min_w_0()
-            .min_h_0()
-            .pl(half_gutter)
-            .child(right_header.pb(space::S3));
-        let right = match body {
-            Body::Notice(notice) => right.child(notice),
-            Body::Rows {
-                rows,
-                focused,
-                sessions,
-            } => {
-                let list = bleed(self.list_scroll.render_rows(
-                    &colors,
-                    rows.into_iter().map(inset),
-                    size::PAGE_MARGIN,
-                    focused,
-                ));
-                let list = if sessions {
-                    list.id("history-sessions")
-                        .role(Role::List)
-                        .aria_label(SharedString::from(i18n.text(Text::GameSessions)))
-                        .into_any_element()
-                } else {
-                    list.into_any_element()
-                };
-                right.child(filet()).child(list)
-            }
-        };
         let left = left.flex_grow(1.2).flex_basis(px(360.) + half_gutter);
         let right = right.flex_grow(1.).flex_basis(px(320.) + half_gutter);
         div().flex_1().min_h_0().flex().flex_col().child(
