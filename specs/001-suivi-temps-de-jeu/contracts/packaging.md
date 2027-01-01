@@ -24,7 +24,7 @@ Le titre « Temps de Jeu » nomme le raccourci et l'entrée des applications ins
 | Fichier | Rôle |
 | --- | --- |
 | `TempsDeJeu-Setup.exe` | installeur Windows, sans droits administrateur |
-| `TempsDeJeu-Portable.zip` | la même app sans installation, qui se met aussi à jour |
+| `TempsDeJeu-Portable.zip` | la même app sans installation, qui se met aussi à jour ; dans un dossier protégé en écriture, les paquets et `Update.exe` vont dans `%LOCALAPPDATA%\Thanaen.TempsDeJeu`, comme le fait Velopack |
 | `TempsDeJeu-x86_64.AppImage`, `TempsDeJeu-aarch64.AppImage` | app Linux |
 | `*.nupkg` | paquets de mise à jour, complet et différentiel ; l'app ne télécharge que le complet |
 | `releases.<canal>.json` | liste des paquets d'un canal, que lisent les copies installées |

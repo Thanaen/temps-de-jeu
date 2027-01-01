@@ -62,3 +62,31 @@ test "a development build is not an installed copy" {
         assert describe("/app/current/sq.version", "win", place()) is .None
     }
 }
+
+test "a portable copy in a protected folder updates from the local data folder" {
+    provide { std.sys.MemFs() } {
+        put("/app", "Update.exe", "programme")?
+        put("/app/current", "sq.version", MANIFEST)?
+        let .Some(app) = describe("/app/current/sq.version", "win", place()) else { assert false; return }
+        let base = "/local/Essai.App"
+        for _ in 0..2 {
+            let moved = beside(app.clone(), base)
+            assert moved.root == "/app"
+            assert moved.updater == std.path.join(base, "Update.exe")
+            assert moved.packages == std.path.join(base, "packages")
+            // Le second passage garde l'`Update.exe` déjà là, peut-être renouvelé depuis.
+            put("/app", "Update.exe", "autre")?
+            assert std.sys.Fs.read(moved.updater)? == std.bytes.of_str("programme")
+        }
+    }
+}
+
+test "a folder is writable when a file can be put there" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        assert is_writable(dir.path())
+        assert std.sys.Fs.list(dir.path())?.is_empty()
+        assert !is_writable(std.path.join(dir.path(), "absent"))
+    }
+}

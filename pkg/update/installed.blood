@@ -30,12 +30,38 @@ pub fn Installed.of(exe: str, data_dir: str) -> Option<Installed> needs { std.sy
 }
 
 /// `<root>\current\temps-de-jeu.exe`, à côté de `<root>\Update.exe`.
-priv fn of_folder(exe: str) -> Option<Installed> needs { std.sys.Fs } {
+priv fn of_folder(exe: str) -> Option<Installed> needs { std.sys.Env, std.sys.Fs } {
     let .Some(current) = std.path.parent_view_in(.Windows, exe) else { return .None }
     let .Some(root) = std.path.parent_view_in(.Windows, current) else { return .None }
-    describe("$current\\sq.version", "win", Place {
+    let app = describe("$current\\sq.version", "win", Place {
         root: root.to_owned(), updater: "$root\\Update.exe", packages: "$root\\packages",
-    })
+    })?
+    if is_writable(app.root) { return .Some(app) }
+    let .Some(local) = std.sys.Env.var("LOCALAPPDATA") else { return .Some(app) }
+    let base = std.path.join(local, app.id)
+    .Some(beside(move app, base))
+}
+
+/// Une copie portable dans un dossier protégé : Velopack met alors les paquets et son
+/// programme dans `base`, `%LOCALAPPDATA%\<id>`.
+priv fn beside(move app: Installed, base: str) -> Installed needs { std.sys.Fs } {
+    let updater = std.path.join(base, "Update.exe")
+    if !is_file(updater) {
+        let copied: Option<()> = try {
+            std.sys.Fs.make_dir_all(base)?
+            std.sys.Fs.write_atomic(updater, std.sys.Fs.read(app.updater)?)?
+        }
+        if copied is .None { return app }
+    }
+    Installed { updater, packages: std.path.join(base, "packages"), ..app }
+}
+
+/// Seul un essai le dit sous Windows.
+priv fn is_writable(folder: str) -> bool needs { std.sys.Fs } {
+    let probe = std.path.join(folder, ".velopack_dir_test")
+    let written: Option<()> = try std.sys.Fs.write_atomic(probe, [])
+    let _removed: Option<()> = try std.sys.Fs.remove(probe)
+    written is .Some(_)
 }
 
 /// `<montage>/usr/bin/temps-de-jeu`, à côté de `UpdateNix`. Les paquets vont dans le

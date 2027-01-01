@@ -2,7 +2,8 @@
 ///
 /// Un écran rend un `Order` et change d'état tout de suite ; un seul fil les exécute, l'un
 /// après l'autre et dans l'ordre des clics (contracts/ipc.md) : deux bascules rapides
-/// n'arrivent pas dans le désordre. Chacun rend un `Report`, que l'écran reprend.
+/// n'arrivent pas dans le désordre. Un export, qui ne change rien, a son fil à part : sur un
+/// disque lent, il retiendrait les commandes suivantes. Chacun rend un `Report`, que l'écran reprend.
 ///
 /// Les lectures (`Ask`) ont leur propre fil : « Tout effacer » peut durer, et la fenêtre
 /// continue de lire.

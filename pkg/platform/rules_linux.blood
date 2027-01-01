@@ -334,6 +334,13 @@ pub fn display_number(display: str) -> Option<u32> {
     try std.num.parse_u32(pair.after.split(".")[0])
 }
 
+/// L'écran de cet affichage : `:0.1` donne `1`, `:0` donne `0`.
+pub fn display_screen(display: str) -> u32 {
+    let pair = display.split_once(".") catch { NotFound {} => return 0 }
+    let screen: Option<u32> = try std.num.parse_u32(pair.after)
+    screen ?? 0
+}
+
 /// Parent et heure de création (en tics depuis le démarrage) de `/proc/<pid>/stat`.
 /// Le nom du programme, entre parenthèses, peut en contenir, et n'est pas forcément de
 /// l'UTF-8 (coupé à 15 octets) : les champs se comptent après la dernière.

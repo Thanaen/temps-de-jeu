@@ -138,8 +138,8 @@ pub fn Unrecognized.decided(mut u: Unrecognized, move d: Decided, now: tdj.Times
             u.speaker.offer(move offer, now, u.rows)
         }
         (_, .Some(.Dismissed), _) => u.speaker.tell(.Done(.ProgramDismissed { program }))
-        // La base illisible : la réponse seule dit un succès ou un refus.
-        (.None, .None, .Some(.Done { .. })) => u.speaker.tell(decided_text(program, d.decision))
+        // La base illisible, en tout ou partie : la réponse seule dit un succès ou un refus.
+        (_, .None, .Some(.Done { .. })) => u.speaker.tell(decided_text(program, d.decision))
         (.None, .None, .Some(.Failed { .. })) => u.speaker.tell(.DecisionRefused(program))
         _ => []
     })

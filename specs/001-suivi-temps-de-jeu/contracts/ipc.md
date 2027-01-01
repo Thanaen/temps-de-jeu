@@ -99,7 +99,7 @@ Chaque commande porte un `request_id`. Les commandes annulables renvoient un `un
 | `install_update` | ; refusé (`invalid`) quand `update_ready` serait faux. Une fois la réponse partie, l'agent s'arrête, la fenêtre se ferme, et la nouvelle version la rouvre | FR-038 | non |
 | `quit` | | « Quitter et arrêter le suivi » | non |
 
-L'export (FR-031) passe par la lecture `export` : l'agent rend le texte des fichiers, l'interface les écrit dans le dossier choisi.
+L'export (FR-031) passe par la lecture `export` : l'agent rend le texte des fichiers, l'interface les écrit dans le dossier choisi. Il part sur un fil à part des commandes : un disque lent ne les retient pas.
 
 ## Fenêtre principale
 

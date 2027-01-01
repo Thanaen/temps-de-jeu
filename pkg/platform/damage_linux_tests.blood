@@ -17,7 +17,7 @@ test "damaged bus messages are refused or read" {
 
 test "damaged x11 messages are refused or read" {
     let setup: Vec<u8> = Vec.filled(80, 1)
-    tdj.each_damage(setup, { bytes => let _ = (x11_setup_length(bytes), x11_root(bytes), x11_length(bytes)) })
+    tdj.each_damage(setup, { bytes => let _ = (x11_setup_length(bytes), x11_root(bytes, 0), x11_root(bytes, 1), x11_length(bytes)) })
     let cookies = xauthority_of([("0", COOKIE_METHOD, "secret"), ("", COOKIE_METHOD, "clé")])
     assert x11_cookies(cookies, 0).len() == 2
     tdj.each_damage(cookies, { bytes => let _ = x11_cookies(bytes, 0) })
@@ -45,4 +45,21 @@ test "strange proc and locale texts are read" {
         let text = std.text.from_utf8_lossy(bytes)
         let _ = (WineProgram.of([text.clone(), "wine"]), WinePath.of(text, "/prefixe"), hour_cycle_of_format(text), display_number(text))
     })
+}
+
+test "each X screen has its own root window" {
+    assert [display_screen(d) for d in [":0", ":0.0", ":0.1", "unix:1.2", ":0.x"]] == [0, 0, 1, 2, 0]
+    // Fabricant de 3 lettres, un format d'image, et deux écrans : le premier a une
+    // profondeur sans type d'image, puis une à deux types.
+    let setup: Vec<u8> = Vec.filled(40 + 4 + 8 + 40 + 8 + 8 + 48 + 40, 0)
+    setup[24] = 3
+    setup[28] = 2
+    setup[29] = 1
+    setup[52] = 77
+    setup[52 + 39] = 2
+    setup[52 + 40 + 8 + 2] = 2
+    setup[156] = 88
+    assert x11_root(setup, 0) == .Some(77) && x11_root(setup, 1) == .Some(88)
+    assert x11_root(setup, 2) is .None
+    assert x11_root(setup[..120], 1) is .None
 }

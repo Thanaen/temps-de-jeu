@@ -203,6 +203,19 @@ test "a cover follows no redirection to another host" {
     }
 }
 
+test "a cover does not follow an answer that only looks like a redirection" {
+    for status in [300u16, 304, 305, 306] {
+        provide { http.Client.Stub(internet()), Relay } {
+            hades_sheet()
+            on_location(HADES_COVER, status, "https://images.gog-statics.com/box.jpg")?
+            on_bytes("https://images.gog-statics.com/box.jpg", jpeg())
+            let answer = get("/v1/steam/1145360/cover")
+            assert answer.status != 200
+            assert asked() == [HADES, HADES_COVER]
+        }
+    }
+}
+
 test "a cover follows three redirections at most" {
     provide { http.Client.Stub(internet()), Relay } {
         hades_sheet()

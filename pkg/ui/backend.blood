@@ -8,6 +8,8 @@ pub linear struct Backend {
     reports: std.sync.Channel<tdj.ui.logic.Report>
     asks: std.sync.Channel<tdj.ui.logic.Ask>
     orders: std.sync.Channel<tdj.ui.logic.Order>
+    /// Les exports : écrire de gros fichiers sur un disque lent ne retient pas les commandes.
+    exports: std.sync.Channel<tdj.ui.logic.Order>
     stop: tdj.ui.logic.Stop
     threads: Threads
 }
@@ -17,6 +19,7 @@ linear struct Threads {
     follower: Option<std.sys.Thread<()>>
     reader: Option<std.sys.Thread<()>>
     writer: Option<std.sys.Thread<()>>
+    exporter: Option<std.sys.Thread<()>>
 }
 
 /// Ce qui est arrivé d'un fil, à porter dans un message de la fenêtre.
@@ -37,18 +40,22 @@ pub fn Backend.start(
     let reports: std.sync.Channel<tdj.ui.logic.Report> = std.sync.Channel.unbounded()
     let asks: std.sync.Channel<tdj.ui.logic.Ask> = std.sync.Channel.unbounded()
     let orders: std.sync.Channel<tdj.ui.logic.Order> = std.sync.Channel.unbounded()
+    let exports: std.sync.Channel<tdj.ui.logic.Order> = std.sync.Channel.unbounded()
     let stop = tdj.ui.logic.Stop.new()
     let follower = Follower { endpoint: e.clone(), agent: agent.clone(), events: events.sink(), stop: stop.share(), waker }.start()
     let reader = Reader { endpoint: e.clone(), asks: asks.with_receiver { r => r.share() }, answers: answers.sink(), waker }.start()
     let writer = Writer { endpoint: e.clone(), orders: orders.with_receiver { r => r.share() }, reports: reports.sink(), waker }.start()
-    Backend { events, answers, reports, asks, orders, stop, threads: Threads { follower, reader, writer } }
+    let exporter = Writer { endpoint: e.clone(), orders: exports.with_receiver { r => r.share() }, reports: reports.sink(), waker }.start()
+    Backend { events, answers, reports, asks, orders, exports, stop, threads: Threads { follower, reader, writer, exporter } }
 }
 
 /// Envoie ce que les écrans ont demandé.
 pub fn Backend.post(b: Backend, mut cx: Context) {
     for ask in cx.asks { let _ = b.asks.send(ask) }
     cx.asks.clear()
-    for order in cx.orders { let _ = b.orders.send(order.clone()) }
+    for order in cx.orders {
+        let _ = if order is .Export { .. } { b.exports.send(order.clone()) } else { b.orders.send(order.clone()) }
+    }
     cx.orders.clear()
 }
 
@@ -62,12 +69,14 @@ pub fn Backend.next(b: Backend) -> Option<News> {
 
 /// À appeler une fois la fenêtre fermée : une commande en route finit d'abord.
 pub fn Backend.finish(move b: Backend) {
-    let Backend { events, answers, reports, asks, orders, stop, threads } = move b
+    let Backend { events, answers, reports, asks, orders, exports, stop, threads } = move b
     stop.now()
     asks.close()
     orders.close()
-    let Threads { follower, reader, writer } = move threads
+    exports.close()
+    let Threads { follower, reader, writer, exporter } = move threads
     for_end(move writer)
+    for_end(move exporter)
     for_end(move reader)
     for_end(move follower)
     events.release()
@@ -75,6 +84,7 @@ pub fn Backend.finish(move b: Backend) {
     reports.release()
     asks.release()
     orders.release()
+    exports.release()
     stop.release()
 }
 

@@ -94,7 +94,7 @@ priv fn fetch_once(url: str, ask: Ask, until: u64) -> Fetched needs { http.Clien
     defer body.close_quiet()
     match status {
         200 => .Body(read(mut body, ask.limit)?)
-        code if code >= 300 && code < 400 => .Moved(if headers.get("Location") is .Some(location) { .Some(absolute(url, location)?) } else { .None })
+        301 | 302 | 303 | 307 | 308 => .Moved(if headers.get("Location") is .Some(location) { .Some(absolute(url, location)?) } else { .None })
         _ => .Status(status)
     }
 }

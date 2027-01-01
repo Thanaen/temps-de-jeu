@@ -288,6 +288,19 @@ test "an unreadable base does not turn a decision into a refusal" {
     }
 }
 
+test "a decision is told when only the program cannot be read again" {
+    provide { TestAgent(two_programs()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Unrecognized)
+        let _asked = w.unrecognized.decide(TERRA, .Game)
+        let .Some(.Unrecognized { programs }) = Agent.read(.Unrecognized) else { assert false; return }
+        let answer: tdj.Answer = .Unrecognized { programs: [p.clone() for p in programs if p.id != TERRA] }
+        let page: Reread = .{ ask: w.unrecognized.page(), answer: .Some(answer) }
+        let program: Named<tdj.ProgramId> = .{ id: TERRA, name: "TerraNova.x86_64" }
+        w.receive(.Decided(.{ program, decision: .Game, outcome: .Some(.Done { undo: .None }), page, state: .None }))
+        assert w.waiting() == ["blender.exe"] && w.message() == TERRA_GAME
+    }
+}
+
 test "an undo the agent refuses says so" {
     provide { TestAgent(two_programs()), std.sys.SystemFs, std.sys.SystemStdio } {
         let w = Window.open(.Unrecognized)

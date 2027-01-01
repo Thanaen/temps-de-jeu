@@ -21,9 +21,13 @@ priv fn on_status(url: str, status: u16) needs { http.ClientStubCtrl } {
 }
 
 priv fn on_redirect(url: str, location: str) needs { http.ClientStubCtrl } fails { http.InvalidHeader } {
+    on_location(url, 302, location)?
+}
+
+priv fn on_location(url: str, status: u16, location: str) needs { http.ClientStubCtrl } fails { http.InvalidHeader } {
     let headers = http.ClientHeaders.new()
     headers.set("Location", location)?
-    http.ClientStubCtrl.add_route(http.StubRoute.ok(.Get, .Url { url: url.clone() }, 302, headers, []))
+    http.ClientStubCtrl.add_route(http.StubRoute.ok(.Get, .Url { url: url.clone() }, status, headers, []))
 }
 
 /// Les adresses demandées à l'amont.

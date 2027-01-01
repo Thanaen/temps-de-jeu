@@ -89,35 +89,47 @@ fn x11_handshake(mut wire: Wire, cookie: Option<[u8]>) -> Option<Vec<u8>> needs 
     if setup[0] == 1 { .Some(setup) } else { .None }
 }
 
-/// La fenêtre racine du premier écran, dans la description du serveur : elle suit le nom
-/// du fabricant et les formats d'image (8 octets chacun).
-fn x11_root(setup: [u8]) -> Option<u32> {
-    if setup.len() < 40 { return .None }
+/// La fenêtre racine de l'écran `screen`, dans la description du serveur. Les écrans suivent
+/// le nom du fabricant et les formats d'image (8 octets chacun) ; un écran fait 40 octets,
+/// puis 8 par profondeur de couleur et 24 par type d'image de chacune.
+fn x11_root(setup: [u8], screen: u32) -> Option<u32> {
+    if setup.len() < 40 || screen >= setup[28].to_u32() { return .None }
     let vendor = std.bytes.load_u16_le(setup, 24).to_u64()
-    u32_at(setup, 40 + padded(vendor) + 8 * setup[29].to_u64())
+    let at = 40 + padded(vendor) + 8 * setup[29].to_u64()
+    for _ in 0..screen {
+        if at + 40 > setup.len() { return .None }
+        let depths = setup[at + 39]
+        at += 40
+        for _ in 0..depths {
+            if at + 8 > setup.len() { return .None }
+            at += 8 + 24 * std.bytes.load_u16_le(setup, at + 2).to_u64()
+        }
+    }
+    u32_at(setup, at)
 }
 
 fn X11.open(display: str) -> Option<X11> needs { Native } {
     let number = display_number(display)?
+    let screen = display_screen(display)
     let cookies = x11_cookies(xauthority(), number)
     for _ in 0..X11_ATTEMPTS {
-        for cookie in cookies { if X11.open_with(number, .Some(cookie)) is .Some(x11) { return .Some(move x11) } }
-        if X11.open_with(number, .None) is .Some(x11) { return .Some(move x11) }
+        for cookie in cookies { if X11.open_with(number, screen, .Some(cookie)) is .Some(x11) { return .Some(move x11) } }
+        if X11.open_with(number, screen, .None) is .Some(x11) { return .Some(move x11) }
     }
     .None
 }
 
-fn X11.open_with(number: u32, cookie: Option<[u8]>) -> Option<X11> needs { Ipc } {
+fn X11.open_with(number: u32, screen: u32, cookie: Option<[u8]>) -> Option<X11> needs { Ipc } {
     let .Some(wire) = Wire.open("/tmp/.X11-unix/X$number") else { return .None }
-    let described: Option<(u32, Atoms, Option<u8>, Option<u8>)> = wire.x11_describe(cookie)
+    let described: Option<(u32, Atoms, Option<u8>, Option<u8>)> = wire.x11_describe(screen, cookie)
     match described {
         .Some((root, atoms, resources, screen_saver)) => .Some(X11 { wire: move wire, root, atoms, resources, screen_saver })
         .None => { wire.close(); .None }
     }
 }
 
-fn Wire.x11_describe(mut w: Wire, cookie: Option<[u8]>) -> Option<(u32, Atoms, Option<u8>, Option<u8>)> needs { Ipc } {
-    let root = x11_root(x11_handshake(mut w, cookie)?)?
+fn Wire.x11_describe(mut w: Wire, screen: u32, cookie: Option<[u8]>) -> Option<(u32, Atoms, Option<u8>, Option<u8>)> needs { Ipc } {
+    let root = x11_root(x11_handshake(mut w, cookie)?, screen)?
     let atoms = Atoms {
         active_window: w.x11_atom("_NET_ACTIVE_WINDOW")?
         wm_pid: w.x11_atom("_NET_WM_PID")?
