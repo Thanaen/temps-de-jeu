@@ -1,0 +1,43 @@
+/// Le lancement des processus de l'app (research.md R2).
+namespace tdj.platform
+
+/// Fait de l'exécutable l'agent, lancé par l'interface comme au démarrage de
+/// l'ordinateur.
+pub const AGENT_ARG: str = "--agent"
+
+/// Lance `exe` sans console ni entrées-sorties partagées, dans son propre groupe de
+/// processus : fermer l'interface ou son terminal n'arrête pas l'agent.
+pub fn spawn_detached(exe: str, args: [str]) needs { std.sys.Process } fails { std.sys.IoError } {
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, detached: true, ..std.sys.SpawnOptions.piped() }
+    let child = std.sys.spawn_io(std.sys.Command { args: args.to_vec(), ..std.sys.command(exe) }, options)?
+    match std.sys.IoChild.detach(move child) {
+        .Ok(_) => ()
+        .Err(refused) => {
+            let std.sys.IoDetachError { child, error } = move refused
+            std.sys.IoChild.abort(move child)
+            fail error
+        }
+    }
+}
+
+/// Ce qui lance l'app : l'exécutable courant, ou, dans une AppImage, l'AppImage
+/// elle-même. L'exécutable y vit dans un montage qui disparaît avec le processus : ni
+/// l'entrée de démarrage ni un processus qui survit à celui-ci ne peuvent s'y fier.
+pub fn app_executable() -> str needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let exe = std.sys.Process.self_path()?
+    if std.os.target() is .Linux && env_var("APPDIR") is .Some(mount) && env_var("APPIMAGE") is .Some(image) && holds(image, mount, exe) {
+        return image.clone()
+    }
+    exe
+}
+
+/// L'exécutable vient bien de cette AppImage. Sinon, les deux variables sont celles
+/// d'une autre, qui a lancé l'app et les lui a laissées.
+fn holds(image: str, mount: str, exe: str) -> bool {
+    mount.starts_with("/") && image.starts_with("/") && std.path.is_under_in(.Posix, exe, mount)
+}
+
+/// Ouvre la fenêtre de l'app.
+pub fn open_app() needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    spawn_detached(app_executable()?, [])?
+}

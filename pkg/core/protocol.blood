@@ -1,0 +1,269 @@
+/// Messages entre l'agent et l'interface (contracts/ipc.md), et entre deux interfaces
+/// sur le socket de la fenêtre, hors version.
+///
+/// Un message JSON par ligne. `encode` et `decode_*` font la mise en forme ; le
+/// transport vit dans `tdj.platform`.
+namespace tdj
+
+/// Version du protocole, échangée dans `hello`. Elle change quand un message change
+/// de forme de façon incompatible. `quit` et sa réponse n'en dépendent pas : une
+/// interface arrête ainsi un agent de toute version.
+pub const PROTOCOL_VERSION: u32 = 2
+
+// ------------------------------------------------------------ agent → interface
+
+@derive(Eq, Show, std.Json)
+@std.Json(tag: "type", rename_all: "snake_case")
+pub enum AgentMessage {
+    Hello { protocol: u32, app_version: str }
+    Live { @std.Json(flatten) live: Live }
+    /// Une écriture a touché les stats : l'interface relit ce qu'elle affiche.
+    DataChanged
+    Result { @std.Json(flatten) result: CommandResult }
+    Answer { request_id: u64, answer: Answer }
+}
+
+/// État en direct, envoyé à la connexion, à chaque changement, et toutes les 10
+/// secondes pendant une session.
+@derive(Eq, Show, std.Json)
+pub struct Live {
+    pub now: Timestamp
+    pub current: Option<CurrentSession>
+    pub today_active_ms: i64
+    pub unrecognized_pending: u32
+    pub precision: Precision
+    /// État du démarrage automatique, que l'interface affiche (FR-016).
+    pub autostart: AutostartState
+    /// Une version plus récente que l'app (FR-038).
+    pub update_available: Option<str>
+    /// Elle est téléchargée et aucune session de jeu n'est ouverte : `install_update`
+    /// l'installe.
+    pub update_ready: bool = false
+}
+
+@derive(Eq, Show, std.Json)
+pub struct CurrentSession {
+    pub game_id: GameId
+    pub name: str
+    pub session_started_at: Timestamp
+    pub active_ms: i64
+}
+
+/// Réponse à une commande. Forme sur le fil d'`Outcome` : `ok` et ses champs
+/// facultatifs, que `CommandResult.outcome` contrôle.
+@derive(Eq, Show, std.Json)
+pub struct CommandResult {
+    pub request_id: u64
+    priv ok: bool
+    @std.Json(omit_empty)
+    priv undo_token: Option<str>
+    @std.Json(omit_empty)
+    priv undo_until: Option<Timestamp>
+    @std.Json(omit_empty)
+    priv error: Option<ErrorCode>
+}
+
+@derive(Eq, Show)
+pub enum Outcome {
+    /// Fait ; `undo` est présent pour une commande annulable.
+    Done { undo: Option<Undo> }
+    Failed { code: ErrorCode }
+}
+
+/// Jeton d'annulation, valable jusqu'à `until`.
+@derive(Eq, Show)
+pub struct Undo { pub token: str, pub until: Timestamp }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum ErrorCode {
+    /// L'objet visé n'existe pas ou plus.
+    NotFound
+    /// La commande est mal formée ou contredit l'état (ex. jeton expiré).
+    Invalid
+    /// Échec de l'agent (base, disque).
+    Internal
+}
+
+pub fn CommandResult.of(request_id: u64, outcome: Outcome) -> CommandResult {
+    match outcome {
+        .Done { undo: .Some(u) } => .{
+            request_id, ok: true
+            undo_token: .Some(u.token.clone()), undo_until: .Some(u.until), error: .None
+        }
+        .Done { undo: .None } => .{
+            request_id, ok: true, undo_token: .None, undo_until: .None, error: .None
+        }
+        .Failed { code } => .{
+            request_id, ok: false, undo_token: .None, undo_until: .None, error: .Some(code)
+        }
+    }
+}
+
+/// `None` : `ok`, `undo_token`, `undo_until` et `error` ne vont pas ensemble.
+/// `decode_agent` refuse un tel message.
+pub fn CommandResult.outcome(r: CommandResult) -> Option<Outcome> {
+    match (r.ok, r.undo_token, r.undo_until, r.error) {
+        (true, .None, .None, .None) => .Some(.Done { undo: .None })
+        (true, .Some(token), .Some(until), .None) =>
+            .Some(.Done { undo: .Some(.{ token: token.clone(), until }) })
+        (false, .None, .None, .Some(code)) => .Some(.Failed { code })
+        _ => .None
+    }
+}
+
+// ------------------------------------------------------------ interface → agent
+
+@derive(Eq, Show, std.Json)
+@std.Json(tag: "type", rename_all: "snake_case")
+pub enum UiMessage {
+    Hello { protocol: u32, app_version: str }
+    Read { request_id: u64, query: Query }
+    /// FR-020, FR-021. Annulable.
+    MarkNotGame { request_id: u64, @std.Json(flatten) target: NotGameTarget }
+    /// FR-021 : rattache le programme à `game_id`, ou à un nouveau jeu.
+    MarkGame { request_id: u64, program_id: ProgramId, @std.Json(omit_empty) game_id: Option<GameId> }
+    /// FR-022 : un nom vide rend le nom officiel, sinon le nom détecté.
+    RenameGame { request_id: u64, game_id: GameId, name: str }
+    /// FR-025.
+    MergeGames { request_id: u64, source_id: GameId, target_id: GameId }
+    /// FR-025 : défait une fusion.
+    SplitGame { request_id: u64, game_id: GameId }
+    /// FR-023. Annulable.
+    DeleteSession { request_id: u64, session_id: SessionId }
+    /// FR-026. Annulable.
+    DeleteGame { request_id: u64, game_id: GameId }
+    Undo { request_id: u64, undo_token: str }
+    /// FR-024.
+    RestoreDismissed { request_id: u64, program_id: ProgramId }
+    /// FR-026 : définitif, confirmé dans l'interface. `decode_ui` refuse tout autre
+    /// `confirmed` que `true`.
+    WipeAll { request_id: u64, confirmed: bool }
+    /// FR-036.
+    SetSetting { request_id: u64, key: str, value: str }
+    /// FR-035.
+    RefreshMetadata { request_id: u64, game_id: GameId }
+    /// FR-038 : installe la version téléchargée et relance l'app.
+    InstallUpdate { request_id: u64 }
+    /// « Quitter et arrêter le suivi ».
+    Quit { request_id: u64 }
+}
+
+/// Le numéro de la requête, que la réponse reprend ; `hello` n'en a pas.
+pub fn UiMessage.request_id(m: UiMessage) -> Option<u64> {
+    match m {
+        .Hello { .. } => .None
+        .Read { request_id, .. }
+        | .MarkNotGame { request_id, .. }
+        | .MarkGame { request_id, .. }
+        | .RenameGame { request_id, .. }
+        | .MergeGames { request_id, .. }
+        | .SplitGame { request_id, .. }
+        | .DeleteSession { request_id, .. }
+        | .DeleteGame { request_id, .. }
+        | .Undo { request_id, .. }
+        | .RestoreDismissed { request_id, .. }
+        | .WipeAll { request_id, .. }
+        | .SetSetting { request_id, .. }
+        | .RefreshMetadata { request_id, .. }
+        | .InstallUpdate { request_id }
+        | .Quit { request_id } => .Some(request_id)
+    }
+}
+
+/// Cible de « Ce n'est pas un jeu » : un jeu entier ou un programme, jamais les deux
+/// ni aucun. `decode_ui` refuse le reste.
+@derive(Copy, Eq, Show, std.Json)
+pub struct NotGameTarget {
+    @std.Json(omit_empty)
+    priv game_id: Option<GameId>
+    @std.Json(omit_empty)
+    priv program_id: Option<ProgramId>
+}
+
+@derive(Copy, Eq, Show)
+pub enum NotGame { Game(GameId), Program(ProgramId) }
+
+pub fn NotGameTarget.of(target: NotGame) -> NotGameTarget {
+    match target {
+        .Game(id) => .{ game_id: .Some(id), program_id: .None }
+        .Program(id) => .{ game_id: .None, program_id: .Some(id) }
+    }
+}
+
+pub fn NotGameTarget.target(t: NotGameTarget) -> Option<NotGame> {
+    match (t.game_id, t.program_id) {
+        (.Some(id), .None) => .Some(.Game(id))
+        (.None, .Some(id)) => .Some(.Program(id))
+        _ => .None
+    }
+}
+
+/// Un réglage que `set_setting` sait écrire (contracts/ipc.md).
+@derive(Copy, Eq, Show)
+pub enum Setting {
+    /// « Accès à Internet » (FR-036) : `internet_access`, `1` ou `0`.
+    InternetAccess(bool)
+}
+
+priv const INTERNET_ACCESS: str = "internet_access"
+
+pub fn Setting.parse(key: str, value: str) -> Option<Setting> {
+    if key != INTERNET_ACCESS { return .None }
+    match value {
+        "1" => .Some(.InternetAccess(true))
+        "0" => .Some(.InternetAccess(false))
+        _ => .None
+    }
+}
+
+pub fn Setting.message(s: Setting, request_id: u64) -> UiMessage {
+    match s {
+        .InternetAccess(on) => .SetSetting {
+            request_id, key: INTERNET_ACCESS, value: if on { "1" } else { "0" }
+        }
+    }
+}
+
+// ------------------------------------------------------------ interface → interface
+
+/// Ce qu'une interface lancée ensuite envoie à celle qui tient déjà la fenêtre
+/// principale, sur le socket de la fenêtre (contracts/ipc.md).
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(tag: "type", rename_all: "snake_case")
+pub enum WindowMessage {
+    /// Ramener la fenêtre au premier plan, ou la rouvrir.
+    Show
+    /// Réponse : la fenêtre est montrée.
+    Shown
+}
+
+// ------------------------------------------------------------ mise en forme
+
+/// Une ligne JSON terminée par `\n`.
+pub fn encode<T: std.Json>(message: T) -> str { "${std.json.encode(message)}\n" }
+
+/// Décode une ligne venue de l'agent, avec ou sans son `\n`.
+pub fn decode_agent(line: str) -> AgentMessage fails { std.json.Bad } {
+    let message = std.json.decode<AgentMessage>(line)?
+    if message is .Result { result } {
+        if result.outcome() is .None { fail inconsistent("ok, undo_token, undo_until et error cohérents") }
+    }
+    message
+}
+
+/// Décode une ligne venue d'une interface, avec ou sans son `\n`.
+pub fn decode_ui(line: str) -> UiMessage fails { std.json.Bad } {
+    let message = std.json.decode<UiMessage>(line)?
+    match message {
+        .MarkNotGame { target, .. } =>
+            if target.target() is .None { fail inconsistent("soit game_id, soit program_id") }
+        .WipeAll { confirmed, .. } => if !confirmed { fail inconsistent("confirmed: true") }
+        _ => ()
+    }
+    message
+}
+
+priv fn inconsistent(move expected: str) -> std.json.Bad {
+    .{ at: 0, field: .None, expected, found: .Missing }
+}

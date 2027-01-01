@@ -1,0 +1,142 @@
+/// Thème « Cadran » de Temps de Jeu : couleurs, espacements, rayons, corps, tailles et mouvement.
+/// Généré par docs/design/maquettes/src/export-tokens.mjs : ne pas modifier à la main.
+namespace tdj.ui.theme
+
+@derive(Eq)
+pub struct Colors {
+    pub bg_app: ui.Color
+    pub bg_surface: ui.Color
+    pub bg_raised: ui.Color
+    pub bg_hover: ui.Color
+    pub border_subtle: ui.Color
+    pub border_strong: ui.Color
+    pub text_primary: ui.Color
+    pub text_secondary: ui.Color
+    pub text_tertiary: ui.Color
+    pub accent: ui.Color
+    pub accent_hover: ui.Color
+    pub accent_text: ui.Color
+    pub on_accent: ui.Color
+    pub data_bar: ui.Color
+    pub data_bar_muted: ui.Color
+    pub data_track: ui.Color
+    pub heat_0: ui.Color
+    pub heat_1: ui.Color
+    pub heat_2: ui.Color
+    pub heat_3: ui.Color
+    pub heat_4: ui.Color
+    pub danger: ui.Color
+    pub focus_ring: ui.Color
+    pub shadow: ui.Color
+    pub veil: ui.Color
+}
+
+pub fn Colors.dark() -> Colors {
+    Colors {
+        bg_app: ui.Color.from_rgb(0x0D0F11, 1.0)
+        bg_surface: ui.Color.from_rgb(0x14171A, 1.0)
+        bg_raised: ui.Color.from_rgb(0x1B1F23, 1.0)
+        bg_hover: ui.Color.from_rgb(0x20252A, 1.0)
+        border_subtle: ui.Color.from_rgb(0x23282E, 1.0)
+        border_strong: ui.Color.from_rgb(0x39414A, 1.0)
+        text_primary: ui.Color.from_rgb(0xF3F5F6, 1.0)
+        text_secondary: ui.Color.from_rgb(0xA9B1B9, 1.0)
+        text_tertiary: ui.Color.from_rgb(0x868F99, 1.0)
+        accent: ui.Color.from_rgb(0xFF7A1A, 1.0)
+        accent_hover: ui.Color.from_rgb(0xFF8F3D, 1.0)
+        accent_text: ui.Color.from_rgb(0xFF8A33, 1.0)
+        on_accent: ui.Color.from_rgb(0x140A02, 1.0)
+        data_bar: ui.Color.from_rgb(0x66717D, 1.0)
+        data_bar_muted: ui.Color.from_rgb(0x3A424A, 1.0)
+        data_track: ui.Color.from_rgb(0x23282E, 1.0)
+        heat_0: ui.Color.from_rgb(0x0D0F11, 1.0)
+        heat_1: ui.Color.from_rgb(0x333B43, 1.0)
+        heat_2: ui.Color.from_rgb(0x4F5A65, 1.0)
+        heat_3: ui.Color.from_rgb(0x7B8793, 1.0)
+        heat_4: ui.Color.from_rgb(0xB4BDC6, 1.0)
+        danger: ui.Color.from_rgb(0xFF7B6E, 1.0)
+        focus_ring: ui.Color.from_rgb(0xF3F5F6, 1.0)
+        shadow: ui.Color.from_rgb(0x000000, 0.451)
+        veil: ui.Color.from_rgb(0x000000, 0.600)
+    }
+}
+
+pub fn Colors.light() -> Colors {
+    Colors {
+        bg_app: ui.Color.from_rgb(0xF5F6F7, 1.0)
+        bg_surface: ui.Color.from_rgb(0xFFFFFF, 1.0)
+        bg_raised: ui.Color.from_rgb(0xFFFFFF, 1.0)
+        bg_hover: ui.Color.from_rgb(0xECEEF0, 1.0)
+        border_subtle: ui.Color.from_rgb(0xE1E4E8, 1.0)
+        border_strong: ui.Color.from_rgb(0xC3C9D0, 1.0)
+        text_primary: ui.Color.from_rgb(0x101316, 1.0)
+        text_secondary: ui.Color.from_rgb(0x4A535D, 1.0)
+        text_tertiary: ui.Color.from_rgb(0x626B75, 1.0)
+        accent: ui.Color.from_rgb(0xC74A07, 1.0)
+        accent_hover: ui.Color.from_rgb(0xB04105, 1.0)
+        accent_text: ui.Color.from_rgb(0xB4430A, 1.0)
+        on_accent: ui.Color.from_rgb(0xFFFFFF, 1.0)
+        data_bar: ui.Color.from_rgb(0x7F8892, 1.0)
+        data_bar_muted: ui.Color.from_rgb(0xC3C9D0, 1.0)
+        data_track: ui.Color.from_rgb(0xE1E4E8, 1.0)
+        heat_0: ui.Color.from_rgb(0xF5F6F7, 1.0)
+        heat_1: ui.Color.from_rgb(0xC9CFD6, 1.0)
+        heat_2: ui.Color.from_rgb(0xA3ACB6, 1.0)
+        heat_3: ui.Color.from_rgb(0x76818D, 1.0)
+        heat_4: ui.Color.from_rgb(0x48525D, 1.0)
+        danger: ui.Color.from_rgb(0xC6281C, 1.0)
+        focus_ring: ui.Color.from_rgb(0x101316, 1.0)
+        shadow: ui.Color.from_rgb(0x101316, 0.141)
+        veil: ui.Color.from_rgb(0x101316, 0.400)
+    }
+}
+
+pub const TYPE_HERO: f32 = 88.0
+pub const TYPE_DISPLAY: f32 = 40.0
+pub const TYPE_H1: f32 = 24.0
+pub const TYPE_TITLE: f32 = 20.0
+pub const TYPE_LEAD: f32 = 16.0
+pub const TYPE_BODY: f32 = 14.0
+pub const TYPE_SMALL: f32 = 13.0
+pub const TYPE_CAPTION: f32 = 12.0
+pub const LINE_HEIGHT_TEXT: f32 = 1.35
+
+pub const S1: f32 = 4.0
+pub const S2: f32 = 8.0
+pub const S3: f32 = 12.0
+pub const S4: f32 = 16.0
+pub const S5: f32 = 20.0
+pub const S6: f32 = 24.0
+pub const S8: f32 = 32.0
+pub const S10: f32 = 40.0
+pub const S16: f32 = 64.0
+
+pub const RADIUS_SM: f32 = 2.0
+pub const RADIUS_MD: f32 = 6.0
+pub const RADIUS_LG: f32 = 10.0
+pub const RADIUS_COVER: f32 = 4.0
+
+pub const SIZE_CONTROL_HEIGHT: f32 = 32.0
+pub const SIZE_TAB_BAR_HEIGHT: f32 = 52.0
+pub const SIZE_LIVE_STRIP_HEIGHT: f32 = 60.0
+pub const SIZE_PAGE_MARGIN: f32 = 32.0
+pub const SIZE_COLUMN_GUTTER: f32 = 48.0
+pub const SIZE_CONTENT_MAX_WIDTH: f32 = 1200.0
+pub const SIZE_WINDOW_MIN_WIDTH: f32 = 820.0
+pub const SIZE_WINDOW_MIN_HEIGHT: f32 = 660.0
+pub const SIZE_ROW_PROGRAM: f32 = 72.0
+pub const SIZE_ROW_SESSION_SHEET: f32 = 52.0
+pub const SIZE_ROW_SESSION_HISTORY: f32 = 80.0
+pub const SIZE_CHART_HEIGHT: f32 = 140.0
+pub const SIZE_CHART_BAR_MAX_WIDTH: f32 = 64.0
+pub const SIZE_CHART_BAR_MAX_WIDTH_HISTORY: f32 = 72.0
+pub const SIZE_SCROLLBAR_THUMB: f32 = 8.0
+pub const SIZE_SCROLLBAR_HIT: f32 = 16.0
+pub const SIZE_TOAST_MAX_WIDTH: f32 = 480.0
+pub const SIZE_SEARCH_FIELD_WIDTH: f32 = 220.0
+
+pub const FAST_MS: i64 = 120
+pub const BASE_MS: i64 = 200
+pub const PULSE_CYCLE_MS: i64 = 2000
+pub const PULSE_CYCLES: i64 = 3
+pub const TOOLTIP_DELAY_MS: i64 = 400

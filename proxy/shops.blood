@@ -1,0 +1,157 @@
+/// Les fiches des boutiques.
+namespace tdj.relay
+
+/// Le plus grand identifiant accepté : un appid Steam tient sur 32 bits, un identifiant GOG
+/// sur dix chiffres.
+priv const MAX_ID: u64 = (1 << 40) - 1
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Shop { Steam, Gog }
+
+@derive(Copy, Eq, Hash, Show)
+priv struct GameKey {
+    shop: Shop
+    id: u64
+}
+
+/// L'identifiant s'écrit en chiffres, sans zéro en tête : une seule adresse par jeu, donc une
+/// seule entrée de cache.
+priv fn parse_key(name: str, id: str) -> Option<GameKey> {
+    let shop: Shop = match name {
+        "steam" => .Steam
+        "gog" => .Gog
+        _ => return .None
+    }
+    let number = std.num.parse_u64(id) ?? return .None
+    if number == 0 || number > MAX_ID || "$number" != id { return .None }
+    .Some(GameKey { shop, id: number })
+}
+
+/// Ce que la boutique dit d'un jeu.
+@derive(Eq, Show)
+priv enum Game {
+    Unknown
+    /// `cover` est l'adresse de la jaquette chez la boutique, jamais montrée à l'app.
+    Known { name: str, cover: Option<str> }
+}
+
+/// Les fiches récentes d'une instance, pour qu'une jaquette demandée juste après sa fiche ne
+/// redemande pas la fiche.
+pub shareable service Memo {
+    fn recall(key: GameKey) -> Option<Game>
+    fn remember(key: GameKey, game: Game)
+}
+
+/// Dix minutes, 4 096 fiches : la plus anciennement lue laisse sa place.
+priv fn new_memo() -> std.sync.Shared<std.sync.Mutex<cache.Cache<GameKey, Game>>> fails { cache.Error } {
+    std.sync.Shared.new_mutex(cache.Cache.new<GameKey, Game>(cache.Config { max_entries: 4096, ttl_ns: 600_000_000_000 })?)
+}
+
+pub layer Memo.Live: Memo needs { std.sys.Clock } fails { cache.Error } {
+    let games: std.sync.Shared<std.sync.Mutex<cache.Cache<GameKey, Game>>> = new_memo()?
+
+    fn recall(key: GameKey) -> Option<Game> {
+        let now = std.sys.Clock.now()
+        games.with_mutex { mut games => games.get_at(key, now) }
+    }
+
+    fn remember(key: GameKey, game: Game) {
+        let now = std.sys.Clock.now()
+        games.with_mutex { mut games => let _ = games.put_at(key, game.clone(), now) }
+    }
+}
+
+priv fn look_up(key: GameKey, seat_by: u64) -> Game needs { http.Client, Seats, Memo, std.sys.Clock } fails { Failure } {
+    if Memo.recall(key) is .Some(game) { return game }
+    let game = match key.shop {
+        .Steam => steam_game(key.id, seat_by)?
+        .Gog => gog_game(key.id, seat_by)?
+    }
+    Memo.remember(key, game)
+    game
+}
+
+// Tous les champs peuvent manquer ou être nuls.
+
+@derive(std.Json)
+priv struct SteamItems { response: Option<SteamItems.Response> }
+
+@derive(std.Json)
+priv struct SteamItems.Response { store_items: Option<Vec<SteamItem>> }
+
+@derive(std.Json)
+priv struct SteamItem { success: Option<i64>, name: Option<str>, assets: Option<SteamItem.Assets> }
+
+/// `library_capsule` fait 300 × 450 : assez pour la fiche, quatre fois moins lourd que `_2x`.
+@derive(std.Json)
+priv struct SteamItem.Assets { asset_url_format: Option<str>, library_capsule: Option<str> }
+
+/// Le jeu Steam `appid`, par l'API de la boutique : l'identifiant et un pays fixe, « US »,
+/// sans quoi elle ne rend rien.
+priv fn steam_game(appid: u64, seat_by: u64) -> Game needs { http.Client, Seats, std.sys.Clock } fails { Failure } {
+    let input = "{\"ids\":[{\"appid\":$appid}],\"context\":{\"country_code\":\"US\"},\"data_request\":{\"include_assets\":true}}"
+    let url = "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json="
+    std.url.encode_component(mut url, input)
+    // L'identifiant est dans la demande, pas dans l'adresse : un 404 dit que l'API a bougé,
+    // pas que le jeu est inconnu.
+    let .Body(body) = fetch(Ask { url, accept: "application/json", limit: JSON_LIMIT }, seat_by)? else { fail .Unexpected }
+    let .Some(SteamItems.Response { store_items: .Some(items) }) = decode<SteamItems>(body)?.response else { fail .Unexpected }
+    // Une liste vide dit que la demande n'a pas été comprise, pas que le jeu est inconnu.
+    let .Some(item) = items.get_cloned(0) else { fail .Unexpected }
+    if item.success != .Some(1) { return .Unknown }
+    .Known { name: (item.name ?? "").trim(), cover: if item.assets is .Some(assets) { steam_cover(assets) } else { .None } }
+}
+
+priv fn steam_cover(assets: SteamItem.Assets) -> Option<str> {
+    let format = assets.asset_url_format ?? ""
+    let capsule = assets.library_capsule ?? ""
+    if capsule.is_empty() || !format.contains(FILENAME) { return .None }
+    image("https://shared.steamstatic.com/store_item_assets/${format.replace(FILENAME, capsule)}")
+}
+
+/// La place du fichier dans `asset_url_format`.
+priv const FILENAME: str = r"${FILENAME}"
+
+@derive(std.Json)
+priv struct GogGame {
+    @std.Json(rename: "_links")
+    links: Option<GogGame.Links>
+    @std.Json(rename: "_embedded")
+    embedded: Option<GogGame.Embedded>
+}
+
+@derive(std.Json)
+priv struct GogGame.Links {
+    @std.Json(rename: "boxArtImage")
+    box_art: Option<GogGame.Link>
+}
+
+@derive(std.Json)
+priv struct GogGame.Link { href: Option<str> }
+
+@derive(std.Json)
+priv struct GogGame.Embedded { product: Option<GogGame.Product> }
+
+@derive(std.Json)
+priv struct GogGame.Product { title: Option<str> }
+
+/// Le jeu GOG `id`, par l'API des produits : son titre et sa jaquette verticale (celle de GOG
+/// Galaxy).
+priv fn gog_game(id: u64, seat_by: u64) -> Game needs { http.Client, Seats, std.sys.Clock } fails { Failure } {
+    match fetch(Ask { url: "https://api.gog.com/v2/games/$id", accept: "application/json", limit: JSON_LIMIT }, seat_by)? {
+        .Body(body) => {
+            let game = decode<GogGame>(body)?
+            let title = if game.embedded is .Some(GogGame.Embedded { product: .Some(product) }) { product.title ?? "" } else { "" }
+            let cover: Option<str> = if game.links is .Some(GogGame.Links { box_art: .Some(link) }) { image(link.href ?? "") } else { .None }
+            .Known { name: title.trim(), cover }
+        }
+        .Status(404) => .Unknown
+        _ => fail .Unexpected
+    }
+}
+
+priv fn image(url: str) -> Option<str> { if allowed_image(url) { .Some(url.clone()) } else { .None } }
+
+priv fn decode<T: std.Json>(body: Vec<u8>) -> T fails { Failure } {
+    try { std.json.decode<T>(body.to_str()?)? } catch { _ => fail .Unexpected }
+}

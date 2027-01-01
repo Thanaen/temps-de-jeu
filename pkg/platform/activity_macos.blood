@@ -1,0 +1,19 @@
+/// La dernière action de la personne sous macOS (research.md R6) : clavier, souris et
+/// trackpad, et les manettes pendant qu'un jeu tourne.
+namespace tdj.platform
+
+struct MacActivity { gamepads: MacGamepads = MacGamepads {} }
+
+/// `kCGEventSourceStateCombinedSessionState` et `kCGAnyInputEventType`.
+const SESSION_STATE: i32 = 0
+const ANY_INPUT: u32 = 0xFFFF_FFFF
+
+fn MacActivity.last_input(mut a: MacActivity) -> tdj.LastInput needs { Native } {
+    if !(std.os.target() is .MacOs) { return .Unavailable }
+    let now = tdj.now()
+    let .Some(keyboard) = last_input_at(now, Mac.idle_seconds(SESSION_STATE, ANY_INPUT)) else { return .Unavailable }
+    if a.gamepads.last_action(now) is .Some(pad) && pad.ms > keyboard.ms { return .At(pad) }
+    .At(keyboard)
+}
+
+fn MacActivity.set_gamepads_enabled(mut a: MacActivity, enabled: bool) needs { Native } { a.gamepads.set_enabled(enabled) }

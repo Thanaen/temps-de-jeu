@@ -1,0 +1,24 @@
+/// Un nom de jeu : une ligne, coupée par la fin quand la place manque, le nom complet en
+/// infobulle, et seulement alors (DESIGN.md, règles 13 et 20).
+namespace tdj.ui.kit
+
+/// Le nom, dans la place que son parent lui laisse.
+pub fn name<Msg>(mut v: ui.View<Msg>, key: str, name: str, font: ui.Font, color: ui.Color) {
+    let natural = v.measure_text(name, font)
+    one_line(mut v, key, name, font, color)
+    tip_when_cut(mut v, name, .Start, natural)
+}
+
+/// Un texte court qui tient lieu de `full`, dit en infobulle et par un lecteur d'écran : un
+/// nom d'exécutable coupé au milieu.
+pub fn short_name<Msg>(mut v: ui.View<Msg>, key: str, shown: str, full: str, font: ui.Font, color: ui.Color) {
+    if shown == full { return name(mut v, key, full, font, color) }
+    one_line(mut v, key, shown, font, color)
+    v.describe_label(full)
+    tip(mut v, full)
+}
+
+/// Une ligne de texte, coupée par la fin.
+fn one_line<Msg>(mut v: ui.View<Msg>, key: str, words: str, font: ui.Font, color: ui.Color) {
+    v.text_box(key, words, .Fill, .Fixed(font.line_height), v.style(ui.Style { font, color: .Some(color) }))
+}

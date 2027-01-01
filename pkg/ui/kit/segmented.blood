@@ -1,0 +1,57 @@
+/// Contrôle segmenté (design-system.md, section 4) : le segment actif a un fond
+/// `border_strong` et un contour `data_bar` ; il se lit sans la couleur du texte.
+///
+/// Au clavier, le groupe est un seul arrêt de tabulation, sur le segment actif ; les flèches
+/// gauche et droite choisissent le segment voisin et lui passent le focus : la sélection suit
+/// le focus (DESIGN.md, règle 10).
+namespace tdj.ui.kit
+
+pub struct Segment<Msg> {
+    pub label: str
+    /// Envoyé au clic, même si le segment était déjà choisi.
+    pub msg: Msg
+}
+
+pub fn segmented<Msg: Carries + std.Clone>(mut v: ui.View<Msg>, k: Kit, key: str, label: str, segments: Vec<Segment<Msg>>, active: u64) {
+    let frame = v.style(ui.Style {
+        pad: ui.Insets.all(1.0)
+        radius: tdj.ui.theme.RADIUS_MD
+        border_w: 1.0
+        bg: .Some(k.colors.bg_raised)
+        border: .Some(k.colors.border_subtle)
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(tdj.ui.theme.SIZE_CONTROL_HEIGHT), gap: 2.0, style: frame }) { mut v =>
+        v.describe_label(label)
+        for i in 0..segments.len() {
+            let on = i == active
+            segment(mut v, k, "segment-$i", segments[i], on)
+            if on {
+                if i > 0 { v.on_key(.Left, ui.Mods {}, segments[i - 1].msg.clone()) }
+                if i + 1 < segments.len() { v.on_key(.Right, ui.Mods {}, segments[i + 1].msg.clone()) }
+                note(mut v, .GroupActive)
+            } else {
+                note(mut v, .GroupOther)
+            }
+        }
+    }
+}
+
+fn segment<Msg: std.Clone>(mut v: ui.View<Msg>, k: Kit, key: str, s: Segment<Msg>, on: bool) {
+    let style = v.style(ui.Style {
+        pad: ui.Insets.xy(tdj.ui.theme.S3 + 1.0, 0.0)
+        radius: tdj.ui.theme.RADIUS_MD - 1.0
+        border_w: 1.0
+        border: .Some(if on { k.colors.data_bar } else { ui.Color.clear() })
+        bg: .Some(if on { k.colors.border_strong } else { k.colors.bg_raised })
+        hover_bg: .Some(if on { k.colors.border_strong } else { k.colors.bg_hover })
+        transition: .Snap
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Fill, align: .Center, style }) { mut v =>
+        v.on_click(s.msg.clone())
+        v.describe_label(s.label)
+        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        let ink = if on { k.colors.text_primary } else { k.colors.text_secondary }
+        text(mut v, "label", s.label, font(tdj.ui.theme.TYPE_SMALL, .Medium), ink)
+        v.decorative()
+    }
+}

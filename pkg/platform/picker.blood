@@ -1,0 +1,52 @@
+/// Le sélecteur du système : un dossier où exporter, ou des fichiers à joindre.
+///
+/// `Picker.open` s'appelle du fil de la fenêtre, `Picker.wait` d'un autre : l'app continue
+/// de se dessiner pendant que la personne choisit.
+namespace tdj.platform
+
+@derive(Copy, Eq, Show)
+pub enum PickKind {
+    Folder
+    /// Un ou plusieurs.
+    Files
+}
+
+@derive(Eq, Show)
+pub enum PickedPaths {
+    /// Au moins un.
+    Chosen(Vec<str>)
+    /// Fermé sans choix.
+    Closed
+    /// Il n'a pas pu s'ouvrir.
+    NoPicker
+}
+
+fn PickedPaths.of(move paths: Vec<str>) -> PickedPaths { if paths.is_empty() { .Closed } else { .Chosen(paths) } }
+
+/// Un sélecteur ouvert, qui attend le choix.
+pub linear enum Picker {
+    Windows { what: PickKind, accept: str }
+    Portal(Request)
+    /// macOS a déjà attendu.
+    Answered(PickedPaths)
+}
+
+/// `accept` est le texte du bouton qui valide.
+pub fn Picker.open(what: PickKind, accept: str) -> Picker needs { Native } {
+    match std.os.target() {
+        .Windows => .Windows { what, accept: accept.clone() }
+        .Linux => match move Request.open(what, accept) {
+            .Some(request) => .Portal(move request)
+            .None => .Answered(.NoPicker)
+        }
+        .MacOs | .Wasm => .Answered(mac_pick(what, accept))
+    }
+}
+
+pub fn Picker.wait(move p: Picker) -> PickedPaths needs { Link, Dialog } {
+    match move p {
+        .Windows { what, accept } => windows_pick(what, accept)
+        .Portal(request) => request.wait()
+        .Answered(paths) => paths
+    }
+}

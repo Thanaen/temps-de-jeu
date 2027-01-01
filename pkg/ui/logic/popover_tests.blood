@@ -1,0 +1,46 @@
+namespace tdj.ui.logic
+
+fn resting(strip: Strip) -> (Dot, str, str) {
+    if strip is .Resting { dot, title, detail, .. } { (dot, title.clone(), seen(detail)) } else { (.Stopped, "", "") }
+}
+
+test "a lost agent and an agent of another version have their own short line" {
+    let gone = FR.popover_state(.Lost { loss: .AgentGone, unrecognized: 0 }, saturday())
+    assert resting(gone) == (.Stopped, FR.live_lost_title(), "Temps non mesuré")
+    let other = FR.popover_state(.Lost { loss: .ProtocolMismatch, unrecognized: 0 }, saturday())
+    assert resting(other) == (.Tracking, FR.live_idle_title(), "Redémarrer Temps de Jeu")
+}
+
+fn week_with(today: tdj.Day, days: Vec<tdj.DayTotal>) -> Option<tdj.Answer> {
+    .Some(.Week { stats: .{
+        today, week: .{ kind: .Week, first: today.plus(-6), last: today }, tracking_start: .None, days: days.clone(), day_games: [], today_games: []
+        week_games: [], previous: .None, open: []
+    } })
+}
+
+test "the time of the day comes from the agent, then from the base" {
+    let today = tdj.WallTime.at(NOW, 0).day()
+    let live: FeedNow = .Live { live: live_at_utc(false) }
+    assert popover_today(live, today, .None) == .Known { active_ms: minutes(10) }
+    assert !needs_stored_today(live, today)
+
+    let lost: FeedNow = .Lost { loss: .AgentGone, unrecognized: 0 }
+    assert needs_stored_today(lost, today)
+    assert popover_today(lost, today, week_with(today, [.{ day: today, active_ms: minutes(25) }])) == .Known { active_ms: minutes(25) }
+    assert popover_today(lost, today, week_with(today, [])) == .Known { active_ms: 0 }
+}
+
+test "an unknown time of the day is never zero" {
+    let lost: FeedNow = .Lost { loss: .AgentGone, unrecognized: 0 }
+    assert popover_today(lost, saturday(), .None) == .Unknown
+    // Pas encore de réponse : rien à écrire, et rien à lire.
+    assert popover_today(.Waiting, saturday(), .None) == .Waiting
+    assert !needs_stored_today(.Waiting, saturday())
+}
+
+test "a state of the day before does not give the time of today" {
+    let live: FeedNow = .Live { live: live_at_utc(false) }
+    let tomorrow = tdj.WallTime.at(NOW, 0).day().plus(1)
+    assert needs_stored_today(live, tomorrow)
+    assert popover_today(live, tomorrow, .None) == .Waiting
+}

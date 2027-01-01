@@ -1,0 +1,16 @@
+/// Le premier plan sous macOS (research.md R5), sans autorisation particulière.
+///
+/// `NSWorkspace` ne se met à jour que par la boucle d'événements du fil principal : l'app
+/// doit la faire tourner.
+namespace tdj.platform
+
+fn mac_front() -> tdj.Front needs { Native } {
+    if !(std.os.target() is .MacOs) { return .Unknown }
+    let pool = Mac.pool_push()
+    defer Mac.pool_pop(pool)
+    let pid = if Mac.front_app(Mac.workspace(Mac.workspace_class())) is .Some(app) { Mac.app_pid(app) } else { -1 }
+    if pid > 0 { .Process(pid.to_u32()) } else { .Other }
+}
+
+/// Toujours inconnu : le savoir demanderait l'autorisation d'accessibilité.
+fn mac_is_fullscreen(_: u32) -> Option<bool> { .None }

@@ -1,0 +1,14 @@
+namespace tdj.update
+
+test "the hooks of velopack are recognised" {
+    assert Hook.of(["--veloapp-install", "1.0.0"]) == .Some(.Installed)
+    assert Hook.of(["--veloapp-updated", "1.0.0"]) == .Some(.Updated)
+    assert Hook.of(["--veloapp-obsolete", "1.0.0"]) == .Some(.Obsolete)
+    assert Hook.of(["--veloapp-uninstall", "1.0.0"]) == .Some(.Uninstalled)
+}
+
+test "an ordinary start is not a hook" {
+    assert Hook.of([]) is .None
+    assert Hook.of(["--agent"]) is .None
+    assert Hook.of(["--agent", "1.0.0"]) is .None
+}

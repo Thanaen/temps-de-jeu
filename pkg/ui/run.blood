@@ -1,0 +1,153 @@
+/// La fenêtre principale, du lancement à la fermeture.
+namespace tdj.ui
+
+/// Ouvre la fenêtre, et rejoint l'agent ou le lance s'il ne répond pas : ouvrir l'app relance
+/// le suivi même quand le démarrage automatique est coupé (FR-016). Si une autre interface
+/// tient déjà la fenêtre, elle la montre, et celle-ci s'arrête.
+pub fn run() -> u8 needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Threads, tdj.Regional, tdj.platform.Feedback,
+    tdj.platform.Native, ui.WindowHost, Wakeup,
+} {
+    let agent = tdj.platform.Endpoint.agent() catch { NotFound {} => return no_data_dir() }
+    let window = tdj.platform.Endpoint.window() catch { NotFound {} => return no_data_dir() }
+    let claim = tdj.ui.logic.Claim.of(window)
+    if claim.is_shown() {
+        claim.release()
+        std.sys.Stdio.eprintln("temps-de-jeu : fenêtre déjà ouverte, ramenée au premier plan")
+        tdj.ui.logic.wake_agent(agent, { => try tdj.ui.logic.launch_agent() })
+    } else {
+        show_window(agent, claim.server())
+    }
+    0
+}
+
+fn no_data_dir() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("temps-de-jeu : dossier de données introuvable")
+    1
+}
+
+fn show_window(agent: tdj.platform.Endpoint, move server: Option<tdj.platform.Server>) needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Threads, tdj.Regional, tdj.platform.Feedback,
+    tdj.platform.Native, ui.WindowHost, Wakeup,
+} {
+    let settings = tdj.Regional.current()
+    let texts = tdj.ui.logic.Texts.of(settings)
+    let theme: ui.tokens.Theme = .Dark
+    let covers = covers_folder()
+    let app = App<Model> {
+        kit: tdj.ui.kit.Kit.new(tdj.ui.theme.Colors.of(theme), texts)
+        model: Model.new(Context.new(texts, settings.first_weekday), covers)
+    }
+    if tdj.platform.Feedback.available() { app.model.settings.offer_feedback() }
+    app.refresh()
+    let w = AppWindow.main<Msg>(texts.app_name(), theme, settings.reduce_motion)
+    // La première image, pour que la fenêtre existe et se réveille.
+    let _ = w.turn(mut app, draw, { mut app, move msg, mut cmds => update(mut app, move msg, mut cmds) })
+    let exe: Option<str> = try { .Some(tdj.platform.app_executable()?) } catch { std.sys.IoError { .. } => .None }
+    let backend = Backend.start(agent, exe, w.waker())
+    let keeper = Keeper.start(move server, w.waker())
+    let desk = tdj.ui.settings.Desk.new(w.waker())
+    backend.post(mut app.model.cx)
+    while w.turn(mut app, draw, { mut app, move msg, mut cmds => update(mut app, move msg, mut cmds) }) {
+        if keeper.is_asked() {
+            w.show()
+            keeper.answer()
+        }
+        while backend.next() is .Some(news) {
+            w.send(mut app, Msg.of(news), { mut app, move msg, mut cmds => update(mut app, move msg, mut cmds) })
+        }
+        while desk.next() is .Some(msg) {
+            w.send(mut app, .Settings(msg), { mut app, move msg, mut cmds => update(mut app, move msg, mut cmds) })
+        }
+        backend.post(mut app.model.cx)
+        desk.post(mut app.model.settings)
+    }
+    w.close()
+    keeper.finish()
+    desk.finish()
+    backend.finish()
+}
+
+fn Msg.of(move news: News) -> Msg {
+    match move news {
+        .Feed(event) => .Feed(event)
+        .Answered(read) => .Answered(read)
+        .Reported(report) => .Reported(report)
+    }
+}
+
+/// Tient le socket de la fenêtre : une interface lancée ensuite demande à celle-ci de se
+/// montrer.
+linear struct Keeper {
+    asks: std.sync.Channel<()>
+    shown: std.sync.Channel<()>
+    stop: tdj.ui.logic.Stop
+    thread: Option<std.sys.Thread<()>>
+}
+
+linear struct Watch {
+    server: tdj.platform.Server
+    asks: std.sync.Sink<()>
+    shown: std.sync.Receiver<()>
+    stop: tdj.ui.logic.Stop
+    waker: Waker
+}
+
+fn Keeper.start(
+    move server: Option<tdj.platform.Server>, waker: Waker,
+) -> Keeper needs { std.sys.Stdio, std.sys.Threads, tdj.platform.Link, Wakeup } {
+    let asks: std.sync.Channel<()> = std.sync.Channel.unbounded()
+    let shown: std.sync.Channel<()> = std.sync.Channel.unbounded()
+    let stop = tdj.ui.logic.Stop.new()
+    let thread: Option<std.sys.Thread<()>> = match move server {
+        .Some(held) => Watch { server: move held, asks: asks.sink(), shown: shown.with_receiver { r => r.share() }, stop: stop.share(), waker }.start()
+        .None => Option.None
+    }
+    Keeper { asks, shown, stop, thread }
+}
+
+fn Keeper.is_asked(k: Keeper) -> bool { k.asks.try_recv() is .Ok(_) }
+
+fn Keeper.answer(k: Keeper) { let _ = k.shown.send(()) }
+
+fn Keeper.finish(move k: Keeper) {
+    let Keeper { asks, shown, stop, thread } = move k
+    stop.now()
+    for_end(move thread)
+    asks.release()
+    shown.release()
+    stop.release()
+}
+
+fn Watch.start(move w: Watch) -> Option<std.sys.Thread<()>> needs { std.sys.Stdio, std.sys.Threads, tdj.platform.Link, Wakeup } {
+    match std.sys.Thread.spawn(w, { move work => work.run() }) {
+        .Ok(thread) => .Some(move thread)
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, error: _ } = move refused
+            let Watch { server, asks, shown, stop, waker: _ } = move arg
+            server.close()
+            asks.release()
+            shown.release()
+            stop.release()
+            .None
+        }
+    }
+}
+
+fn Watch.run(move w: Watch) needs { std.sys.Stdio, tdj.platform.Link, Wakeup } {
+    let Watch { server, asks, shown, stop, waker } = move w
+    tdj.ui.logic.serve_window(move server, asks, shown, { => waker.wake() }, stop)
+    asks.release()
+    shown.release()
+    stop.release()
+}
+
+/// Vide si on ne sait pas où elles sont : les jeux se montrent sans.
+fn covers_folder() -> str needs { std.sys.Env, std.sys.Stdio } {
+    tdj.platform.covers_dir() catch {
+        NotFound {} => {
+            std.sys.Stdio.eprintln("temps-de-jeu : dossier des jaquettes introuvable")
+            ""
+        }
+    }
+}

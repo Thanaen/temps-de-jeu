@@ -1,0 +1,20 @@
+/// Le thème choisi, pour nos couleurs comme pour ce que le moteur dessine lui-même.
+namespace tdj.ui.theme
+
+pub fn Colors.of(theme: ui.tokens.Theme) -> Colors {
+    match theme {
+        .Dark => Colors.dark()
+        .Light => Colors.light()
+    }
+}
+
+/// La teinte d'un jour du calendrier, de 0 (rien de joué) à 4 : `HistoryView.heat`.
+pub fn Colors.heat(c: Colors, level: i64) -> ui.Color {
+    match level {
+        0 => c.heat_0
+        1 => c.heat_1
+        2 => c.heat_2
+        3 => c.heat_3
+        _ => c.heat_4
+    }
+}

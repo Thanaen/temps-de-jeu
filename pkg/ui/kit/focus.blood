@@ -1,0 +1,50 @@
+/// L'anneau de focus (design-system.md, section 4). Le moteur ne le dessine qu'autour de la
+/// forme dont le style nomme l'élément qui a le focus du clavier (`focus_for`).
+namespace tdj.ui.kit
+
+/// Nomme l'élément qui a le focus dans son propre style, si rien ne l'a fait. À appeler en
+/// dernier dans la fenêtre.
+fn focus_own_shape<Msg>(mut v: ui.View<Msg>, k: Kit) {
+    let id = k.seen.focus
+    if id.is_none() || v.decl.styles.any({ style => style.focus_for == id }) { return }
+    let .Some(node) = v.decl.find(id) else { return }
+    let i = node.to_u64()
+    // L'anneau de ce qu'un voile couvre ne se dessine que sur un élément de premier plan.
+    let above = under_overlay(v.decl, i)
+    let shape = v.decl.styles[v.decl.style[i].to_u64()]
+    v.decl.style[i] = v.decl.styles.len().to_u32()
+    v.decl.styles.push(ui.Style { focus_for: id, overlay: above, blocks_input: shape.blocks_input && !above, ..shape })
+}
+
+/// `i`, ou un élément qui le contient, est de premier plan.
+fn under_overlay(d: ui.engine.Decl, i: u64) -> bool {
+    let at = i
+    while !d.is_overlay(at) {
+        let parent = d.parent[at].to_u64()
+        if parent >= at { return false }
+        at = parent
+    }
+    true
+}
+
+/// `id` se montre autrement que par l'anneau : une entrée de menu prend un fond.
+fn without_ring<Msg>(mut v: ui.View<Msg>, id: ui.Id) {
+    v.spacer_styled("no-ring", .Fixed(0.0), .Fixed(0.0), v.style(ui.Style { focus_for: id }))
+    v.decorative()
+}
+
+/// Un filet de 1 px, d'un bord à l'autre.
+pub fn hairline<Msg>(mut v: ui.View<Msg>, key: str, color: ui.Color) {
+    v.rect(key, ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(color) }) })
+    v.decorative()
+}
+
+/// Ce qui a le focus sur la dernière image ; `Id.none()` sans.
+pub fn Kit.focused(k: Kit) -> ui.Id { k.seen.focus }
+
+/// Où en est la frappe dans un champ, en octets ; `anchor` est l'autre bout de la sélection.
+@derive(Copy, Eq)
+pub struct Cursor { pub anchor: u64, pub caret: u64 }
+
+/// Le curseur du champ qui a le focus : `ui.TextField` ne suit pas celui que les flèches déplacent.
+pub fn Kit.cursor(k: Kit) -> Option<Cursor> { k.seen.cursor }

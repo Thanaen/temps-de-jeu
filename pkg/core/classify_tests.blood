@@ -1,0 +1,345 @@
+/// Chaque règle de research.md R8 dans l'ordre, puis le panel de SC-001 et le corpus de
+/// faux positifs de SC-002.
+namespace tdj
+
+/// Une machine virtuelle (Java), exclue sauf sous le dossier d'un jeu installé.
+priv fn Lists.is_runtime(lists: Lists, key: str) -> bool { lists.get(key) is .Some(.Runtime) }
+
+priv fn installed(launcher: Launcher, id: str, name: str, dir: str) -> InstalledGame {
+    .{ launcher, external_id: id.clone(), name: name.clone(), install_dirs: [dir.clone()], executables: [] }
+}
+
+priv fn elden_ring_on_steam() -> InstalledGame {
+    installed(.Steam, "1245620", "ELDEN RING", "C:/Program Files (x86)/Steam/steamapps/common/ELDEN RING")
+}
+
+/// Le verdict sur l'exécutable `path`, seul, sans aucun indice.
+priv fn verdict(path: str, installed: [InstalledGame] = []) -> Verdict {
+    classify(process(1, path), installed, Lists.embedded())
+}
+
+priv fn game(name: str, source: SourceKind, id: str) -> Verdict {
+    .Game(.{ name: name.clone(), source, external_id: id.clone() })
+}
+
+/// Le launcher auquel le verdict rattache le jeu.
+priv fn launcher_of(v: Verdict) -> Option<Launcher> {
+    if v is .Game(title) && title.source is .Launcher(l) { .Some(l) } else { .None }
+}
+
+/// Un processus Wine qui porte l'identifiant Steam d'ELDEN RING.
+priv fn elden_ring_process(path: str) -> ProcessInfo {
+    .{ steam_app_id: .Some(1_245_620), runs_under_wine: true, ..process(1, path) }
+}
+
+test "rule 1: user game beats the exclusion list" {
+    let chrome = process(1, "C:/Program Files/Google/Chrome/Application/chrome.exe")
+    assert classify(chrome, [], Lists.embedded(), correction: .Some(.Game)) == .User(.Game)
+}
+
+test "rule 1: user not game beats a launcher" {
+    let exe = process(1, "C:/Program Files (x86)/Steam/steamapps/common/ELDEN RING/Game/eldenring.exe")
+    let verdict = classify(exe, [elden_ring_on_steam()], Lists.embedded(), correction: .Some(.NotGame))
+    assert verdict == .User(.NotGame)
+}
+
+test "rule 2: executable under a launcher install dir" {
+    // Casse différente : les chemins Windows ne la distinguent pas.
+    let exe = r"c:\program files (x86)\steam\steamapps\common\elden ring\Game\start_protected_game.exe"
+    assert verdict(exe, [elden_ring_on_steam()]) == game("ELDEN RING", .Launcher(.Steam), "1245620")
+}
+
+test "rule 2: executable listed by the launcher" {
+    let exe = "E:/Elsewhere/FortniteClient-Win64-Shipping.exe"
+    let epic = InstalledGame {
+        executables: [exe.clone()]
+        ..installed(.Epic, "Fortnite", "Fortnite", "D:/Epic/Fortnite")
+    }
+    assert launcher_of(verdict(exe, [epic])) == .Some(.Epic)
+}
+
+test "rule 2: Linux paths keep their case" {
+    let lutris = installed(.Lutris, "wow", "World of Warcraft", "/home/a/Games/wow")
+    // Hors du dossier (casse différente sous Linux) : le catalogue le prend.
+    let verdict = verdict("/home/a/Games/WOW/Wow.exe", [lutris])
+    assert verdict is .Game(title) && title.detection() == .Catalog
+}
+
+test "rule 2: the Steam app id names a Proton game (FR-057)" {
+    let exe = elden_ring_process("/mnt/jeux/elsewhere/eldenring.exe")
+    assert launcher_of(classify(exe, [elden_ring_on_steam()], Lists.embedded())) == .Some(.Steam)
+}
+
+test "rule 2: Steam and Proton tools carrying the app id stay excluded" {
+    let steam = "/home/a/.steam/steam"
+    let windows = "$steam/steamapps/compatdata/1245620/pfx/drive_c/windows"
+    let tools: Vec<str> = [
+        "$steam/ubuntu12_32/reaper"
+        "$steam/steamapps/common/SteamLinuxRuntime_sniper/pressure-vessel/bin/pressure-vessel-wrap"
+        "$windows/system32/steam.exe"
+        // Aides de Wine lancées dans le préfixe du jeu (installation d'un redistribuable,
+        // configuration).
+        "$windows/system32/msiexec.exe"
+        "$windows/system32/winecfg.exe"
+        "$windows/regedit.exe"
+    ]
+    for tool in tools {
+        assert classify(elden_ring_process(tool), [elden_ring_on_steam()], Lists.embedded()) == .Excluded
+    }
+}
+
+test "rule 5 applies under a launcher dir too (FR-004)" {
+    // OBS installé par Steam reste un non-jeu.
+    let obs_dir = "D:/Steam/steamapps/common/OBS Studio"
+    let obs = installed(.Steam, "1905180", "OBS Studio", obs_dir)
+    assert verdict("$obs_dir/bin/64bit/obs64.exe", [obs]) == .Excluded
+
+    // Lutris installe World of Warcraft avec Battle.net dans le même préfixe.
+    let wow = installed(.Lutris, "wow", "World of Warcraft", "/home/a/Games/wow")
+    let battle_net = "/home/a/Games/wow/drive_c/Program Files (x86)/Battle.net/Battle.net.exe"
+    assert verdict(battle_net, [wow]) == .Excluded
+
+    // Les outils de Proton ne prennent ni le nom du jeu ni celui de Proton.
+    let dir = "/home/a/.steam/steam/steamapps/common/Proton - Experimental"
+    let games = [installed(.Steam, "1493710", "Proton Experimental", dir), elden_ring_on_steam()]
+    for tool in ["wineserver", "wine64-preloader", "wine64"] {
+        let process = elden_ring_process("$dir/files/bin/$tool")
+        assert classify(process, games, Lists.embedded()) == .Excluded
+    }
+}
+
+test "rule 2 claims a Java runtime inside a game only" {
+    let dir = "/home/a/.steam/steam/steamapps/common/SlayTheSpire"
+    let slay = installed(.Steam, "646570", "Slay the Spire", dir)
+    assert verdict("$dir/jre/bin/java", [slay.clone()]) == game("Slay the Spire", .Launcher(.Steam), "646570")
+    // Le même Java ailleurs, même en plein écran : un outil (IntelliJ).
+    let tool = process(1, "/opt/idea/jbr/bin/java")
+    assert classify(tool, [slay], Lists.embedded(), fullscreen_ms: 600_000) == .Excluded
+}
+
+test "rule 2: the most specific install dir wins" {
+    let prefix = installed(.Lutris, "bnet", "Battle.net", "/home/a/Games/blizzard")
+    let dir = "/home/a/Games/blizzard/drive_c/Program Files (x86)/Overwatch"
+    let overwatch = installed(.Lutris, "ow", "Overwatch 2", dir)
+    let expected = game("Overwatch 2", .Launcher(.Lutris), "ow")
+    assert verdict("$dir/_retail_/Overwatch.exe", [prefix.clone(), overwatch.clone()]) == expected
+    assert verdict("$dir/_retail_/Overwatch.exe", [overwatch, prefix]) == expected
+}
+
+test "rule 2: the first launcher keeps a shared install dir" {
+    // Ubisoft Connect inscrit aussi, dans le dossier de Steam, les jeux Ubisoft achetés sur
+    // Steam ; Steam vient avant lui.
+    let name = "Assassin's Creed Odyssey"
+    let steam_dir = r"C:\Program Files (x86)\Steam\steamapps\common\Assassin's Creed Odyssey"
+    let ubisoft_dir = "c:/program files (x86)/steam/steamapps/common/Assassin's Creed Odyssey"
+    let games = [installed(.Steam, "812140", name, steam_dir), installed(.Ubisoft, "5059", name, ubisoft_dir)]
+    assert verdict("$steam_dir\\ACOdyssey.exe", games) == game(name, .Launcher(.Steam), "812140")
+}
+
+test "Steam tools that run all day are not games" {
+    let dir = "D:/Steam/steamapps/common/Tool"
+    for exe in ["wallpaper64.exe", "LosslessScaling.exe", "vrserver.exe"] {
+        assert verdict("$dir/$exe", [installed(.Steam, "1", "Tool", dir)]) == .Excluded
+    }
+}
+
+test "rule 2: a drive root owns nothing" {
+    assert verdict("D:/Tools/notes.exe", [installed(.Gog, "1", "Everything", "D:/")]) == .Unknown
+}
+
+test "rule 2: an unknown Steam app id falls through" {
+    let tool = ProcessInfo { steam_app_id: .Some(431_960), ..process(1, "/opt/tool/tool") }
+    assert classify(tool, [elden_ring_on_steam()], Lists.embedded()) == .Unknown
+}
+
+test "rule 2 comes before the catalog" {
+    let dir = "D:/Steam/steamapps/common/Hades"
+    let hades = installed(.Steam, "1145360", "Hades", dir)
+    assert launcher_of(verdict("$dir/x64/Hades.exe", [hades])) == .Some(.Steam)
+}
+
+test "rule 3: embedded catalog" {
+    assert verdict("E:/Copies/Hades/Hades.exe") == game("Hades", .Catalog, "hades")
+    assert verdict("/Applications/Hades.app/Contents/MacOS/Hades") == game("Hades", .Catalog, "hades")
+}
+
+test "rule 3: generic executables are not in the catalog" {
+    for exe in ["javaw.exe", "start_protected_game.exe", "REDprelauncher.exe"] {
+        let verdict = verdict("C:/Somewhere/$exe")
+        assert !(verdict is .Game(_))
+    }
+}
+
+test "rule 4: an emulator counts under its own name (FR-057)" {
+    assert verdict("/usr/bin/retroarch") == game("RetroArch", .Emulator, "retroarch")
+    let verdict = verdict("/Applications/OpenEmu.app/Contents/MacOS/OpenEmu")
+    assert verdict is .Game(title) && title.detection() == .Emulator
+}
+
+test "rule 5: excluded even fullscreen and among engine files" {
+    let paths: Vec<str> = [
+        "C:/Program Files/VideoLAN/VLC/vlc.exe"
+        "C:/Program Files/Unity/Hub/Editor/6000.0/Editor/Unity.exe"
+        "C:/Epic/UE_5.4/Engine/Binaries/Win64/UnrealEditor.exe"
+        // Une application macOS d'aide, dans le paquet du navigateur.
+        "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Helpers/Google Chrome Helper (GPU).app/Contents/MacOS/Google Chrome Helper (GPU)"
+    ]
+    for path in paths {
+        let clues = Clues { siblings: ["UnityPlayer.dll", "Data"], fullscreen_ms: 3_600_000 }
+        assert classify(process(1, path), [], Lists.embedded(), clues) == .Excluded
+    }
+}
+
+test "rule 5: screen locks and Windows system programs are never proposed" {
+    let lists = Lists.embedded()
+    let system: Vec<str> = [
+        // L'écran de verrouillage de Windows, en plein écran à chaque verrou.
+        r"C:\Windows\SystemApps\Microsoft.LockApp_cw5n1h2txyewy\LockApp.exe"
+        r"\\?\C:\WINDOWS\System32\LogonUI.exe"
+        "c:/windows/systemapps/microsoftwindows.client.cbs_cw5n1h2txyewy/textinputhost.exe"
+        "/home/a/.wine/drive_c/windows/system32/conhost.exe"
+        "/System/Library/CoreServices/ScreenSaverEngine.app/Contents/MacOS/ScreenSaverEngine"
+        "/System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow"
+        "/usr/bin/swaylock"
+        "/usr/libexec/kscreenlocker_greet"
+    ]
+    for path in system {
+        let clues = Clues { siblings: ["UnityPlayer.dll"], fullscreen_ms: 3_600_000 }
+        assert classify(process(1, path), [], lists, clues) == .Excluded
+        assert lists.excludes(ExePath.parse(path))
+    }
+    // Un dossier qui s'appelle seulement « Windows » ailleurs ne compte pas.
+    for path in ["D:/Jeux/Windows/Trap/trap.exe", "C:/Program Files/WindowsApps/Game/game.exe"] {
+        assert classify(process(1, path), [], lists, fullscreen_ms: 3_600_000) == .Unrecognized(.Fullscreen)
+        assert !lists.excludes(ExePath.parse(path))
+    }
+}
+
+/// L'indice que donnent les voisins de l'exécutable.
+priv fn hint(path: str, sibling: str) -> Option<Hint> {
+    let verdict = classify(process(1, path), [], Lists.embedded(), siblings: [sibling.clone()])
+    if verdict is .Unrecognized(hint) { .Some(hint) } else { .None }
+}
+
+test "rule 6: game hints make a program unrecognized (FR-008)" {
+    let lumen = "D:/Indie/Lumen/Lumen.exe"
+    assert hint(lumen, "UnityPlayer.dll") == .Some(.Unity)
+    assert hint("/home/a/Games/lumen/Lumen.x86_64", "Lumen_Data") == .Some(.Unity)
+    assert hint("D:/Indie/Lumen/Lumen/Binaries/Win64/Lumen.exe", "x") == .Some(.Unreal)
+    assert hint("D:/Indie/Lumen/Lumen-Win64-Shipping.exe", "x") == .Some(.Unreal)
+    assert hint("/home/a/Games/lumen/lumen.x86_64", "lumen.pck") == .Some(.Godot)
+    assert hint(lumen, "steam_api64.dll") == .Some(.SteamApi)
+    assert hint(lumen, "readme.txt") is .None
+    let wine = ProcessInfo { runs_under_wine: true, ..process(1, "/home/a/.wine/drive_c/Lumen/Lumen.exe") }
+    assert classify(wine, [], Lists.embedded()) == .Unrecognized(.Wine)
+}
+
+test "rule 6: fullscreen needs two minutes" {
+    let lumen = process(1, "D:/Indie/Lumen/Lumen.exe")
+    let lists = Lists.embedded()
+    assert classify(lumen, [], lists, fullscreen_ms: FULLSCREEN_HINT_MS) == .Unrecognized(.Fullscreen)
+    assert classify(lumen, [], lists, fullscreen_ms: FULLSCREEN_HINT_MS - 1_000) == .Unknown
+}
+
+test "rule 7: anything else is ignored" {
+    assert verdict("C:/Tools/notes/notes.exe") == .Unknown
+    assert verdict("") == .Unknown
+}
+
+test "every listed executable keeps its own verdict" {
+    // Un exécutable inscrit dans deux listes, ou pour deux titres, en ferait échouer un.
+    let lists = Lists.embedded()
+    for listed in CATALOG {
+        for exe in listed.executables {
+            let verdict = classify(process(1, "C:/Jeux/$exe"), [], lists)
+            assert verdict == game(listed.name, .Catalog, listed.id)
+        }
+    }
+    for listed in EMULATORS {
+        for exe in listed.executables {
+            let verdict = classify(process(1, "C:/Jeux/$exe"), [], lists)
+            assert verdict == game(listed.name, .Emulator, listed.id)
+        }
+    }
+    for exe in EXCLUDED { assert lists.is_excluded(exe.upper()) }
+    for exe in RUNTIMES { assert lists.is_runtime(exe) }
+    assert !lists.is_excluded("hades.exe")
+}
+
+test "the whole non-game corpus is excluded (SC-002)" {
+    provide { std.sys.SystemFs } {
+        let lists = Lists.embedded()
+        for program in panel_programs()? {
+            for exe in program.executables { assert lists.is_excluded(exe) || lists.is_runtime(exe) }
+        }
+    }
+}
+
+/// Le verdict sur un jeu du panel, installé normalement.
+priv fn panel_verdict(game: PanelGame, exe: str, lists: Lists) -> Verdict {
+    let (path, dir) = match game.os {
+        .Windows => ("C:/Games/${game.name}/bin/$exe", "C:/Games/${game.name}")
+        .Linux => ("/home/a/Games/${game.name}/bin/$exe", "/home/a/Games/${game.name}")
+        .Macos => ("/Applications/$exe/Contents/MacOS/main", "/Applications/$exe")
+    }
+    let installed_games: Vec<InstalledGame> = []
+    if source_launcher(game.source) is .Some(launcher) {
+        let id = if game.steam_app_id is .Some(app) { "$app" } else { game.id.clone() }
+        installed_games.push(installed(launcher, id, game.name, dir))
+    }
+    let process = ProcessInfo {
+        steam_app_id: game.steam_app_id
+        runs_under_wine: game.source == .Proton || game.source == .Wine
+        ..process(1, path)
+    }
+    classify(process, installed_games, lists)
+}
+
+test "panel games are detected and named (SC-001)" {
+    provide { std.sys.SystemFs } {
+        let lists = Lists.embedded()
+        let failures: Vec<str> = []
+        for game in panel_games()? {
+            let name = normalize_name(game.name)
+            let named = game.executables.all({ exe =>
+                let verdict = panel_verdict(game, exe, lists)
+                verdict is .Game(title) && normalize_name(title.name) == name
+            })
+            if !named { failures.push(game.id.clone()) }
+        }
+        // SC-001 tolère 2 échecs sur 50. Minecraft (javaw.exe) est l'échec assumé
+        // (tests/panel/README.md) ; tout autre échec est une régression.
+        assert failures == ["windows-direct-minecraft"]
+    }
+}
+
+test "no non-game is ever classified as a game (SC-002)" {
+    // Le pire cas : plein écran pendant une heure, fichiers d'un moteur à côté, Wine,
+    // l'identifiant Steam d'un jeu installé, et un launcher qui déclare un jeu dans le
+    // dossier même du programme (sauf pour Java, qui n'est un non-jeu que hors du dossier
+    // d'un jeu, et que l'identifiant Steam rattacherait au jeu).
+    provide { std.sys.SystemFs } {
+        let lists = Lists.embedded()
+        for program in panel_programs()? {
+            for exe in program.executables {
+                let dir = match program.os {
+                    .Windows => "C:/Program Files/${program.name}"
+                    .Linux if exe.ends_with(".exe") => "/home/a/.wine/drive_c/windows/system32"
+                    .Linux => "/usr/bin"
+                    .Macos if exe.ends_with(".app") => "/Applications/$exe/Contents/MacOS"
+                    .Macos => "/Applications/Steam.app/Contents/MacOS"
+                }
+                let file = if exe.ends_with(".app") { "main" } else { exe.clone() }
+                let games: Vec<InstalledGame> = [elden_ring_on_steam()]
+                let process = elden_ring_process("$dir/$file")
+                if lists.is_runtime(exe) {
+                    process.steam_app_id = .None
+                } else {
+                    games.push(installed(.Lutris, "trap", "Trap", dir))
+                }
+                let clues = Clues { siblings: ["UnityPlayer.dll", "steam_api64.dll"], fullscreen_ms: 3_600_000 }
+                assert classify(process, games, lists, clues) == .Excluded
+            }
+        }
+    }
+}

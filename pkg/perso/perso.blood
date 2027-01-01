@@ -1,0 +1,85 @@
+/// Ce que le build perso ajoute à l'agent : sa mise à jour et ses envois. Le suivi demande à
+/// chaque sondage s'il y a du travail (`due`) ; la tâche des demandes le fait (`work`), et le
+/// suivi n'attend que le temps de lire ou de ranger un état.
+namespace tdj.perso
+
+/// Le temps laissé à l'ancien agent pour rendre la place d'instance unique.
+priv const RESTART_WAIT_MS: i64 = 30 * 1000
+
+/// Ce qui est à faire, annoncé par `due` et fait par `work`.
+@derive(Copy)
+priv struct Job {
+    /// Chercher une version après celle-ci.
+    newer_than: Option<u64>
+    reports: Option<tdj.agent.ExtraWork>
+}
+
+priv struct Desk {
+    updates: SelfUpdate = .{}
+    reports: Reports = .{}
+    /// Un travail à la fois : `due` se tait tant qu'il n'a pas fini.
+    job: Option<Job> = .None
+}
+
+/// `home` manque quand le build perso n'est pas installé : seuls les amis de la partie en
+/// cours restent alors relevés. `restarted` : l'agent d'avant vient de se remplacer par
+/// celui-ci.
+pub layer Extras(home: Option<Home>, restarted: bool): tdj.agent.Extras needs {
+    tdj.perso_net.Repository, tdj.net.Internet, tdj.agent.Journal, std.sys.Fs, std.sys.Clock, std.sys.Process
+} {
+    let desk: std.sync.Mutex<Desk> = std.sync.Mutex.new(Desk {})
+
+    fn bind_patience_ms() -> i64 { if restarted { RESTART_WAIT_MS } else { 0 } }
+
+    fn follows_friends() -> bool { true }
+
+    fn started() {
+        let .Some(home) = home else { return }
+        log(home.dir, "agent du build ${home.build} démarré (pid ${std.sys.Process.pid()})")
+        clear_downloads(home, .None)
+        if (try std.sys.Process.self_path()) is .Ok(exe) { clear_replaced(exe) }
+        let reports = Reports.open(home.dir)
+        desk.with { mut d => d.reports = reports }
+    }
+
+    fn due(online: bool) -> Option<tdj.agent.ExtraWork> {
+        let .Some(home) = home else { return .None }
+        if !online { return .None }
+        let now = tdj.mono_ms()
+        desk.with { mut d =>
+            if d.job is .Some(_) { return .None }
+            let newer_than = d.updates.wants(home.build, now)
+            let reports = d.reports.wants(home.dir, now)
+            if newer_than is .None && reports is .None { return .None }
+            d.job = .Some(.{ newer_than, reports })
+            .Some(reports ?? .Plain)
+        }
+    }
+
+    fn work(database: Option<Vec<u8>>) {
+        let .Some(home) = home else { return }
+        let .Some(job) = desk.with({ mut d => d.job }) else { return }
+        if job.newer_than is .Some(number) {
+            if search(home, number) is .Some(staged) { desk.with { mut d => d.updates.arrived(home, staged) } }
+        }
+        if job.reports is .Some(reports) {
+            let sent = send(home, database)
+            // L'agent a déjà dit pourquoi sa copie a échoué.
+            if reports is .WithDatabase && database is .None { sent.errors.push("données du jour sans copie de la base") }
+            desk.with { mut d => d.reports.keep(home.dir, sent, tdj.mono_ms()) }
+        }
+        desk.with { mut d => d.job = .None }
+    }
+
+    fn restart(idle: bool) -> bool {
+        let .Some(home) = home else { return false }
+        let .Some(staged) = desk.with({ mut d => d.updates.ripe(home, idle) }) else { return false }
+        let moved = move_to(home, staged)
+        let _removed: Option<()> = try std.sys.Fs.remove(staged.path)
+        moved
+    }
+
+    fn stopped() {
+        if home is .Some(home) { log(home.dir, "arrêt de l'agent (pid ${std.sys.Process.pid()})") }
+    }
+}

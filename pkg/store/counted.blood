@@ -1,0 +1,77 @@
+/// Ce que les stats comptent, écrit une seule fois pour toutes les requêtes.
+namespace tdj.store
+
+/// Une ligne de `session` qui compte : ni elle, ni son jeu, ni le jeu où il a été
+/// fusionné ne sont en cours d'effacement. Une session non reconnue n'a pas de jeu
+/// d'origine : elle ne compte pas.
+priv fn counted() -> sql.Query {
+    sql.frag(r"purge_after IS NULL AND origin_game_id IN (
+        SELECT g.id FROM game g LEFT JOIN game m ON m.id = g.merged_into
+        WHERE g.purge_after IS NULL AND m.purge_after IS NULL)")
+}
+
+/// Les jeux qui s'affichent sous `game` : lui et ceux qui y sont fusionnés.
+priv fn under(game: tdj.GameId) -> sql.Query {
+    sql"(SELECT id FROM game WHERE id = ${game.id} OR merged_into = ${game.id})"
+}
+
+/// Les programmes suivis du jeu et des jeux fusionnés dans le sien, que « Ce n'est pas un
+/// jeu » écarte : ni déjà écartés, ni en cours d'effacement.
+priv fn programs_of(game: tdj.GameId) -> sql.Query {
+    sql"state <> 'dismissed' AND purge_after IS NULL AND game_id IN ${under(game)}"
+}
+
+/// Le jeu `g` attend d'être effacé : il porte une échéance, ou tous ses programmes sont
+/// écartés pendant leur délai d'annulation et il n'a plus de session (la purge l'efface
+/// avec eux). Il n'existe plus pour l'utilisateur : ni dans Jeux, ni en fiche, ni pour
+/// une correction (contracts/ipc.md, `not_found`).
+///
+/// Les sessions se cherchent depuis les programmes écartés, presque toujours aucun : pour un
+/// `NOT EXISTS` sur `session`, bsqlite lit toute la table, même pour un seul jeu.
+priv fn awaits_erasure() -> sql.Query {
+    sql.frag(r"(g.purge_after IS NOT NULL OR (
+        EXISTS (SELECT 1 FROM program
+                WHERE game_id = g.id AND state = 'dismissed' AND purge_after IS NOT NULL)
+        AND NOT EXISTS (SELECT 1 FROM program WHERE game_id = g.id AND state <> 'dismissed')
+        AND g.id NOT IN (SELECT s.origin_game_id FROM program p JOIN session s ON s.origin_game_id = p.game_id
+                         WHERE p.state = 'dismissed' AND p.purge_after IS NOT NULL AND s.purge_after IS NULL)))")
+}
+
+/// Nom affiché du jeu `g`, de métadonnées `md` : celui de l'utilisateur, sinon le nom
+/// officiel, sinon le nom détecté.
+priv fn game_name() -> sql.Query {
+    sql.frag("COALESCE(NULLIF(g.custom_name, ''), NULLIF(md.official_name, ''), g.detected_name)")
+}
+
+/// Tous les jeux, pour rattacher les sessions déjà additionnées à celui qui s'affiche :
+/// joindre `game` à chaque session dans la requête est trop lent avec bsqlite.
+struct Games { by_id: Map<i64, GameRow> }
+
+@derive(sql.Row)
+priv struct GameRow {
+    id: i64
+    /// Le jeu pour les stats : la cible de sa fusion, sinon lui-même.
+    target: i64
+    name: str
+}
+
+fn Games.load() -> Games needs { sql.Db } fails { sql.Error } {
+    let games: Vec<GameRow> = rows(sql"""
+        SELECT g.id AS id, COALESCE(g.merged_into, g.id) AS target, ${game_name()} AS name
+        FROM game g LEFT JOIN game_metadata md ON md.game_id = g.id
+    """)?
+    let by_id: Map<i64, GameRow> = Map.with_capacity(games.len())
+    for game in move games { by_id.insert(game.id, game) }
+    .{ by_id }
+}
+
+/// Le jeu pour les stats d'un jeu d'origine.
+fn Games.target(games: Games, origin: i64) -> tdj.GameId fails { sql.Error } {
+    let .Some(game) = games.by_id.get_view(origin) else { fail .NotFound }
+    .{ id: game.target }
+}
+
+fn Games.name(games: Games, game: tdj.GameId) -> str fails { sql.Error } {
+    let .Some(row) = games.by_id.get_view(game.id) else { fail .NotFound }
+    row.name.clone()
+}

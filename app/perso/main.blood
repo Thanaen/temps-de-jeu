@@ -1,0 +1,38 @@
+/// Le point d'entrée du build perso : celui de l'app publique (`app/main.blood`), qui fournit
+/// en plus les travaux du build perso. Sa mise à jour passe par le dépôt privé, donc jamais par
+/// Velopack.
+namespace temps_de_jeu.perso
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
+    let args = std.os.args()
+    let dir = tdj.perso.home_dir()
+    // L'agent se lance lui-même pour lire les amis de la partie, sans rien garder de Steam.
+    if args.contains(tdj.agent.READ_ARG) {
+        provide { tdj.platform.Native, std.sys.Threads.Live, std.sys.SystemStdio } { tdj.agent.print_friends() }
+        return 0
+    }
+    if args.contains(tdj.platform.AGENT_ARG) {
+        // Sans numéro, un build local : ni journal, ni mise à jour, ni envoi.
+        let log: Option<str> = if BUILD > 0 { dir } else { .None }
+        provide { std.sys.SystemStdio, std.sys.Clock.Live, tdj.perso.Log(log.clone()) } {
+            if log is .Some(dir) { provide { tdj.platform.Link } { tdj.perso.keep_crashes(dir) } }
+            let home: Option<tdj.perso.Home> = if log is .Some(dir) { tdj.perso.Home.load(dir, BUILD) } else { .None }
+            let (repo, token) = if home is .Some(home) { (home.repo.clone(), home.token.clone()) } else { ("", "") }
+            provide {
+                tdj.platform.Native, tdj.Environment.Of(tdj.own_environment()), tdj.agent.Live
+                http.Client.Reactor(tdj.net.HTTPS), tdj.net.Relay.Live(tdj.net.RELAY)
+                tdj.update.Updater.Velopack(.None), tdj.perso_net.Repository.GitHub(repo, token)
+                tdj.perso.Extras(home, args.contains(tdj.perso.RESTART_ARG))
+            } {
+                return tdj.agent.run()
+            }
+        }
+    }
+    provide {
+        tdj.platform.Native, std.sys.SystemStdio, std.sys.Threads.Live, tdj.Environment.Of(tdj.own_environment()), tdj.Regional.Live, tdj.perso.Mailbox(dir)
+        ui.WindowHost, tdj.ui.Wakeup, std.os.Libc
+    } {
+        if tdj.platform.PopoverArgs.parse(args) is .Some(popover) { return tdj.ui.run_popover(popover) }
+        tdj.ui.run()
+    }
+}

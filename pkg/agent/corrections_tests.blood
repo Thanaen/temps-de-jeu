@@ -1,0 +1,501 @@
+/// Une correction de l'interface change ce que l'agent suit dès le sondage suivant ; un
+/// effacement s'annule pendant 8 secondes, puis se purge, même si l'agent a redémarré
+/// entre-temps.
+namespace tdj.agent
+
+priv const DONE: tdj.Outcome = .Done { undo: .None }
+priv const INVALID: tdj.Outcome = .Failed { code: .Invalid }
+
+/// Hades au premier plan pendant une minute, Stardew Valley derrière.
+priv fn Agent.play_hades(mut a: Agent) -> tdj.GameId needs { Bench } fails { NoSession } {
+    start_games()
+    a.play(60)
+    a.current()?.game_id
+}
+
+@derive(Copy, Show)
+priv struct NoUndo {}
+
+/// Le jeton d'une correction qui s'annule.
+priv fn Agent.erase(mut a: Agent, correction: Correction) -> str needs { sql.Db, std.sys.Clock, Journal } fails { NoUndo } {
+    if a.correct(correction) is .Done { undo: .Some(undo) } { return undo.token.clone() }
+    fail NoUndo {}
+}
+
+/// Sondages jusqu'à l'échéance d'une purge, sans action du joueur : ils ne la laissent pas
+/// passer.
+priv fn Agent.wait_purge(mut a: Agent) needs { Bench } {
+    let waited: i64 = 0
+    while a.next_purge is .Some(_) && waited <= tdj.UNDO_DELAY_MS {
+        let next = a.tick().next_ms
+        if a.next_purge is .None { return }
+        tdj.World.advance(next)
+        waited += next
+    }
+}
+
+/// Le programme s'arrête : sa session se clôt sur sa mesure.
+priv fn Agent.stop_program(mut a: Agent, pid: u32) needs { Bench } {
+    tdj.World.apply(.Stop(pid))
+    let _ = a.tick()
+}
+
+priv fn game_named(name: str) -> tdj.GameId needs { sql.Db } fails { sql.Error } { .{ id: sql"SELECT id FROM game WHERE detected_name = $name".scalar()? } }
+
+priv fn program_named(name: str) -> tdj.ProgramId needs { sql.Db } fails { sql.Error } { .{ id: sql"SELECT id FROM program WHERE display_name = $name".scalar()? } }
+
+priv fn exists(game: tdj.GameId) -> bool needs { sql.Db } fails { sql.Error } { sql"SELECT COUNT(*) FROM game WHERE id = ${game.id}".scalar<i64>()? == 1 }
+
+/// Ce que l'écran des programmes non reconnus liste : nom et secondes observées.
+priv fn proposed() -> Vec<(str, i64)> needs { sql.Db } fails { sql.Error } { [(p.name.clone(), p.observed_ms / 1000) for p in tdj.store.unrecognized_programs()?] }
+
+// Programmes (T063).
+
+test "a running game marked not a game stops at once and comes back on undo" {
+    provide { Fakes, tdj.store.Ready } {
+        let a = Agent.start()?
+        let game = a.play_hades()?
+        let played = a.today()
+        assert played > 0
+        let token = a.erase(.Dismiss(.Game(game)))?
+        let _ = a.tick()
+        assert a.name() == "Stardew Valley"
+        // Stardew Valley n'a jamais eu le premier plan : le temps de Hades est sorti du total.
+        assert a.today() == 0
+
+        assert a.correct(.Undo(token.clone())) == DONE
+        a.play(10)
+        assert a.name() == "Hades"
+        assert a.today() >= played
+        // Un jeton ne sert qu'une fois.
+        assert a.correct(.Undo(token)) == INVALID
+    }
+}
+
+test "a dismissal nobody undoes is purged at its deadline" {
+    provide { Fakes, tdj.store.Ready } {
+        let a = Agent.start()?
+        let game = a.play_hades()?
+        assert count("game")? == 2
+        let token = a.erase(.Dismiss(.Game(game)))?
+        a.wait_purge()
+        assert count("game")? == 1
+        for _ in 0..6 {
+            let _ = a.step()
+            assert a.name() == "Stardew Valley"
+        }
+        assert a.correct(.Undo(token)) == INVALID
+    }
+}
+
+// Réveil de veille ou file d'attente.
+test "a late undo is refused and the purge still happens" {
+    provide { Fakes, tdj.store.Ready } {
+        let a = Agent.start()?
+        let game = a.play_hades()?
+        let token = a.erase(.Dismiss(.Game(game)))?
+        tdj.World.advance(tdj.UNDO_DELAY_MS + 1000)
+        assert a.correct(.Undo(token)) == INVALID
+        let _ = a.tick()
+        assert count("game")? == 1
+    }
+}
+
+test "a restart within the undo delay still purges at the deadline" {
+    provide { Fakes, tdj.store.Ready } {
+        let a = Agent.start()?
+        let game = a.play_hades()?
+        let token = a.erase(.Dismiss(.Game(game)))?
+        let _ = a.tick()
+        a.stop()
+        tdj.World.advance(2000)
+        let next = Agent.start()?
+        assert next.correct(.Undo(token)) == INVALID
+        assert count("game")? == 2
+        next.wait_purge()
+        assert count("game")? == 1
+    }
+}
+
+// La session passe à l'autre exécutable, et rien de ce qu'il joue ensuite n'est perdu à la
+// purge.
+test "dismissing the first program of a running game keeps the other one counted" {
+    provide { Fakes, tdj.store.Ready } {
+        Shop.install(lumen_on_steam())
+        let a = Agent.start()?
+        start(1, "C:/Steam/steamapps/common/Lumen/Lumen.exe")
+        start(2, "C:/Steam/steamapps/common/Lumen/LumenHelper.exe")
+        tdj.World.apply(.Front(.Process(2)))
+        a.play(30)
+        assert lines()?.len() == 1
+
+        let _ = a.erase(.Dismiss(.Program(program_named("Lumen")?)))?
+        a.wait_purge()
+        a.play(120)
+        assert a.name() == "Prototype Lumen"
+        // Seule reste la session de LumenHelper, ouverte, avec ses deux minutes.
+        assert (lines()?.len(), open_lines()?) == (1, 1)
+        assert a.today() >= 110_000 && a.today() <= 125_000
+    }
+}
+
+test "an unrecognized program marked as a game becomes the current game" {
+    provide { Fakes, tdj.store.Ready } {
+        let a = Agent.start()?
+        start_unknown()
+        a.play(30)
+        assert a.live().unrecognized_pending == 1
+        assert a.correct(.MarkGame { program: program_named("inconnu")?, game: .None }) == DONE
+        // Le sondage suivant dit aux écrans de relire la base.
+        assert a.tick().wrote
+        a.play(10)
+        assert a.live().unrecognized_pending == 0
+        assert a.name() == "inconnu"
+        // Les 30 secondes d'avant la correction comptent pour le jeu.
+        assert a.today() >= 30_000
+    }
+}
+
+// FR-024 : il revient parmi les non reconnus quand il tourne, sans redevenir un jeu suivi
+// d'office.
+test "a catalog game offered again is proposed not tracked" {
+    provide { Fakes, tdj.store.Ready } {
+        let a = Agent.start()?
+        let game = a.play_hades()?
+        let _ = a.erase(.Dismiss(.Game(game)))?
+        a.wait_purge()
+        let program = program_named("Hades")?
+        // Écarté pour de bon : pas suivi, rien à proposer.
+        a.play(5)
+        assert a.name() == "Stardew Valley"
+
+        assert a.correct(.Restore(program)) == DONE
+        for _ in 0..6 {
+            let _ = a.step()
+            assert a.name() == "Stardew Valley"
+        }
+        assert a.live().unrecognized_pending == 1
+        assert count("game")? == 1
+        a.stop_program(1)
+        let listed = proposed()?
+        assert listed.len() == 1 && listed[0].0 == "Hades"
+        assert listed[0].1 >= 20 && listed[0].1 <= 30
+        // Il est proposé : il n'y a plus rien à rétablir.
+        assert a.correct(.Restore(program)) == INVALID
+    }
+}
+
+test "a dismissed program offered again is proposed while it runs" {
+    provide { Fakes, tdj.store.Ready } {
+        let a = Agent.start()?
+        start_unknown()
+        a.play(10)
+        let program = program_named("inconnu")?
+        let _ = a.erase(.Dismiss(.Program(program)))?
+        a.play(20)
+        assert a.live().unrecognized_pending == 0
+        assert proposed()?.is_empty()
+
+        assert a.correct(.Restore(program)) == DONE
+        a.play(30)
+        assert a.live().unrecognized_pending == 1
+        a.stop_program(1)
+        let listed = proposed()?
+        assert listed.len() == 1 && listed[0].0 == "inconnu"
+        assert listed[0].1 >= 20 && listed[0].1 <= 30
+        assert a.correct(.Restore(program)) == INVALID
+    }
+}
+
+// L'échec est dit, et le jeton reste valable pour un nouvel essai avant l'échéance.
+test "an undo the store could not write can be retried" {
+    provide { Fakes, tdj.store.Ready } {
+        let a = Agent.start()?
+        let game = a.play_hades()?
+        let token = a.erase(.Dismiss(.Game(game)))?
+        run_sql("CREATE TRIGGER refuse BEFORE UPDATE ON program BEGIN SELECT RAISE(ABORT, 'disque'); END")?
+        assert a.correct(.Undo(token.clone())) == .Failed { code: .Internal }
+        run_sql("DROP TRIGGER refuse")?
+        assert a.correct(.Undo(token)) == DONE
+    }
+}
+
+test "a purge the store refused is retried without spinning" {
+    provide { Fakes, tdj.store.Ready } {
+        let a = Agent.start()?
+        let game = a.play_hades()?
+        let _ = a.erase(.Dismiss(.Game(game)))?
+        run_sql("CREATE TRIGGER refuse BEFORE DELETE ON session BEGIN SELECT RAISE(ABORT, 'disque'); END")?
+        let polls: i64 = 0
+        let left: i64 = 50_000
+        while left > 0 { left -= a.step(); polls += 1 }
+        assert polls <= 12
+        assert count("game")? == 2
+        run_sql("DROP TRIGGER refuse")?
+        a.play(30)
+        assert count("game")? == 1
+    }
+}
+
+// Une écriture hors des corrections (un réglage) ne fait pas relire la base une seconde fois.
+test "only corrections make the next tick report a write" {
+    provide { Fakes, tdj.store.Ready } {
+        let a = Agent.start()?
+        let _ = a.tick()
+        tdj.store.set_internet_access(false)?
+        assert !a.tick().wrote
+    }
+}
+
+// Jeux (T065, T066).
+
+test "a renamed running game shows its new name at once" {
+    provide { Fakes, tdj.store.Ready } {
+        let a = Agent.start()?
+        let game = a.play_hades()?
+        assert a.correct(.Rename { game, name: " Hades II " }) == DONE
+        assert a.tick().wrote
+        assert a.name() == "Hades II"
+        assert a.correct(.Rename { game, name: "" }) == DONE
+        let _ = a.tick()
+        assert a.name() == "Hades"
+        assert a.correct(.Rename { game: .{ id: 404 }, name: "X" }) == .Failed { code: .NotFound }
+    }
+}
+
+test "a running game merged then split is shown under each in turn" {
+    provide { Fakes, tdj.store.Ready } {
+        let a = Agent.start()?
+        let hades = a.play_hades()?
+        let stardew = game_named("Stardew Valley")?
+        let played = a.today()
+
+        assert a.correct(.Merge { source: hades, target: stardew }) == DONE
+        assert a.tick().wrote
+        assert a.current()?.game_id == stardew
+        assert a.name() == "Stardew Valley"
+        // Le temps de Hades compte toujours, pour Stardew Valley.
+        assert a.today() >= played
+
+        assert a.correct(.Split(hades)) == DONE
+        let _ = a.tick()
+        assert a.current()?.game_id == hades
+        assert a.name() == "Hades"
+        assert a.correct(.Merge { source: hades, target: hades }) == INVALID
+        assert a.correct(.Split(hades)) == INVALID
+    }
+}
+
+// Le jeu en cours reste affiché et compté sur ce que la base avait lu, puis tout est relu dès
+// qu'elle le peut.
+test "a failed read keeps the running game shown and counted" {
+    provide { Fakes, tdj.store.Ready } {
+        let a = Agent.start()?
+        let game = a.play_hades()?
+        let before = a.today()
+        run_sql("ALTER TABLE game_metadata RENAME TO illisible")?
+        assert a.correct(.Rename { game, name: "Hades II" }) == DONE
+        let _ = a.tick()
+        assert a.name() == "Hades"
+        assert a.today() >= before
+
+        run_sql("ALTER TABLE illisible RENAME TO game_metadata")?
+        let _ = a.tick()
+        assert a.name() == "Hades II"
+    }
+}
+
+// FR-003 : fusionnés, ils n'ont plus que la session du jeu qui absorbe ; séparés, chacun
+// reprend la sienne.
+test "two running games merged share one session until split" {
+    provide { Fakes, tdj.store.Ready } {
+        let a = Agent.start()?
+        let hades = a.play_hades()?
+        let stardew = game_named("Stardew Valley")?
+        assert open_lines()? == 2
+
+        assert a.correct(.Merge { source: hades, target: stardew }) == DONE
+        let _ = a.tick()
+        assert open_lines()? == 1
+        for _ in 0..6 {
+            let _ = a.step()
+            assert open_lines()? == 1
+        }
+        // Le temps de Hades va désormais à la session de Stardew Valley.
+        let current = a.current()?
+        assert (current.game_id, current.session_started_at) == (stardew, tdj.WORLD_START)
+        assert current.active_ms >= 25_000
+
+        let split_at = tdj.now()
+        assert a.correct(.Split(hades)) == DONE
+        let _ = a.tick()
+        assert open_lines()? == 2
+        assert a.current()?.game_id == hades
+        assert a.current()?.session_started_at >= split_at
+    }
+}
+
+test "a failed read keeps a merged game in the shared session" {
+    provide { Fakes, tdj.store.Ready } {
+        let a = Agent.start()?
+        let hades = a.play_hades()?
+        assert a.correct(.Merge { source: hades, target: game_named("Stardew Valley")? }) == DONE
+        a.play(10)
+        let sessions = lines()?.len()
+        let before = a.today()
+
+        run_sql("ALTER TABLE game_metadata RENAME TO illisible")?
+        for _ in 0..14 {
+            let _ = a.step()
+            assert open_lines()? == 1
+        }
+        assert a.today() >= before + 60_000
+        run_sql("ALTER TABLE illisible RENAME TO game_metadata")?
+        let _ = a.tick()
+        assert lines()?.len() == sessions
+    }
+}
+
+test "a merged running game deleted then undone keeps one session" {
+    provide { Fakes, tdj.store.Ready } {
+        let a = Agent.start()?
+        let hades = a.play_hades()?
+        let stardew = game_named("Stardew Valley")?
+        assert a.correct(.Merge { source: hades, target: stardew }) == DONE
+        a.play(10)
+        let sessions = lines()?.len()
+
+        let token = a.erase(.DeleteGame(stardew))?
+        a.play(4)
+        assert a.correct(.Undo(token)) == DONE
+        a.play(10)
+        assert lines()?.len() == sessions
+        let current = a.current()?
+        assert (current.game_id, current.session_started_at) == (stardew, tdj.WORLD_START)
+    }
+}
+
+test "a deleted session leaves the total and comes back on undo" {
+    provide { Fakes, tdj.store.Ready } {
+        let a = Agent.start()?
+        let _ = a.play_hades()?
+        a.stop_program(1)
+        let played = a.today()
+        assert played >= 50_000
+        let session = tdj.SessionId { id: sql"SELECT id FROM session WHERE is_open = 0".scalar()? }
+
+        let token = a.erase(.DeleteSession(session))?
+        assert a.tick().wrote
+        assert a.today() == 0
+        assert a.correct(.Undo(token)) == DONE
+        let _ = a.tick()
+        assert a.today() == played
+
+        // Sans annulation, la session est effacée à l'échéance ; le jeu reste.
+        let sessions = lines()?.len()
+        let _ = a.erase(.DeleteSession(session))?
+        a.wait_purge()
+        assert lines()?.len() == sessions - 1
+        assert count("game")? == 2
+        assert a.today() == 0
+    }
+}
+
+test "a deleted running game leaves at once and comes back whole on undo" {
+    provide { Fakes, tdj.store.Ready } {
+        let a = Agent.start()?
+        let game = a.play_hades()?
+        // Du temps pas encore écrit : le prochain point de contrôle est à 60 s.
+        a.play(20)
+        let before = a.current()?.active_ms
+
+        let token = a.erase(.DeleteGame(game))?
+        assert a.tick().wrote
+        // Stardew Valley n'a jamais eu le premier plan.
+        assert a.name() == "Stardew Valley"
+        assert a.today() == 0
+
+        assert a.correct(.Undo(token)) == DONE
+        a.play(30)
+        // La même session, qui a continué.
+        let current = a.current()?
+        assert (current.game_id, current.session_started_at) == (game, tdj.WORLD_START)
+        assert current.active_ms > before
+        assert lines()?.len() == 2
+        assert exists(game)?
+    }
+}
+
+// FR-026 : « Sa session en cours repart de zéro » ; le jeu est suivi de nouveau, sans son
+// passé.
+test "a deleted running game restarts from zero after the deadline" {
+    provide { Fakes, tdj.store.Ready } {
+        let a = Agent.start()?
+        let game = a.play_hades()?
+        let purged_at = tdj.Timestamp { ms: tdj.now().ms + tdj.UNDO_DELAY_MS }
+        let token = a.erase(.DeleteGame(game))?
+        a.wait_purge()
+        assert !exists(game)?
+
+        a.play(20)
+        let current = a.current()?
+        assert current.name == "Hades" && current.game_id != game
+        assert current.session_started_at >= purged_at
+        assert current.active_ms <= 25_000
+        // Rien de la session d'avant : celle de Stardew Valley et la nouvelle.
+        let written = lines()?
+        assert written.len() == 2
+        assert written.all({ l => l.started_at == tdj.WORLD_START.ms || l.started_at >= purged_at.ms })
+        assert a.correct(.Undo(token)) == INVALID
+    }
+}
+
+// L'agent oublie quand même ceux qu'elle a supprimés, et le jeu repart de zéro dès qu'elle
+// les relit.
+test "a deleted running game restarts even if programs cannot be read at the purge" {
+    provide { Fakes, tdj.store.Ready } {
+        let a = Agent.start()?
+        let game = a.play_hades()?
+        let _ = a.erase(.DeleteGame(game))?
+        let _ = a.tick()
+        run_sql("ALTER TABLE program DROP COLUMN decided_by_user")?
+        a.wait_purge()
+        assert !exists(game)?
+        run_sql("ALTER TABLE program ADD COLUMN decided_by_user INTEGER NOT NULL DEFAULT 0 CHECK (decided_by_user IN (0, 1))")?
+
+        let restarted_at = tdj.now()
+        a.play(20)
+        let current = a.current()?
+        assert current.name == "Hades"
+        assert current.session_started_at >= restarted_at
+    }
+}
+
+// Tout effacer (T072, FR-026).
+
+test "a wipe restarts running games from zero and voids pending undos" {
+    provide { Fakes, tdj.store.Ready } {
+        let a = Agent.start()?
+        let _ = a.play_hades()?
+        a.play(20)
+        let token = a.erase(.DeleteGame(game_named("Stardew Valley")?))?
+        let wiped_at = tdj.now()
+
+        a.wipe_all()?
+        assert count("game")? == 0
+        // Les écrans relisent la base.
+        assert a.tick().wrote
+
+        a.play(20)
+        let current = a.current()?
+        assert current.name == "Hades"
+        assert current.session_started_at >= wiped_at
+        assert current.active_ms <= 25_000
+        assert a.today() == current.active_ms
+        // Les deux jeux, détectés de nouveau, sans rien d'avant.
+        let written = lines()?
+        assert written.len() == 2
+        assert written.all({ l => l.started_at >= wiped_at.ms })
+        assert a.correct(.Undo(token)) == INVALID
+    }
+}

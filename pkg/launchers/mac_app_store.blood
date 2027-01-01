@@ -1,0 +1,36 @@
+/// Catalogue App Store (research.md R7), sous macOS : une application achetée sur l'App
+/// Store a un reçu (`Contents/_MASReceipt/receipt`), et c'est un jeu quand son
+/// `Info.plist` la range dans `public.app-category.games` ou une sous-catégorie
+/// `public.app-category.*-games`.
+namespace tdj.launchers
+
+fn mac_app_store_games(folder: str) -> Vec<tdj.InstalledGame> needs { std.sys.Fs } fails { CatalogError } {
+    let names = names_in(folder, { name => has_extension(name, "app") })
+    // Une application illisible ne cache pas les autres jeux.
+    some_games([game for name in names if app_store_game(folder, name) is .Some(game)])?
+}
+
+priv fn app_store_game(folder: str, bundle: str) -> Option<tdj.InstalledGame> needs { std.sys.Fs } {
+    let app = tdj.join_path(folder, bundle)
+    let contents = tdj.join_path(app, "Contents")
+    if !is_file(tdj.join_path(contents, "_MASReceipt/receipt")) { return .None }
+    let info = plist_texts(read_file(tdj.join_path(contents, "Info.plist"))?)?
+    if !is_game_category(info.get_view("LSApplicationCategoryType")?) { return .None }
+    let stem = bundle[..bundle.len() - ".app".len()].clone()
+    let name = first_name([info.lookup("CFBundleDisplayName"), info.lookup("CFBundleName"), .Some(stem)])?
+    let executable = info.lookup("CFBundleExecutable") ?? ""
+    .Some(tdj.InstalledGame {
+        launcher: .MacAppStore
+        external_id: info.lookup("CFBundleIdentifier")?
+        name
+        install_dirs: [app]
+        executables: if executable.trim_view().is_empty() { [] } else { [tdj.join_path(tdj.join_path(contents, "MacOS"), executable)] }
+    })
+}
+
+/// `public.app-category.games`, ou une de ses sous-catégories
+/// (`public.app-category.action-games`, `…puzzle-games`).
+priv fn is_game_category(category: str) -> bool {
+    let kind = std.text.ascii_lower_str(category.trim()).strip_prefix("public.app-category.") ?? ""
+    kind == "games" || kind.ends_with("-games")
+}

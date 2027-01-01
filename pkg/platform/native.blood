@@ -1,0 +1,20 @@
+/// Ce que les couches et le socket demandent à la machine. Un appelant écrit
+/// `needs { tdj.platform.Ipc }`, `main` et les tests `provide { tdj.platform.Native }`.
+namespace tdj.platform
+
+/// Pour un socket local déjà ouvert (`ipc.blood`) : rien que des services partageables, un
+/// `std.sys.Thread` peut donc l'attendre.
+pub layer Link = { Win32, Posix, std.sys.Clock.Live, std.sys.SystemFs, std.sys.Net.Live, std.sys.Poll.Live }
+
+/// Pour ouvrir un socket local, d'un côté ou de l'autre.
+pub layer Ipc = { Link, std.sys.Unix.Live }
+
+/// Tout ce qui est partageable entre fils : de quoi fournir les couches `Live` (`live.blood`).
+pub layer Calls = { Link, Clipboard, Dialog, Steam, Linux, Mac, std.sys.SystemProcess }
+
+/// Ce que la bibliothèque standard ne laisse pas passer d'un fil à l'autre : un fil lancé par
+/// l'app se le fournit, par-dessus `tdj.Environment`.
+pub layer PerThread = { tdj.Inherited, std.sys.Unix.Live }
+
+/// Pour tout le reste, sur le fil principal.
+pub layer Native = { Calls, std.sys.SystemEnv, std.sys.Unix.Live }

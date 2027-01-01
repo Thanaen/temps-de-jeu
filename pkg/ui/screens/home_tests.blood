@@ -1,0 +1,73 @@
+/// L'accueil à l'écran ; son contenu est essayé dans logic/home_tests.blood.
+namespace tdj.ui.tests
+
+fn home_page() -> ui.Id { tdj.ui.kit.area_id(at([]), "scroll").child("center").child("page") }
+
+/// Une semaine de huit jeux, tous joués le samedi.
+fn eight_games() -> Base {
+    Base {
+        now: saturday_evening()
+        games: [(n + 1, "Jeu ${n + 10}") for n in 0..8i64]
+        played: [on("2026-12-05", "10:00", n + 1, 80 - 10 * n) for n in 0..8i64]
+    }
+}
+
+test "the week games unfold and fold again" {
+    provide { tdj.World.Test } {
+        let b = Bench.open(eight_games())
+        let expander = home_page().child("week").child("top").child("expander")
+        let folded = b.games().len()
+        assert folded < 2 + 8
+        assert b.tab_to(expander)
+        b.key(.Enter)
+        assert b.games().len() == 2 + 8
+        assert b.is_focused(expander)
+        assert b.shows(expander)
+        assert b.is_focused(expander)
+        b.key(.Space)
+        assert b.games().len() == folded
+    }
+}
+
+test "the first launch says that nothing is to be set up" {
+    provide { tdj.World.Test } {
+        let b = Bench.open(nothing_played())
+        assert b.reads("Tout est prêt")
+        assert b.says("Aujourd’hui 0 min")
+        b.base = three_games()
+        b.data_changed()
+        assert !b.reads("Tout est prêt")
+    }
+}
+
+test "nothing is said of the week before the base is read" {
+    provide { tdj.World.Test } {
+        let b = Bench.open(Base { is_silent: true, ..nothing_played() })
+        assert !b.reads("Tout est prêt") && !b.says("0 min") && !b.says("non disponible")
+        // La place des chiffres est gardée : le graphique ne bouge pas quand ils arrivent.
+        let chart = home_page().child("day").child("chart")
+        let top = home_page().child("week").child("total")
+        let (before, height) = (b.rect(chart).y, b.rect(top).h)
+        b.act(.Feed(.Closed { loss: .ProtocolMismatch }))
+        assert b.says("Aujourd’hui non disponible") && b.says("Cette semaine non disponible")
+        assert b.rect(chart).y == before && b.rect(top).h == height
+        b.base = three_games()
+        b.data_changed()
+        assert b.says("Aujourd’hui 1 h 00") && !b.reads("non disponible")
+        assert b.rect(chart).y == before && b.rect(top).h == height
+    }
+}
+
+test "the chart does not move when the first game of the day arrives" {
+    provide { tdj.World.Test } {
+        let base = three_games()
+        base.played.truncate(2)
+        let b = Bench.open(move base)
+        let chart = home_page().child("day").child("chart")
+        let before = b.rect(chart).y
+        b.base = three_games()
+        b.data_changed()
+        assert b.says("Aujourd’hui 1 h 00")
+        assert b.rect(chart).y == before
+    }
+}

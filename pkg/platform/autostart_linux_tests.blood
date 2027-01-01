@@ -1,0 +1,76 @@
+namespace tdj.platform
+
+fn read_back(path: str) -> str needs { Native } { std.sys.Fs.read_text(path) ?? "" }
+
+@target(os: "linux")
+test "autostart follows the app but never undoes a choice" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let autostart = LinuxAutostart.within(dir.path(), "/opt/tdj/temps-de-jeu")
+        assert autostart.state() == .NotRegistered
+        autostart.register()?
+        assert autostart.state() == .Enabled
+        assert read_back(autostart.path) == autostart.entry
+
+        // L'app a été déplacée : le fichier suit.
+        let moved = LinuxAutostart.within(dir.path(), "/home/a/Apps/temps-de-jeu")
+        moved.register()?
+        assert read_back(moved.path) == moved.entry
+
+        // Un délai ajouté par le bureau reste : seul `Exec` est l'affaire de l'app.
+        let delayed = "${moved.entry}X-GNOME-Autostart-Delay=10\n"
+        std.sys.Fs.write_atomic(moved.path, delayed)?
+        moved.register()?
+        assert read_back(moved.path) == delayed
+
+        // Désactivé depuis les réglages de GNOME : plus jamais touché.
+        let disabled = moved.entry.replace("X-GNOME-Autostart-enabled=true", "X-GNOME-Autostart-enabled=false")
+        std.sys.Fs.write_atomic(moved.path, disabled)?
+        autostart.register()?
+        assert autostart.state() == .DisabledByUser
+        assert read_back(moved.path) == disabled
+    }
+}
+
+@target(os: "linux")
+test "the autostart entry goes to the config folder of the session" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", dir.path().clone()), ("XDG_CONFIG_HOME", "relatif")])?) } {
+            assert linux_autostart_state() == .NotRegistered
+            linux_register_autostart()?
+            assert linux_autostart_state() == .Enabled
+            assert std.sys.Fs.exists("${dir.path()}/.config/autostart/temps-de-jeu.desktop")?
+        }
+    }
+}
+
+@target(os: "linux")
+test "the menu entry follows the appimage but stays removed" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let png = std.bytes.of_str("png")
+        let entry = MenuEntry.within(dir.path(), "temps-de-jeu", "/home/a/TempsDeJeu.AppImage")
+        entry.settle(true, png)?
+        let written = read_back(entry.path)
+        assert written.contains("\nExec=/home/a/TempsDeJeu.AppImage\n")
+        assert std.sys.Fs.read(entry.icon)? == png
+
+        // Un détail changé par l'éditeur de menus reste.
+        let edited = written.replace("Name=Temps de Jeu", "Name=Mes jeux")
+        std.sys.Fs.write_atomic(entry.path, edited)?
+        entry.settle(false, png)?
+        assert read_back(entry.path) == edited
+
+        let moved = MenuEntry.within(dir.path(), "temps-de-jeu", "/home/a/Apps/TempsDeJeu.AppImage")
+        moved.settle(false, png)?
+        assert read_back(moved.path) == moved.entry
+
+        std.sys.Fs.remove(moved.path)?
+        moved.settle(false, png)?
+        assert !std.sys.Fs.exists(moved.path)?
+    }
+}

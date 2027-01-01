@@ -1,0 +1,61 @@
+namespace tdj.agent
+
+test "an agent on another data folder never registers its autostart" {
+    provide { tdj.World.Test, tdj.Environment.Of(std.sys.EnvMap.from([("TDJ_DATA_DIR", "/essai")])?) } {
+        tdj.World.apply(.Autostart(.NotRegistered))
+        provide { OwnAutostart } {
+            tdj.Autostart.register()?
+            assert tdj.Autostart.state() == .NotRegistered
+        }
+        assert tdj.Autostart.state() == .NotRegistered
+    }
+    provide { tdj.World.Test, tdj.Environment.Of(std.sys.EnvMap.empty()) } {
+        tdj.World.apply(.Autostart(.NotRegistered))
+        provide { OwnAutostart } {
+            tdj.Autostart.register()?
+            assert tdj.Autostart.state() == .Enabled
+        }
+        assert tdj.Autostart.state() == .Enabled
+    }
+}
+
+/// Le désinstalleur retire l'entrée et oublie le premier lancement : l'app réinstallée se lance
+/// de nouveau à l'ouverture de session (FR-016).
+test "a reinstalled app registers its autostart again" {
+    provide { Fakes, tdj.store.Ready } {
+        let _ = Agent.start()?
+        assert tdj.Autostart.state() == .Enabled
+        forget_registration()?
+        tdj.World.apply(.Autostart(.NotRegistered))
+        let _ = Agent.start()?
+        assert tdj.Autostart.state() == .Enabled
+    }
+}
+
+test "the data folder is made once with the folders above it" {
+    provide { std.sys.MemFs } {
+        make_data_dir("/maison/donnees/app")?
+        std.sys.write_text("/maison/donnees/app/base", "x")?
+        make_data_dir("/maison/donnees/app")?
+        assert std.sys.Fs.read_text("/maison/donnees/app/base")? == "x"
+    }
+}
+
+/// L'historique de jeu est personnel.
+test "the data folder is closed to the other accounts" {
+    if std.os.target() is .Windows { return }
+    provide { tdj.platform.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let data = dir.join("parent/donnees")?
+        make_data_dir(data)?
+        assert std.sys.Fs.stat(data)?.mode & 0o777 == 0o700
+    }
+}
+
+test "an ordinary start is no install hook" {
+    provide { tdj.platform.Native, std.sys.Random.Fixed, std.sys.SystemStdio, Quiet } {
+        assert !run_install_hook(["--agent"])
+        assert run_install_hook(["--veloapp-install", "1.0.0"])
+    }
+}

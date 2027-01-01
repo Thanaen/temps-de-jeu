@@ -1,0 +1,259 @@
+/// Le serveur X (research.md R5, R6) : fenêtre active, plein écran et inactivité, par son
+/// protocole, sur son socket local. Chaque question attend sa réponse avant la suivante.
+namespace tdj.platform
+
+/// Ce qui est au premier plan selon le gestionnaire de fenêtres.
+@derive(Copy, Eq, Show)
+enum Active {
+    /// Serveur X injoignable.
+    Unknown
+    /// Aucune fenêtre active, ou une fenêtre sans programme connu.
+    Nothing
+    /// Aucun gestionnaire de fenêtres ne tient `_NET_ACTIVE_WINDOW`.
+    Unmanaged
+    Window { id: u32, pid: u32 }
+}
+
+// Requêtes du protocole de base, et les types de propriété qu'il nomme.
+const INTERN_ATOM: u8 = 16
+const GET_PROPERTY: u8 = 20
+const QUERY_EXTENSION: u8 = 98
+const ATOM: u32 = 4
+const CARDINAL: u32 = 6
+const WINDOW: u32 = 33
+
+const X_RESOURCE_CLIENT_IDS: u8 = 4
+const LOCAL_CLIENT_PID: u32 = 2
+const SCREEN_SAVER_INFO: u8 = 1
+
+/// Un serveur occupé peut refuser une connexion.
+const X11_ATTEMPTS: u64 = 3
+
+@derive(Copy)
+struct Atoms { active_window: u32, wm_pid: u32, wm_state: u32, fullscreen: u32 }
+
+linear struct X11 {
+    wire: Wire
+    root: u32
+    atoms: Atoms
+    /// Les codes que le serveur donne à ses extensions, `None` sans l'extension.
+    resources: Option<u8>
+    screen_saver: Option<u8>
+}
+
+/// Un en-tête, et ce que sa longueur annonce : la réponse à une requête, ou, en 32 octets,
+/// une erreur ou un événement.
+fn x11_length(received: [u8]) -> Option<u64> {
+    if received.len() < 32 { return .None }
+    .Some(if received[0] == 1 { 32 + 4 * u32_at(received, 4)?.to_u64() } else { 32 })
+}
+
+fn x11_setup_length(received: [u8]) -> Option<u64> {
+    if received.len() < 8 { return .None }
+    .Some(8 + 4 * std.bytes.load_u16_le(received, 6).to_u64())
+}
+
+/// Une requête : son code, un octet au choix, et ses mots de 32 bits.
+fn x11_request(code: u8, detail: u8, words: [u32]) -> std.bytes.Bytes {
+    let message = std.bytes.Bytes.new()
+    message.push_bytes([code, detail])
+    message.push_u16_le((words.len() + 1).to_u16())
+    for word in words { message.push_u32_le(word) }
+    message
+}
+
+/// Une requête qui porte un nom : `INTERN_ATOM` ou `QUERY_EXTENSION`.
+fn x11_named(code: u8, name: str) -> std.bytes.Bytes {
+    let message = std.bytes.Bytes.new()
+    message.push_bytes([code, 0])
+    for value in [2 + padded(name.len()) / 4, name.len(), 0] { message.push_u16_le(value.to_u16()) }
+    message.push_str(name)
+    pad(mut message, 4)
+    message
+}
+
+/// L'accord de connexion, avec le secret de l'affichage s'il en faut un. Rend la
+/// description du serveur.
+fn x11_handshake(mut wire: Wire, cookie: Option<[u8]>) -> Option<Vec<u8>> needs { Ipc } {
+    let method = if cookie is .Some(_) { COOKIE_METHOD } else { "" }
+    let secret = cookie ?? []
+    let hello = std.bytes.Bytes.new()
+    hello.push_bytes(['l', 0])
+    for value in [11u64, 0, method.len(), secret.len(), 0] { hello.push_u16_le(value.to_u16()) }
+    hello.push_str(method)
+    pad(mut hello, 4)
+    hello.push_bytes(secret)
+    pad(mut hello, 4)
+    if !wire.send(hello) { return .None }
+    let setup = wire.answer(x11_setup_length)?
+    if setup[0] == 1 { .Some(setup) } else { .None }
+}
+
+/// La fenêtre racine du premier écran, dans la description du serveur : elle suit le nom
+/// du fabricant et les formats d'image (8 octets chacun).
+fn x11_root(setup: [u8]) -> Option<u32> {
+    if setup.len() < 40 { return .None }
+    let vendor = std.bytes.load_u16_le(setup, 24).to_u64()
+    u32_at(setup, 40 + padded(vendor) + 8 * setup[29].to_u64())
+}
+
+fn X11.open(display: str) -> Option<X11> needs { Native } {
+    let number = display_number(display)?
+    let cookies = x11_cookies(xauthority(), number)
+    for _ in 0..X11_ATTEMPTS {
+        for cookie in cookies { if X11.open_with(number, .Some(cookie)) is .Some(x11) { return .Some(move x11) } }
+        if X11.open_with(number, .None) is .Some(x11) { return .Some(move x11) }
+    }
+    .None
+}
+
+fn X11.open_with(number: u32, cookie: Option<[u8]>) -> Option<X11> needs { Ipc } {
+    let .Some(wire) = Wire.open("/tmp/.X11-unix/X$number") else { return .None }
+    let described: Option<(u32, Atoms, Option<u8>, Option<u8>)> = wire.x11_describe(cookie)
+    match described {
+        .Some((root, atoms, resources, screen_saver)) => .Some(X11 { wire: move wire, root, atoms, resources, screen_saver })
+        .None => { wire.close(); .None }
+    }
+}
+
+fn Wire.x11_describe(mut w: Wire, cookie: Option<[u8]>) -> Option<(u32, Atoms, Option<u8>, Option<u8>)> needs { Ipc } {
+    let root = x11_root(x11_handshake(mut w, cookie)?)?
+    let atoms = Atoms {
+        active_window: w.x11_atom("_NET_ACTIVE_WINDOW")?
+        wm_pid: w.x11_atom("_NET_WM_PID")?
+        wm_state: w.x11_atom("_NET_WM_STATE")?
+        fullscreen: w.x11_atom("_NET_WM_STATE_FULLSCREEN")?
+    }
+    .Some((root, atoms, w.x11_extension("X-Resource"), w.x11_extension("MIT-SCREEN-SAVER")))
+}
+
+fn X11.close(move x: X11) needs { Link } {
+    let X11 { wire, .. } = move x
+    wire.close()
+}
+
+/// La réponse à une requête. `None` si le serveur répond par une erreur, ou ne répond plus.
+fn Wire.x11_ask(mut w: Wire, request: [u8]) -> Option<Vec<u8>> needs { Ipc } {
+    if !w.send(request) { return .None }
+    loop {
+        let reply = w.answer(x11_length)?
+        match reply[0] {
+            0 => return .None
+            1 => return .Some(reply)
+            // Un événement : personne ici n'en attend.
+            _ => ()
+        }
+    }
+}
+
+fn Wire.x11_atom(mut w: Wire, name: str) -> Option<u32> needs { Ipc } {
+    u32_at(w.x11_ask(x11_named(INTERN_ATOM, name))?, 8)
+}
+
+fn Wire.x11_extension(mut w: Wire, name: str) -> Option<u8> needs { Ipc } {
+    let reply = w.x11_ask(x11_named(QUERY_EXTENSION, name))?
+    if reply[8] == 1 { .Some(reply[9]) } else { .None }
+}
+
+/// Les valeurs de 32 bits d'une propriété, aucune si elle est absente.
+fn X11.property(mut x: X11, window: u32, name: u32, kind: u32, count: u32) -> Option<Vec<u32>> needs { Ipc } {
+    let reply = x.wire.x11_ask(x11_request(GET_PROPERTY, 0, [window, name, kind, 0, count]))?
+    if reply[1] != 32 { return .Some([]) }
+    .Some([std.bytes.load_u32_le(reply, 32 + 4 * i) for i in 0..(reply.len() - 32) / 4])
+}
+
+/// La fenêtre active (`_NET_ACTIVE_WINDOW` de la racine, tenu à jour par le gestionnaire
+/// de fenêtres) et le pid du programme qui l'a ouverte.
+fn X11.active(mut x: X11) -> Active needs { Ipc } {
+    let .Some(root) = x.property(x.root, x.atoms.active_window, WINDOW, 1) else { return .Unknown }
+    // Propriété absente : pas de valeur, pas même 0.
+    let .Some(id) = root.get_cloned(0) else { return .Unmanaged }
+    if id == 0 { return .Nothing }
+    // Une fenêtre fermée entre les deux lectures rend une erreur : rien au premier plan.
+    let .Some(wm_pid) = x.property(id, x.atoms.wm_pid, CARDINAL, 1) else { return .Nothing }
+    // X-Resource répond d'après l'identifiant seul, même pour une fenêtre détruite : on ne
+    // le consulte qu'après la lecture ci-dessus. `_NET_WM_PID` est le `getpid()` du client ;
+    // dans un espace de noms de pid (Flatpak), il ne désigne aucun processus de l'hôte : il
+    // ne sert qu'à défaut du pid vu par le serveur.
+    match (x.client_pids(id) ?? []).get_cloned(0) ?? wm_pid.get_cloned(0) ?? 0 {
+        0 => .Nothing
+        pid => .Window { id, pid }
+    }
+}
+
+/// Les pids des clients locaux que désigne `client` : une de leurs fenêtres, ou 0 pour
+/// tous. `None` sans X-Resource 1.2.
+fn X11.client_pids(mut x: X11, client: u32) -> Option<Vec<u32>> needs { Ipc } {
+    let reply = x.wire.x11_ask(x11_request(x.resources?, X_RESOURCE_CLIENT_IDS, [1, client, LOCAL_CLIENT_PID]))?
+    let pids: Vec<u32> = []
+    let at: u64 = 32
+    // Client, sorte d'identifiant, longueur en octets, puis l'identifiant.
+    for _ in 0..u32_at(reply, 8)? {
+        let length = u32_at(reply, at + 8)?
+        if u32_at(reply, at + 4)? == LOCAL_CLIENT_PID && length >= 4 { pids.push(u32_at(reply, at + 12)?) }
+        at += 12 + length.to_u64()
+    }
+    .Some(pids)
+}
+
+/// `_NET_WM_STATE_FULLSCREEN`, que pose le gestionnaire de fenêtres.
+fn X11.is_fullscreen(mut x: X11, window: u32) -> Option<bool> needs { Ipc } {
+    let state = x.property(window, x.atoms.wm_state, ATOM, 64)?
+    .Some(state.contains(x.atoms.fullscreen))
+}
+
+/// Millisecondes depuis la dernière action (MIT-SCREEN-SAVER).
+fn X11.idle_ms(mut x: X11) -> Option<u32> needs { Ipc } {
+    u32_at(x.wire.x11_ask(x11_request(x.screen_saver?, SCREEN_SAVER_INFO, [x.root]))?, 16)
+}
+
+const COOKIE_METHOD: str = "MIT-MAGIC-COOKIE-1"
+
+/// Le fichier des secrets d'affichage, vide s'il n'y en a pas : le serveur peut admettre
+/// le compte sans secret.
+fn xauthority() -> Vec<u8> needs { Native } {
+    std.sys.Fs.read(env_var("XAUTHORITY") ?? tdj.join_path(home() ?? return [], ".Xauthority")) ?? []
+}
+
+/// Les secrets de l'affichage `number`, sans regarder la machine : après un changement de
+/// nom, l'entrée porte encore l'ancien, et le serveur refuse un secret qui n'est pas le
+/// sien. Chaque entrée est une famille, puis quatre champs précédés de leur longueur :
+/// adresse, affichage, méthode, secret.
+fn x11_cookies(xauthority: [u8], number: u32) -> Vec<Vec<u8>> {
+    let cookies: Vec<Vec<u8>> = []
+    let reader = std.bytes.Reader.new(xauthority)
+    while reader.u16_be() is .Some(_) {
+        let fields: Vec<Vec<u8>> = []
+        for _ in 0..4 {
+            let .Some(length) = reader.u16_be() else { return cookies }
+            let .Some(field) = reader.take(length.to_u64()) else { return cookies }
+            fields.push(field.to_vec())
+        }
+        let (display, method) = (std.text.from_utf8_lossy(fields[1]), std.text.from_utf8_lossy(fields[2]))
+        if method == COOKIE_METHOD && (display.is_empty() || display == "$number") { cookies.push(fields[3].clone()) }
+    }
+    cookies
+}
+
+/// Une connexion au serveur X, ouverte au premier besoin et rouverte après une perte
+/// (serveur relancé).
+linear struct X11Link { open: Option<X11> = .None }
+
+fn X11Link.close(move l: X11Link) needs { Link } {
+    let X11Link { open } = move l
+    if move open is .Some(x11) { x11.close() }
+}
+
+/// Garde `fresh` à la place de la connexion en cours, qu'il ferme.
+fn X11Link.replace(mut l: X11Link, move fresh: Option<X11>) needs { Link } {
+    let old = std.mem.replace(mut l.open, move fresh)
+    if move old is .Some(x11) { x11.close() }
+}
+
+/// Une question sans réponse oublie la connexion : la suivante la rouvre.
+fn X11Link.ask<T>(mut l: X11Link, question: |mut X11| -> Option<T>) -> Option<T> needs { Native } {
+    if l.open is .None { l.replace(X11.open(env_var("DISPLAY")?)) }
+    let answer = with_held(mut l.open, question) ?? .None
+    if answer is .None { l.replace(.None) }
+    answer
+}

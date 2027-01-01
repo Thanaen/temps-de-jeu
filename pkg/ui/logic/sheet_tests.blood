@@ -1,0 +1,196 @@
+namespace tdj.ui.logic
+
+/// Une session de `active` minutes, commencée à 20 h plus `offset` minutes ; à Greenwich,
+/// l'instant est l'heure murale.
+fn evening(id: i64, day: tdj.Day, offset: i64, active: i64) -> tdj.GameSession {
+    let started: tdj.WallTime = .of(day, 20 * 3600 + offset * 60)
+    .{
+        id: .{ id }, started_at: .{ ms: started.seconds * 1000 }, started
+        ended: .{ seconds: started.seconds + active * 60 }, active_ms: minutes(active), launched_ms: minutes(active + 5)
+        is_open: false, friends: .None
+    }
+}
+
+fn still_open(move session: tdj.GameSession) -> tdj.GameSession {
+    session.is_open = true
+    session
+}
+
+/// Une fiche dont les jours et les totaux suivent les sessions, la plus récente en premier.
+fn detail(move sessions: Vec<tdj.GameSession>) -> tdj.GameDetail {
+    let days: Vec<tdj.DayTotal> = []
+    for session in sessions { add_to_day(mut days, session.started.day(), session.active_ms) }
+    .{
+        id: .{ id: 1 }, name: "Astérie", launchers: [.Steam], active_ms: sum([s.active_ms for s in sessions])
+        launched_ms: sum([s.launched_ms for s in sessions]), before_tracking: [], days, sessions, friends: [], absorbed: []
+        has_programs: true, has_other_game: true
+    }
+}
+
+/// L'agent mesure `active` minutes de la session `session`, du jeu `game`.
+fn measuring(session: tdj.GameSession, active: i64, game: i64) -> Option<LiveNow> {
+    let live = playing_on(session.started.day(), session.started.day(), total(game, "Astérie", 0), session.started_at)
+    if live.playing is .Some(playing) {
+        let current = playing.session.clone()
+        current.active_ms = minutes(active)
+        live.playing = .Some(.{ session: current, started: session.started })
+    }
+    .Some(live)
+}
+
+fn column_minutes(chart: Chart) -> Vec<i64> { [if c.active_ms is .Some(ms) { ms / 60_000 } else { -1 } for c in chart.columns] }
+
+test "the meta line names the launcher, the first day and the last session" {
+    let today = day(2026, 12, 11)
+    let game = detail([evening(3, today, 0, 30), evening(2, day(2026, 11, 30), 0, 30), evening(1, day(2026, 10, 12), 0, 30)])
+    assert [seen(part) for part in FR.sheet_meta(.compose(game, .None), today)]
+        == ["Steam", "suivi depuis le 12~oct.~2026", "dernière session aujourd’hui"]
+    let once = detail([evening(1, day(2026, 11, 30), 0, 30)])
+    assert [seen(part) for part in FR.sheet_meta(.compose(once, .None), today)] == ["Steam", "une session, le 30~nov."]
+    let none = detail([])
+    none.launchers = []
+    assert FR.sheet_meta(.compose(none, .None), today).is_empty()
+}
+
+test "the weeks fill from the right and write the month once" {
+    // Jeudi 10 décembre 2026 ; première session le lundi 16 novembre.
+    let game = detail([
+        evening(3, day(2026, 12, 9), 0, 60), evening(2, day(2026, 11, 29), 210, 90), evening(1, day(2026, 11, 16), 0, 30),
+    ])
+    let chart = FR.sheet_chart(.compose(game, .None), .Weeks, day(2026, 12, 10), .Mon)
+    assert chart.unit == .Week
+    // Quatre semaines vides au début : d'avant le suivi, ni barre ni nom. La session du
+    // dimanche 29 qui passe minuit compte pour sa semaine.
+    assert column_minutes(chart) == [-1, -1, -1, -1, 30, 90, 0, 60]
+    assert [seen(c.label) for c in chart.columns] == ["", "", "", "", "16~nov.", "23", "30", "7~déc."]
+    assert chart.columns[7].current && !chart.columns[6].current
+    assert chart.columns[7].name == "semaine du 7 décembre"
+}
+
+test "the days of the current week stop at today and at the first session" {
+    let game = detail([evening(1, day(2026, 12, 8), 0, 45)])
+    let chart = FR.sheet_chart(.compose(game, .None), .Days, day(2026, 12, 10), .Mon)
+    assert column_minutes(chart) == [-1, 45, 0, 0, -1, -1, -1]
+    assert chart.columns[3].current
+    // Sans session, aucun jour n'est mesuré.
+    let none = FR.sheet_chart(.compose(detail([]), .None), .Days, day(2026, 12, 10), .Mon)
+    assert column_minutes(none) == [-1, -1, -1, -1, -1, -1, -1]
+}
+
+test "the session in progress advances with the live state" {
+    let open = still_open(evening(2, day(2026, 12, 10), 0, 10))
+    let game = detail([open.clone(), evening(1, day(2026, 12, 9), 0, 30)])
+    let sheet = Sheet.compose(game, measuring(open, 25, 1))
+    assert sheet.detail.active_ms == minutes(55)
+    assert [s.active_ms for s in sheet.detail.sessions] == [minutes(25), minutes(30)]
+    assert sheet.average_ms() == .Some(minutes(55) / 2)
+    assert sheet.detail.launched_ms >= sheet.detail.active_ms
+    assert column_minutes(FR.sheet_chart(sheet, .Days, day(2026, 12, 10), .Mon))[3] == 25
+    assert sheet.ongoing == .Some(.{ id: 2 })
+    // Sans le direct (agent arrêté), une session restée ouverte n'est pas « en cours ».
+    assert Sheet.compose(game, .None).ongoing == .None
+    // Un autre jeu en cours, ou une session pas encore écrite : rien ne bouge.
+    assert Sheet.compose(game, measuring(open, 25, 2)).detail == game
+    assert Sheet.compose(game, measuring(evening(2, day(2026, 12, 10), 1, 10), 25, 1)).detail == game
+}
+
+test "the live session is found even when it is not the latest" {
+    // Un jeu fusionné et le sien ouverts ensemble : le direct mesure le plus ancien.
+    let older = still_open(evening(2, day(2026, 12, 10), 0, 10))
+    let game = detail([still_open(evening(3, day(2026, 12, 10), 30, 5)), older.clone()])
+    let sheet = Sheet.compose(game, measuring(older, 25, 1))
+    assert sheet.ongoing == .Some(.{ id: 2 })
+    assert [s.active_ms for s in sheet.detail.sessions] == [minutes(5), minutes(25)]
+    assert sheet.detail.active_ms == minutes(30)
+}
+
+test "a first session not yet counted at the last checkpoint opens its day" {
+    let open = still_open(evening(1, day(2026, 12, 10), 0, 0))
+    let game = detail([open.clone()])
+    game.days = []
+    let chart = FR.sheet_chart(.compose(game, measuring(open, 3, 1)), .Days, day(2026, 12, 10), .Mon)
+    assert column_minutes(chart)[3] == 3
+}
+
+test "a session is read without abbreviations" {
+    let today = day(2026, 12, 11)
+    assert FR.session_day_spoken(today, today) == "aujourd’hui"
+    assert seen(FR.session_day_spoken(day(2026, 12, 4), today)) == "vendredi 4~décembre"
+    assert seen(FR.session_day_spoken(day(2025, 10, 24), today)) == "vendredi 24~octobre~2025"
+}
+
+test "a session line starts with its day capitalized" {
+    let today = day(2026, 12, 11)
+    assert FR.session_day_label(today, today) == "Aujourd’hui"
+    assert FR.session_day_label(day(2026, 12, 10), today) == "Hier"
+    assert seen(FR.session_day_label(day(2026, 12, 4), today)) == "Ven. 4~déc."
+    assert seen(FR.session_day_label(day(2025, 10, 24), today)) == "Ven. 24~oct.~2025"
+}
+
+test "a session line writes its hours, and that it goes on" {
+    let today = day(2026, 12, 11)
+    let open = still_open(evening(2, today, 0, 30))
+    let closed = evening(1, day(2026, 12, 10), 0, 75)
+    closed.friends = .Some(friends(.Together, ["Ada"]))
+    let sheet = Sheet.compose(detail([open.clone(), closed.clone()]), measuring(open, 30, 1))
+    assert FR.session_line(sheet, open, today).hours == "20:00 – en cours"
+    let line = FR.session_line(sheet, closed, today)
+    assert line.hours == "20:00 – 21:15"
+    assert line.aria.contains("hier") && line.aria.ends_with(", avec Ada")
+}
+
+test "the session list grows by pages" {
+    assert expand(5, 5) == .None
+    assert expand(31, 5) == .Some(.All { total: 31 })
+    assert expand(31, 31) == .Some(.Collapse)
+    assert expand(120, 5) == .Some(.More)
+    assert expand(120, 55) == .Some(.More)
+    assert expand(120, 105) == .Some(.All { total: 120 })
+    assert expand(120, 120) == .Some(.Collapse)
+    assert Expand.More.shown_next(5) == 55
+    assert Expand.Collapse.shown_next(120) == SHOWN_SESSIONS
+}
+
+test "a game without a session shows only its play time and what came before" {
+    let game = detail([])
+    game.before_tracking = [.{ launcher: .Steam, total_ms: minutes(118 * 60) }]
+    let stats = FR.sheet_stats(.compose(game, .None), .Full)
+    assert [s.label.clone() for s in stats] == [FR.game_play_time(), FR.game_before("Steam")]
+    assert stats[1].value == .Duration { ms: minutes(118 * 60), form: .Approximate }
+    let played = FR.sheet_stats(.compose(detail([evening(1, day(2026, 12, 4), 0, 30)]), .None), .Degraded)
+    assert played.len() == 4
+    assert played[0].tip == .Some(FR.game_play_time_tip_degraded())
+    assert played[1].value == .Count { n: 1 }
+}
+
+test "a friend seen beside us but not with us says so" {
+    let friend: tdj.GameFriend = .{ name: "Ada", sessions: 3, together_ms: minutes(90), possible_ms: minutes(10) }
+    let sure = FR.friend_line(friend)
+    assert sure.detail == FR.friend_sessions(3)
+    assert sure.active_ms == minutes(90)
+    assert sure.tip == .None
+    friend.sessions = 0
+    let possible = FR.friend_line(friend)
+    assert possible.active_ms == minutes(10)
+    assert possible.weight == .Quiet
+    assert possible.tip == .Some(FR.friend_possible_tip())
+    assert FR.friends_expander(5, .Top) == .None
+    assert FR.friends_expander(6, .Top) == .Some(FR.game_all_friends(6))
+}
+
+test "the fix menu offers only what applies" {
+    let game = detail([])
+    game.has_programs = false
+    game.has_other_game = false
+    assert game_actions(game) == [.Rename, .Delete]
+    game.has_programs = true
+    game.has_other_game = true
+    let absorbed = [tdj.AbsorbedGame { id: .{ id }, name: "Jeu $id" } for id in 2..5i64]
+    game.absorbed = absorbed.clone()
+    assert game_actions(game) == [
+        .Rename, .Merge, .Split { game: absorbed[0].clone() }, .Split { game: absorbed[1].clone() },
+        .Split { game: absorbed[2].clone() }, .NotGame, .Delete,
+    ]
+    game.absorbed.push(.{ id: .{ id: 5 }, name: "Jeu 5" })
+    assert game_actions(game) == [.Rename, .Merge, .SplitMany, .NotGame, .Delete]
+}

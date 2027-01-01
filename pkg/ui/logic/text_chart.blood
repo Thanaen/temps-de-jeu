@@ -1,0 +1,79 @@
+/// Les graphiques en barres : légendes et infobulles.
+namespace tdj.ui.logic
+
+pub fn Texts.chart_hours_caption(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Par jour, en heures"
+        .En => "Per day, in hours"
+    }
+}
+
+pub fn Texts.chart_weeks_hours_caption(t: Texts) -> str {
+    match t.lang {
+        .Fr => "En heures"
+        .En => "In hours"
+    }
+}
+
+/// Le signe de « moins de 1 min » dans le graphique, où « moins de » ne tient pas.
+pub fn Texts.chart_less_than(t: Texts) -> str { match t.lang { .Fr | .En => "<" } }
+
+pub fn Texts.chart_day(t: Texts, date: str, duration: str) -> str {
+    match t.lang {
+        .Fr => "${date}\u{a0}: $duration"
+        .En => "$date: $duration"
+    }
+}
+
+pub fn Texts.chart_day_today(t: Texts, date: str, duration: str) -> str {
+    match t.lang {
+        .Fr => "${date}\u{a0}: $duration (aujourd’hui)"
+        .En => "$date: $duration (today)"
+    }
+}
+
+pub fn Texts.chart_week_current(t: Texts, date: str, duration: str) -> str {
+    match t.lang {
+        .Fr => "${date}\u{a0}: $duration (cette semaine)"
+        .En => "$date: $duration (this week)"
+    }
+}
+
+pub fn Texts.chart_month_current(t: Texts, date: str, duration: str) -> str {
+    match t.lang {
+        .Fr => "${date}\u{a0}: $duration (ce mois-ci)"
+        .En => "$date: $duration (this month)"
+    }
+}
+
+/// Une barre découpée par jeu (#115) : `day` vient de `chart_day`, `parts` de `list`.
+pub fn Texts.chart_day_parts(t: Texts, day: str, parts: str) -> str {
+    match t.lang {
+        .Fr => "$day, dont $parts"
+        .En => "$day, including $parts"
+    }
+}
+
+/// Une barre d'un seul morceau.
+pub fn Texts.chart_day_one(t: Texts, day: str, name: str) -> str {
+    match t.lang {
+        .Fr => "$day, sur $name"
+        .En => "$day, on $name"
+    }
+}
+
+pub fn Texts.chart_others(t: Texts, n: u64) -> str {
+    match (t.lang, t.plural(n)) {
+        (.Fr, .One) => "${t.number(n)}\u{a0}autre jeu"
+        (.Fr, .Other) => "${t.number(n)}\u{a0}autres jeux"
+        (.En, .One) => "${t.number(n)}\u{a0}other game"
+        (.En, .Other) => "${t.number(n)}\u{a0}other games"
+    }
+}
+
+pub fn Texts.week_of(t: Texts, date: str) -> str {
+    match t.lang {
+        .Fr => "semaine du $date"
+        .En => "week of $date"
+    }
+}

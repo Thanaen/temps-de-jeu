@@ -1,0 +1,53 @@
+/// Le premier plan sous Windows (research.md R5) : un appel système à chaque sondage,
+/// sans fil ni boucle de messages.
+namespace tdj.platform
+
+const GWL_STYLE: i32 = -16
+const WS_CAPTION: u32 = 0x00C0_0000
+const NEAREST_MONITOR: u32 = 2
+const ANY_PROCESS: u32 = 0xFFFF_FFFF
+
+fn windows_front() -> tdj.Front needs { Win32 } {
+    if !(std.os.target() is .Windows) { return .Unknown }
+    match window_pid(Win32.foreground_window()) {
+        0 => .Other
+        pid => .Process(pid)
+    }
+}
+
+/// 0 sans fenêtre.
+fn window_pid(window: u64) -> u32 needs { Win32 } {
+    let pid: u32 = 0
+    if window != 0 { let _ = Win32.window_process(window, mut pid) }
+    pid
+}
+
+/// Géométrie seulement : la fenêtre au premier plan de `pid` couvre-t-elle son écran sans
+/// être simplement agrandie ?
+fn windows_is_fullscreen(pid: u32) -> Option<bool> needs { Win32 } {
+    if !(std.os.target() is .Windows) { return .None }
+    let window = Win32.foreground_window()
+    if pid == 0 || window_pid(window) != pid { return .Some(false) }
+    // Une fenêtre agrandie avec sa barre de titre déborde de son écran ; un jeu sans
+    // bordure agrandi, lui, n'a pas de barre de titre.
+    let titled = Win32.window_long(window, GWL_STYLE).to_u32() & WS_CAPTION == WS_CAPTION
+    if titled && Win32.is_zoomed(window) != 0 { return .Some(false) }
+    let area = ScreenRect {}
+    if Win32.window_rect(window, mut area) == 0 { return .None }
+    let monitor = Win32.monitor_of(window, NEAREST_MONITOR)
+    let info = MonitorInfo {}
+    if monitor == 0 || Win32.monitor_info(monitor, mut info) == 0 { return .None }
+    .Some(area.covers(info.monitor))
+}
+
+/// Laisse le processus `pid` prendre le premier plan : l'agent l'a reçu du clic sur
+/// l'icône, le popover qu'il lance en a besoin pour savoir quand il le perd. Sans effet
+/// si l'agent ne l'a pas, et hors de Windows.
+pub fn allow_foreground(pid: u32) needs { Win32 } {
+    if std.os.target() is .Windows { let _ = Win32.allow_foreground(pid) }
+}
+
+/// Laisse n'importe quel processus prendre le premier plan, jusqu'à la prochaine saisie :
+/// une interface lancée alors que la fenêtre est ouverte le passe ainsi à celle-ci, dont
+/// elle ignore le processus. Sans effet hors de Windows.
+pub fn allow_any_foreground() needs { Win32 } { allow_foreground(ANY_PROCESS) }

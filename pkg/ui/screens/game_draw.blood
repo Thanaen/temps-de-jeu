@@ -1,0 +1,273 @@
+/// Le dessin de la fiche d'un jeu (design-system.md, « Fiche d'un jeu »).
+namespace tdj.ui.game
+
+const COVER: f32 = 96.0
+const NAME_LINE: f32 = 31.0
+/// La colonne de droite réserve la place du « … », même sans lui : les durées s'alignent.
+const MORE_WIDTH: f32 = tdj.ui.theme.SIZE_CONTROL_HEIGHT
+/// La colonne de gauche prend 1,2 fois ce que prend celle de droite au-delà de leurs bases.
+const LEFT_BASIS: f32 = 360.0
+const RIGHT_BASIS: f32 = 320.0
+const LEFT_SHARE: f32 = 1.2 / 2.2
+/// Ce qui pose la ligne de base d'un chiffre de 24 px sur celle d'un chiffre de 40 px.
+const STAT_LIFT: f32 = 2.0
+const RENAME_HEIGHT: f32 = 36.0
+const RENAME_LABEL: f32 = 16.0
+/// Ce que la saisie du nom prend au-dessus de lui : 2 px du champ, et son libellé.
+const ABOVE_NAME: f32 = 2.0 + tdj.ui.theme.S1 + RENAME_LABEL
+/// Le champ ne s'étire pas au-delà : un nom plus long y défile.
+const RENAME_MAX_WIDTH: f32 = 420.0
+
+pub fn draw(m: Model, cx: tdj.ui.Context, k: tdj.ui.kit.Kit, mut v: ui.View<tdj.ui.Msg>) {
+    let t = cx.texts
+    tdj.ui.kit.scroll_area(mut v, k, SHEET, .Plain) { mut v =>
+        let width = tdj.ui.kit.page_width(mut v)
+        tdj.ui.kit.page_column(mut v, tdj.ui.theme.S5, tdj.ui.theme.SIZE_PAGE_MARGIN, tdj.ui.theme.S8) { mut v =>
+            let composed: Option<tdj.ui.logic.Sheet> = .None
+            if m.sheet.detail() is .Some(detail) { composed = .Some(tdj.ui.logic.Sheet.compose(detail, cx.live())) }
+            v.col("top", ui.Box { gap: tdj.ui.theme.S8 - ABOVE_NAME }) { mut v =>
+                tdj.ui.kit.back_link(mut v, k, "back", t.tab(m.sheet.back()), .Open(.Tab(m.sheet.back())))
+                if composed is .Some(sheet) { draw_header(m, sheet, cx, k, width, mut v) }
+            }
+            let .Some(sheet) = composed else { return }
+            // Sans session, ou la dernière en train de partir.
+            if sheet.detail.sessions.all({ s => m.sheet.hides(s.id) }) {
+                tdj.ui.kit.notice(mut v, "none", t.game_no_session(), k.colors.text_secondary)
+                return
+            }
+            let left = (LEFT_BASIS + (width - tdj.ui.theme.SIZE_COLUMN_GUTTER - LEFT_BASIS - RIGHT_BASIS) * LEFT_SHARE).round()
+            v.row("columns", ui.Box { gap: tdj.ui.theme.SIZE_COLUMN_GUTTER }) { mut v =>
+                v.col("left", ui.Box { w: .Fixed(left), gap: tdj.ui.theme.S8 }) { mut v =>
+                    draw_chart(m, sheet, cx, k, mut v)
+                    draw_friends(sheet.detail.friends, m.sheet.friends_open, k, mut v)
+                }
+                draw_sessions(m, sheet, cx, k, mut v)
+            }
+        }
+    }
+}
+
+fn draw_header(m: Model, sheet: tdj.ui.logic.Sheet, cx: tdj.ui.Context, k: tdj.ui.kit.Kit, width: f32, mut v: ui.View<tdj.ui.Msg>) {
+    let t = cx.texts
+    let name = m.sheet.name() ?? sheet.detail.name.clone()
+    let press: tdj.ui.kit.Press = match m.floating {
+        .GameMenu | .SplitMenu | .Merge(_) => .Open
+        .Nothing | .Rename(_) | .SessionMenu(_) => .Ready
+    }
+    let below = ui.Insets { left: 0.0, top: ABOVE_NAME, right: 0.0, bottom: 0.0 }
+    v.row("header", ui.Box { gap: tdj.ui.theme.S6 }) { mut v =>
+        v.col("visual", ui.Box { w: .Hug, pad: below }) { mut v => tdj.ui.kit.cover(mut v, k, "cover", sheet.detail.id, sheet.detail.name, COVER) }
+        v.col("column", ui.Box { gap: tdj.ui.theme.S5 }) { mut v =>
+            // Les boutons gardent leur place quand le nom passe à la ligne.
+            v.row(TITLE_ROW[3], ui.Box { gap: tdj.ui.theme.S4 }) { mut v =>
+                v.col("name", ui.Box { pad: if m.floating is .Rename(_) { ui.Insets.zero() } else { below }, gap: tdj.ui.theme.S1 }) { mut v =>
+                    if m.floating is .Rename(field) {
+                        rename(mut v, k, field)
+                    } else {
+                        let words = ui.Font { line_height: NAME_LINE, ..tdj.ui.kit.font(tdj.ui.theme.TYPE_H1, .Semibold) }
+                        tdj.ui.kit.text(mut v, "text", name, words, k.colors.text_primary)
+                        v.describe_heading()
+                    }
+                    tdj.ui.kit.dots(mut v, k, "meta", t.sheet_meta(sheet, cx.today()))
+                }
+                v.row("buttons", ui.Box { w: .Hug, pad: below, gap: tdj.ui.theme.S1 }) { mut v =>
+                    tdj.ui.kit.icon_button(mut v, k, "rename", .{ icon: .Pencil, label: t.game_rename(), aria: t.game_rename_aria(name), look: .Ghost }, .Game(.StartRename))
+                    tdj.ui.kit.icon_button(mut v, k, "more", .{ icon: .More, label: t.game_correct(), aria: t.game_correct_aria(name), press }, .Game(.ToggleGameMenu))
+                }
+            }
+            let precision: tdj.Precision = if cx.live() is .Some(live) { live.precision } else { .Full }
+            draw_stats(t.sheet_stats(sheet, precision), k, width - COVER - tdj.ui.theme.S6, mut v)
+        }
+    }
+}
+
+/// Le champ à la place exacte de la ligne du nom : il en déborde de 2 px au-dessus et de 3 px
+/// en dessous, son libellé posé au-dessus. Rien ne bouge autour (DESIGN.md, règle 1).
+fn rename(mut v: ui.View<tdj.ui.Msg>, k: tdj.ui.kit.Kit, field: ui.TextField) {
+    let label = k.texts.game_name_label()
+    v.col("rename", ui.Box { h: .Fixed(ABOVE_NAME + NAME_LINE), max_w: RENAME_MAX_WIDTH, gap: tdj.ui.theme.S1 }) { mut v =>
+        let caption = ui.Font { line_height: RENAME_LABEL, ..tdj.ui.kit.font(tdj.ui.theme.TYPE_CAPTION) }
+        tdj.ui.kit.text(mut v, "label", label, caption, k.colors.text_secondary)
+        v.decorative()
+        let style = v.style(ui.Style {
+            pad: ui.Insets.xy(tdj.ui.theme.S3 + 1.0, 0.0)
+            radius: tdj.ui.theme.RADIUS_MD
+            border_w: 1.0
+            border: .Some(k.colors.border_strong)
+            bg: .Some(k.colors.bg_surface)
+            color: .Some(k.colors.text_primary)
+            caret_ink: .Some(k.colors.text_primary)
+        })
+        let line = ui.Font { line_height: 24.0, ..tdj.ui.kit.font(tdj.ui.theme.TYPE_TITLE, .Semibold) }
+        v.text_field("field", label, field, ui.FieldSpec { h: .Fixed(RENAME_HEIGHT), font: .Some(line), style }) { move change => .Game(.Typed(move change)) }
+        tdj.ui.kit.focus_on_open(mut v)
+        v.on_key(.Enter, ui.Mods {}, .Game(.EndRename(.Enter)))
+        v.on_key(.Escape, ui.Mods {}, .Game(.EndRename(.Escape)))
+        tdj.ui.kit.undo_key(mut v, k)
+    }
+}
+
+/// Les chiffres de l'en-tête, sur autant de lignes qu'il en faut.
+fn draw_stats(stats: Vec<tdj.ui.logic.Stat>, k: tdj.ui.kit.Kit, width: f32, mut v: ui.View<tdj.ui.Msg>) {
+    let words = tdj.ui.kit.font(tdj.ui.theme.TYPE_SMALL, .Medium)
+    let lines: Vec<Vec<u64>> = [[]]
+    let used: f32 = 0.0
+    for i in 0..stats.len() {
+        let (pieces, _) = value_text(k.texts, stats[i].value)
+        let own = std.num.max(v.measure_text(stats[i].label, words), tdj.ui.kit.duration_width(mut v, pieces, value_look(k, stats[i].weight)))
+        if used > 0.0 && used + own > width {
+            lines.push([])
+            used = 0.0
+        }
+        lines[lines.len() - 1].push(i)
+        used += own + tdj.ui.theme.S10
+    }
+    v.col("stats", ui.Box { gap: tdj.ui.theme.S5 }) { mut v =>
+        for at in 0..lines.len() {
+            v.row("line-$at", ui.Box { gap: tdj.ui.theme.S10 }) { mut v =>
+                for i in lines[at] { draw_stat(stats[i], "stat-$i", k, mut v) }
+            }
+        }
+    }
+}
+
+fn draw_stat(stat: tdj.ui.logic.Stat, key: str, k: tdj.ui.kit.Kit, mut v: ui.View<tdj.ui.Msg>) {
+    v.col(key, ui.Box { w: .Hug, gap: tdj.ui.theme.S2 }) { mut v =>
+        tdj.ui.kit.text(mut v, "label", stat.label, tdj.ui.kit.font(tdj.ui.theme.TYPE_SMALL, .Medium), k.colors.text_secondary)
+        if stat.tip is .Some(tip) { tdj.ui.kit.tip(mut v, tip) }
+        let lift = if stat.weight is .Main { 0.0 } else { STAT_LIFT }
+        let pad = ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: lift }
+        v.col("box", ui.Box { w: .Hug, h: .Fixed(tdj.ui.theme.TYPE_DISPLAY), justify: .End, pad }) { mut v =>
+            let (pieces, spoken) = value_text(k.texts, stat.value)
+            tdj.ui.kit.duration_as(mut v, k, "value", pieces, spoken, value_look(k, stat.weight))
+        }
+    }
+}
+
+fn value_text(t: tdj.ui.logic.Texts, value: tdj.ui.logic.StatValue) -> (Vec<tdj.ui.logic.DurationPiece>, str) {
+    match value {
+        .Duration { ms, form: .Approximate } => (t.duration_pieces(ms, .Approximate), t.approximate_spoken(ms))
+        .Duration { ms, form } => (t.duration_pieces(ms, form), t.duration_spoken(ms))
+        .Count { n } => ([t.digits(n.to_i64())], t.number(n))
+    }
+}
+
+fn value_look(k: tdj.ui.kit.Kit, weight: tdj.ui.logic.StatWeight) -> tdj.ui.kit.DurationLook {
+    match weight {
+        .Main => .Display
+        .Plain => .Stat { ink: k.colors.text_primary }
+        .Quiet => .Stat { ink: k.colors.text_secondary }
+    }
+}
+
+/// Le titre d'un bloc, et son réglage à droite.
+@inline
+fn title_row(mut v: ui.View<tdj.ui.Msg>, k: tdj.ui.kit.Kit, title: str, control: |mut ui.View<tdj.ui.Msg>| -> ()) {
+    v.row("title", ui.Box { min_h: tdj.ui.theme.SIZE_CONTROL_HEIGHT, gap: tdj.ui.theme.S4, align: .Center }) { mut v =>
+        tdj.ui.kit.text(mut v, "label", title, tdj.ui.kit.font(tdj.ui.theme.TYPE_BODY, .Medium), k.colors.text_secondary)
+        v.spacer("space", .Fill, .Fixed(0.0))
+        control(mut v)
+    }
+}
+
+fn draw_chart(m: Model, sheet: tdj.ui.logic.Sheet, cx: tdj.ui.Context, k: tdj.ui.kit.Kit, mut v: ui.View<tdj.ui.Msg>) {
+    let t = cx.texts
+    let chart = t.sheet_chart(sheet, m.sheet.grouping, cx.today(), cx.first_weekday)
+    v.col("chart", ui.Box { gap: tdj.ui.theme.S4 }) { mut v =>
+        title_row(mut v, k, chart.title) { mut v =>
+            let segments: Vec<tdj.ui.kit.Segment<tdj.ui.Msg>> = [
+                .{ label: t.game_group_days(), msg: .Game(.Group(.Days)) }
+                .{ label: t.game_group_weeks(), msg: .Game(.Group(.Weeks)) }
+            ]
+            tdj.ui.kit.segmented(mut v, k, "grouping", t.game_group_label(), segments, match m.sheet.grouping { .Days => 0, .Weeks => 1 })
+        }
+        tdj.ui.kit.chart(mut v, k, "bars", chart, tdj.ui.theme.SIZE_CHART_BAR_MAX_WIDTH_HISTORY)
+    }
+}
+
+/// Une ligne de 52 px : un texte au-dessus d'un autre, puis une durée. Un filet la sépare de
+/// celle d'avant.
+@inline
+fn two_lines(
+    mut v: ui.View<tdj.ui.Msg>, k: tdj.ui.kit.Kit, key: str, aria: str, is_first: bool, words: |mut ui.View<tdj.ui.Msg>| -> (), end: |mut ui.View<tdj.ui.Msg>| -> (),
+) {
+    v.col(key, ui.Box { h: .Fixed(tdj.ui.theme.SIZE_ROW_SESSION_SHEET) }) { mut v =>
+        if !is_first { tdj.ui.kit.hairline(mut v, "edge", k.colors.border_subtle) }
+        v.row("row", ui.Box { h: .Fill, gap: tdj.ui.theme.S4, align: .Center }) { mut v =>
+            v.describe_label(aria)
+            v.col("words", ui.Box { gap: 2.0 }) { mut v => words(mut v) }
+            end(mut v)
+        }
+    }
+}
+
+fn row_time(k: tdj.ui.kit.Kit, ink: ui.Color) -> tdj.ui.kit.DurationLook { .Line { size: tdj.ui.theme.TYPE_BODY, ink, weight: .Regular } }
+
+/// Avec qui on y a joué ; absent tant qu'aucun ami n'a été vu.
+fn draw_friends(friends: Vec<tdj.GameFriend>, is_open: bool, k: tdj.ui.kit.Kit, mut v: ui.View<tdj.ui.Msg>) {
+    if friends.is_empty() { return }
+    let t = k.texts
+    let listing: tdj.ui.logic.Listing = if is_open { .All } else { .Top }
+    v.col("friends", ui.Box { gap: tdj.ui.theme.S4 }) { mut v =>
+        title_row(mut v, k, t.game_friends()) { mut _ => () }
+        let expander = t.friends_expander(friends.len(), listing)
+        // Sans bouton dessous, l'infobulle de la dernière ligne garde sa place : au-dessus, elle
+        // cacherait le nom.
+        let bottom = if expander is .None { tdj.ui.theme.S2 } else { 0.0 }
+        v.col("list", ui.Box { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom } }) { mut v =>
+            for i in 0..tdj.ui.logic.shown_friends(friends.len(), listing) {
+                let line = t.friend_line(friends[i])
+                let ink = if line.weight is .Quiet { k.colors.text_secondary } else { k.colors.text_primary }
+                two_lines(mut v, k, "friend-$i", line.aria, i == 0, { mut v =>
+                    tdj.ui.kit.name(mut v, "name", friends[i].name, tdj.ui.kit.font(tdj.ui.theme.TYPE_BODY), k.colors.text_primary)
+                    // L'infobulle suit le texte, pas toute la largeur.
+                    v.row("under", ui.Box { w: .Hug }) { mut v => tdj.ui.kit.small(mut v, "detail", line.detail, k.colors.text_secondary) }
+                    if line.tip is .Some(tip) { tdj.ui.kit.tip(mut v, tip) }
+                }) { mut v => tdj.ui.kit.duration(mut v, k, "time", line.active_ms, row_time(k, ink)) }
+            }
+            if expander is .Some(label) { tdj.ui.kit.expander(mut v, k, "expander", label, is_open, .Game(.ToggleFriends)) }
+        }
+    }
+}
+
+fn draw_sessions(m: Model, sheet: tdj.ui.logic.Sheet, cx: tdj.ui.Context, k: tdj.ui.kit.Kit, mut v: ui.View<tdj.ui.Msg>) {
+    let t = cx.texts
+    let sessions = sheet.detail.sessions
+    let shown = std.num.min(m.sheet.shown_sessions(), sessions.len())
+    v.col("sessions", ui.Box { gap: tdj.ui.theme.S4 }) { mut v =>
+        title_row(mut v, k, t.game_sessions()) { mut _ => () }
+        v.col("list", ui.Box {}) { mut v =>
+            v.col("rows", ui.Box {}) { mut v =>
+                v.describe_label(t.game_sessions())
+                let is_first = true
+                for i in 0..shown {
+                    if m.sheet.hides(sessions[i].id) { continue }
+                    draw_session(m, sheet, sessions[i], is_first, cx, k, mut v)
+                    is_first = false
+                }
+            }
+            if tdj.ui.logic.expand(sessions.len(), shown) is .Some(expand) {
+                tdj.ui.kit.expander(mut v, k, "expander", t.expand(expand), expand is .Collapse, .Game(.Expand(expand)))
+            }
+        }
+    }
+}
+
+fn draw_session(m: Model, sheet: tdj.ui.logic.Sheet, session: tdj.GameSession, is_first: bool, cx: tdj.ui.Context, k: tdj.ui.kit.Kit, mut v: ui.View<tdj.ui.Msg>) {
+    let t = cx.texts
+    let line = t.session_line(sheet, session, cx.today())
+    let is_ongoing = sheet.ongoing == .Some(session.id)
+    two_lines(mut v, k, session_key(session.id), line.aria, is_first, { mut v =>
+        tdj.ui.kit.name(mut v, "day", line.day, tdj.ui.kit.font(tdj.ui.theme.TYPE_BODY), k.colors.text_primary)
+        tdj.ui.kit.session_hours(mut v, k, "hours", line.hours, is_ongoing, session.friends)
+    }) { mut v =>
+        tdj.ui.kit.duration(mut v, k, "time", session.active_ms, row_time(k, k.colors.text_primary))
+        v.row("end", ui.Box { w: .Fixed(MORE_WIDTH) }) { mut v =>
+            // Une session ouverte n'a pas de « … » (contracts/ipc.md).
+            if session.is_open { return }
+            let press: tdj.ui.kit.Press = if m.floating is .SessionMenu(open) && open == session.id { .Open } else { .Ready }
+            let label = t.session_actions()
+            tdj.ui.kit.icon_button(mut v, k, "more", .{ icon: .More, label, aria: t.session_actions_aria(line.aria), look: .Ghost, press }, .Game(.ToggleSessionMenu(session.id)))
+        }
+    }
+}

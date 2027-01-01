@@ -1,0 +1,435 @@
+/// Moteur de suivi : des observations datées aux sessions.
+///
+/// Le `Tracker` est une machine à états pure. À chaque sondage, il reçoit une
+/// `Observation` (programmes suivis qui tournent, premier plan, dernière action,
+/// événements de veille) et rend des `TrackerEvent` que l'agent écrit en base. Il ne
+/// classe pas les programmes : il suit ceux qu'on lui donne, jeux ou non reconnus.
+///
+/// Règles de la spec :
+/// - le temps lancé court tant que le programme tourne (horloge monotone) ;
+/// - le temps actif compte le premier plan quand l'utilisateur a agi dans les 5 dernières
+///   minutes ; après plus de 5 minutes sans action, il s'arrête à la dernière action
+///   (FR-050). Une action à la manette compte (FR-051). Seul le programme au premier plan
+///   accumule du temps actif (FR-052) ;
+/// - la veille clôt les sessions au dernier sondage d'avant, et un jeu qui tourne encore
+///   au réveil ouvre une nouvelle session (FR-053) ;
+/// - une session appartient au jour local de son début (FR-054) ;
+/// - sans premier plan ou sans mesure de l'activité, la mesure est dégradée (FR-056).
+namespace tdj
+
+/// Sondage pendant qu'une session est ouverte.
+pub const POLL_ACTIVE_MS: i64 = 5_000
+/// Sondage quand rien n'est suivi.
+pub const POLL_IDLE_MS: i64 = 10_000
+/// Intervalle des points de contrôle d'une session ouverte (FR-007, research.md R3).
+pub const CHECKPOINT_EVERY_MS: i64 = 60_000
+/// Inactivité au-delà de laquelle le temps actif s'arrête (FR-050).
+pub const INACTIVITY_MS: i64 = 5 * 60_000
+/// Deux sessions d'un même jeu séparées de moins de cet écart n'en font qu'une : le jeu
+/// s'est fermé et relancé presque aussitôt (FR-006, choix du mainteneur).
+pub const RELAUNCH_GAP_MS: i64 = 2 * 60_000
+/// Écart en dessous duquel deux heures de dernière action rendues par le système
+/// désignent la même action (voir `Activity.last_input`).
+pub const ACTION_JITTER_MS: i64 = 1_000
+/// Un sondage manqué de plus de trois intervalles signale une veille (research.md R9).
+priv const SLEEP_FACTOR: i64 = 3
+
+/// Les processus d'un programme suivi.
+@derive(Eq, Show)
+pub struct Running {
+    pub pids: Vec<u32>
+    /// Création du plus ancien, quand le système la donne.
+    pub started_at: Option<Timestamp>
+}
+
+/// Ce qu'un sondage a vu.
+pub struct Observation {
+    pub wall: Timestamp
+    /// Horloge monotone : seules les différences entre deux lectures ont un sens.
+    pub mono_ms: i64
+    /// Programmes suivis qui tournent, par clé de session : l'identité en base
+    /// (`program.identity`) du programme qui la porte. Les programmes d'un même jeu
+    /// partagent celle du premier vu, et leurs processus se suivent ensemble (FR-003).
+    pub running: Map<str, Running>
+    pub foreground: Front
+    pub last_input: LastInput
+    pub power: Vec<PowerEvent>
+}
+
+/// Mesures d'une session à un instant.
+@derive(Copy, Eq, Show)
+pub struct Measure {
+    pub ended_at: Timestamp
+    pub active_ms: i64
+    pub launched_ms: i64
+    pub precision: Precision
+}
+
+@derive(Eq, Show)
+pub enum TrackerEvent {
+    /// Le jour de la session est celui de `WallTime.at(started_at, utc_offset_min)`
+    /// (FR-054).
+    Opened { key: str, started_at: Timestamp, utc_offset_min: i64, precision: Precision }
+    /// Point de contrôle d'une session ouverte (FR-007).
+    Checkpoint { key: str, measure: Measure }
+    Closed { key: str, measure: Measure }
+}
+
+/// Ce que la source du premier plan a dit du programme sous Wayland (research.md R5).
+@derive(Copy, Eq)
+priv enum Window {
+    /// Elle a toujours su dire s'il avait le premier plan.
+    Known
+    /// Il n'était pas client de XWayland à un sondage : jeu Wayland natif, ou jeu
+    /// XWayland avant sa fenêtre.
+    Guessed
+    /// Elle l'a vu comme client X : avant cela, il n'avait pas encore de fenêtre.
+    Seen
+}
+
+@derive(Copy)
+priv struct Session {
+    launched_ms: i64
+    /// Temps actif acquis.
+    active_ms: i64
+    /// Premier plan accumulé depuis la dernière action, acquis seulement si une autre
+    /// action suit à moins de 5 minutes, ou si la session se clôt moins de 5 minutes
+    /// après la dernière action.
+    pending_ms: i64
+    /// Le premier plan ou l'activité n'ont pas pu être lus à un sondage (FR-056).
+    unreadable: bool
+    window: Window
+    last_checkpoint_ms: i64
+}
+
+priv fn Session.precision(s: Session) -> Precision {
+    if s.unreadable || s.window == .Guessed { .Degraded } else { .Full }
+}
+
+priv fn Session.see(mut s: Session, front: Front, pids: [u32], input_known: bool) {
+    if front is .Unknown || !input_known { s.unreadable = true }
+    if front.shows(pids) {
+        s.window = .Seen
+    } else if s.window == .Known && front is .NativeWayland(_) {
+        s.window = .Guessed
+    }
+}
+
+priv fn Session.settle(mut s: Session) {
+    s.active_ms += s.pending_ms
+    s.pending_ms = 0
+}
+
+/// Les points de contrôle comptent le premier plan en attente : un arrêt brutal ne perd
+/// pas ces minutes (FR-007).
+priv fn Session.measure(s: Session, ended_at: Timestamp) -> Measure {
+    Measure {
+        ended_at
+        active_ms: s.active_ms + s.pending_ms
+        launched_ms: s.launched_ms
+        precision: s.precision()
+    }
+}
+
+/// Clôt la session. Fermée moins de 5 minutes après la dernière action (`recent`), le
+/// joueur jouait jusqu'au bout : l'attente compte.
+priv fn Session.close(mut s: Session, ended_at: Timestamp, recent: bool) -> Measure {
+    if !recent { s.pending_ms = 0 }
+    s.measure(ended_at)
+}
+
+/// Le sondage d'avant, sur les deux horloges.
+@derive(Copy)
+priv struct Tick { wall: Timestamp, mono_ms: i64 }
+
+/// Ce qui sépare un instant du sondage d'avant.
+@derive(Copy)
+priv enum Since {
+    Elapsed { ms: i64 }
+    /// Le système a dormi : rien ne compte après `before`, le dernier sondage.
+    Slept { before: Timestamp }
+}
+
+/// Ce que la mesure de l'activité dit d'un sondage.
+@derive(Copy)
+priv enum Input {
+    Unreadable
+    /// Rien depuis le sondage d'avant ; `recent` : moins de 5 minutes après la dernière
+    /// action.
+    Quiet { recent: bool }
+    /// Une nouvelle action, il y a `ago_ms` ; `resumed` : plus de 5 minutes après celle
+    /// d'avant, ou la première.
+    Acted { ago_ms: i64, resumed: bool }
+}
+
+pub struct Tracker {
+    priv sessions: Map<str, Session>
+    priv last_tick: Option<Tick>
+    /// Dernière heure d'action rendue par le système : une autre heure est une nouvelle
+    /// action.
+    priv last_input: Option<Timestamp>
+    /// Dernière action, sur l'horloge monotone : une heure murale remise en arrière ne la
+    /// rend pas récente pour autant. Peut précéder l'origine de l'horloge.
+    priv last_action_ms: Option<i64>
+}
+
+pub fn Tracker.new() -> Tracker {
+    Tracker { sessions: Map.new(), last_tick: .None, last_input: .None, last_action_ms: .None }
+}
+
+/// Une session est ouverte : l'écoute des manettes doit l'être aussi.
+pub fn Tracker.is_tracking(t: Tracker) -> bool { !t.sessions.is_empty() }
+
+/// Délai jusqu'au prochain sondage.
+pub fn Tracker.poll_interval_ms(t: Tracker) -> i64 {
+    if t.is_tracking() { POLL_ACTIVE_MS } else { POLL_IDLE_MS }
+}
+
+/// Mesure en cours d'une session ouverte, temps en attente compris : ce que le prochain
+/// point de contrôle écrirait.
+pub fn Tracker.measure(t: Tracker, key: str, at: Timestamp) -> Option<Measure> {
+    if t.sessions.get_view_str(key) is .Some(s) { .Some(s.measure(at)) } else { .None }
+}
+
+/// Temps actif acquis d'une session ouverte, sans les minutes en attente que le suivi
+/// peut encore retirer : il ne recule jamais.
+pub fn Tracker.settled_active_ms(t: Tracker, key: str) -> Option<i64> {
+    if t.sessions.get_view_str(key) is .Some(s) { .Some(s.active_ms) } else { .None }
+}
+
+/// Abandonne la session de `key` sans la clore : sa ligne a été effacée (« Supprimer le
+/// jeu », FR-026). Si le programme tourne encore, le sondage suivant ouvre une nouvelle
+/// session, qui repart de zéro.
+pub fn Tracker.forget(mut t: Tracker, key: str) { let _ = t.sessions.shift_remove(key) }
+
+/// Abandonne toutes les sessions sans les clore (« Tout effacer », FR-026).
+pub fn Tracker.forget_all(mut t: Tracker) { t.sessions.clear() }
+
+/// Clôt toutes les sessions sur leur vraie mesure, sans attendre un sondage où plus rien
+/// ne tourne : l'arrêt de l'agent (FR-007). Le temps depuis le dernier sondage compte
+/// comme lancé ; après une veille, tout se clôt au dernier sondage d'avant (FR-053).
+pub fn Tracker.close_all(mut t: Tracker, wall: Timestamp, mono_ms: i64) -> Vec<TrackerEvent> {
+    match t.since_last_tick(wall, mono_ms) {
+        .Slept(before) => t.end_all(before, true)
+        .Elapsed(ms) => {
+            t.sessions.for_each_mut { _, mut s => s.launched_ms += ms }
+            t.end_all(wall, t.acted_recently(mono_ms))
+        }
+    }
+}
+
+priv fn Tracker.end_all(mut t: Tracker, ended_at: Timestamp, recent: bool) -> Vec<TrackerEvent> {
+    let sessions = std.mem.replace(mut t.sessions, Map.new())
+    let events: Vec<TrackerEvent> = Vec.with_capacity(sessions.len())
+    for (key, session) in move sessions.into_entries() {
+        events.push(.Closed { key, measure: session.close(ended_at, recent) })
+    }
+    events
+}
+
+priv fn Tracker.since_last_tick(t: Tracker, wall: Timestamp, mono_ms: i64) -> Since {
+    let .Some(last) = t.last_tick else { return .Elapsed { ms: 0 } }
+    let elapsed = std.num.max(mono_ms - last.mono_ms, 0)
+    let expected = t.poll_interval_ms() * SLEEP_FACTOR
+    if elapsed > expected || wall.ms - last.wall.ms > expected {
+        .Slept { before: last.wall }
+    } else {
+        .Elapsed { ms: elapsed }
+    }
+}
+
+priv fn Tracker.acted_recently(t: Tracker, mono_ms: i64) -> bool {
+    if t.last_action_ms is .Some(at) { mono_ms - at <= INACTIVITY_MS } else { false }
+}
+
+/// Ramène l'activité lue sur l'horloge monotone, et retient la dernière action.
+priv fn Tracker.hear(mut t: Tracker, obs: Observation) -> Input {
+    let .At(at) = obs.last_input else { return .Unreadable }
+    if t.last_input != .Some(at) {
+        t.last_input = .Some(at)
+        let ago_ms = std.num.max(obs.wall.ms - at.ms, 0)
+        let acted_at = obs.mono_ms - ago_ms
+        // Un système qui donne une durée d'inactivité, et non l'heure de l'action, rend
+        // une heure qui tremble de quelques millisecondes d'un sondage à l'autre : ce
+        // n'est pas une action.
+        let previous = t.last_action_ms
+        let since = if previous is .Some(last) { acted_at - last } else { std.i64.MAX }
+        if since > ACTION_JITTER_MS {
+            t.last_action_ms = .Some(acted_at)
+            return .Acted { ago_ms, resumed: since > INACTIVITY_MS }
+        }
+    }
+    .Quiet(t.acted_recently(obs.mono_ms))
+}
+
+/// Fait avancer le suivi d'un sondage. `utc_offset_min` donne le décalage local d'un
+/// instant, en minutes (`utc_offset_min` du système, un fuseau fixé dans les tests).
+pub fn Tracker.observe(
+    mut t: Tracker,
+    obs: Observation,
+    utc_offset_min: Timestamp -> i64,
+) -> Vec<TrackerEvent> {
+    let events: Vec<TrackerEvent> = []
+
+    let suspending = obs.power.contains(.Suspending)
+    let elapsed_ms = match t.since_last_tick(obs.wall, obs.mono_ms) {
+        .Elapsed(ms) => ms
+        .Slept(before) => {
+            // La veille est passée : rien à clore de plus après.
+            suspending = false
+            events = t.end_all(before, true)
+            0
+        }
+    }
+    let input = t.hear(obs)
+    let recent = t.acted_recently(obs.mono_ms)
+
+    t.sessions.for_each_mut { key, mut s =>
+        s.launched_ms += elapsed_ms
+        if obs.running.get_view_str(key) is .Some(program) {
+            s.see(obs.foreground, program.pids, obs.last_input is .At(_))
+            s.accrue(if counts(obs.foreground, program) { elapsed_ms } else { 0 }, input)
+        } else {
+            events.push(.Closed { key: key.clone(), measure: s.close(obs.wall, recent) })
+        }
+    }
+    t.sessions.retain { key, _ => obs.running.contains_str(key) }
+
+    if suspending {
+        // Le système s'endort : tout se clôt maintenant, et rien ne s'ouvre avant le
+        // réveil, pour ne pas écrire de session vide (FR-053).
+        events.append_move(t.end_all(obs.wall, recent))
+    } else {
+        t.open_new(obs, input, utc_offset_min, mut events)
+        t.sessions.for_each_mut { key, mut s =>
+            if obs.mono_ms - s.last_checkpoint_ms >= CHECKPOINT_EVERY_MS {
+                s.last_checkpoint_ms = obs.mono_ms
+                events.push(.Checkpoint { key: key.clone(), measure: s.measure(obs.wall) })
+            }
+        }
+    }
+    t.last_tick = .Some(.{ wall: obs.wall, mono_ms: obs.mono_ms })
+    events
+}
+
+/// Un programme dont on ne sait pas s'il a le premier plan compte comme s'il l'avait.
+priv fn counts(front: Front, program: Running) -> bool { front.holds(program.pids) ?? true }
+
+/// Ajoute `front_ms` de premier plan, selon l'activité du sondage.
+priv fn Session.accrue(mut s: Session, front_ms: i64, input: Input) {
+    match input {
+        .Unreadable | .Acted { resumed: false, .. } => {
+            s.settle()
+            s.active_ms += front_ms
+        }
+        // Après une longue pause, seul compte ce qui suit l'action.
+        .Acted { ago_ms, resumed: true } => {
+            s.pending_ms = 0
+            s.active_ms += std.num.min(front_ms, ago_ms)
+        }
+        .Quiet(true) => { s.pending_ms += front_ms }
+        // Plus de 5 minutes sans action : le temps actif s'arrête à la dernière action,
+        // l'attente est perdue.
+        .Quiet(false) => { s.pending_ms = 0 }
+    }
+}
+
+/// Ouvre une session pour chaque programme qui vient d'apparaître.
+priv fn Tracker.open_new(
+    mut t: Tracker,
+    obs: Observation,
+    input: Input,
+    utc_offset_min: Timestamp -> i64,
+    mut events: Vec<TrackerEvent>,
+) {
+    let recent = t.acted_recently(obs.mono_ms)
+    obs.running.for_each { key, program =>
+        if !t.sessions.contains_str(key) {
+            let started_at = t.start_time(obs.wall, program)
+            let launched_ms = obs.wall.ms - started_at.ms
+            let session = Session {
+                launched_ms
+                active_ms: 0
+                pending_ms: 0
+                unreadable: false
+                window: .Known
+                last_checkpoint_ms: obs.mono_ms
+            }
+            session.see(obs.foreground, program.pids, obs.last_input is .At(_))
+            // Le jeu lancé depuis le sondage d'avant et déjà au premier plan : ces
+            // secondes comptent comme le reste, à la prochaine action.
+            if counts(obs.foreground, program) {
+                if input is .Unreadable {
+                    session.active_ms = launched_ms
+                } else if recent {
+                    session.pending_ms = launched_ms
+                }
+            }
+            events.push(.Opened {
+                key: key.clone()
+                started_at
+                utc_offset_min: utc_offset_min(started_at)
+                precision: session.precision()
+            })
+            t.sessions.insert(key.clone(), move session)
+        }
+    }
+}
+
+/// Début réel d'une session : la création du plus ancien de ses processus si elle a eu
+/// lieu depuis le sondage d'avant (FR-005), sinon l'instant du sondage (agent lancé après
+/// le jeu, réveil d'une veille).
+priv fn Tracker.start_time(t: Tracker, now: Timestamp, program: Running) -> Timestamp {
+    if program.started_at is .Some(created) && t.last_tick is .Some(last)
+        && created >= last.wall && created <= now { created } else { now }
+}
+
+/// Lit les sources du système. `classify` rend la clé d'un processus à suivre, ou `None`
+/// pour l'ignorer.
+pub fn Observation.read(
+    classify: ProcessInfo -> Option<str>,
+) -> Observation needs { std.sys.Clock, Processes, Foreground, Activity, Power } {
+    let running: Map<str, Running> = Map.new()
+    for info in Processes.snapshot() {
+        if classify(info) is .Some(key) {
+            let i = running.ensure(key, .{ pids: [], started_at: .None })
+            running.with_value_mut(i) { mut program =>
+                program.pids.push(info.pid)
+                program.started_at = earliest(program.started_at, info.started_at)
+            }
+        }
+    }
+    Observation {
+        wall: now()
+        mono_ms: mono_ms()
+        running
+        foreground: Foreground.current()
+        last_input: Activity.last_input()
+        power: Power.drain()
+    }
+}
+
+priv fn earliest(a: Option<Timestamp>, b: Option<Timestamp>) -> Option<Timestamp> {
+    if a is .Some(x) && b is .Some(y) {
+        if x <= y { a } else { b }
+    } else if a is .Some(_) {
+        a
+    } else {
+        b
+    }
+}
+
+/// Un sondage et ce que le suivi en a conclu.
+pub struct Poll { pub observation: Observation, pub events: Vec<TrackerEvent> }
+
+/// Un sondage complet : observe, fait avancer le suivi, et n'écoute les manettes que
+/// pendant une session (contracts/platform.md).
+pub fn Tracker.poll(
+    mut t: Tracker,
+    classify: ProcessInfo -> Option<str>,
+) -> Poll needs { std.sys.Clock, Processes, Foreground, Activity, Power } {
+    let observation = Observation.read(classify)
+    let events = t.observe(observation, utc_offset_min)
+    Activity.set_gamepads_enabled(t.is_tracking())
+    Poll { observation, events }
+}

@@ -1,0 +1,31 @@
+/// Démarrage à l'ouverture de session sous macOS (FR-001, research.md R10) : un agent de
+/// lancement livré dans le paquet de l'app (`Contents/Library/LaunchAgents/`), qui lance
+/// `--agent`. L'app elle-même inscrite ouvrirait sa fenêtre à chaque session.
+namespace tdj.platform
+
+const LAUNCH_AGENT: str = "temps-de-jeu.agent.plist"
+
+/// Sans effet sur un agent déjà inscrit, ou désactivé par la personne (FR-016) : le système
+/// refuserait l'inscription.
+fn mac_register_autostart() needs { Native } fails { std.sys.IoError } { register_launch_agent(LAUNCH_AGENT)? }
+
+fn mac_autostart_state() -> tdj.AutostartState needs { Native } { launch_agent_state(LAUNCH_AGENT) }
+
+fn register_launch_agent(plist: str) needs { Mac } fails { std.sys.IoError } {
+    if !(std.os.target() is .MacOs) { fail std.sys.io_of(std.os.ENOSYS, plist) }
+    let pool = Mac.pool_push()
+    defer Mac.pool_pop(pool)
+    let service = Mac.agent_service(Mac.service_class(), mac_string(plist))
+    if mac_autostart_of(Mac.service_status(service)) != .NotRegistered { return }
+    let error: Option<Obj> = .None
+    if Mac.register_service(service, mut error) { return }
+    let code = if error is .Some(error) { Mac.error_code(error) } else { 0 }
+    fail std.sys.IoError { path: plist.clone(), kind: .Other { code: code.to_i32() } }
+}
+
+fn launch_agent_state(plist: str) -> tdj.AutostartState needs { Mac } {
+    if !(std.os.target() is .MacOs) { return .NotRegistered }
+    let pool = Mac.pool_push()
+    defer Mac.pool_pop(pool)
+    mac_autostart_of(Mac.service_status(Mac.agent_service(Mac.service_class(), mac_string(plist))))
+}

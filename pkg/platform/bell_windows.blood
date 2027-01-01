@@ -1,0 +1,37 @@
+/// L'attente du fil principal sous Windows : la sonnerie est un événement, attendu avec la file de
+/// messages de l'icône.
+namespace tdj.platform
+
+@derive(Copy)
+@repr(C) struct WinMessage {
+    window: u64 = 0
+    message: u32 = 0
+    wide: u64 = 0
+    long: i64 = 0
+    time: u32 = 0
+    x: i32 = 0
+    y: i32 = 0
+    extra: u32 = 0
+}
+
+const ALL_MESSAGES: u32 = 0x4FF
+/// L'attente rend la main aussi pour un message arrivé avant elle.
+const EVEN_IF_SEEN: u32 = 4
+const REMOVE: u32 = 1
+
+fn windows_bell() -> u64 needs { Win32 } fails { std.sys.IoError } {
+    if !(std.os.target() is .Windows) { return 0 }
+    let event = Win32.create_event(.None, 0, 0, .None)
+    if event == 0 { fail windows_error("") }
+    event
+}
+
+fn windows_ring(event: u64) needs { Win32 } { if std.os.target() is .Windows { let _ = Win32.set_event(event) } }
+
+fn windows_wait_for_messages(event: u64, ms: i64) needs { Win32 } {
+    if !(std.os.target() is .Windows) { return }
+    let _ = Win32.wait_with_messages(1, [event], ms.to_u32(), ALL_MESSAGES, EVEN_IF_SEEN)
+    // Un message laissé dans la file ferait finir aussitôt l'attente suivante.
+    let message = WinMessage {}
+    while Win32.peek_message(mut message, 0, 0, 0, REMOVE) != 0 { let _ = Win32.dispatch_message(message) }
+}

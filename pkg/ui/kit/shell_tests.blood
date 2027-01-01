@@ -1,0 +1,32 @@
+/// La barre d'onglets au clavier.
+namespace tdj.ui.kit.tests
+
+fn draw_shell(s: Scenario, mut v: ui.View<Act>) {
+    tdj.ui.kit.window_root(mut v, s.kit, { mut _ => () }) { mut v =>
+        tdj.ui.kit.tab_bar(mut v, s.kit, s.tab, { tab => Act.Open(tab) }) { mut v => v.spacer("nothing", .Fixed(0.0), .Fixed(0.0)) }
+    }
+}
+
+fn nav(tab: tdj.ui.logic.Tab) -> Vec<str> { ["root", "window", "tabs", "page", "nav", "$tab"] }
+
+test "tab works from the first frame without a click" {
+    let b = Bench.open(draw_shell)
+    b.key(.Tab)
+    assert b.focused(nav(.Home))
+    b.key(.Tab)
+    assert b.focused(nav(.History))
+}
+
+test "enter and space open the focused tab" {
+    let b = Bench.open(draw_shell)
+    b.key(.Tab)
+    b.key(.Tab)
+    b.key(.Enter)
+    assert b.s.tab == .History && b.focused(nav(.History))
+    b.key(.Tab)
+    b.key(.Space)
+    assert b.s.tab == .Games
+    b.key(.Tab)
+    b.key(.Enter)
+    assert b.s.tab == .Settings
+}

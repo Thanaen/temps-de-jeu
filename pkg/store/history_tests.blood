@@ -1,0 +1,158 @@
+namespace tdj.store
+
+/// Le samedi 5 décembre 2026 à midi.
+priv fn noon() -> tdj.WallTime { wall("2026-12-05", 12, 0) }
+
+priv fn shown(kind: tdj.PeriodKind, date: str, now: tdj.WallTime, detail: tdj.HistoryDetail) -> tdj.HistoryPeriod needs { sql.Db } fails { sql.Error } {
+    history_period(.containing(kind, day(date), .Mon), now, detail)?
+}
+
+priv fn month(date: str) -> tdj.HistoryPeriod needs { sql.Db } fails { sql.Error } { shown(.Month, date, noon(), .Games)? }
+
+priv fn sessions_of(date: str) -> Vec<tdj.DaySession> needs { sql.Db } fails { sql.Error } {
+    shown(.Week, date, noon(), .Day { day: day(date) })?.sessions
+}
+
+priv fn play_at(game: tdj.GameId, date: str, hour: i64, active_ms: i64) needs { sql.Db } fails { sql.Error, UnknownProgram } {
+    play(game, (day(date).number - day("2026-12-05").number) * 24 * HOUR + hour * HOUR, 0, active_ms)?
+}
+
+priv fn total(p: tdj.HistoryPeriod) -> i64 { p.days.fold(0, { sum, d => sum + d.active_ms }) }
+
+priv fn before(p: tdj.HistoryPeriod) -> Option<i64> { if p.previous is .Some(b) { .Some(b.total_ms) } else { .None } }
+
+priv fn hours_by_day(p: tdj.HistoryPeriod) -> Vec<(str, i64)> { [(d.day.to_text(), d.active_ms / MINUTE) for d in p.days] }
+
+test "a month lists its days and games" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        let november = month("2026-11-01")?
+        assert (november.period.first, november.period.last) == (day("2026-11-01"), day("2026-11-30"))
+        assert hours_by_day(november) == [("2026-11-24", 180), ("2026-11-28", 60), ("2026-11-30", 60)]
+        // La somme de la liste est le total des jours (DESIGN.md, règle 16).
+        assert november.games == [tdj.GameTotal { game: h.asterie, name: "Astérie", active_ms: 5 * HOUR }]
+        assert total(november) == 5 * HOUR
+        assert month("2026-12-01")?.tracking_start == .Some(wall("2026-11-24", 22, 0))
+    }
+}
+
+test "the period brings the games or the sessions of a day" {
+    provide { Fresh, Ready } {
+        let _ = known_history()?
+        let year = shown(.Year, "2026-01-01", noon(), .Games)?
+        assert year.sessions.is_empty()
+        assert year.games.len() == 3
+        assert year.games.fold(0, { sum, g => sum + g.active_ms }) == total(year)
+        let friday = shown(.Month, "2026-12-01", noon(), .Day { day: day("2026-12-04") })?
+        assert friday.games.is_empty()
+        assert friday.sessions.len() == 2
+    }
+}
+
+test "a session past midnight is listed on the day it started" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        // Commencée le samedi 5 à 23 h, finie le dimanche à 1 h (FR-054).
+        play(h.orbite, 23 * HOUR, 0, 2 * HOUR)?
+        let week = shown(.Week, "2026-12-05", noon(), .Games)?
+        assert hours_by_day(week) == [("2026-11-30", 60), ("2026-12-03", 30), ("2026-12-04", 180), ("2026-12-05", 120)]
+        assert sessions_of("2026-12-06")?.is_empty()
+        let saturday = sessions_of("2026-12-05")?
+        assert saturday.len() == 1
+        assert (saturday[0].started, saturday[0].ended) == (wall("2026-12-05", 23, 0), wall("2026-12-06", 1, 0))
+    }
+}
+
+test "the sessions of a day come in order under their game" {
+    provide { Fresh, Ready } {
+        let _ = known_history()?
+        let friday = sessions_of("2026-12-04")?
+        assert [(s.name.clone(), s.started, s.active_ms / MINUTE) for s in friday] == [
+            ("Orbite basse", wall("2026-12-04", 18, 0), 60),
+            ("Astérie", wall("2026-12-04", 20, 0), 120),
+        ]
+        assert !friday.any({ s => s.is_open })
+    }
+}
+
+/// L'écran fait avancer le jour où elle compte s'il l'affiche.
+test "a period lists the open sessions whatever the day chosen" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        let _ = sql"UPDATE session SET is_open = 1 WHERE origin_game_id = ${h.asterie.id} AND local_date = '2026-12-04'".exec()?
+        let december = shown(.Month, "2026-12-01", noon(), .Day { day: day("2026-12-05") })?
+        assert december.open == [
+            tdj.OpenSession {
+                started_at: .{ ms: SATURDAY - 4 * HOUR }
+                game: h.asterie
+                name: "Astérie"
+                day: day("2026-12-04")
+                active_ms: 2 * HOUR
+            }
+        ]
+        assert month("2026-11-01")?.open == december.open
+    }
+}
+
+test "a merged game shows under the game that absorbed it" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        merge_into(h.prototype, h.asterie)?
+        let thursday = sessions_of("2026-12-03")?
+        assert thursday.len() == 1
+        assert thursday[0].game == h.asterie
+        assert thursday[0].name == "Astérie"
+    }
+}
+
+test "a deleted session is not listed" {
+    provide { Fresh, Ready } {
+        let _ = known_history()?
+        erase_day("2026-12-03")?
+        assert sessions_of("2026-12-03")?.is_empty()
+        assert hours_by_day(month("2026-12-01")?) == [("2026-12-04", 180)]
+    }
+}
+
+test "a past month is compared with the whole month before" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        play_at(h.asterie, "2026-10-01", 10, 2 * HOUR)?
+        play_at(h.asterie, "2026-10-31", 22, HOUR)?
+        let november = month("2026-11-01")?
+        assert total(november) == 5 * HOUR
+        assert before(november) == .Some(3 * HOUR)
+    }
+}
+
+test "the current month is compared up to the same day and hour" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        play_at(h.asterie, "2026-11-01", 10, HOUR)?
+        // À cheval sur la coupure : de 20 h à 22 h le 4 novembre, vue le 4 décembre à 20 h 30,
+        // elle ne compte que sa première demi-heure.
+        play_at(h.asterie, "2026-11-04", 20, 2 * HOUR)?
+        assert before(shown(.Month, "2026-12-01", friday_evening(), .Games)?) == .Some(HOUR + HOUR / 2)
+        // Le même mois, vu une fois fini : tout novembre.
+        assert before(shown(.Month, "2026-12-01", wall("2027-01-02", 9, 0), .Games)?) == .Some(8 * HOUR)
+    }
+}
+
+test "the current year is compared up to the same day and hour" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        play_at(h.asterie, "2025-01-01", 10, HOUR)?
+        // Après midi, elle ne compte pas encore.
+        play_at(h.asterie, "2025-12-05", 13, HOUR)?
+        assert before(shown(.Year, "2026-01-01", noon(), .Games)?) == .Some(HOUR)
+    }
+}
+
+test "a month before tracked in part is not compared" {
+    provide { Fresh, Ready } {
+        let _ = known_history()?
+        // Le suivi commence le 24 novembre : le 1er compterait pour zéro.
+        assert month("2026-12-01")?.previous == .None
+        assert month("2026-11-01")?.previous == .None
+    }
+}

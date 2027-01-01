@@ -1,0 +1,377 @@
+/// Règles des adaptateurs Linux sans appel système : elles se testent sur les
+/// trois OS.
+namespace tdj.platform
+
+/// Type de session graphique, d'après l'environnement de l'agent.
+@derive(Copy, Eq, Show)
+pub enum Session {
+    X11
+    Wayland
+    /// Ni l'un ni l'autre : session texte, ou agent lancé hors session.
+    Unknown
+}
+
+/// `XDG_SESSION_TYPE` d'abord ; à défaut, la présence d'un affichage. `DISPLAY`
+/// existe aussi sous Wayland (XWayland) : Wayland l'emporte.
+pub fn Session.current() -> Session needs { std.sys.Env } {
+    match std.sys.Env.var("XDG_SESSION_TYPE") ?? "" {
+        "wayland" => .Wayland
+        "x11" => .X11
+        _ => if std.sys.Env.var_non_empty("WAYLAND_DISPLAY") is .Some(_) {
+            .Wayland
+        } else if std.sys.Env.var_non_empty("DISPLAY") is .Some(_) {
+            .X11
+        } else {
+            .Unknown
+        }
+    }
+}
+
+priv fn unix_name(path: str) -> str { std.path.file_name_in(.Posix, path) ?? "" }
+
+/// L'exécutable d'un processus Wine ou Proton est le chargeur de Wine ; le jeu est
+/// dans sa ligne de commande.
+pub fn is_wine_loader(exe: str) -> bool {
+    match unix_name(exe) {
+        "wine" | "wine64" | "wine-preloader" | "wine64-preloader" => true
+        _ => false
+    }
+}
+
+/// `reaper`, le processus par lequel Steam lance chaque jeu.
+pub fn is_steam_reaper(exe: str) -> bool { unix_name(exe) == "reaper" }
+
+/// Programme d'un processus Wine, d'après sa ligne de commande, où Wine ne laisse
+/// que celle du programme (le chargeur retiré, parfois pas).
+@derive(Eq, Show)
+pub enum WineProgram {
+    /// `Z:\…\Jeu.exe -arg`, pour un programme lancé par Wine lui-même, Proton compris.
+    Windows(str)
+    /// `wine /chemin/jeu.exe`, la façon de Lutris.
+    Host(str)
+}
+
+pub fn WineProgram.of(argv: [str]) -> Option<WineProgram> {
+    for raw in argv {
+        let arg = raw.trim().trim_matches("\"")
+        if is_wine_loader(arg) { continue }
+        let program = through_exe(arg)
+        let is_exe = std.text.ascii_lower_str(program).ends_with(".exe")
+        return if is_drive_path(program) {
+            .Some(.Windows(program))
+        } else if program.starts_with("/") && is_exe {
+            .Some(.Host(program))
+        } else {
+            .None
+        }
+    }
+    .None
+}
+
+/// Une ligne de commande entière dans un seul argument : elle est coupée après `.exe`.
+priv fn through_exe(arg: str) -> str {
+    let lower = std.text.ascii_lower_str(arg)
+    let from: u64 = 0
+    while (try lower.find_from(".exe", from)).ok() is .Some(at) {
+        let end = at + 4
+        if end == arg.len() || arg.byte(end) == ' ' { return arg[0..end].clone() }
+        from = end
+    }
+    arg.clone()
+}
+
+priv fn is_drive_path(path: str) -> bool {
+    path.len() > 3 && std.text.is_ascii_lower(std.text.ascii_lower(path.byte(0)))
+        && path.byte(1) == ':' && (path.byte(2) == '\\' || path.byte(2) == '/')
+}
+
+/// Où chercher sur le système hôte le fichier d'un chemin Windows, dans un préfixe Wine.
+@derive(Eq, Show)
+pub struct WinePath {
+    /// Par le lien `dosdevices/x:` du préfixe, que l'appelant résout.
+    pub via_device: str
+    /// Les correspondances habituelles : `C:` vers `drive_c`, `Z:` vers la racine.
+    pub usual: str
+}
+
+pub fn WinePath.of(windows: str, prefix: str) -> Option<WinePath> {
+    if !is_drive_path(windows) { return .None }
+    let drive = std.text.ascii_lower_str(windows[0..1].clone())
+    let rest = std.text.join(
+        [part.clone() for part in windows[3..].clone().replace("\\", "/").split("/") if !part.is_empty() && part != "."],
+        "/",
+    )
+    let device = "$prefix/dosdevices/$drive:"
+    let usual = match drive {
+        "c" => "$prefix/drive_c"
+        "z" => ""
+        _ => device.clone()
+    }
+    .Some(.{ via_device: "$device/$rest", usual: "$usual/$rest" })
+}
+
+/// Langue de l'interface, en BCP 47, d'après les variables de locale : `LANGUAGE`
+/// (liste GNU), `LC_ALL`, `LC_MESSAGES`, `LANG`. `fr_FR.UTF-8` devient `fr-FR` ; la
+/// locale `C` ne dit rien.
+pub fn locale_language() -> Option<str> needs { std.sys.Env } {
+    for name in ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"] {
+        for item in (std.sys.Env.var(name) ?? "").split(":") {
+            let locale = locale_name(item)
+            if !locale.is_empty() && !is_c_locale(locale) { return .Some(locale.replace("_", "-")) }
+        }
+    }
+    .None
+}
+
+/// `fr_FR.UTF-8@euro` → `fr_FR`.
+priv fn locale_name(value: str) -> str {
+    let end = std.text.find_byte_from(value, 0, { c => c == '.' || c == '@' }) ?? value.len()
+    value[0..end].clone()
+}
+
+priv fn is_c_locale(value: str) -> bool {
+    let name = locale_name(value)
+    name == "C" || name == "POSIX"
+}
+
+/// La personne a choisi une locale pour les dates (`LC_ALL`, puis `LC_TIME`, puis
+/// `LANG`). Faux pour la locale `C`, qui dirait dimanche sans que personne l'ait choisi.
+pub fn has_time_locale() -> bool needs { std.sys.Env } {
+    for name in ["LC_ALL", "LC_TIME", "LANG"] {
+        if std.sys.Env.var_non_empty(name) is .Some(value) { return !is_c_locale(value) }
+    }
+    false
+}
+
+/// Bureau qui suit les réglages `org.gnome.desktop.interface` : GNOME (« GNOME »,
+/// « ubuntu:GNOME », « Budgie:GNOME »…) et Pantheon. Ailleurs, le portail peut encore
+/// répondre pour `org.gnome.*`, mais avec la valeur par défaut du schéma, que
+/// personne n'a choisie.
+pub fn is_gnome() -> bool needs { std.sys.Env } {
+    (std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "").split(":").any { name =>
+        name.eq_ignore_ascii_case("gnome") || name == "Pantheon"
+    }
+}
+
+/// Format des heures d'après celui de la locale glibc (`T_FMT`) : `%r`, `%I` ou `%l`
+/// pour 12 heures, `%H`, `%k`, `%R` ou `%T` pour 24. `None` sans heure.
+pub fn hour_cycle_of_format(t_fmt: str) -> Option<tdj.HourCycle> {
+    let in_conversion = false
+    for i in 0..t_fmt.len() {
+        let c = t_fmt.byte(i)
+        if !in_conversion {
+            in_conversion = c == '%'
+            continue
+        }
+        match c {
+            'r' | 'I' | 'l' => return .Some(.H12)
+            'H' | 'k' | 'R' | 'T' => return .Some(.H24)
+            // Les modificateurs de glibc (`%-I`, `%_H`, `%EH`, `%OI`) précèdent la conversion.
+            '-' | '_' | '0' | '^' | '#' | 'E' | 'O' => {}
+            _ => { in_conversion = false }
+        }
+    }
+    .None
+}
+
+/// Premier jour de la semaine d'après la locale glibc : `_NL_TIME_WEEK_1STDAY` est une
+/// date (`19971130`, un dimanche, ou `19971201`, un lundi) et `_NL_TIME_FIRST_WEEKDAY`
+/// le rang du premier jour à partir d'elle (1 pour cette date même). Lundi pour une
+/// valeur absurde.
+pub fn glibc_first_weekday(week_1stday: u32, first_weekday: u8) -> std.time.Weekday {
+    let base = match week_1stday {
+        19971130 => 6
+        19971201 => 0
+        _ => return .Mon
+    }
+    if first_weekday < 1 || first_weekday > 7 { return .Mon }
+    let days: [std.time.Weekday; 7] = [.Mon, .Tue, .Wed, .Thu, .Fri, .Sat, .Sun]
+    days[(base + first_weekday.to_u64() - 1) % 7]
+}
+
+/// Les clés de la section `[Desktop Entry]`.
+priv fn desktop_entry(text: str) -> Vec<(str, str)> { section(text, "[Desktop Entry]") }
+
+/// Les clés d'une section d'un fichier `.ini`.
+priv fn section(text: str, title: str) -> Vec<(str, str)> {
+    let keys: Vec<(str, str)> = []
+    let inside = false
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.starts_with("[") {
+            inside = line == title
+        } else if inside && (try line.split_once("=")).ok() is .Some(pair) {
+            keys.push((pair.before.trim(), pair.after.trim()))
+        }
+    }
+    keys
+}
+
+/// État du démarrage automatique d'après le fichier `.desktop` de `~/.config/autostart` :
+/// absent, désactivé (`Hidden=true`, ou `X-GNOME-Autostart-enabled=false` des réglages
+/// de GNOME, et de même pour MATE), ou actif.
+pub fn desktop_autostart_state(entry: Option<str>) -> tdj.AutostartState {
+    let .Some(text) = entry else { return .NotRegistered }
+    let disabled = desktop_entry(text).any { pair =>
+        let (key, value) = pair
+        let switch = key.starts_with("X-") && key.ends_with("-Autostart-enabled")
+        key == "Hidden" && (value == "true" || value == "1") || switch && (value == "false" || value == "0")
+    }
+    if disabled { .DisabledByUser } else { .Enabled }
+}
+
+/// Ce que lance le fichier (`Exec`) : seule clé que l'app remet à jour, les autres (un
+/// délai ajouté par le bureau) restent celles de la personne.
+pub fn desktop_exec(entry: str) -> Option<str> {
+    for (key, value) in desktop_entry(entry) { if key == "Exec" { return .Some(value.clone()) } }
+    .None
+}
+
+/// Fichier `.desktop` qui lance l'agent à l'ouverture de session.
+pub fn autostart_entry(name: str, exe: str, args: [str]) -> str {
+    let exec = exec_arg(exe)
+    for arg in args { exec.push(" ${exec_arg(arg)}") }
+    """
+    [Desktop Entry]
+    Type=Application
+    Name=$name
+    Exec=$exec
+    TryExec=${desktop_string(exe)}
+    NoDisplay=true
+    Terminal=false
+    X-GNOME-Autostart-enabled=true
+
+    """
+}
+
+/// Fichier `.desktop` de l'AppImage dans le menu des applications. Son nom et celui de
+/// l'icône sont l'`app_id` des fenêtres : le bureau les y rattache.
+pub fn menu_entry(name: str, id: str, exe: str) -> str {
+    """
+    [Desktop Entry]
+    Type=Application
+    Name=$name
+    Exec=${exec_arg(exe)}
+    TryExec=${desktop_string(exe)}
+    Icon=$id
+    Terminal=false
+    Categories=Game;Utility;
+    StartupWMClass=$id
+
+    """
+}
+
+/// Une valeur de type chaîne : `TryExec`, sans quoi le bureau montrerait ou lancerait
+/// une app supprimée.
+priv fn desktop_string(value: str) -> str { value.replace("\\", "\\\\").replace("\n", "\\n") }
+
+/// Un argument de la clé `Exec` (spécification Desktop Entry) : entre guillemets s'il
+/// contient un caractère réservé, avec `"`, `` ` ``, `$` et `\` échappés ; puis échappé
+/// comme toute chaîne du fichier, et `%` doublé (codes de champ).
+priv fn exec_arg(arg: str) -> str {
+    let reserved = " \t\n\"'\\><~|&;$$*?#()`"
+    let bare = !arg.is_empty() && std.text.find_byte_from(arg, 0, { c => std.bytes.of_str(reserved).contains(c) }) is .None
+    let quoted = arg.clone()
+    if !bare {
+        for c in ["\\", "\"", "`", "$$"] { quoted = quoted.replace(c, "\\$c") }
+        quoted = "\"$quoted\""
+    }
+    desktop_string(quoted).replace("%", "%%")
+}
+
+/// Nom du fichier `.desktop` : `Temps de Jeu` → `temps-de-jeu.desktop`.
+pub fn desktop_file_name(name: str) -> str {
+    let stem = ""
+    for c in std.text.ascii_lower_str(name).chars() {
+        let plain = c >= 'a' && c <= 'z' || c >= '0' && c <= '9'
+        if plain { stem.push_char(c) } else { stem.push("-") }
+    }
+    "$stem.desktop"
+}
+
+/// `AnimationDurationFactor` de la section `[KDE]` de `kdeglobals` : `0` coupe les
+/// animations.
+pub fn kde_animations_off(kdeglobals: str) -> Option<bool> {
+    for (key, value) in section(kdeglobals, "[KDE]") {
+        if key == "AnimationDurationFactor" {
+            let factor: Option<f64> = try std.num.parse_f64(value)
+            return factor.map { move factor => factor == 0.0 }
+        }
+    }
+    .None
+}
+
+/// Inactivité par `ext-idle-notify-v1` : le compositeur dit seulement « plus d'action
+/// depuis `timeout` » puis « de nouveau une action ». Tant que la personne agit, la
+/// dernière action est maintenant ; après l'annonce, elle date d'un `timeout` avant, et
+/// ne bouge plus jusqu'à la reprise.
+@derive(Copy)
+pub struct IdleNotice {
+    pub timeout_ms: i64
+    priv idle_since: Option<tdj.Timestamp> = .None
+}
+
+/// Une répétition de l'annonce ne la décale pas.
+pub fn IdleNotice.idled(mut n: IdleNotice, now: tdj.Timestamp) {
+    if n.idle_since is .None { n.idle_since = .Some(.{ ms: now.ms - n.timeout_ms }) }
+}
+
+pub fn IdleNotice.resumed(mut n: IdleNotice) { n.idle_since = .None }
+
+pub fn IdleNotice.last_input(n: IdleNotice, now: tdj.Timestamp) -> tdj.Timestamp { n.idle_since ?? now }
+
+/// `args` (`/proc/<pid>/cmdline`) est la ligne de commande d'un serveur XWayland qui
+/// sert `display` (`:0`, `:0.0`, `unix:0`). Celle d'un zombie est vide.
+pub fn xwayland_serves(args: [str], display: str) -> bool {
+    let .Some(number) = display_number(display) else { return false }
+    !args.is_empty() && unix_name(args[0]) == "Xwayland" && args[1..].any({ arg => arg == ":$number" })
+}
+
+/// Le numéro d'un affichage local : `:0`, `:0.0` ou `unix:0` donnent `0`.
+pub fn display_number(display: str) -> Option<u32> {
+    let pair = display.split_once(":") catch { NotFound {} => return .None }
+    if pair.before != "" && pair.before != "unix" { return .None }
+    try std.num.parse_u32(pair.after.split(".")[0])
+}
+
+/// Parent et heure de création (en tics depuis le démarrage) de `/proc/<pid>/stat`.
+/// Le nom du programme, entre parenthèses, peut en contenir, et n'est pas forcément de
+/// l'UTF-8 (coupé à 15 octets) : les champs se comptent après la dernière.
+pub fn parent_and_start(stat: [u8]) -> Option<(u32, i64)> {
+    let text = std.text.from_utf8_lossy(stat)
+    let close = std.text.rfind(text, ")") catch { NotFound {} => return .None }
+    // Champs 4 (ppid) et 22 (starttime) de proc(5), comptés après `state` (3).
+    let fields = std.text.split_whitespace(text[close + 1..])
+    if fields.len() < 20 { return .None }
+    let parent: Option<u32> = try std.num.parse_u32(fields[1])
+    let ticks: Option<i64> = try std.num.parse_i64(fields[19])
+    .Some((parent?, ticks?))
+}
+
+/// Les codes que nomme un masque de `/sys/class/input/…/capabilities` : des mots de 64 bits
+/// en hexadécimal, le plus fort d'abord.
+fn capability_codes(mask: str) -> Vec<u16> {
+    let codes: Vec<u16> = []
+    let words = std.text.split_whitespace(mask)
+    for i in 0..words.len() {
+        let word = std.num.parse_u64_radix(words[words.len() - 1 - i], 16) ?? 0
+        for bit in 0..64u64 { if word >> bit & 1 == 1 { codes.push((i * 64 + bit).to_u16()) } }
+    }
+    codes
+}
+
+/// Une manette a des boutons de manette ou de joystick (`BTN_JOYSTICK` à `BTN_THUMBR`), et
+/// au moins un stick, donc deux axes.
+fn is_gamepad(keys: [u16], axes: [u16]) -> bool { axes.len() >= 2 && keys.any({ key => key >= 0x120 && key <= 0x13E }) }
+
+/// La place d'un axe, de -1 à 1. Autour du repos, 0 : un stick usé y dérive sans qu'on le
+/// touche.
+fn stick_position(value: i32, minimum: i32, maximum: i32) -> f64 {
+    let range = (maximum.to_i64() - minimum.to_i64()).to_f64()
+    if range <= 0.0 { return 0.0 }
+    let position = (value.to_i64() - minimum.to_i64()).to_f64() / range * 2.0 - 1.0
+    if position.abs() < 0.1 { 0.0 } else { position }
+}
+
+/// Au-delà du tremblement d'un stick tenu immobile.
+fn stick_moved(from: f64, to: f64) -> bool { (to - from).abs() >= 0.01 }

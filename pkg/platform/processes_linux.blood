@@ -1,0 +1,201 @@
+/// Les processus du compte sous Linux (research.md R4, FR-057), lus dans `/proc` et
+/// complétés pour Wine, Proton et Steam.
+///
+/// Un processus est lu une fois, à sa première apparition. Aux sondages suivants, l'inode
+/// de `/proc/<pid>` suffit : il change si le pid est réutilisé
+/// (docs/perf/boucle-de-suivi.md). Il peut aussi changer sans cela, quand le noyau vide son
+/// cache : le processus est alors relu. Le parent est donc celui de la première apparition,
+/// quand la chaîne jusqu'au `reaper` de Steam est complète.
+///
+/// Comme un gestionnaire de tâches, l'agent ne lit la ligne de commande que de deux sortes
+/// de processus :
+/// - un processus Wine, dont l'exécutable est le chargeur de Wine : le jeu Windows est dans
+///   sa ligne de commande, et son préfixe dans la variable `WINEPREFIX` ;
+/// - `reaper`, par lequel Steam lance chaque jeu, natif ou Proton : sa ligne de commande
+///   porte l'identifiant Steam (`AppId=…`), que ses descendants héritent.
+namespace tdj.platform
+
+/// Millisecondes par tic de `/proc/<pid>/stat` : `USER_HZ` vaut 100 sur x86-64 et ARM64,
+/// quel que soit `CONFIG_HZ`.
+const TICK_MS: i64 = 10
+
+/// `CLOCK_BOOTTIME`, l'horloge de ces tics : veille comprise.
+const CLOCK_BOOTTIME: i32 = 7
+
+/// `kthreadd`, parent de tous les threads du noyau.
+const KTHREADD: u32 = 2
+
+/// Assez pour la plus longue chaîne de lanceurs. Une boucle de pids réutilisés ne doit pas
+/// bloquer le sondage.
+const MAX_ANCESTORS: u64 = 64
+
+struct LinuxProcess {
+    inode: u64
+    state: LinuxOwner
+}
+
+enum LinuxOwner {
+    Ours {
+        info: tdj.ProcessInfo
+        /// L'identifiant que porte la ligne de commande de ce `reaper`.
+        reaper_of: Option<u32>
+        /// Programme Wine pas encore trouvé (ligne de commande pas encore réécrite) :
+        /// cherché de nouveau au sondage suivant.
+        wine_pending: bool
+    }
+    /// Un autre compte, ou un thread du noyau : définitif.
+    Foreign
+    /// Du compte, mais illisible pour l'instant (zombie, sortie en cours) : relu au
+    /// sondage suivant.
+    Unreadable
+}
+
+struct LinuxProcesses { known: Map<u32, LinuxProcess> = Map.new() }
+
+fn LinuxProcesses.snapshot(mut l: LinuxProcesses) -> Vec<tdj.ProcessInfo> needs { Native } {
+    // Une liste refusée n'est pas « tout s'est arrêté » : on garde ce qu'on connaissait.
+    if listed_pids() is .Some(pids) { l.refresh(pids) }
+    let ours: Vec<tdj.ProcessInfo> = []
+    l.known.for_each { _, process => if process.state is .Ours { info, .. } { ours.push(info.clone()) } }
+    ours
+}
+
+fn LinuxProcesses.refresh(mut l: LinuxProcesses, pids: [u32]) needs { Native } {
+    let me = user_id()
+    // Recalculé à chaque sondage : suit un réglage de l'heure (#144).
+    let boot = boot_time()
+    let before = std.mem.replace(mut l.known, Map.with_capacity(pids.len()))
+    for pid in pids {
+        // Disparu depuis la liste.
+        let .Some((owner, inode)) = owner_and_inode(pid) else { continue }
+        let known = before.remove(pid)
+        let state = if known is .Some(process) && process.inode == inode && !(process.state is .Unreadable) {
+            process.state.settled(pid)
+        } else if owner == me {
+            read_process(pid, boot)
+        } else {
+            LinuxOwner.Foreign
+        }
+        l.known.insert(pid, .{ inode, state })
+    }
+    let found: Vec<(u32, u32)> = []
+    l.known.for_each { pid, process =>
+        if process.state is .Ours { info, .. } && info.steam_app_id is .None && steam_ancestor(info.parent_pid, { parent => l.lineage(parent) }) is .Some(app_id) {
+            found.push((pid, app_id))
+        }
+    }
+    // Gardé : le parent lu une fois peut disparaître ensuite.
+    for (pid, app_id) in found {
+        let _ = l.known.modify(pid) { mut process =>
+            if process.state is .Ours { info, reaper_of, wine_pending } {
+                process.state = .Ours { info: .{ steam_app_id: .Some(app_id), ..info.clone() }, reaper_of, wine_pending }
+            }
+        }
+    }
+}
+
+/// Le parent d'un processus du compte, et l'identifiant Steam s'il est un `reaper`.
+fn LinuxProcesses.lineage(l: LinuxProcesses, pid: u32) -> Option<(Option<u32>, Option<u32>)> {
+    if l.known.get_view(pid) is .Some(process) && process.state is .Ours { info, reaper_of, .. } { .Some((info.parent_pid, reaper_of)) } else { .None }
+}
+
+/// L'identifiant Steam du plus proche `reaper` parmi les ancêtres. `lineage` donne le
+/// parent d'un pid, et l'identifiant qu'il porte.
+fn steam_ancestor(parent: Option<u32>, lineage: |u32| -> Option<(Option<u32>, Option<u32>)>) -> Option<u32> {
+    let next = parent
+    for _ in 0..MAX_ANCESTORS {
+        let (grandparent, app_id) = lineage(next?)?
+        if app_id is .Some(_) { return app_id }
+        next = grandparent
+    }
+    .None
+}
+
+fn LinuxOwner.settled(s: LinuxOwner, pid: u32) -> LinuxOwner needs { Native } {
+    if s is .Ours { info, wine_pending: true, .. } { with_wine_program(info, pid) } else { s.clone() }
+}
+
+/// Ce que montre un gestionnaire de tâches (FR-041) : l'exécutable, le parent et l'heure
+/// de création.
+fn read_process(pid: u32, boot: Option<tdj.Timestamp>) -> LinuxOwner needs { Native } {
+    let .Some((parent, ticks)) = parent_and_start(std.sys.Fs.read("/proc/$pid/stat") ?? []) else { return .Unreadable }
+    // Les threads du noyau n'auront jamais d'exécutable : un agent lancé en root ne les
+    // relit pas.
+    if pid == KTHREADD || parent == KTHREADD { return .Foreign }
+    let exe_path = std.sys.Fs.read_link("/proc/$pid/exe") ?? return .Unreadable
+    let info = tdj.ProcessInfo {
+        pid
+        parent_pid: if parent == 0 { .None } else { .Some(parent) }
+        exe_path
+        started_at: boot.map({ move boot => started_at(boot, ticks) })
+        steam_app_id: .None
+        runs_under_wine: is_wine_loader(exe_path)
+    }
+    if info.runs_under_wine { return with_wine_program(info, pid) }
+    let reaper_of: Option<u32> = if is_steam_reaper(info.exe_path) { tdj.steam_app_id_from_cmdline(command_line(pid)) } else { .None }
+    .Ours { info, reaper_of, wine_pending: false }
+}
+
+fn with_wine_program(info: tdj.ProcessInfo, pid: u32) -> LinuxOwner needs { Native } {
+    match wine_program(pid) {
+        .Some(exe_path) => .Ours { info: .{ exe_path, ..info }, reaper_of: .None, wine_pending: false }
+        .None => .Ours { info: info.clone(), reaper_of: .None, wine_pending: true }
+    }
+}
+
+/// L'exécutable du programme Wine, sur l'hôte.
+fn wine_program(pid: u32) -> Option<str> needs { Native } {
+    let path = match WineProgram.of(command_line(pid))? {
+        .Host(path) => path
+        .Windows(windows) => {
+            let prefix = wine_prefix(pid) ?? tdj.join_path(home() ?? return .None, ".wine")
+            let path = WinePath.of(windows, prefix)?
+            if std.sys.Fs.exists(path.via_device) ?? false { path.via_device } else { path.usual }
+        }
+    }
+    .Some(std.sys.Fs.resolve(path) ?? path)
+}
+
+/// `WINEPREFIX` d'un processus Wine (Proton le règle toujours) : seule variable lue.
+fn wine_prefix(pid: u32) -> Option<str> needs { Native } {
+    for variable in zero_separated("/proc/$pid/environ") {
+        let prefix = variable.strip_prefix("WINEPREFIX=") ?? continue
+        if !prefix.is_empty() { return .Some(prefix) }
+    }
+    .None
+}
+
+fn command_line(pid: u32) -> Vec<str> needs { Native } { zero_separated("/proc/$pid/cmdline") }
+
+fn zero_separated(path: str) -> Vec<str> needs { Native } {
+    [part.clone() for part in std.text.from_utf8_lossy(std.sys.Fs.read(path) ?? []).split("\0") if !part.is_empty()]
+}
+
+/// Les pids que liste `/proc`.
+fn listed_pids() -> Option<Vec<u32>> needs { Native } {
+    let entries: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list("/proc")
+    let pids: Vec<u32> = []
+    for entry in entries? { pids.push(std.num.parse_u32(entry.name) ?? continue) }
+    .Some(pids)
+}
+
+fn user_id() -> u32 needs { Linux } { if std.os.target() is .Linux { Linux.user_id() } else { 0 } }
+
+/// Le compte d'un processus et l'inode de son dossier.
+fn owner_and_inode(pid: u32) -> Option<(u32, u64)> needs { Native } {
+    if !(std.os.target() is .Linux) { return .None }
+    let stat = std.sys.zero_stat()
+    if Linux.lstat(std.bytes.of_str("/proc/$pid\0"), mut stat) != 0 { return .None }
+    .Some((std.sys.stat_uid(stat), std.sys.stat_ino(stat)))
+}
+
+/// Le démarrage de la machine à l'heure murale : `btime` de `/proc/stat`, mais à la
+/// milliseconde.
+fn boot_time() -> Option<tdj.Timestamp> needs { Native } {
+    if !(std.os.target() is .Linux) { return .None }
+    let since = std.os.Timespec { sec: 0, nsec: 0 }
+    if Linux.clock(CLOCK_BOOTTIME, mut since) != 0 { return .None }
+    .Some(.{ ms: tdj.now().ms - since.sec * 1_000 - since.nsec / 1_000_000 })
+}
+
+fn started_at(boot: tdj.Timestamp, ticks: i64) -> tdj.Timestamp { .{ ms: boot.ms + ticks * TICK_MS } }

@@ -1,0 +1,23 @@
+/// Les réglages régionaux sous macOS : langue préférée, premier jour de la semaine
+/// (FR-054), format de l'heure et mouvement réduit.
+namespace tdj.platform
+
+fn mac_regional() -> tdj.RegionalSettings needs { Native } {
+    let settings = tdj.RegionalSettings {}
+    if !(std.os.target() is .MacOs) { return settings }
+    let pool = Mac.pool_push()
+    defer Mac.pool_pop(pool)
+    let languages = Mac.languages(Mac.locale_class())
+    if Mac.count(languages) > 0 && mac_text(Mac.at(languages, 0)) is .Some(language) { settings.language = language }
+    settings.first_weekday = mac_first_weekday(Mac.first_weekday(Mac.calendar(Mac.calendar_class())))
+    if mac_hour_cycle() is .Some(cycle) { settings.hour_cycle = cycle }
+    settings.reduce_motion = Mac.reduce_motion(Mac.workspace(Mac.workspace_class()))
+    settings
+}
+
+/// « j » : l'heure dans le cycle que la personne préfère, « Heure sur 24 heures » compris.
+fn mac_hour_cycle() -> Option<tdj.HourCycle> needs { Mac } {
+    if !(std.os.target() is .MacOs) { return .None }
+    let format = Mac.date_format(Mac.date_format_class(), mac_string("j"), 0, Mac.locale(Mac.locale_class()))?
+    tdj.HourCycle.of_pattern(mac_text(format)?)
+}

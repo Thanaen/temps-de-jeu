@@ -1,0 +1,240 @@
+/// Le popover au clic sur l'icône (T049), sous Windows et macOS : l'agent lance
+/// `temps-de-jeu --popover` près de l'icône et lui tient l'entrée standard ouverte. Un second
+/// clic la ferme, ce qui ferme le popover.
+///
+/// Le popover écrit `tdj.platform.SHOWN` quand il est à l'écran : l'agent mesure ainsi son
+/// délai d'apparition. Deux ouvertures de suite au-delà de `SLOW_MS`, ou ratées, et le clic
+/// principal montre le menu natif à la place (research.md R2). Une heure plus tard, le popover
+/// a une nouvelle chance : la lenteur venait peut-être d'une sortie de veille ou d'un antivirus.
+namespace tdj.agent
+
+/// Délai d'apparition acceptable (research.md R2).
+priv const SLOW_MS: i64 = 300
+/// Durée du repli sur le menu natif, comptée depuis la dernière ouverture lente ou ratée.
+priv const RETRY_AFTER_MS: i64 = 60 * 60_000
+/// Un clic qui suit de si près l'ouverture ou la fermeture du popover en fait partie : le
+/// second relâcher d'un double-clic, ou le clic qui lui a retiré le focus (sous Windows,
+/// appuyer sur la barre des tâches le fait avant que le clic n'arrive à l'agent).
+priv const SAME_CLICK_MS: i64 = 500
+/// Entre deux regards sur un popover ouvert.
+priv const FOLLOW_NS: u64 = 25_000_000
+
+/// Ce que le fil qui suit un popover rapporte. Les heures sont à l'horloge monotone.
+@derive(Copy, Eq, Show)
+enum PopoverReport {
+    /// À l'écran depuis `at`, `after_ms` après son lancement.
+    Shown { id: u64, after_ms: i64, at: i64 }
+    /// Fermé, en ayant été à l'écran ou non.
+    Exited { id: u64, at: i64, shown: bool }
+}
+
+/// Ce que fait un clic sur l'icône.
+@derive(Copy, Eq, Show)
+enum IconClick { Open { id: u64 }, Close, Nothing }
+
+@derive(Copy, Eq, Show)
+priv enum LastPopover { None, Open { id: u64, at: i64 }, Closed { at: i64 } }
+
+/// Une ouverture au-delà de `SLOW_MS`, notée au journal : le seul délai mesuré sur le matériel
+/// des utilisateurs (docs/perf/popover.md).
+@derive(Copy, Eq, Show)
+enum SlowPopover { Late { after_ms: i64 }, NeverShown }
+
+/// Comment s'ouvrent les derniers popovers.
+@derive(Copy, Eq, Show)
+priv enum PopoverSpeed {
+    Quick
+    /// Une ouverture lente ou ratée : elle peut venir d'un disque encore froid, le popover
+    /// reste.
+    OneSlow
+    /// Deux de suite ou plus : le menu natif remplace le popover pendant `RETRY_AFTER_MS`
+    /// depuis `since`, la dernière.
+    Native { since: i64 }
+}
+
+priv fn PopoverSpeed.after_slow(s: PopoverSpeed, at: i64) -> PopoverSpeed {
+    match s {
+        .Quick => .OneSlow
+        .OneSlow | .Native { .. } => .Native { since: at }
+    }
+}
+
+/// Ce que décident chaque clic et chaque rapport, sans processus.
+@derive(Copy)
+struct Popovers { last: LastPopover = .None, next: u64 = 0, speed: PopoverSpeed = .Quick }
+
+fn Popovers.click(mut p: Popovers, now: i64) -> IconClick {
+    match p.last {
+        .Open { at, .. } | .Closed { at } if now - at < SAME_CLICK_MS => .Nothing
+        .Open { .. } => {
+            p.last = .Closed { at: now }
+            .Close
+        }
+        .None | .Closed { .. } => {
+            let id = p.next
+            p.next += 1
+            p.last = .Open { id, at: now }
+            .Open { id }
+        }
+    }
+}
+
+/// Rend l'ouverture lente que le rapport révèle.
+fn Popovers.report(mut p: Popovers, report: PopoverReport) -> Option<SlowPopover> {
+    match report {
+        .Shown { after_ms, at, .. } => {
+            if after_ms <= SLOW_MS {
+                p.speed = .Quick
+                return .None
+            }
+            p.speed = p.speed.after_slow(at)
+            .Some(.Late { after_ms })
+        }
+        .Exited { id, at, shown } => {
+            if p.last is .Open { id: open, .. } && open == id { p.last = .Closed { at } }
+            // Fermé sans jamais être à l'écran : planté, ou trop lent.
+            if shown { return .None }
+            p.speed = p.speed.after_slow(at)
+            .Some(.NeverShown)
+        }
+    }
+}
+
+/// Le clic principal doit montrer le menu natif à `now`.
+fn Popovers.native(p: Popovers, now: i64) -> bool { p.speed is .Native { since } && now - since < RETRY_AFTER_MS }
+
+/// L'état, et de quoi lancer et fermer.
+linear struct PopoverLauncher {
+    /// L'exécutable de l'app ; sans lui, chaque ouverture rate.
+    exe: Option<str>
+    outbox: std.sync.Sink<Message>
+    state: Popovers = .{}
+    /// Dit au fil du dernier popover de le fermer.
+    closing: Option<std.sync.Shared<std.sync.Atomic<bool>>> = .None
+    threads: Vec<std.sys.Thread<()>> = []
+}
+
+/// Ce que l'ouverture d'un popover demande.
+bundle Launch = { tdj.platform.Calls, std.sys.Env, std.sys.Process, std.sys.Threads, std.sys.Clock, Journal }
+
+/// Voir `Popovers.native`. Sans exécutable connu, chaque ouverture raterait : le menu natif
+/// d'emblée.
+fn PopoverLauncher.native(l: PopoverLauncher) -> bool needs { std.sys.Clock } {
+    l.exe is .None || l.state.native(tdj.mono_ms())
+}
+
+/// Ouvre ou ferme le popover au clic.
+fn PopoverLauncher.click(mut l: PopoverLauncher, args: tdj.platform.PopoverArgs) needs { Launch } {
+    match l.state.click(tdj.mono_ms()) {
+        .Nothing => ()
+        .Close => l.close()
+        .Open { id } => if !l.open(id, args) {
+            // Déjà noté au journal, avec sa cause.
+            let _ = l.state.report(.Exited { id, at: tdj.mono_ms(), shown: false })
+        }
+    }
+}
+
+fn PopoverLauncher.report(mut l: PopoverLauncher, report: PopoverReport) needs { Journal } {
+    match l.state.report(report) {
+        .None => ()
+        .Some(.Late { after_ms }) => Journal.report("popover à l'écran en $after_ms ms (seuil $SLOW_MS ms)")
+        .Some(.NeverShown) => Journal.report("popover fermé sans être venu à l'écran")
+    }
+}
+
+fn PopoverLauncher.close(mut l: PopoverLauncher) {
+    close_popover(l.closing.take())
+}
+
+priv fn close_popover(move closing: Option<std.sync.Shared<std.sync.Atomic<bool>>>) {
+    let .Some(flag) = move closing else { return }
+    flag.with { f => f.store(true, .Release) }
+    flag.release()
+}
+
+priv fn PopoverLauncher.open(mut l: PopoverLauncher, id: u64, args: tdj.platform.PopoverArgs) -> bool needs { Launch } {
+    let .Some(exe) = l.exe else {
+        Journal.report("ouverture du popover : exécutable de l'app inconnu")
+        return false
+    }
+    // Hors du groupe de l'agent : l'app ouverte depuis le popover lui survit.
+    let options = std.sys.SpawnOptions { stderr: .Null, own_group: false, ..std.sys.SpawnOptions.piped() }
+    let started = tdj.mono_ms()
+    let child = std.sys.spawn_io(std.sys.Command { args: args.to_args(), ..std.sys.command(exe) }, options) catch { e => {
+        Journal.report("ouverture du popover : $e")
+        return false
+    } }
+    tdj.platform.allow_foreground(child.pid())
+    let closing = std.sync.Shared.new(std.sync.Atomic.new(false))
+    let follower = Follower { id, child, started, closing: closing.share(), outbox: l.outbox.share() }
+    match std.sys.Thread.spawn(follower, { move work => work.run() }) {
+        .Ok(thread) => {
+            close_popover(std.mem.replace(mut l.closing, .Some(move closing)))
+            l.threads.push(move thread)
+            true
+        }
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, error } = move refused
+            Journal.report("ouverture du popover : $error")
+            arg.release()
+            closing.release()
+            false
+        }
+    }
+}
+
+/// Ferme le popover ouvert et attend sa fin.
+fn PopoverLauncher.finish(move l: PopoverLauncher) {
+    let PopoverLauncher { exe: _, outbox, state: _, closing, threads } = move l
+    close_popover(move closing)
+    threads.drain_with { move thread => thread.join() }
+    outbox.release()
+}
+
+/// Suit un popover, de son lancement à sa fin.
+priv linear struct Follower {
+    id: u64
+    child: std.sys.IoChild
+    started: i64
+    closing: std.sync.Shared<std.sync.Atomic<bool>>
+    outbox: std.sync.Sink<Message>
+}
+
+priv fn Follower.run(move f: Follower) needs { std.sys.Process, std.sys.Clock } {
+    let shown = f.wait_shown()
+    if shown {
+        let at = tdj.mono_ms()
+        let _ = f.outbox.send(.Popover(.Shown { id: f.id, after_ms: at - f.started, at }))
+    }
+    // Ce qu'il écrit encore est lu : un tube plein ou fermé ferait échouer son écriture.
+    while (f.child.wait_within(FOLLOW_NS) catch { std.sys.IoError { .. } => .Some(.Unknown) }) is .None { f.obey() }
+    let _ = f.outbox.send(.Popover(.Exited { id: f.id, at: tdj.mono_ms(), shown }))
+    f.release()
+}
+
+/// Attend sa première ligne : vrai si elle dit qu'il est à l'écran.
+priv fn Follower.wait_shown(mut f: Follower) -> bool needs { std.sys.Process } {
+    let said = std.bytes.Bytes.new()
+    loop {
+        f.obey()
+        let read = f.child.read_stdout_within(mut said, FOLLOW_NS) catch { std.sys.IoError { kind, .. } => {
+            if kind is .TimedOut { continue }
+            return false
+        } }
+        if said.view_of().any({ b => b == '\n' }) { return said.into_str_lossy().trim_end() == tdj.platform.SHOWN }
+        if read == 0 { return false }
+    }
+}
+
+/// Fermer son entrée ferme le popover.
+priv fn Follower.obey(mut f: Follower) needs { std.sys.Process } {
+    if f.closing.with({ flag => flag.load(.Acquire) }) { f.child.close_stdin() }
+}
+
+priv fn Follower.release(move f: Follower) needs { std.sys.Process } {
+    let Follower { id: _, child, started: _, closing, outbox } = move f
+    child.abort()
+    closing.release()
+    outbox.release()
+}

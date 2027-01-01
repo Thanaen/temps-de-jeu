@@ -1,0 +1,16 @@
+/// La colonne d'un écran : centrée, à la marge de la page, jamais plus large que la mesure.
+namespace tdj.ui.kit
+
+/// `top` et `bottom` : ce qui la sépare du haut et du bas de la zone qui défile.
+@inline
+pub fn page_column<Msg>(mut v: ui.View<Msg>, top: f32, bottom: f32, gap: f32, body: |mut ui.View<Msg>| -> ()) {
+    v.row("center", ui.Box { justify: .Center }) { mut v =>
+        let pad = ui.Insets { left: tdj.ui.theme.SIZE_PAGE_MARGIN, top, right: tdj.ui.theme.SIZE_PAGE_MARGIN, bottom }
+        v.col("page", ui.Box { max_w: tdj.ui.theme.SIZE_CONTENT_MAX_WIDTH, pad, gap }) { mut v => body(mut v) }
+    }
+}
+
+/// La largeur de ce que contient `page_column`.
+pub fn page_width<Msg>(mut v: ui.View<Msg>) -> f32 {
+    std.num.min(v.width(), tdj.ui.theme.SIZE_CONTENT_MAX_WIDTH) - 2.0 * tdj.ui.theme.SIZE_PAGE_MARGIN
+}

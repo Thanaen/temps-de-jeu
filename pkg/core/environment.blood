@@ -1,0 +1,34 @@
+/// Les variables d'environnement que plusieurs fils lisent. La bibliothèque standard ne laisse
+/// pas passer `std.sys.Env` d'un fil à l'autre : ce service le peut, et `Inherited` le rend au
+/// code qui demande `std.sys.Env`.
+namespace tdj
+
+pub shareable service Environment {
+    fn variable(name: str) -> Option<str>
+    fn entries() -> Vec<std.sys.EnvEntryBytes>
+}
+
+/// Lues au départ : rien dans l'app ne les change ensuite.
+pub layer Environment.Of(variables: std.sys.EnvMap): Environment {
+    fn variable(name: str) -> Option<str> { variables.get(name) }
+    fn entries() -> Vec<std.sys.EnvEntryBytes> { variables.entries_bytes() }
+}
+
+/// Celles du processus, pour `Environment.Of`.
+pub fn own_environment() -> std.sys.EnvMap needs { std.sys.Env } {
+    std.sys.EnvMap.from_entries_in(std.sys.EnvCase.host(), std.sys.Env.vars_bytes()) ?? std.sys.EnvMap.empty()
+}
+
+/// Les variables seules : ni les arguments du programme, ni le nom de la machine.
+pub layer Inherited: std.sys.Env needs { Environment } {
+    fn var(name: str) -> Option<str> { Environment.variable(name) }
+    fn var_bytes(name: str) -> Option<std.bytes.Bytes> {
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str(Environment.variable(name)?)
+        .Some(bytes)
+    }
+    fn vars_bytes() -> Vec<std.sys.EnvEntryBytes> { Environment.entries() }
+    fn arg(_i: u64) -> Option<str> { .None }
+    fn arg_bytes(_i: u64) -> Option<std.bytes.Bytes> { .None }
+    fn hostname() -> str fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSYS, "") }
+}

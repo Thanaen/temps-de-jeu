@@ -1,0 +1,9 @@
+/// Temps de Jeu : le cœur et ses frontières dans `pkg/`, l'exécutable dans `app/`.
+Workspace {
+    toolchain: "0.0.28"
+    members: ["pkg/*", "pkg/ui/logic", "pkg/ui/gallery", "app", "app/perso"]
+    grants: [
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+    ]
+}

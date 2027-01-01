@@ -1,0 +1,26 @@
+/// « Envoyer un retour » (docs/perso.md) : ce que les réglages en voient. L'exécutable
+/// public fournit `Feedback.Absent` ; seul celui du mainteneur (`app/perso`) fournit
+/// `tdj.perso.Mailbox` et lie le code qui envoie.
+namespace tdj.platform
+
+/// Formats d'image qu'une issue GitHub affiche.
+@derive(Copy, Eq, Show)
+pub enum FeedbackFormat { Png, Jpeg, Gif, Webp }
+
+/// Une capture d'écran jointe à un retour.
+@derive(Eq, Show)
+pub struct FeedbackImage { pub format: FeedbackFormat, pub bytes: Vec<u8> }
+
+pub shareable service Feedback {
+    /// Le build perso est installé : les réglages montrent le champ.
+    fn available() -> bool
+    /// Pose le retour dans la boîte que l'agent vide.
+    fn deposit(text: str, images: [FeedbackImage]) -> () fails { std.sys.IoError }
+}
+
+pub layer Feedback.Absent: Feedback {
+    fn available() -> bool { false }
+    fn deposit(_text: str, _images: [FeedbackImage]) -> () fails { std.sys.IoError } {
+        fail std.sys.IoError { path: "", kind: .NotFound }
+    }
+}

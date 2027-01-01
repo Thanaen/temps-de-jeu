@@ -1,0 +1,121 @@
+/// Ce que plusieurs écrans disent : onglets, listes, durées lues, messages.
+namespace tdj.ui.logic
+
+pub fn Texts.app_name(t: Texts) -> str { match t.lang { .Fr | .En => "Temps de Jeu" } }
+
+pub fn Texts.nav_label(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Navigation principale"
+        .En => "Main navigation"
+    }
+}
+
+pub fn Texts.tab_home(t: Texts) -> str { match t.lang { .Fr => "Accueil", .En => "Home" } }
+pub fn Texts.tab_history(t: Texts) -> str { match t.lang { .Fr => "Historique", .En => "History" } }
+pub fn Texts.tab_games(t: Texts) -> str { match t.lang { .Fr => "Jeux", .En => "Games" } }
+pub fn Texts.tab_settings(t: Texts) -> str { match t.lang { .Fr => "Réglages", .En => "Settings" } }
+pub fn Texts.message_undo(t: Texts) -> str { match t.lang { .Fr => "Annuler", .En => "Undo" } }
+
+/// Dès que plusieurs actions sont dans le délai.
+pub fn Texts.message_undo_all(t: Texts) -> str { match t.lang { .Fr => "Tout annuler", .En => "Undo all" } }
+
+pub fn Texts.named_duration(t: Texts, name: str, duration: str) -> str {
+    match t.lang {
+        .Fr => "${name}\u{a0}: $duration"
+        .En => "$name: $duration"
+    }
+}
+
+fn Texts.list_and(t: Texts, items: str, last: str) -> str {
+    match t.lang {
+        .Fr => "$items et $last"
+        .En => "$items and $last"
+    }
+}
+
+fn Texts.list_next(t: Texts, items: str, next: str) -> str {
+    match t.lang {
+        .Fr => "${items}\u{a0}; $next"
+        .En => "$items; $next"
+    }
+}
+
+/// Le seul mot d'une durée écrite : « moins de » 1 « min ».
+fn Texts.duration_less_than(t: Texts) -> str { match t.lang { .Fr => "moins de", .En => "less than" } }
+
+fn Texts.duration_spoken_under_minute(t: Texts) -> str {
+    match t.lang {
+        .Fr => "moins d’une minute"
+        .En => "less than a minute"
+    }
+}
+
+fn Texts.hours(t: Texts, n: u64) -> str {
+    match (t.lang, t.plural(n)) {
+        (.Fr, .One) => "${t.number(n)}\u{a0}heure"
+        (.Fr, .Other) => "${t.number(n)}\u{a0}heures"
+        (.En, .One) => "${t.number(n)}\u{a0}hour"
+        (.En, .Other) => "${t.number(n)}\u{a0}hours"
+    }
+}
+
+fn Texts.minutes(t: Texts, n: u64) -> str {
+    match (t.lang, t.plural(n)) {
+        (.Fr, .One) => "${t.number(n)}\u{a0}minute"
+        (.Fr, .Other) => "${t.number(n)}\u{a0}minutes"
+        (.En, .One) => "${t.number(n)}\u{a0}minute"
+        (.En, .Other) => "${t.number(n)}\u{a0}minutes"
+    }
+}
+
+pub fn Texts.signal_degraded(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Mesure moins fine sur ce système"
+        .En => "Less precise measurement on this system"
+    }
+}
+
+pub fn Texts.signal_degraded_tip(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Ce système n’indique pas quelle fenêtre est au premier plan. Le temps compte tant que le jeu tourne, hors périodes d’inactivité."
+        .En => "This system doesn't report which window is in front. Time counts while the game is running, except when idle."
+    }
+}
+
+pub fn Texts.signal_autostart(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Lancement au démarrage désactivé"
+        .En => "Launch at startup turned off"
+    }
+}
+
+pub fn Texts.signal_update(t: Texts, version: str) -> str {
+    match t.lang {
+        .Fr => "Version\u{a0}${version}\u{a0}disponible"
+        .En => "Version\u{a0}$version available"
+    }
+}
+
+/// Le bouton qui prend la place de `signal_update` une fois la version téléchargée.
+pub fn Texts.update_install(t: Texts, version: str) -> str {
+    match t.lang {
+        .Fr => "Installer la version\u{a0}$version"
+        .En => "Install version\u{a0}$version"
+    }
+}
+
+pub fn Texts.update_refused(t: Texts) -> str {
+    match t.lang {
+        .Fr => "La mise à jour n’a pas pu s’installer. La version actuelle continue de fonctionner."
+        .En => "The update couldn’t be installed. The current version still works."
+    }
+}
+
+pub fn Texts.unrecognized_programs(t: Texts, n: u64) -> str {
+    match (t.lang, t.plural(n)) {
+        (.Fr, .One) => "${t.number(n)}\u{a0}programme non reconnu"
+        (.Fr, .Other) => "${t.number(n)}\u{a0}programmes non reconnus"
+        (.En, .One) => "${t.number(n)}\u{a0}unrecognized program"
+        (.En, .Other) => "${t.number(n)}\u{a0}unrecognized programs"
+    }
+}

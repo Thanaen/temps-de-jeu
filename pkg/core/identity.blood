@@ -1,0 +1,92 @@
+/// Identité des programmes et des titres (FR-003).
+///
+/// Un même titre peut arriver par plusieurs sources : Steam et le catalogue embarqué,
+/// GOG et Heroic, deux exécutables du même jeu. Il est regroupé sous un seul jeu par
+/// l'identifiant de la source quand il est connu (`game_source`), sinon par son nom
+/// normalisé.
+namespace tdj
+
+/// Le titre auquel rattacher un jeu reconnu, et la source qui l'a reconnu.
+@derive(Eq, Show)
+pub struct Title {
+    pub name: str
+    pub source: SourceKind
+    /// Identifiant chez la source (`game_source.external_id`).
+    pub external_id: str
+}
+
+/// Règle de détection qui correspond à la source (`session.detection`).
+pub fn Title.detection(t: Title) -> Detection {
+    match t.source {
+        .Launcher(launcher) => .Launcher(launcher)
+        .Catalog => .Catalog
+        .Emulator => .Emulator
+        .Manual => .User
+    }
+}
+
+/// Nom réduit pour comparer deux titres : minuscules, sans ™ ® © ni apostrophes, la
+/// ponctuation remplacée par des espaces, les espaces resserrés. « ELDEN RING™ » et
+/// « Elden Ring » donnent tous deux `elden ring`.
+pub fn normalize_name(name: str) -> str {
+    let out = std.text.with_capacity(name.len())
+    let pending_space = false
+    for c in name.chars() {
+        match c {
+            '™' | '®' | '©' | '\'' | '’' => ()
+            _ if std.text.is_alphanumeric(c) => {
+                if pending_space && !out.is_empty() { out.push(" ") }
+                pending_space = false
+                out.push_char(std.text.lower_char(c))
+            }
+            _ => { pending_space = true }
+        }
+    }
+    out
+}
+
+/// Clé de reconnaissance d'un programme (`program.identity`).
+///
+/// `steam:<appid>` quand Steam le donne : tous les processus d'un jeu Steam (Proton
+/// compris) sont alors un seul programme. Les outils de Steam et de Wine qui portent le
+/// même identifiant (règle 5) gardent leur chemin, pour ne jamais hériter de l'état du
+/// jeu. Sinon, la forme stable du chemin de l'exécutable (`ExePath.identity`).
+pub fn program_identity(process: ProcessInfo, lists: Lists) -> str {
+    let exe = ExePath.parse(process.exe_path)
+    match process.steam_app_id {
+        .Some(app_id) if !lists.excludes(exe) => "steam:$app_id"
+        _ => exe.identity()
+    }
+}
+
+/// Ce par quoi une source désigne un jeu (`game_source`).
+@derive(Eq, Show)
+pub struct GameSource { pub kind: SourceKind, pub external_id: str }
+
+/// Un jeu déjà en base, avec ses sources.
+@derive(Eq, Show)
+pub struct KnownGame {
+    pub id: GameId
+    pub name: str
+    pub sources: Vec<GameSource>
+}
+
+/// Le jeu existant auquel rattacher `title`, s'il y en a un : même source et même
+/// identifiant d'abord, sinon même nom normalisé. Le nom ne réunit pas deux titres
+/// qu'une même source distingue (Prey de 2006 et de 2017 sur Steam), ni un nom vide une
+/// fois normalisé.
+pub fn find_game(title: Title, known: [KnownGame]) -> Option<GameId> {
+    for game in known {
+        if game.sources.any({ s => s.kind == title.source && s.external_id == title.external_id }) {
+            return .Some(game.id)
+        }
+    }
+    let name = normalize_name(title.name)
+    if name.is_empty() { return .None }
+    for game in known {
+        if !game.sources.any({ s => s.kind == title.source }) && normalize_name(game.name) == name {
+            return .Some(game.id)
+        }
+    }
+    .None
+}

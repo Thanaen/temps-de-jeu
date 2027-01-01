@@ -1,0 +1,96 @@
+/// Un faux relais sur 127.0.0.1 : chaque requête reçoit la réponse de la route de
+/// même chemin, sinon 404.
+namespace tdj.net
+
+priv struct Route {
+    path: str
+    answer: Vec<u8>
+}
+
+/// Une requête reçue : sa première ligne, puis ses en-têtes.
+priv struct Asked {
+    line: str
+    headers: Vec<(str, str)>
+}
+
+priv layer Loopback = {
+    std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, http.LiteralLookup,
+    tls.awslc.Sys, tls.awslc.Live, std.sys.TlsRoots.Empty,
+}
+
+priv fn reply(status: str, headers: [(str, str)], body: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes("HTTP/1.1 $status\r\n")
+    for (name, value) in headers { out.push_bytes("$name: $value\r\n") }
+    out.push_bytes("Content-Length: ${body.len()}\r\nConnection: close\r\n\r\n")
+    out.push_bytes(body)
+    out
+}
+
+priv fn bare(status: str) -> Vec<u8> { reply(status, [], b"") }
+
+priv fn json(body: str) -> Vec<u8> { reply("200 OK", [("Content-Type", "application/json")], body) }
+
+/// Le résultat de `act`, qui reçoit l'adresse d'un faux relais, et ce que ce relais a
+/// reçu.
+priv fn with_relay<R>(routes: Vec<Route>, act: |str| -> R from { act }) -> (R, Vec<Asked>)
+    needs { Loopback } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+    defer std.sys.Net.close_quiet(move listener)
+    let base = "http://127.0.0.1:${std.sys.Net.local_port(listener)?}/"
+    let over = std.sync.Atomic.new(false)
+    scope {
+        let relay = fork { serve(listener, routes, over) }
+        let result = act(base)
+        over.store(true, .Release)
+        (result, std.tasks.Task.join_ok(move relay))
+    }
+}
+
+priv fn lines(asked: [Asked]) -> Vec<str> { [one.line.clone() for one in asked] }
+
+priv fn header_names(asked: Asked) -> Vec<str> {
+    let names = [name.clone() for (name, _) in asked.headers]
+    names.sort()
+    names
+}
+
+priv fn serve(listener: std.os.Fd, routes: Vec<Route>, over: std.sync.Atomic<bool>) -> Vec<Asked>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
+    let seen: Vec<Asked> = []
+    std.sys.Net.set_nonblocking(listener, true) ?? return seen
+    while !over.load(.Acquire) {
+        match try std.sys.Net.accept_nonblocking(listener) {
+            .Ok(fd) => {
+                let asked: Option<Asked> = try answer(move fd, routes)
+                if asked is .Some(asked) { seen.push(asked) }
+            }
+            .Err(_) => std.sys.Clock.sleep(std.time.millis(1))
+        }
+    }
+    seen
+}
+
+priv fn answer(move fd: std.os.Fd, routes: Vec<Route>) -> Asked
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
+    let socket = http.Socket.from_fd(move fd)?
+    let until = http.read_deadline(std.sys.Clock.now(), 5_000)
+    defer socket.close_before(until)
+    let line = socket.read_line_str(4096, until)? ?? ""
+    let headers: Vec<(str, str)> = []
+    while socket.read_line_str(4096, until)? is .Some(header) && !header.is_empty() {
+        let named: Option<std.text.Pair> = try header.split_once(": ")
+        if named is .Some(pair) { headers.push((pair.before.lower(), pair.after)) }
+    }
+    let path = line.split(" ").get(1) ?? ""
+    let found = routes.find { route => route.path == path }
+    socket.write_all(if found is .Some(route) { route.answer } else { bare("404 Not Found") }, until)?
+    Asked { line, headers }
+}
+
+/// Un port local où personne n'écoute.
+priv fn unused_port() -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.local_port(listener)?
+}

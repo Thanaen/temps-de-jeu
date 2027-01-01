@@ -1,0 +1,51 @@
+/// La fermeture de la session Windows, annoncée à une fenêtre qui ne se montre jamais.
+///
+/// `WM_ENDSESSION` ne va qu'aux fenêtres de premier niveau : une fenêtre de messages ne la reçoit
+/// pas. Celle-ci a son fil, pour répondre même quand le menu de l'icône tient le fil principal.
+namespace tdj.platform
+
+const WM_ENDSESSION: u32 = 0x16
+const HIDDEN_POPUP: u32 = 0x8000_0000
+/// `GWLP_WNDPROC` et `GWLP_USERDATA`.
+const WINDOW_PROCEDURE: i32 = -4
+const WINDOW_DATA: i32 = -21
+/// La fenêtre ne fait qu'attendre.
+const WATCH_STACK: u64 = 65_536
+
+/// L'événement que l'annonce signale, et le fil de la fenêtre.
+fn watch_for_end() -> (u64, std.sys.Thread<()>) needs { Win32, std.sys.Threads } fails { std.sys.IoError } {
+    let ending = windows_bell()?
+    match std.sys.Thread.spawn(ending, .{ stack_bytes: .Some(WATCH_STACK) }, { move ending => hold_window(ending) }) {
+        .Ok(thread) => (ending, move thread)
+        .Err(refused) => fail refused.error
+    }
+}
+
+fn wait_for_end(ending: u64) -> bool needs { Win32 } {
+    if !(std.os.target() is .Windows) { return false }
+    Win32.wait(ending, 0xFFFF_FFFF) == 0
+}
+
+fn hold_window(ending: u64) needs { Win32 } {
+    if !(std.os.target() is .Windows) { return }
+    let window = Win32.create_window(0, wide("Static"), wide("Temps de Jeu"), HIDDEN_POPUP, 0, 0, 0, 0, 0, 0, 0, 0)
+    if window == 0 { return }
+    let _ = Win32.set_window_word(window, WINDOW_DATA, ending)
+    let _ = Win32.set_window_word(window, WINDOW_PROCEDURE, Win32.on_window_message().raw())
+    let message = WinMessage {}
+    while Win32.next_message(mut message, 0, 0, 0) > 0 { let _ = Win32.dispatch_message(message) }
+}
+
+/// La session se ferme pour de bon : `wide` est nul quand un autre programme l'a refusé.
+fn ends_session(message: u32, wide: u64) -> bool { message == WM_ENDSESSION && wide != 0 }
+
+/// Windows arrête le processus dès que cette fonction rend la main à `WM_ENDSESSION` : elle
+/// attend donc que l'agent ait fini de lui-même.
+@target(os: "windows")
+@c_fn("tdj_on_window_message")
+fn on_window_message(window: u64, message: u32, wide: u64, long: i64) -> i64 needs { Win32 } {
+    if !ends_session(message, wide) { return Win32.usual_answer(window, message, wide, long) }
+    windows_ring(Win32.window_word(window, WINDOW_DATA))
+    Win32.sleep(GRACE_MS)
+    0
+}

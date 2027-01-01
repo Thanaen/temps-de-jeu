@@ -1,0 +1,250 @@
+/// Les fiches et les jaquettes.
+namespace tdj.relay
+
+priv const HADES: str = "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json=%7B%22ids%22%3A%5B%7B%22appid%22%3A1145360%7D%5D%2C%22context%22%3A%7B%22country_code%22%3A%22US%22%7D%2C%22data_request%22%3A%7B%22include_assets%22%3Atrue%7D%7D"
+priv const HADES_COVER: str = "https://shared.steamstatic.com/store_item_assets/steam/apps/1145360/library_600x900.jpg?t=1758127023"
+priv const GOG_FIVE: str = "https://api.gog.com/v2/games/5"
+
+/// Hades chez Steam, sans son image.
+priv fn hades_sheet() needs { http.ClientStubCtrl } {
+    on(HADES, r#"{"response":{"store_items":[{"success":1,"name":"Hades",
+        "assets":{"asset_url_format":"steam/apps/1145360/${FILENAME}?t=1758127023",
+        "library_capsule":"library_600x900.jpg","library_capsule_2x":"library_600x900_2x.jpg"}}]}}"#)
+}
+
+priv fn hades() needs { http.ClientStubCtrl } {
+    hades_sheet()
+    on_bytes(HADES_COVER, jpeg())
+}
+
+priv fn hades_answers(body: str) needs { http.ClientStubCtrl } { on(HADES, body) }
+
+priv fn gog_cover(href: str) needs { http.ClientStubCtrl } {
+    on(GOG_FIVE, "{\"_links\":{\"boxArtImage\":{\"href\":\"$href\"}},\"_embedded\":{\"product\":{\"title\":\"Piège\"}}}")
+}
+
+test "a Steam game brings its name and its cover" {
+    provide { http.Client.Stub(internet()), Relay } {
+        hades()
+        let sheet = get("/v1/steam/1145360")
+        assert verdict(sheet) == (200, CACHE_GAME)
+        assert sheet.content_type() == .Some("application/json")
+        assert sheet.body_text()? == r#"{"known":true,"name":"Hades","cover":true}"#
+        let cover = get("/v1/steam/1145360/cover")
+        assert verdict(cover) == (200, CACHE_GAME)
+        assert cover.content_type() == .Some("image/jpeg")
+        assert cover.body == jpeg()
+        // La demande à Steam ne porte que l'appid et le pays fixe ; la fiche, gardée par
+        // l'instance, n'est pas redemandée pour la jaquette.
+        assert asked() == [HADES, HADES_COVER]
+    }
+}
+
+test "a sheet is asked again after ten minutes" {
+    provide { http.Client.Stub(internet()), Relay } {
+        hades()
+        let _ = get("/v1/steam/1145360")
+        std.sys.Clock.Test.advance(std.time.seconds(599))
+        let _ = get("/v1/steam/1145360")
+        assert asked().len() == 1
+        std.sys.Clock.Test.advance(std.time.seconds(2))
+        let _ = get("/v1/steam/1145360")
+        assert asked().len() == 2
+    }
+}
+
+test "HEAD answers like GET, without a body" {
+    provide { http.Client.Stub(internet()), Relay } {
+        hades()
+        let answer = http.call_exchange(from_app(.Head, "/v1/steam/1145360/cover"))
+        assert verdict(answer) == (200, CACHE_GAME)
+        assert answer.content_type() == .Some("image/jpeg")
+        assert answer.body.is_empty()
+    }
+}
+
+test "nothing from the app reaches the shop" {
+    provide { http.Client.Stub(internet()), Relay } {
+        hades()
+        let request = from_app(.Get, "/v1/steam/1145360/cover").header("Cookie", "session=1").header("Accept-Language", "fr-FR")
+        assert http.call_exchange(request).status == 200
+        let sent = [[(header.name.clone(), header.value.to_str()?) for header in request.headers.entries()]
+            for request in http.ClientStubCtrl.requests()]
+        assert sent == [
+            [("User-Agent", USER_AGENT), ("Accept", "application/json")],
+            [("User-Agent", USER_AGENT), ("Accept", "image/*")],
+        ]
+    }
+}
+
+test "a game unknown to Steam" {
+    provide { http.Client.Stub(internet()), Relay } {
+        hades_answers(r#"{"response":{"store_items":[{"success":2}]}}"#)
+        let answer = get("/v1/steam/1145360")
+        assert verdict(answer) == (200, CACHE_UNKNOWN)
+        assert answer.body_text()? == r#"{"known":false}"#
+        assert verdict(get("/v1/steam/1145360/cover")) == (404, CACHE_UNKNOWN)
+        assert asked().len() == 1
+    }
+}
+
+test "a Steam answer that says nothing of the game is a failure, never cached" {
+    for body in [r#"{"response":{}}"#, r#"{"response":{"store_items":[]}}"#, "<html>", ""] {
+        provide { http.Client.Stub(internet()), Relay } {
+            hades_answers(body)
+            assert verdict(get("/v1/steam/1145360")) == (502, "no-store")
+            assert verdict(get("/v1/steam/1145360")) == (502, "no-store")
+            assert asked().len() == 2
+        }
+    }
+}
+
+test "a refusal or a redirection of the Steam API is a failure" {
+    for status in [404u16, 429, 500] {
+        provide { http.Client.Stub(internet()), Relay } {
+            on_status(HADES, status)
+            assert verdict(get("/v1/steam/1145360")) == (502, "no-store")
+        }
+    }
+    // Même vers un hôte d'images permis : seule une jaquette suit une redirection.
+    for location in ["https://store.steampowered.com/login", "https://shared.steamstatic.com/x"] {
+        provide { http.Client.Stub(internet()), Relay } {
+            on_redirect(HADES, location)?
+            assert verdict(get("/v1/steam/1145360")) == (502, "no-store")
+            assert asked() == [HADES]
+        }
+    }
+}
+
+test "a sheet over 4 MiB is a failure" {
+    provide { http.Client.Stub(internet()), Relay } {
+        on_bytes(HADES, Vec.filled(JSON_LIMIT + 1, ' '))
+        assert verdict(get("/v1/steam/1145360")) == (502, "no-store")
+    }
+}
+
+test "a silent shop answers 504" {
+    provide { http.Client.Stub(internet()), Relay } {
+        http.ClientStubCtrl.on_error(.Get, .Url { url: HADES }, .Timeout { phase: .Header })
+        assert verdict(get("/v1/steam/1145360")) == (504, "no-store")
+    }
+}
+
+test "a Steam game without a usable capsule has no cover" {
+    for assets in [
+        r#"{"asset_url_format":"steam/apps/9/${FILENAME}"}"#
+        r#"{"asset_url_format":"steam/apps/9/x.jpg","library_capsule":"a.jpg"}"#
+        "null"
+    ] {
+        provide { http.Client.Stub(internet()), Relay } {
+            hades_answers("{\"response\":{\"store_items\":[{\"success\":1,\"name\":\" Brume \",\"assets\":$assets}]}}")
+            assert get("/v1/steam/1145360").body_text()? == r#"{"known":true,"name":"Brume","cover":false}"#
+            assert verdict(get("/v1/steam/1145360/cover")) == (404, CACHE_UNKNOWN)
+            assert asked().len() == 1
+        }
+    }
+}
+
+test "an image that is missing, too large or of another type is no cover" {
+    let too_large = jpeg()
+    too_large.resize_u8(IMAGE_LIMIT + 1, 0)
+    let empty: Vec<u8> = []
+    for image in [empty, b"<html>".to_vec(), b"GIF89a".to_vec(), b"RIFF1234WAVE".to_vec(), too_large] {
+        provide { http.Client.Stub(internet()), Relay } {
+            hades_sheet()
+            on_bytes(HADES_COVER, image.clone())
+            assert verdict(get("/v1/steam/1145360/cover")) == (404, CACHE_UNKNOWN)
+        }
+    }
+    provide { http.Client.Stub(internet()), Relay } {
+        hades_sheet()
+        assert verdict(get("/v1/steam/1145360/cover")) == (404, CACHE_UNKNOWN)
+    }
+}
+
+test "a failure of the image host is not a missing cover" {
+    provide { http.Client.Stub(internet()), Relay } {
+        hades_sheet()
+        on_status(HADES_COVER, 500)
+        assert verdict(get("/v1/steam/1145360/cover")) == (502, "no-store")
+    }
+}
+
+test "PNG and WebP covers keep their type" {
+    for (image, kind) in [(b"\x89PNG\r\n\x1A\n...".to_vec(), "image/png"), (b"RIFF1234WEBPVP8 ".to_vec(), "image/webp")] {
+        provide { http.Client.Stub(internet()), Relay } {
+            hades_sheet()
+            on_bytes(HADES_COVER, image.clone())
+            assert get("/v1/steam/1145360/cover").content_type() == .Some(kind)
+        }
+    }
+}
+
+test "a cover follows a redirection to an allowed host" {
+    provide { http.Client.Stub(internet()), Relay } {
+        hades_sheet()
+        on_redirect(HADES_COVER, "https://images.gog-statics.com/moved/here.jpg")?
+        on_redirect("https://images.gog-statics.com/moved/here.jpg", "../box.jpg")?
+        on_bytes("https://images.gog-statics.com/box.jpg", jpeg())
+        let answer = get("/v1/steam/1145360/cover")
+        assert verdict(answer) == (200, CACHE_GAME)
+        assert answer.body == jpeg()
+    }
+}
+
+test "a cover follows no redirection to another host" {
+    for location in ["https://example.org/x.jpg", "http://shared.steamstatic.com/x.jpg", "https://127.0.0.1/x.jpg"] {
+        provide { http.Client.Stub(internet()), Relay } {
+            hades_sheet()
+            on_redirect(HADES_COVER, location)?
+            assert verdict(get("/v1/steam/1145360/cover")) == (404, CACHE_UNKNOWN)
+            assert asked() == [HADES, HADES_COVER]
+        }
+    }
+}
+
+test "a cover follows three redirections at most" {
+    provide { http.Client.Stub(internet()), Relay } {
+        hades_sheet()
+        on_redirect(HADES_COVER, HADES_COVER)?
+        assert verdict(get("/v1/steam/1145360/cover")) == (404, CACHE_UNKNOWN)
+        assert asked().len() == 1 + 4
+    }
+}
+
+test "a GOG game brings its name and its cover" {
+    provide { http.Client.Stub(internet()), Relay } {
+        on("https://api.gog.com/v2/games/1207658924", r#"{"_links":{"self":{"href":"x"},
+            "boxArtImage":{"href":"https://images.gog-statics.com/box.jpg"}},
+            "_embedded":{"product":{"title":"The Witcher: Enhanced Edition"}}}"#)
+        on_bytes("https://images.gog-statics.com/box.jpg", jpeg())
+        assert get("/v1/gog/1207658924").body_text()? == r#"{"known":true,"name":"The Witcher: Enhanced Edition","cover":true}"#
+        assert get("/v1/gog/1207658924/cover").body == jpeg()
+    }
+}
+
+test "a game unknown to GOG" {
+    provide { http.Client.Stub(internet()), Relay } {
+        let answer = get("/v1/gog/42")
+        assert verdict(answer) == (200, CACHE_UNKNOWN)
+        assert answer.body_text()? == r#"{"known":false}"#
+    }
+}
+
+test "a GOG cover outside the allowed hosts is never fetched" {
+    for href in [
+        "https://169.254.169.254/latest/meta-data", "http://images.gog-statics.com/box.jpg",
+        "https://images.gog-statics.com:8443/box.jpg", "https://user@images.gog-statics.com/box.jpg",
+        "https://gog-statics.com.example.org/box.jpg", "https://evilgog-statics.com/box.jpg",
+        "//images.gog-statics.com/box.jpg", "https://images.gog-statics.com@example.org/box.jpg",
+        "https://example.org\\\\.gog-statics.com/box.jpg", "https://example.org#.gog-statics.com/",
+        "https://images.gog-statics.com/a box.jpg", "",
+    ] {
+        provide { http.Client.Stub(internet()), Relay } {
+            gog_cover(href)
+            assert get("/v1/gog/5").body_text()? == r#"{"known":true,"name":"Piège","cover":false}"#
+            assert verdict(get("/v1/gog/5/cover")) == (404, CACHE_UNKNOWN)
+            assert asked() == [GOG_FIVE]
+        }
+    }
+}

@@ -1,0 +1,91 @@
+/// Tout ce que Temps de Jeu demande à Internet, dans le processus de l'agent : au
+/// relais du projet (contracts/proxy.md), les jaquettes et les noms officiels
+/// (FR-034), la dernière version publiée et ses fichiers (FR-038). L'app n'appelle
+/// ni Steam, ni GOG, ni GitHub elle-même ; seul un paquet se télécharge chez GitHub,
+/// où le relais renvoie.
+namespace tdj.net
+
+/// L'app ne donne que son nom : ni sa version, ni rien qui distingue une
+/// installation d'une autre (FR-034, FR-038).
+pub const USER_AGENT: str = "temps-de-jeu"
+
+/// Le relais du projet.
+pub const RELAY: str = "https://temps-de-jeu.thanaen.dev/"
+
+@derive(Eq)
+pub enum Error {
+    /// Aucune réponse : réseau absent, délai dépassé, certificat refusé.
+    Request { detail: str }
+    Status { code: u16 }
+    /// Réponse trop grosse ou illisible.
+    Body { detail: str }
+    /// Le fichier reçu ne s'écrit pas.
+    Write { detail: str }
+    /// « Accès à Internet » est coupé (FR-036) : rien n'est parti, ou la réception
+    /// s'est arrêtée.
+    Cut
+    /// Le fichier reçu n'est pas celui que la publication annonce.
+    Digest
+}
+
+impl std.Show for Error {
+    fn show(e: Self, mut out: str) {
+        out.push(match e {
+            .Request { detail } => "requête : $detail"
+            .Status { code } => "réponse HTTP $code"
+            .Body { detail } => "réponse illisible : $detail"
+            .Write { detail } => "écriture du fichier reçu : $detail"
+            .Cut => "accès à Internet coupé"
+            .Digest => "empreinte absente ou différente"
+        })
+    }
+}
+
+/// Le réglage « Accès à Internet » (FR-036), relu avant chaque requête et à chaque
+/// morceau d'un paquet.
+pub shareable service Internet {
+    fn allowed() -> bool
+}
+
+/// Ce que demande le transport de production : TLS d'AWS-LC et certificats racine du
+/// système, celui d'un proxy d'entreprise compris. `main` y ajoute
+/// `http.Client.Reactor(HTTPS)`.
+pub layer Tls = { tls.awslc.Sys, tls.awslc.Live, std.sys.TlsRoots.Live, http.DnsLookup }
+
+/// HTTPS seulement, une connexion par requête : l'app en fait quelques-unes par jour.
+/// Une adresse privée est admise : certains réseaux domestiques et d'entreprise en
+/// donnent une à tous les noms, et le certificat garantit le serveur.
+pub const HTTPS: http.ClientReactorConfig = http.ClientReactorConfig {
+    allow_private_ips: true
+    max_idle_per_host: 0
+}
+
+/// Une requête au nom de l'app, avec ces en-têtes en plus.
+pub fn request(method: http.Method, url: str, headers: [(str, str)], timeout: http.ClientTimeout) -> http.ClientRequest
+    fails { Error } {
+    let asked = http.ClientRequest.new(method, url).with_timeout(timeout)
+    try {
+        asked = asked.with_header("User-Agent", USER_AGENT)?
+        for (name, value) in headers { asked = asked.with_header(name, value)? }
+    } catch { err => fail .Request { detail: std.text.show(err) } }
+    asked
+}
+
+/// Envoie `request` si l'accès à Internet est permis et lit la réponse, `limit`
+/// octets au plus. Le code de la réponse reste à lire.
+pub fn call(move request: http.ClientRequest, limit: u64) -> http.ClientResponse
+    needs { http.Client, Internet } fails { Error } {
+    if !Internet.allowed() { fail .Cut }
+    try {
+        http.Client.execute(request.with_max_response_bytes(limit))?
+    } catch {
+        err => fail failure(err)
+    }
+}
+
+pub fn failure(err: http.ClientError) -> Error {
+    match err {
+        .Request { kind, .. } => .Request { detail: std.text.show(kind) }
+        .Response { kind, .. } => .Body { detail: std.text.show(kind) }
+    }
+}

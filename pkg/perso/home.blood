@@ -1,0 +1,108 @@
+/// Le build perso installé : le fichier posé à la main qui le met en marche, et son journal.
+///
+/// Inactif sans `perso.toml` dans le dossier de données, et avec un dossier de données de test
+/// (`TDJ_DATA_DIR`).
+namespace tdj.perso
+
+priv const LOG_FILE: str = "agent.log"
+priv const OLD_LOG_FILE: str = "agent.log.1"
+/// Au-delà, le journal devient `OLD_LOG_FILE` et repart de zéro.
+priv const LOG_LIMIT: u64 = 1024 * 1024
+
+/// Où il écrit, qui il est, et le dépôt privé dont il vient. Sans `Show` : le jeton ne doit
+/// aller dans aucun message.
+pub struct Home {
+    pub dir: str
+    pub build: u64
+    /// `propriétaire/nom`.
+    pub repo: str
+    pub token: str
+}
+
+@derive(std.Json)
+priv struct Config { repo: Option<str>, token: str }
+
+/// Le dossier du build perso, s'il est installé.
+pub fn home_dir() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if tdj.platform.data_dir_overridden() { return .None }
+    let .Ok(data) = try tdj.platform.data_dir() else { return .None }
+    tdj.store.perso_dir(data)
+}
+
+/// Ce que dit le `perso.toml` à côté de `dir`.
+pub fn Home.load(dir: str, build: u64) -> Option<Home> needs { std.sys.Fs, tdj.agent.Journal } {
+    let config = read_config(tdj.join_path(tdj.parent_path(dir), tdj.store.PERSO_CONFIG_FILE)) catch {
+        // Sans le détail de l'erreur, qui recopie la ligne fautive : ce pourrait être celle du
+        // jeton, et le journal part dans le dépôt.
+        _ => {
+            tdj.agent.Journal.report("build perso : ${tdj.store.PERSO_CONFIG_FILE} illisible")
+            return .None
+        }
+    }
+    let .Some(repo) = config.repo else {
+        tdj.agent.Journal.report("build perso : pas de `repo` dans ${tdj.store.PERSO_CONFIG_FILE}")
+        return .None
+    }
+    .Some(.{ dir: dir.clone(), build, repo: repo.clone(), token: config.token.clone() })
+}
+
+priv fn read_config(path: str) -> Config needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, toml.Error, std.json.Bad } {
+    std.json.decode(toml.encode_json(toml.parse(std.sys.Fs.read_text(path)?)?, false))?
+}
+
+/// Le journal de l'agent. Installé, il écrit dans `dir` ce que personne ne lit sur la sortie
+/// d'erreur.
+pub layer Log(dir: Option<str>): tdj.agent.Journal needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    fn report(text: str) {
+        match dir {
+            .Some(dir) => log(dir, text)
+            .None => std.sys.Stdio.eprintln("temps-de-jeu : $text")
+        }
+    }
+}
+
+/// La trace d'un plantage de l'agent va dans son journal.
+pub fn keep_crashes(dir: str) needs { tdj.platform.Link } {
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        tdj.platform.redirect_stderr(tdj.join_path(dir, LOG_FILE))?
+    } catch { e => log(dir, "plantages non notés : $e") }
+}
+
+/// Ajoute une ligne horodatée au journal. Une seule écriture par ligne : l'agent qui se
+/// remplace et le nouveau écrivent au même moment.
+fn log(dir: str, line: str) needs { std.sys.Fs, std.sys.Clock } {
+    // Le journal n'a pas de journal.
+    let _written: Option<()> = try append(dir, "${std.time.format_rfc3339(std.sys.Clock.wall())} $line\n")
+}
+
+priv fn append(dir: str, line: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = tdj.join_path(dir, LOG_FILE)
+    std.sys.Fs.make_dir_all(dir)?
+    if (try std.sys.Fs.stat(path)) is .Ok(stat) && stat.len > LOG_LIMIT {
+        // Windows peut refuser d'écraser l'ancien, où va encore la sortie d'erreur : le journal
+        // grandit alors jusqu'au prochain agent.
+        let _renamed: Option<()> = try std.sys.Fs.rename(path, tdj.join_path(dir, OLD_LOG_FILE))
+    }
+    let file = std.sys.Fs.open(path, .Append)?
+    let written = try std.sys.Fs.write_all(file, std.bytes.of_str(line))
+    std.sys.Fs.close(move file)?
+    written?
+}
+
+/// La boîte des retours du build perso installé dans `dir`, que l'agent vide.
+pub layer Mailbox(dir: Option<str>): tdj.platform.Feedback needs { std.sys.Fs, std.sys.Clock } {
+    fn available() -> bool { dir is .Some(_) }
+
+    fn deposit(text: str, images: [tdj.platform.FeedbackImage]) -> () fails { std.sys.IoError } {
+        let .Some(dir) = dir else { fail std.sys.IoError { path: "", kind: .NotFound } }
+        tdj.store.deposit_feedback(dir, text, [stored(image) for image in images], tdj.now())?
+    }
+}
+
+priv fn stored(image: tdj.platform.FeedbackImage) -> tdj.store.Image {
+    .{
+        kind: match image.format { .Png => .Png, .Jpeg => .Jpeg, .Gif => .Gif, .Webp => .Webp }
+        bytes: image.bytes.clone()
+    }
+}

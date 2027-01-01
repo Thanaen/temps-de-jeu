@@ -1,0 +1,31 @@
+namespace tdj.platform
+
+test "the agent arguments read back" {
+    let icon = Rect { x: -1290.5, y: 1044.0, width: 24.0, height: 24.0 }
+    for anchor in [Anchor.Desktop(icon), Anchor.OnDisplay { display: 69_733_378, icon }] {
+        for playing in [false, true] {
+            let sent = PopoverArgs { anchor: .Some(anchor), playing }
+            assert PopoverArgs.parse(sent.to_args()) == .Some(sent)
+        }
+    }
+    let bare = PopoverArgs {}
+    assert bare.to_args() == [POPOVER_ARG]
+    assert PopoverArgs.parse(bare.to_args()) == .Some(bare)
+}
+
+test "without the flag it is not the popover" {
+    assert PopoverArgs.parse(["--agent"]) == .None
+    assert PopoverArgs.parse([]) == .None
+}
+
+test "an unreadable value is dropped" {
+    for anchor in ["", "1,2,3", "1,2,3,4,5", "a,b,c,d", "1,2,-3,4", "NaN,0,1,1", "inf,0,1,1"] {
+        assert PopoverArgs.parse(["--popover", "--anchor", anchor.clone()]) == .Some(PopoverArgs {})
+    }
+    let unreadable: Vec<Vec<str>> = [
+        ["--popover", "--display", "écran", "--anchor", "1,2,3,4"]
+        ["--popover", "--display", "7", "--anchor", "1,2"]
+        ["--popover", "--display", "7", "--display", "7"]
+    ]
+    for args in unreadable { assert PopoverArgs.parse(args) == .Some(PopoverArgs {}) }
+}

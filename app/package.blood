@@ -1,0 +1,29 @@
+/// L'exécutable public : un seul, deux processus (research.md R2). Il ne lie aucun code du
+/// build perso (FR-030).
+Package {
+    name: "temps-de-jeu"
+    version: "0.1.0"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "tdj" }
+        Dep { name: "tdj.platform", caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler], allow_ffi: true }
+        Dep { name: "tdj.launchers", caps: [.Clock, .Env, .Fs, .Random, .Stdio], allow_ffi: true }
+        Dep { name: "tdj.net", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "tdj.update", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "tdj.agent", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "tdj.ui", caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep {
+            name: "menubar"
+            source: .Git { url: "https://github.com/lucilu1320/blood-menubar", tag: "v0.7.0" }
+            allow_ffi: true
+        }
+    ]
+    ffi: Ffi {
+        symbols: []
+        // Sans console : l'interface et l'agent n'ont rien à y écrire.
+        windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    }
+    windows: Windows { icon: "temps-de-jeu.ico", product: "Temps de Jeu", description: "Temps de Jeu" }
+}

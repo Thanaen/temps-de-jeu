@@ -1,0 +1,170 @@
+/// Données du jour et retours, envoyés au dépôt privé. Une fois par jour, une copie de la base
+/// (sans l'identité des amis de jeu), le journal de l'agent et quelques informations sur la
+/// machine partent en un seul commit. Chaque retour écrit depuis l'interface y devient une
+/// issue ; ses captures d'écran partent d'abord dans le dépôt, sous `retours/`, et l'issue les
+/// affiche.
+namespace tdj.perso
+
+/// Heure du dernier envoi réussi des données du jour, en millisecondes.
+priv const SENT_AT_FILE: str = "donnees-envoyees-le"
+/// Branche du dépôt privé qui reçoit les données.
+priv const BRANCH: str = "main"
+
+priv const LOOK_EVERY_MS: i64 = 60 * 1000
+/// Après un échec : un jeton expiré ne doit pas faire une requête par minute.
+priv const AFTER_FAILURE_MS: i64 = 15 * 60 * 1000
+priv const DAY_MS: i64 = 24 * 60 * 60 * 1000
+priv const TITLE_CHARS: u64 = 72
+
+@derive(Copy)
+struct Reports {
+    /// Le prochain regard sur la boîte, à l'horloge monotone.
+    next: i64 = 0
+    sent_at: Option<tdj.Timestamp> = .None
+}
+
+/// Ce qu'un envoi a fait.
+struct Sent {
+    /// Les retours devenus des issues.
+    feedback: Vec<tdj.store.Feedback> = []
+    daily: bool = false
+    errors: Vec<str> = []
+}
+
+/// Ce que l'envoi requiert.
+bundle Outbox = { tdj.perso_net.Repository, tdj.net.Internet, std.sys.Fs, std.sys.Clock }
+
+fn Reports.open(dir: str) -> Reports needs { std.sys.Fs } {
+    let kept: Option<str> = try std.sys.Fs.read_text(tdj.join_path(dir, SENT_AT_FILE))
+    let ms: Option<i64> = try std.num.parse_i64((kept ?? "").trim())
+    .{ sent_at: ms.map { move ms => tdj.Timestamp { ms } } }
+}
+
+/// Un envoi à lancer, au plus une fois par minute ; `WithDatabase` si les données du jour sont
+/// dues.
+fn Reports.wants(mut r: Reports, dir: str, now: i64) -> Option<tdj.agent.ExtraWork> needs { std.sys.Fs, std.sys.Clock } {
+    if now < r.next { return .None }
+    r.next = now + LOOK_EVERY_MS
+    // Un dernier envoi dans le futur vient d'une horloge alors en avance : il ne compte pas,
+    // sinon rien ne partirait avant cette date.
+    let recent = r.sent_at is .Some(at) && 0 <= tdj.now().ms - at.ms && tdj.now().ms - at.ms < DAY_MS
+    if !recent { return .Some(.WithDatabase) }
+    if tdj.store.waiting_feedback(dir).is_empty() { .None } else { .Some(.Plain) }
+}
+
+/// L'envoi au dépôt privé. « Accès à Internet » est relu avant chaque retour (FR-036).
+fn send(home: Home, database: Option<Vec<u8>>) -> Sent needs { Outbox } {
+    let sent = Sent {}
+    for feedback in tdj.store.waiting_feedback(home.dir) {
+        if !tdj.net.Internet.allowed() { return sent }
+        let failure: Option<str> = .None
+        send_feedback(home, feedback) catch {
+            std.Malformed { .. } => failure = .Some("texte illisible")
+            std.sys.IoError { path, kind } => failure = .Some("$path : $kind")
+            e => failure = .Some("$e")
+        }
+        match failure {
+            .None => sent.feedback.push(feedback.clone())
+            .Some(why) => sent.errors.push("envoi du retour ${feedback.name} : $why")
+        }
+    }
+    let .Some(copy) = database else { return sent }
+    // Coupé en route : les données partiront au prochain essai.
+    if !tdj.net.Internet.allowed() { return sent }
+    match try tdj.perso_net.Repository.commit_files(BRANCH, "Données du ${today()}", daily_files(home, copy)) {
+        .Ok(_) => sent.daily = true
+        .Err(e) => sent.errors.push("données du jour : $e")
+    }
+    sent
+}
+
+/// Range ce que l'envoi a fait.
+fn Reports.keep(mut r: Reports, dir: str, sent: Sent, now: i64) needs { std.sys.Fs, std.sys.Clock, tdj.agent.Journal } {
+    for feedback in sent.feedback {
+        feedback.remove() catch { e => tdj.agent.Journal.report("build perso : retour ${feedback.name} : $e") }
+    }
+    if !sent.feedback.is_empty() { log(dir, "${sent.feedback.len()} retour(s) envoyé(s)") }
+    if sent.daily {
+        log(dir, "données du jour envoyées")
+        let at = tdj.now()
+        r.sent_at = .Some(at)
+        std.sys.write_text(tdj.join_path(dir, SENT_AT_FILE), "${at.ms}") catch { e => tdj.agent.Journal.report("build perso : $e") }
+    }
+    if !sent.errors.is_empty() { r.next = now + AFTER_FAILURE_MS }
+    for error in sent.errors { tdj.agent.Journal.report("build perso : $error") }
+}
+
+/// La date locale, pour le message du commit.
+priv fn today() -> tdj.Day needs { std.sys.Clock } {
+    let now = tdj.now()
+    let wall: tdj.WallTime = .{ seconds: now.ms.div_floor(1000) + tdj.utc_offset_min(now) * 60 }
+    wall.day()
+}
+
+priv fn send_feedback(home: Home, feedback: tdj.store.Feedback) needs { Outbox } fails {
+    tdj.net.Error, std.sys.IoError, std.Malformed
+} {
+    let text = feedback.text()?
+    let images = send_images(feedback)?
+    tdj.perso_net.Repository.open_issue(title(text), "$text$images\n\n---\nBuild perso ${home.build}")?
+}
+
+/// Écrit les images du retour dans le dépôt, en un commit, sauf si un essai précédent l'a déjà
+/// fait, et rend le Markdown qui les affiche dans l'issue (vide sans image).
+priv fn send_images(feedback: tdj.store.Feedback) -> str needs { Outbox } fails { tdj.net.Error, std.sys.IoError } {
+    let images = feedback.images()
+    if images.is_empty() { return "" }
+    let paths = ["retours/${feedback.name}/${std.path.file_name_view_in(std.path.host_flavor(), image) ?? ""}" for image in images]
+    if !feedback.images_sent() {
+        let files: Vec<tdj.perso_net.File> = []
+        for i in 0..images.len() { files.push(.{ path: paths[i].clone(), bytes: std.sys.Fs.read(images[i])? }) }
+        tdj.perso_net.Repository.commit_files(BRANCH, "Captures du retour ${feedback.name}", files)?
+        // Sans la marque, un nouvel essai renverrait les mêmes images : rien de faux, seulement
+        // un commit de plus.
+        let _marked: Option<()> = try feedback.mark_images_sent()
+    }
+    images_markdown(paths)
+}
+
+/// Une image par ligne, sous le texte du retour.
+fn images_markdown(paths: [str]) -> str needs { tdj.perso_net.Repository } {
+    let markdown = "\n"
+    for i in 0..paths.len() { markdown.push("\n![Capture ${i + 1}](${tdj.perso_net.Repository.raw_link(BRANCH, paths[i])})") }
+    markdown
+}
+
+/// Titre d'une issue : la première ligne du retour, raccourcie.
+fn title(text: str) -> str {
+    for line in text.lines() {
+        let line = line.trim()
+        if line.is_empty() { continue }
+        let count = 0u64
+        for (at, _) in line.char_indices() {
+            if count == TITLE_CHARS { return "${line[0..at]}…" }
+            count += 1
+        }
+        return line
+    }
+    "Retour"
+}
+
+@derive(std.Json)
+priv struct Infos { build: u64, version: str, os: str, arch: str, envoye_le: str }
+
+/// La copie de la base, le journal et les informations sur la machine.
+priv fn daily_files(home: Home, database: Vec<u8>) -> Vec<tdj.perso_net.File> needs { std.sys.Fs, std.sys.Clock } {
+    let infos = Infos {
+        build: home.build, version: tdj.VERSION
+        os: match std.os.target() { .Windows => "windows", .Linux => "linux", _ => "macos" }
+        arch: match std.os.host_cpu() { .X86_64 => "x86_64", .Aarch64 => "aarch64" }
+        envoye_le: std.time.format_rfc3339(std.sys.Clock.wall())
+    }
+    let files: Vec<tdj.perso_net.File> = [
+        .{ path: "donnees/base.sqlite3", bytes: database.clone() },
+        .{ path: "donnees/infos.json", bytes: std.bytes.of_str(std.json.encode(infos)) },
+    ]
+    for name in [OLD_LOG_FILE, LOG_FILE] {
+        if (try std.sys.Fs.read(tdj.join_path(home.dir, name))) is .Ok(bytes) { files.push(.{ path: "donnees/$name", bytes }) }
+    }
+    files
+}

@@ -1,0 +1,79 @@
+namespace tdj.agent
+
+const HOUR: i64 = 60 * 60_000
+
+fn latest(tag: str, etag: str) -> tdj.net.Release { .Latest { tag: tag.clone(), etag: .Some(etag.clone()) } }
+
+test "a newer release is signalled and survives a restart" {
+    provide { Fakes, tdj.store.Ready } {
+        let updates = Updates.open("0.1.0")
+        assert updates.available() is .None
+        assert updates.poll(at(1_000), true) == .Some(.{ etag: .None })
+        updates.arrived(.Ok(latest("v0.2.0", "\"e1\"")))
+        assert updates.available() == .Some("0.2.0")
+        let restarted = Updates.open("0.1.0")
+        assert restarted.available() == .Some("0.2.0")
+        assert restarted.poll(at(1_000), true) is .None
+    }
+}
+
+test "at most one check a day even across restarts or after a failure" {
+    provide { Fakes, tdj.store.Ready } {
+        let updates = Updates.open("0.1.0")
+        assert updates.poll(at(0), true) is .Some(_)
+        assert updates.poll(at(24 * HOUR), true) is .None
+        updates.arrived(.Err(.Request { detail: "hors ligne" }))
+        assert Said.said() == ["vérification de mise à jour : requête : hors ligne"]
+        assert updates.poll(at(23 * HOUR), true) is .None
+        assert updates.available() is .None
+        let restarted = Updates.open("0.1.0")
+        assert restarted.poll(at(23 * HOUR), true) is .None
+        assert restarted.poll(at(24 * HOUR), true) is .Some(_)
+    }
+}
+
+test "the etag goes back and not modified keeps the release" {
+    provide { Fakes, tdj.store.Ready } {
+        let updates = Updates.open("0.1.0")
+        let _ = updates.poll(at(0), true)
+        updates.arrived(.Ok(latest("v0.3.0", "\"e1\"")))
+        let restarted = Updates.open("0.1.0")
+        assert restarted.poll(at(25 * HOUR), true) == .Some(.{ etag: .Some("\"e1\"") })
+        restarted.arrived(.Ok(.NotModified))
+        assert restarted.available() == .Some("0.3.0")
+        // Plus de version publiée : ni étiquette ni `ETag` ne restent.
+        assert restarted.poll(at(50 * HOUR), true) is .Some(_)
+        restarted.arrived(.Ok(.NoRelease))
+        assert restarted.available() is .None
+        let again = Updates.open("0.1.0")
+        assert again.poll(at(75 * HOUR), true) == .Some(.{ etag: .None })
+    }
+}
+
+// FR-036.
+test "internet access off means no request" {
+    provide { Fakes, tdj.store.Ready } {
+        let updates = Updates.open("0.1.0")
+        assert updates.poll(at(0), false) is .None
+        assert updates.poll(at(0), true) is .Some(_)
+    }
+}
+
+test "a clock turned back does not block the check" {
+    provide { Fakes, tdj.store.Ready } {
+        tdj.store.set_app_state("update_checked_at", "${10 * HOUR}")?
+        let updates = Updates.open("0.1.0")
+        assert updates.poll(at(HOUR), true) is .Some(_)
+    }
+}
+
+test "a failed write still waits a day" {
+    provide { Fakes, tdj.store.Ready } {
+        run_sql("CREATE TRIGGER no_write BEFORE INSERT ON app_state BEGIN SELECT RAISE(ABORT, 'lecture seule'); END")?
+        let updates = Updates.open("0.1.0")
+        assert updates.poll(at(0), true) is .Some(_)
+        updates.arrived(.Ok(.NotModified))
+        assert updates.poll(at(HOUR), true) is .None
+        assert updates.poll(at(2 * HOUR), true) is .None
+    }
+}

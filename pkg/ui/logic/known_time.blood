@@ -1,0 +1,24 @@
+/// Un temps à l'écran, que la lecture de l'agent l'ait donné ou non.
+namespace tdj.ui.logic
+
+@derive(Copy, Eq, Show)
+pub enum KnownTime {
+    /// La réponse est en route : la place reste vide, sans rien qui clignote au démarrage.
+    Waiting
+    Known { active_ms: i64 }
+    /// L'agent ne répond pas. Ni zéro, qui dirait « rien joué » (DESIGN.md, règle 14).
+    Unknown
+}
+
+/// `None` : aucune lecture ne l'a donné.
+pub fn KnownTime.of(active_ms: Option<i64>, now: FeedNow) -> KnownTime {
+    match active_ms {
+        .Some(ms) => .Known { active_ms: ms }
+        .None => if now is .Lost { .. } { .Unknown } else { .Waiting }
+    }
+}
+
+/// Le temps du jour selon l'état en direct ; `None` si son dernier message est d'un autre jour.
+fn live_today(live: Option<LiveNow>, today: tdj.Day) -> Option<i64> {
+    if live is .Some(message) && message.on == today { .Some(std.num.max(message.today_active_ms, 0)) } else { .None }
+}

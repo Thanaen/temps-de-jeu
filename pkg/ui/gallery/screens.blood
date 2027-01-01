@@ -1,0 +1,163 @@
+/// Quatre écrans d'essai, un par famille de composants.
+namespace tdj.ui.gallery
+
+const NAMES: [str; 4] = ["Le Dernier Phare", "Astérie", "Rouille & Braise", "Prototype Lumen : la très longue édition anniversaire du dixième automne"]
+/// Le champ de recherche, par ses clés depuis la racine.
+const SEARCH: [str; 6] = ["root", "window", "center", "page", "head", "search"]
+const ROW_HEIGHT: f32 = 56.0
+const MINUTE_MS: i64 = 60_000
+
+/// Le contenu d'un écran, à la largeur de la page.
+@inline
+fn page(mut v: ui.View<Msg>, k: tdj.ui.kit.Kit, body: |mut ui.View<Msg>| -> ()) {
+    tdj.ui.kit.scroll_area(mut v, k, "screen", .Hairline) { mut v =>
+        v.row("center", ui.Box { justify: .Center }) { mut v =>
+            let pad = ui.Insets.xy(tdj.ui.theme.SIZE_PAGE_MARGIN, tdj.ui.theme.S8)
+            v.col("page", ui.Box { max_w: tdj.ui.theme.SIZE_CONTENT_MAX_WIDTH, pad, gap: tdj.ui.theme.S6 }) { mut v => body(mut v) }
+        }
+    }
+}
+
+/// Durées, graphique par jeu, jaquettes et noms.
+fn home(mut v: ui.View<Msg>, k: tdj.ui.kit.Kit) {
+    page(mut v, k) { mut v =>
+        tdj.ui.kit.small(mut v, "today", "Aujourd’hui", k.colors.text_secondary)
+        tdj.ui.kit.duration(mut v, k, "hero", 125 * MINUTE_MS, .Hero)
+        v.row("columns", ui.Box { gap: tdj.ui.theme.SIZE_COLUMN_GUTTER }) { mut v =>
+            v.col("week", ui.Box {}) { mut v =>
+                tdj.ui.kit.duration(mut v, k, "total", 1_234 * 60 * MINUTE_MS, .Display)
+                tdj.ui.kit.chart(mut v, k, "chart", week(true, 5), tdj.ui.theme.SIZE_CHART_BAR_MAX_WIDTH)
+            }
+            v.col("top", ui.Box { gap: tdj.ui.theme.S3 }) { mut v =>
+                for i in 0..NAMES.len() {
+                    v.row("game-$i", ui.Box { gap: tdj.ui.theme.S3, align: .Center }) { mut v =>
+                        tdj.ui.kit.cover(mut v, k, "cover", .{ id: i.to_i64() + 1 }, NAMES[i], 40.0)
+                        tdj.ui.kit.name(mut v, "name", NAMES[i], tdj.ui.kit.font(tdj.ui.theme.TYPE_LEAD, .Medium), k.colors.text_primary)
+                        tdj.ui.kit.duration(mut v, k, "time", (240 - 61 * i.to_i64()) * MINUTE_MS, .Lead(.Regular))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Période, graphique qui se choisit, heures arrondies.
+fn history(mut v: ui.View<Msg>, app: tdj.ui.App<Gallery>) {
+    let k = app.kit
+    page(mut v, k) { mut v =>
+        v.row("head", ui.Box { gap: tdj.ui.theme.S3, align: .Center }) { mut v =>
+            tdj.ui.kit.page_title(mut v, k, "title", "Historique")
+            let periods = ["Mois", "Année"]
+            let segments = [tdj.ui.kit.Segment { label: periods[i].clone(), msg: Msg.Period(i) } for i in 0..periods.len()]
+            tdj.ui.kit.segmented(mut v, k, "period", "Période", segments, app.model.period)
+            tdj.ui.kit.icon_button(mut v, k, "before", .{ icon: .ChevronLeft, label: "Mois précédent" }, .Nothing)
+            tdj.ui.kit.icon_button(mut v, k, "after", .{ icon: .ChevronRight, label: "Mois suivant", press: .Disabled }, .Nothing)
+        }
+        tdj.ui.kit.chart(mut v, k, "days", week(false, app.model.picked), tdj.ui.theme.SIZE_CHART_BAR_MAX_WIDTH_HISTORY, [Msg.Pick(i) for i in 0u64..7])
+        tdj.ui.kit.chart(mut v, k, "months", months(), tdj.ui.theme.SIZE_CHART_BAR_MAX_WIDTH_HISTORY)
+    }
+}
+
+/// Recherche, longue liste, menu « … » et panneau.
+fn games(mut v: ui.View<Msg>, app: tdj.ui.App<Gallery>) {
+    let k = app.kit
+    v.row("center", ui.Box { h: .Fill, justify: .Center }) { mut v =>
+        let pad = ui.Insets { left: tdj.ui.theme.SIZE_PAGE_MARGIN, top: tdj.ui.theme.S8, right: 0.0, bottom: 0.0 }
+        v.col("page", ui.Box { h: .Fill, max_w: tdj.ui.theme.SIZE_CONTENT_MAX_WIDTH, pad, gap: tdj.ui.theme.S4 }) { mut v =>
+            v.row("head", ui.Box { gap: tdj.ui.theme.S3, align: .Center }) { mut v =>
+                tdj.ui.kit.search_field(mut v, k, "search", app.model.search, k.texts.games_search_label(), .Fixed(tdj.ui.theme.SIZE_SEARCH_FIELD_WIDTH), { move event => Msg.Search(move event) }) { mut _ => () }
+                let is_open = !(app.model.menu is .Closed)
+                tdj.ui.kit.icon_button(mut v, k, "more", .{ icon: .More, label: "Actions", press: if is_open { .Open } else { .Ready } }, .Menu(if is_open { .Closed } else { .Actions }))
+            }
+            v.key(.Char { ch: 'f' }, ui.Mods { cmd: true }, .Find)
+            let wanted = tdj.search_key(app.model.search.typed())
+            let shown = [i for i in 0u64..60 if tdj.search_key(NAMES[i % 4]).contains(wanted)]
+            tdj.ui.kit.scroll_list(mut v, k, "list", "Jeux", shown.len(), ROW_HEIGHT) { mut v, at =>
+                let i = shown[at]
+                v.row("game-$i", ui.Box { h: .Fixed(ROW_HEIGHT), pad: ui.Insets { left: 0.0, top: 0.0, right: tdj.ui.theme.SIZE_PAGE_MARGIN, bottom: 0.0 }, gap: tdj.ui.theme.S3, align: .Center }) { mut v =>
+                    v.on_click(.Nothing)
+                    tdj.ui.kit.cover(mut v, k, "cover", .{ id: i.to_i64() + 1 }, NAMES[i % 4], 28.0)
+                    tdj.ui.kit.name(mut v, "name", NAMES[i % 4], tdj.ui.kit.font(tdj.ui.theme.TYPE_LEAD), k.colors.text_primary)
+                    tdj.ui.kit.duration(mut v, k, "time", (6_100 - 100 * i.to_i64()) * MINUTE_MS, .Lead(.Regular))
+                }
+            }
+        }
+    }
+}
+
+/// Boutons, liens, interrupteurs, message.
+fn settings(mut v: ui.View<Msg>, app: tdj.ui.App<Gallery>) {
+    let k = app.kit
+    page(mut v, k) { mut v =>
+        tdj.ui.kit.back_link(mut v, k, "back", "Jeux", .Open(.Games))
+        tdj.ui.kit.page_title(mut v, k, "title", "Réglages")
+        v.row("internet", ui.Box { gap: tdj.ui.theme.S3, align: .Center }) { mut v =>
+            tdj.ui.kit.toggle(mut v, k, "toggle", .{ label: "Accès à Internet", description: "Jaquettes et noms", on: app.model.has_internet }, .Internet)
+            tdj.ui.kit.text(mut v, "label", "Accès à Internet", tdj.ui.kit.font(tdj.ui.theme.TYPE_BODY), k.colors.text_primary)
+            tdj.ui.kit.toggle(mut v, k, "locked", .{ label: "Démarrage", description: "Coupé par le système", on: false, locked: true }, .Nothing)
+        }
+        v.row("buttons", ui.Box { gap: tdj.ui.theme.S3 }) { mut v =>
+            tdj.ui.kit.button(mut v, k, "say", .{ label: "Montrer un message", icon: .Some(.Clock) }, .Say(.Show(.{ subject: .Export, text: "Historique exporté dans Documents." })))
+            tdj.ui.kit.button(mut v, k, "wipe", .{ label: "Tout effacer", look: .Danger, icon: .Some(.Trash) }, .Say(.Supersede { subject: .Wipe, text: "Tout a été effacé." }))
+            tdj.ui.kit.button(mut v, k, "off", .{ label: "Désactivé", press: .Disabled }, .Nothing)
+            tdj.ui.kit.icon_button(mut v, k, "edit", .{ icon: .Pencil, label: "Corriger", look: .Ghost }, .Nothing)
+        }
+        tdj.ui.kit.expander(mut v, k, "sessions", "Les 31 sessions", false, .Nothing)
+        tdj.ui.kit.dots(mut v, k, "facts", ["Steam", "suivi depuis le 12 oct. 2026", "31 sessions"])
+        v.row("icons", ui.Box { gap: tdj.ui.theme.S3 }) { mut v =>
+            for i in 0..ui.Choice.count<tdj.ui.kit.Icon>() {
+                if ui.Choice.from_index<tdj.ui.kit.Icon>(i) is .Some(shape) { tdj.ui.kit.icon(mut v, "icon-$i", shape, 16.0, k.colors.text_secondary) }
+            }
+        }
+    }
+}
+
+fn actions() -> Vec<tdj.ui.kit.MenuEntry<Msg>> {
+    let game = "Rouille & Braise"
+    [
+        .Item(.{ icon: .Pencil, label: "Renommer", msg: .Menu(.Closed) })
+        .Item(.{ icon: .Merge, label: "Fusionner avec…", msg: .Menu(.Merge) })
+        .Separator
+        .Item(.{ icon: .Trash, label: "Supprimer le jeu", tip: "Ses sessions partent avec lui.", danger: true, msg: .Say(.Show(.{ subject: .Game, text: "« $game » a été supprimé.", undo: .Some(.One) })) })
+    ]
+}
+
+/// Une semaine jusqu'au samedi, chaque jour découpé par jeu si `is_split`.
+fn week(is_split: bool, selected: u64) -> tdj.ui.logic.Chart {
+    let labels = ["lun.", "mar.", "mer.", "jeu.", "ven.", "sam.", "dim."]
+    let minutes: [i64; 7] = [42, 0, 1, 135, 210, 125, 0]
+    let columns = [
+        tdj.ui.logic.ChartColumn {
+            label: labels[i].clone()
+            name: "le ${labels[i]}"
+            active_ms: if i == 6 { .None } else { .Some(minutes[i] * MINUTE_MS) }
+            current: i == 5
+            selected: !is_split && i == selected
+            parts: if is_split && minutes[i] > 0 { parts(minutes[i]) } else { [] }
+        }
+        for i in 0u64..7
+    ]
+    .{ title: "Temps de jeu de la semaine", unit: .Day, columns }
+}
+
+fn parts(minutes: i64) -> Vec<tdj.ui.logic.BarPart> {
+    let first = (minutes + 1) / 2
+    let second = minutes / 3
+    let shares: Vec<tdj.ui.logic.BarPart> = [
+        tdj.ui.logic.BarPart { fill: .Game { rgb: [120, 160, 220] }, name: NAMES[0].clone(), active_ms: first * MINUTE_MS },
+        tdj.ui.logic.BarPart { fill: .Game { rgb: [110, 180, 140] }, name: NAMES[1].clone(), active_ms: second * MINUTE_MS },
+        tdj.ui.logic.BarPart { fill: .Others, name: "2 autres jeux", active_ms: (minutes - first - second) * MINUTE_MS },
+    ]
+    shares.filter { part => part.active_ms > 0 }
+}
+
+fn months() -> tdj.ui.logic.Chart {
+    let labels = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."]
+    let columns = [
+        tdj.ui.logic.ChartColumn {
+            label: labels[i].clone(), name: labels[i].clone(), active_ms: .Some((i.to_i64() * 23 + 7) * 60 * MINUTE_MS), current: i == 11, selected: false, parts: []
+        }
+        for i in 0u64..12
+    ]
+    .{ title: "Temps de jeu de l'année", unit: .Month, columns }
+}

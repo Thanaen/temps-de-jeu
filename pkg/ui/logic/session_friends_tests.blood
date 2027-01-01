@@ -1,0 +1,22 @@
+namespace tdj.ui.logic
+
+fn friends(tie: tdj.Tie, names: [str]) -> tdj.SessionFriends { .{ tie, names: [name.clone() for name in names] } }
+
+test "past three friends the line counts them" {
+    let names = ["Ada", "Noé", "Zoé", "Ilan"]
+    assert FR.friends_on_the_line(friends(.Together, names[..3])) == "avec Ada, Noé et Zoé"
+    assert seen(FR.friends_on_the_line(friends(.Together, names))) == "avec 4~amis"
+    assert EN.friends_on_the_line(friends(.Together, names)) == "with 4 friends"
+    assert seen(FR.friends_on_the_line(friends(.Possible, names))) == "aussi en jeu~: 4~amis"
+    assert EN.friends_on_the_line(friends(.Possible, names)) == "also playing: 4 friends"
+}
+
+test "a session is read with the friends it names" {
+    assert FR.spoken_with_friends("hier", .None) == "hier"
+    assert FR.spoken_with_friends("hier", .Some(friends(.Together, ["Ada"]))) == "hier, avec Ada"
+    assert FR.spoken_with_friends("hier", .Some(friends(.Together, ["Ada", "Noé", "Zoé"]))) == "hier, avec Ada, Noé et Zoé"
+    assert EN.spoken_with_friends("hier", .Some(friends(.Together, ["Ada", "Noé"]))) == "hier, with Ada and Noé"
+    // Le jeu n'a pas dit s'ils étaient ensemble : la ligne non plus.
+    assert seen(FR.spoken_with_friends("hier", .Some(friends(.Possible, ["Ada", "Noé"])))) == "hier, aussi en jeu~: Ada et Noé"
+    assert EN.spoken_with_friends("hier", .Some(friends(.Possible, ["Ada"]))) == "hier, also playing: Ada"
+}

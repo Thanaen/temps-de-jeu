@@ -1,0 +1,34 @@
+/// Catalogue EA (research.md R7) : l'app EA inscrit ses jeux parmi les entrées de
+/// désinstallation, éditeur « Electronic Arts ». Steam en fait autant pour les jeux EA
+/// qu'il installe (`Steam App <id>`) : ceux-là restent à Steam.
+///
+/// À vérifier sur matériel : l'app EA change souvent ; un jeu qu'elle n'inscrit pas ainsi
+/// reste reconnu par les règles générales (R8).
+namespace tdj.launchers
+
+fn ea_games() -> Vec<tdj.InstalledGame> needs { Registry } {
+    let games: Vec<tdj.InstalledGame> = []
+    for entry in uninstall_entries() {
+        let by_ea = entry.publisher.trim().eq_ignore_ascii_case("Electronic Arts")
+        let by_steam = std.text.ascii_lower_str(entry.key).starts_with("steam app ")
+            || entry.command.contains("steam://")
+        if !by_ea || by_steam || is_ea_app(entry.name) { continue }
+        let .Some(location) = entry.location else { continue }
+        games.push(tdj.InstalledGame {
+            launcher: .Ea
+            external_id: entry.key.clone()
+            name: entry.name.clone()
+            install_dirs: [location.clone()]
+            executables: []
+        })
+    }
+    games
+}
+
+/// L'app elle-même, sous ses noms successifs.
+priv fn is_ea_app(name: str) -> bool {
+    match std.text.ascii_lower_str(name) {
+        "ea app" | "ea desktop" | "origin" => true
+        _ => false
+    }
+}

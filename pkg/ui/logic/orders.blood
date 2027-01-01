@@ -1,0 +1,98 @@
+/// Ce que l'interface demande à l'agent, hors du fil de la fenêtre.
+///
+/// Un écran rend un `Order` et change d'état tout de suite ; un seul fil les exécute, l'un
+/// après l'autre et dans l'ordre des clics (contracts/ipc.md) : deux bascules rapides
+/// n'arrivent pas dans le désordre. Chacun rend un `Report`, que l'écran reprend.
+///
+/// Les lectures (`Ask`) ont leur propre fil : « Tout effacer » peut durer, et la fenêtre
+/// continue de lire.
+namespace tdj.ui.logic
+
+/// Une lecture et des commandes, par l'agent : l'interface n'ouvre jamais la base.
+pub shareable service Agent {
+    /// `None` : agent injoignable, base absente ou illisible. Rien n'est à en conclure, et
+    /// la lecture se réessaie.
+    fn read(query: tdj.Query) -> Option<tdj.Answer>
+    /// `None` : la réponse s'est perdue. La commande a pu être écrite quand même.
+    fn send(message: tdj.UiMessage) -> Option<tdj.Outcome>
+}
+
+@derive(Eq, Show)
+pub enum Order {
+    Correct { correction: Correction, ask: Ask }
+    Decide { program: Named<tdj.ProgramId>, decision: Decision, ask: Ask }
+    Restore { program: Named<tdj.ProgramId>, ask: Ask }
+    Undo(Undoing)
+    SetInternetAccess { on: bool, ask: Ask }
+    WipeAll { ask: Ask }
+    Export { format: tdj.ExportFormat, folder: str }
+    InstallUpdate
+}
+
+@derive(Eq, Show)
+pub enum Report {
+    /// Pour `GameSheet.corrected`.
+    Corrected(Corrected)
+    /// Pour `Unrecognized.decided`.
+    Decided(Decided)
+    /// Pour `Dismissed.restored`.
+    Restored(RestoreAnswer)
+    /// Pour l'écran du sujet : `GameSheet.undone` ou `Unrecognized.undone`.
+    Undone(Undone)
+    /// Pour `Settings.internet_answered`.
+    InternetAccessSet(Reread)
+    /// Pour `Settings.wiped`.
+    Wiped { is_done: bool, page: Reread }
+    /// Pour `Settings.exported`.
+    Exported(Exported)
+    /// Pour `UpdateInstall.answered`.
+    UpdateAsked { is_done: bool }
+}
+
+pub fn Order.run(move order: Order) -> Report needs { Agent, std.sys.Fs, std.sys.Stdio } {
+    match move order {
+        .Correct { correction, ask } => .Corrected(correction.run(ask))
+        .Decide { program, decision, ask } => .Decided(decide(move program, decision, ask))
+        .Restore { program, ask } => .Restored(restore(move program, ask))
+        .Undo(undoing) => .Undone(undoing.run())
+        .SetInternetAccess { on, ask } => {
+            let _ = Agent.send(tdj.Setting.InternetAccess(on).message(1))
+            .InternetAccessSet(ask.reread())
+        }
+        .WipeAll { ask } => {
+            let is_done = Agent.send(.WipeAll { request_id: 1, confirmed: true }) is .Some(.Done { .. })
+            .Wiped { is_done, page: ask.reread() }
+        }
+        .Export { format, folder } => .Exported(export(format, move folder))
+        .InstallUpdate => .UpdateAsked { is_done: Agent.send(.InstallUpdate { request_id: 1 }) is .Some(.Done { .. }) }
+    }
+}
+
+/// Le fil des commandes : jusqu'à la fermeture de `orders`. `reported` réveille la fenêtre.
+pub fn run_orders(
+    orders: std.sync.Receiver<Order>, reports: std.sync.Sink<Report>, reported: || -> (),
+) needs { Agent, std.sys.Fs, std.sys.Stdio } {
+    loop {
+        let order = orders.recv() ?? return
+        let _ = reports.send(order.run())
+        reported()
+    }
+}
+
+/// Le fil des lectures. Une demande qui attendait et que la même question a remplacée ne
+/// part pas : sa réponse n'intéresse plus personne.
+pub fn run_reads(
+    asks: std.sync.Receiver<Ask>, answers: std.sync.Sink<Reread>, answered: || -> (),
+) needs { Agent } {
+    loop {
+        let waiting: Vec<Ask> = [asks.recv() ?? return]
+        while asks.try_recv() is .Ok(next) {
+            waiting.retain { ask => ask.query != next.query }
+            waiting.push(next)
+        }
+        for ask in waiting {
+            let _ = answers.send(ask.reread())
+            answered()
+        }
+    }
+}

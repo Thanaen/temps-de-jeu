@@ -1,0 +1,203 @@
+/// Les tours de parole et les délais du message flottant.
+namespace tdj.ui.kit.tests
+
+const FOR: u64 = tdj.UNDO_DELAY_MS.to_u64()
+const EXIT: u64 = tdj.ui.theme.FAST_MS.to_u64()
+
+fn draw_message(s: Scenario, mut v: ui.View<Act>) {
+    v.stack("root", ui.Box.fill()) { mut v => tdj.ui.kit.overlays(mut v, s.kit) }
+}
+
+fn Bench.show(mut b: Bench, text: str) { b.act(.Say(.Show(tdj.ui.logic.Message { subject: .InternetAccess, text: text.clone() }))) }
+
+/// Un message des programmes, avec son bouton.
+fn Bench.offer(mut b: Bench, text: str) { b.act(.Say(.Show(tdj.ui.logic.Message { subject: .Programs, text: text.clone(), undo: .Some(.One) }))) }
+
+/// Un message des programmes, sans bouton.
+fn Bench.tell(mut b: Bench, text: str) { b.act(.Say(.Show(tdj.ui.logic.Message { subject: .Programs, text: text.clone() }))) }
+
+fn Bench.undo(mut b: Bench) { b.input(.Key { key: .Char { ch: 'z' }, mods: .{ cmd: true } }) }
+
+/// Aucun message à l'écran, sortie comprise.
+fn Bench.is_quiet(b: Bench) -> bool { b.rect(["root", "message", "page"]).h == 0.0 }
+
+test "the message fades in as it rises, then stays" {
+    let b = Bench.open(draw_message)
+    b.scene.prefer(.Full)
+    b.show("Un")
+    let panel = ["root", "message", "page", "Subject.InternetAccess"]
+    let first = b.shown(panel)
+    b.wait(1000)
+    let last = b.shown(panel)
+    assert first.0 < 0.5 && last.0 == 1.0
+    assert first.1 > last.1 + 4.0
+}
+
+test "the message leaves after eight seconds" {
+    let b = Bench.open(draw_message)
+    b.show("Un")
+    b.wait(FOR - 1)
+    assert b.reads("Un")
+    b.wait(1)
+    assert b.is_quiet()
+}
+
+test "a new message replaces the last and starts over" {
+    let b = Bench.open(draw_message)
+    b.show("Un")
+    b.wait(5000)
+    b.show("Deux")
+    b.wait(5000)
+    assert b.reads("Deux")
+}
+
+test "the delay stops while the window is inactive" {
+    let b = Bench.open(draw_message)
+    b.show("Un")
+    b.wait(5000)
+    b.active = false
+    b.wait(0)
+    b.wait(60_000)
+    assert b.reads("Un")
+    b.active = true
+    b.wait(0)
+    b.wait(2000)
+    assert b.reads("Un")
+    b.wait(1000)
+    assert b.is_quiet()
+}
+
+test "the delay stops under the pointer" {
+    let b = Bench.open(draw_message)
+    b.show("Un")
+    b.hover(["root", "message", "page", "Subject.InternetAccess"])
+    b.wait(60_000)
+    assert b.reads("Un")
+    b.input(.Move { x: 700.0, y: 10.0 })
+    b.wait(FOR)
+    assert b.is_quiet()
+}
+
+test "a message withdrawn under the pointer does not hold the next" {
+    let b = Bench.open(draw_message)
+    b.show("Un")
+    b.hover(["root", "message", "page", "Subject.InternetAccess"])
+    b.act(.Say(.Withdraw(.InternetAccess)))
+    assert b.is_quiet()
+    b.input(.Move { x: 700.0, y: 10.0 })
+    b.wait(EXIT)
+    b.show("Deux")
+    b.wait(FOR)
+    assert b.is_quiet()
+}
+
+test "undo reports to the subject and the message leaves" {
+    let b = Bench.open(draw_message)
+    // Sans bouton, rien à défaire.
+    b.show("Un")
+    b.undo()
+    assert b.s.events.is_empty() && b.reads("Un")
+    b.offer("Deux")
+    b.undo()
+    assert b.is_quiet()
+    // Déjà parti : rien de plus.
+    b.undo()
+    assert b.s.events == [.Ended(.InternetAccess), .Undo(.Programs)]
+}
+
+test "the button undoes too" {
+    let b = Bench.open(draw_message)
+    b.offer("Un")
+    b.click(["root", "message", "page", "Subject.Programs", "undo"])
+    assert b.s.events == [.Undo(.Programs)]
+}
+
+test "a message of another subject waits for the undo message" {
+    let b = Bench.open(draw_message)
+    b.offer("Un")
+    b.wait(5000)
+    b.show("Deux")
+    assert b.reads("Un") && b.s.events.is_empty()
+    b.undo()
+    b.wait(EXIT)
+    assert b.reads("Deux")
+    b.wait(FOR - 1)
+    assert b.reads("Deux")
+}
+
+test "a waiting message can be withdrawn" {
+    let b = Bench.open(draw_message)
+    b.offer("Un")
+    b.show("Deux")
+    b.act(.Say(.Withdraw(.InternetAccess)))
+    b.wait(FOR)
+    b.wait(EXIT)
+    assert b.is_quiet()
+}
+
+test "a message arriving during the exit waits its turn" {
+    let b = Bench.open(draw_message)
+    b.offer("Un")
+    b.show("Deux")
+    b.undo()
+    b.tell("Trois")
+    assert b.is_quiet()
+    b.wait(EXIT)
+    assert b.reads("Deux")
+    b.wait(FOR)
+    b.wait(EXIT)
+    assert b.reads("Trois")
+}
+
+test "a shown message drops the older one of its subject waiting" {
+    let b = Bench.open(draw_message)
+    b.offer("Un")
+    b.show("Deux")
+    b.undo()
+    b.tell("Trois")
+    b.offer("Quatre")
+    assert b.reads("Quatre")
+    b.undo()
+    b.wait(EXIT)
+    assert b.reads("Deux")
+    b.wait(FOR)
+    b.wait(EXIT)
+    assert b.is_quiet()
+}
+
+test "a message of the same subject starts over without ending" {
+    let b = Bench.open(draw_message)
+    b.offer("Un")
+    b.wait(5000)
+    b.offer("Deux")
+    b.wait(5000)
+    assert b.reads("Deux") && b.s.events.is_empty()
+    b.wait(3000)
+    assert b.is_quiet() && b.s.events == [.Ended(.Programs)]
+}
+
+test "the delay stops while the button has the focus" {
+    let b = Bench.open(draw_message)
+    b.offer("Un")
+    b.key(.Tab)
+    b.wait(60_000)
+    assert b.reads("Un")
+    // Un nouveau message du même sujet garde le bouton, et le focus.
+    b.offer("Deux")
+    assert b.focused(["root", "message", "page", "Subject.Programs", "undo"])
+    b.act(.Kit(.Focus(ui.Id.none())))
+    b.wait(FOR)
+    assert b.is_quiet()
+}
+
+test "a superseding message drops the undo and the waiting ones" {
+    let b = Bench.open(draw_message)
+    b.offer("Un")
+    b.show("Deux")
+    b.act(.Say(.Supersede { subject: .Wipe, text: "Effacé" }))
+    assert b.reads("Effacé")
+    assert b.s.events == [.Superseded(.Programs), .Superseded(.InternetAccess)]
+    b.wait(FOR)
+    b.wait(EXIT)
+    assert b.is_quiet()
+}

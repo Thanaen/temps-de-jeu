@@ -1,0 +1,270 @@
+/// « Envoyer un retour », sous les réglages du build perso installé (docs/perso.md) : un texte
+/// et ses captures, que l'agent portera au dépôt privé. En français seulement : ce build n'a
+/// qu'un lecteur.
+namespace tdj.ui.settings
+
+struct Feedback {
+    /// Une ligne du texte par champ : il y en a toujours une.
+    lines: Vec<ui.TextField> = [ui.TextField {}]
+    images: Vec<tdj.platform.FeedbackImage> = []
+    status: str = ""
+}
+
+pub enum FeedbackMsg {
+    Typed { line: u64, change: ui.FieldChange }
+    /// Entrée coupe la ligne au curseur.
+    Split(u64)
+    /// Retour arrière : au début d'une ligne, il la joint à la précédente.
+    Erase(u64)
+    /// Flèches haut et bas.
+    GoTo(u64)
+    Send
+    Sent(std.Result<(), std.sys.IoError>)
+    Paste
+    /// `None` : pas d'image dans le presse-papiers.
+    Pasted(Option<Attached>)
+    Pick
+    Joined(Vec<Attached>)
+    NoPicker
+    Remove(u64)
+}
+
+/// Une image jointe, ou pourquoi elle ne l'est pas.
+pub enum Attached {
+    Image(tdj.platform.FeedbackImage)
+    Refused(str)
+}
+
+fn Feedback.new() -> Feedback { Feedback {} }
+
+fn Feedback.text(f: Feedback) -> str { std.text.join([line.value.clone() for line in f.lines], "\n").trim().clone() }
+
+/// `cursor` est le curseur du champ qui a le focus.
+fn Feedback.update(
+    mut f: Feedback, move msg: FeedbackMsg, cursor: Option<tdj.ui.kit.Cursor>, mut chores: Vec<Chore>, mut cmds: ui.Cmds<tdj.ui.Msg>,
+) {
+    match move msg {
+        .Typed { line, change } => if line < f.lines.len() { let _ = f.lines[line].apply_change(change) }
+        .Split(line) => {
+            f.place(line, cursor)
+            f.split(line, mut cmds)
+        }
+        .Erase(line) => {
+            f.place(line, cursor)
+            f.erase(line, mut cmds)
+        }
+        .GoTo(line) => if line < f.lines.len() { cmds.focus(line_id(line)) }
+        .Send => {
+            let text = f.text()
+            if text.is_empty() && f.images.is_empty() { return }
+            chores.push(.Deposit { text, images: f.images.clone() })
+        }
+        .Sent(outcome) => match outcome {
+            .Ok(_) => f = Feedback { status: "Retour enregistré : il part bientôt si l'accès à Internet est actif." }
+            .Err(error) => f.status = "Retour pas enregistré : $error"
+        }
+        .Paste => chores.push(.PasteImage)
+        .Pasted(pasted) => f.status = match move pasted {
+            .None => "Pas d'image dans le presse-papiers : fais une capture (Win+Maj+S), puis recommence."
+            .Some(image) => match f.attach(move image) {
+                .None => "Capture ${f.images.len()} jointe."
+                .Some(refusal) => "Image pas jointe : $refusal"
+            }
+        }
+        .Pick => chores.push(.PickImages { accept: "Joindre" })
+        .Joined(images) => f.join_all(move images)
+        .NoPicker => f.status = "Sélecteur de fichiers indisponible."
+        .Remove(at) => {
+            let _ = f.images.remove(at) ?? return
+            f.status = ""
+        }
+    }
+}
+
+fn Feedback.place(mut f: Feedback, line: u64, cursor: Option<tdj.ui.kit.Cursor>) {
+    if line < f.lines.len() && cursor is .Some(at) { f.lines[line].select(at.anchor, at.caret) }
+}
+
+fn Feedback.split(mut f: Feedback, line: u64, mut cmds: ui.Cmds<tdj.ui.Msg>) {
+    if line >= f.lines.len() { return }
+    let value = f.lines[line].value.clone()
+    let cut = f.lines[line].selection
+    f.lines[line].set(value[..cut.start()])
+    let next = ui.TextField {}
+    next.set(value[cut.end()..])
+    next.select(0, 0)
+    f.lines.insert(line + 1, move next) ?? return
+    cmds.focus(line_id(line + 1))
+}
+
+fn Feedback.erase(mut f: Feedback, line: u64, mut cmds: ui.Cmds<tdj.ui.Msg>) {
+    if line == 0 || line >= f.lines.len() { return }
+    let selection = f.lines[line].selection
+    if selection.end() > 0 {
+        if selection.start() == selection.end() { f.lines[line].select(selection.caret - 1, selection.caret) }
+        let _ = f.lines[line].cut()
+        return
+    }
+    let tail = f.lines.remove(line) ?? return
+    let head = f.lines[line - 1].value.clone()
+    f.lines[line - 1].set("$head${tail.value}")
+    f.lines[line - 1].select(head.len(), head.len())
+    cmds.focus(line_id(line - 1))
+}
+
+/// `None` : jointe ; sinon, pourquoi pas.
+fn Feedback.attach(mut f: Feedback, move image: Attached) -> Option<str> {
+    if f.images.len() >= tdj.FEEDBACK_MAX_IMAGES { return .Some("${tdj.FEEDBACK_MAX_IMAGES} images au plus par retour") }
+    match move image {
+        .Image(joined) => {
+            f.images.push(joined)
+            .None
+        }
+        .Refused(refusal) => .Some(refusal)
+    }
+}
+
+/// Joint les images choisies sur le disque, et dit celles refusées.
+fn Feedback.join_all(mut f: Feedback, move images: Vec<Attached>) {
+    let joined = 0u64
+    let refused: Vec<str> = []
+    for image in move images {
+        if f.attach(image) is .Some(refusal) { refused.push(refusal) } else { joined += 1 }
+    }
+    let said: Vec<str> = match joined {
+        0 => []
+        1 => ["1 image jointe."]
+        n => ["$n images jointes."]
+    }
+    if !refused.is_empty() { said.push("Pas jointe : ${std.text.join(refused, " ; ")}.") }
+    f.status = std.text.join(said, " ")
+}
+
+/// PNG, JPEG, GIF et WebP restent tels quels : une issue les affiche. Un BMP devient un PNG.
+fn attachment(extension: str, move bytes: Vec<u8>) -> Option<Attached> {
+    let format: tdj.platform.FeedbackFormat = match extension {
+        "png" => .Png
+        "jpg" | "jpeg" => .Jpeg
+        "gif" => .Gif
+        "webp" => .Webp
+        "bmp" => return .Some(as_png(try image.decode(bytes, IMAGE_CAPS)))
+        _ => return .None
+    }
+    .Some(checked(format, move bytes))
+}
+
+/// Une image décodée, à joindre en PNG.
+fn as_png(move decoded: std.Result<image.Image, image.Error>) -> Attached {
+    let encoded: std.Result<Vec<u8>, image.Error> = match decoded {
+        .Ok(pixels) => try image.png_encode(pixels)
+        .Err(error) => .Err(error)
+    }
+    match move encoded {
+        .Ok(png) => checked(.Png, move png)
+        .Err(error) => .Refused("$error")
+    }
+}
+
+fn checked(format: tdj.platform.FeedbackFormat, move bytes: Vec<u8>) -> Attached {
+    if bytes.len() > tdj.FEEDBACK_IMAGE_MAX_BYTES { return .Refused("plus de ${weight(tdj.FEEDBACK_IMAGE_MAX_BYTES)}") }
+    .Image(tdj.platform.FeedbackImage { format, bytes })
+}
+
+/// Le plus gros fichier lu : un BMP pèse plus que le PNG qu'il devient.
+const FILE_MAX_BYTES: u64 = 4 * tdj.FEEDBACK_IMAGE_MAX_BYTES
+const IMAGE_CAPS: image.Caps = image.Caps {}
+
+/// Une image du disque, reconnue à son extension.
+fn read_image(path: str) -> Attached needs { std.sys.Fs } {
+    let name = std.path.file_name_in(std.path.host_flavor(), path) ?? path.clone()
+    let extension = std.text.lower(name[(std.text.rfind(name, ".") ?? name.len())..])
+    let refused: Attached = .Refused("$name n'est pas une image PNG, JPEG, GIF, WebP ou BMP")
+    if extension.is_empty() || attachment(extension[1..], []) is .None { return refused }
+    match try std.sys.Fs.read_regular_bounded(path, FILE_MAX_BYTES) {
+        .Ok(bytes) => match attachment(extension[1..], bytes.into_vec()) ?? refused {
+            .Image(joined) => .Image(joined)
+            .Refused(refusal) => .Refused("$name : $refusal")
+        }
+        .Err(error) => .Refused("$name : $error")
+    }
+}
+
+/// « 245 Ko », « 3,2 Mo ».
+fn weight(bytes: u64) -> str {
+    let kib: u64 = 1024
+    if bytes < kib * kib { return "${(bytes + kib - 1) / kib} Ko" }
+    let tenths = (bytes * 10 + kib * kib - 1) / (kib * kib)
+    "${tenths / 10},${tenths % 10} Mo"
+}
+
+const LINE_HEIGHT: f32 = 19.0
+const MIN_LINES: u64 = 3
+const MAX_LINES: u64 = 10
+
+fn text_id() -> ui.Id { column_id().child("feedback").child("text") }
+
+fn line_id(line: u64) -> ui.Id { text_id().child("lines").child("line-$line") }
+
+fn Feedback.draw(f: Feedback, k: tdj.ui.kit.Kit, mut v: ui.View<tdj.ui.Msg>) {
+    v.col("feedback", ui.Box { gap: tdj.ui.theme.S2, pad: ui.Insets.xy(0.0, tdj.ui.theme.S4) }) { mut v =>
+        tdj.ui.kit.text(mut v, "title", "Envoyer un retour", tdj.ui.kit.font(tdj.ui.theme.TYPE_BODY), k.colors.text_primary)
+        let use = "Build perso : le retour part dans le dépôt privé, avec le numéro du build et les captures jointes."
+        tdj.ui.kit.small(mut v, "use", use, k.colors.text_secondary)
+        f.draw_text(k, mut v)
+        for i in 0..f.images.len() {
+            v.row("image-$i", ui.Box { gap: tdj.ui.theme.S2, align: .Center }) { mut v =>
+                let small = tdj.ui.kit.font(tdj.ui.theme.TYPE_CAPTION)
+                tdj.ui.kit.text(mut v, "name", "Capture ${i + 1} · ${weight(f.images[i].bytes.len())}", small, k.colors.text_secondary)
+                v.text("remove", "Retirer", v.style(ui.Style {
+                    font: small, color: .Some(k.colors.text_tertiary), hover_color: .Some(k.colors.text_primary)
+                }))
+                v.on_click(.Settings(.Feedback(.Remove(i))))
+            }
+        }
+        v.row("actions", ui.Box { gap: tdj.ui.theme.S3, align: .Center }) { mut v =>
+            tdj.ui.kit.button(mut v, k, "send", .{ label: "Envoyer" }, .Settings(.Feedback(.Send)))
+            tdj.ui.kit.button(mut v, k, "paste", .{ label: "Coller une capture" }, .Settings(.Feedback(.Paste)))
+            tdj.ui.kit.button(mut v, k, "pick", .{ label: "Joindre une image…" }, .Settings(.Feedback(.Pick)))
+        }
+        if !f.status.is_empty() {
+            tdj.ui.kit.text(mut v, "status", f.status, tdj.ui.kit.font(tdj.ui.theme.TYPE_CAPTION), k.colors.text_tertiary)
+        }
+    }
+}
+
+/// De 3 à 10 lignes de haut ; au-delà, le texte défile.
+fn Feedback.draw_text(f: Feedback, k: tdj.ui.kit.Kit, mut v: ui.View<tdj.ui.Msg>) {
+    let shown = std.num.clamp(f.lines.len(), MIN_LINES, MAX_LINES)
+    let frame = v.style(ui.Style {
+        radius: tdj.ui.theme.RADIUS_MD, border_w: 1.0, border: .Some(k.colors.border_strong), bg: .Some(k.colors.bg_surface)
+    })
+    let height = shown.to_f32() * LINE_HEIGHT + 2.0 * tdj.ui.theme.S2
+    v.stack("text", ui.Box { h: .Fixed(height), pad: ui.Insets.all(tdj.ui.theme.S2), style: frame }) { mut v =>
+        v.on_click(.Kit(.Focus(line_id(f.lines.len() - 1))))
+        tdj.ui.kit.pointer_only(mut v)
+        v.scroll("lines", ui.Box.fill()) { mut v =>
+            for i in 0..f.lines.len() { f.draw_line(i, k, mut v) }
+        }
+    }
+}
+
+fn Feedback.draw_line(f: Feedback, i: u64, k: tdj.ui.kit.Kit, mut v: ui.View<tdj.ui.Msg>) {
+    let is_hint = f.lines.len() == 1 && f.lines[0].value.is_empty()
+    let ink = v.style(ui.Style {
+        pad: ui.Insets.zero()
+        bg: .Some(ui.Color.clear())
+        color: .Some(if is_hint { k.colors.text_tertiary } else { k.colors.text_primary })
+        caret_ink: .Some(k.colors.text_primary)
+    })
+    let font = ui.Font { line_height: LINE_HEIGHT, ..tdj.ui.kit.font(tdj.ui.theme.TYPE_SMALL) }
+    let spec = ui.FieldSpec { h: .Fixed(LINE_HEIGHT), font: .Some(font), style: ink }
+    let label = if is_hint { "Ce qui coince, ce qui manque, ce qui plaît…" } else { "" }
+    v.text_field("line-$i", label, f.lines[i], spec) { move change => .Settings(.Feedback(.Typed { line: i, change: move change })) }
+    v.on_key(.Enter, ui.Mods {}, .Settings(.Feedback(.Split(i))))
+    tdj.ui.kit.undo_key(mut v, k)
+    if i > 0 {
+        v.on_key(.Up, ui.Mods {}, .Settings(.Feedback(.GoTo(i - 1))))
+        v.on_key(.Backspace, ui.Mods {}, .Settings(.Feedback(.Erase(i))))
+    }
+    v.on_key(.Down, ui.Mods {}, .Settings(.Feedback(.GoTo(i + 1))))
+}

@@ -1,0 +1,168 @@
+/// Toutes les heures, l'agent cherche une version plus récente dans le dépôt privé et la pose
+/// sur le disque. Dès qu'aucune session n'est ouverte, il remplace son propre exécutable, lance
+/// le nouvel agent et s'arrête. Les polices, que l'app lit à côté de l'exécutable, suivent à part
+/// (`fonts.blood`).
+namespace tdj.perso
+
+/// Copie de l'exécutable remplacé, parmi les versions téléchargées.
+priv const PREVIOUS: str = "precedent"
+/// Fin du nom de l'exécutable remplacé, qui tourne encore un instant.
+priv const ASIDE: str = ".remplace"
+/// Ajouté à `--agent` par l'agent qui vient de se remplacer.
+pub const RESTART_ARG: str = "--restart"
+priv const CHECK_EVERY_MS: i64 = 60 * 60 * 1000
+
+/// Une version téléchargée, vérifiée, prête à remplacer celle en marche.
+@derive(Eq, Show)
+struct Staged { number: u64, path: str, program: tdj.perso_net.Asset }
+
+/// La version posée a changé depuis son téléchargement.
+@derive(Copy)
+struct Changed {}
+
+impl std.Show for Changed {
+    fn show(_c: Self, mut out: str) { out.push("la version posée a changé depuis son téléchargement") }
+}
+
+struct SelfUpdate {
+    /// La prochaine recherche, à l'horloge monotone.
+    next: i64 = 0
+    staged: Option<Staged> = .None
+    /// La version posée attend la fin d'une session de jeu ; noté une fois.
+    waiting: bool = false
+}
+
+fn versions_dir(home: Home) -> str { tdj.join_path(home.dir, "versions") }
+
+/// Nom de l'exécutable dans chaque version publiée.
+fn asset() -> str { if std.os.target() is .Windows { "temps-de-jeu.exe" } else { "temps-de-jeu" } }
+
+/// La recherche de l'heure, au-delà du numéro rendu.
+fn SelfUpdate.wants(mut u: SelfUpdate, build: u64, now: i64) -> Option<u64> {
+    if now < u.next { return .None }
+    u.next = now + CHECK_EVERY_MS
+    .Some(if u.staged is .Some(staged) { staged.number } else { build })
+}
+
+/// La recherche de l'heure : les polices de la dernière version, puis son exécutable s'il est plus
+/// récent que `newer_than`. L'un n'attend pas que l'autre réussisse.
+fn search(home: Home, newer_than: u64) -> Option<Staged> needs {
+    tdj.perso_net.Repository, tdj.agent.Journal, std.sys.Fs, std.sys.Clock, std.sys.Process
+} {
+    try {
+        let .Some(build) = tdj.perso_net.Repository.latest(asset(), FONTS_ASSET)? else { return .None }
+        if build.fonts is .Some(fonts) {
+            try { install_fonts(home, fonts, fonts_dir(std.sys.Process.self_path()?))? } catch {
+                std.sys.IoError { path, kind } => tdj.agent.Journal.report("build perso : polices : $path : $kind")
+                e => tdj.agent.Journal.report("build perso : polices : $e")
+            }
+        }
+        fetch_newer(home, build, newer_than)?
+    } catch {
+        std.sys.IoError { path, kind } => {
+            tdj.agent.Journal.report("build perso : $path : $kind")
+            .None
+        }
+        e => {
+            tdj.agent.Journal.report("build perso : $e")
+            .None
+        }
+    }
+}
+
+/// Pose `build` sur le disque, s'il est plus récent que `newer_than`.
+fn fetch_newer(home: Home, build: tdj.perso_net.Build, newer_than: u64) -> Option<Staged> needs {
+    tdj.perso_net.Repository, std.sys.Fs
+} fails { tdj.net.Error, std.sys.IoError } {
+    if build.number <= newer_than { return .None }
+    let bytes = tdj.perso_net.Repository.download(build.program)?
+    let path = tdj.join_path(versions_dir(home), "${build.number}-${asset()}")
+    write_executable(path, bytes)?
+    .Some(.{ number: build.number, path, program: build.program.clone() })
+}
+
+fn write_executable(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(tdj.parent_path(path))?
+    // Un fichier laissé par un essai coupé garderait ses droits : `CreateNew` pose les bons.
+    if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o755)?
+    let written = try std.sys.Fs.write_all(file, bytes)
+    std.sys.Fs.close(move file)?
+    written?
+}
+
+fn SelfUpdate.arrived(mut u: SelfUpdate, home: Home, staged: Staged) needs { std.sys.Fs, std.sys.Clock } {
+    log(home.dir, "version ${staged.number} téléchargée")
+    clear_downloads(home, .Some(staged.path.clone()))
+    u.waiting = false
+    u.staged = .Some(staged.clone())
+}
+
+/// Supprime les versions téléchargées, sauf `keep`.
+fn clear_downloads(home: Home, keep: Option<str>) needs { std.sys.Fs } {
+    let dir = versions_dir(home)
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
+    for entry in entries {
+        let path = tdj.join_path(dir, entry.name)
+        if entry.name != PREVIOUS && keep != .Some(path.clone()) { let _removed: Option<()> = try std.sys.Fs.remove(path) }
+    }
+}
+
+/// Retire l'exécutable que le remplacement d'avant a mis de côté.
+fn clear_replaced(exe: str) needs { std.sys.Fs } {
+    let dir = tdj.parent_path(exe)
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
+    for entry in entries {
+        if entry.name.ends_with(ASIDE) { let _removed: Option<()> = try std.sys.Fs.remove(tdj.join_path(dir, entry.name)) }
+    }
+}
+
+/// La version à installer maintenant, qui n'attend plus. `idle` : aucune session ouverte, pour
+/// ne pas en couper une.
+fn SelfUpdate.ripe(mut u: SelfUpdate, home: Home, idle: bool) -> Option<Staged> needs { std.sys.Fs, std.sys.Clock } {
+    if idle {
+        u.waiting = false
+        return u.staged.take()
+    }
+    if u.staged is .Some(staged) && !u.waiting {
+        u.waiting = true
+        log(home.dir, "version ${staged.number} : attend la fin de la session de jeu")
+    }
+    .None
+}
+
+/// Remplace l'exécutable en marche et lance le nouvel agent. `true` : celui-ci doit s'arrêter.
+/// En cas d'échec, il continue sur l'ancienne version, et l'exécutable sur le disque reste
+/// utilisable.
+fn move_to(home: Home, staged: Staged) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Process, tdj.agent.Journal } {
+    log(home.dir, "remplacement par la version ${staged.number}")
+    try {
+        let exe = std.sys.Process.self_path()?
+        replace(exe, staged, tdj.join_path(versions_dir(home), PREVIOUS))?
+        // Lancé avant l'arrêt : s'il ne part pas, l'ancien agent continue de suivre. Le nouveau
+        // attend que l'ancien ait rendu la place.
+        tdj.platform.spawn_detached(exe, [tdj.platform.AGENT_ARG, RESTART_ARG])?
+    } catch {
+        std.sys.IoError { path, kind } => return cannot_move(staged, "$path : $kind")
+        e => return cannot_move(staged, "$e")
+    }
+    log(home.dir, "version ${staged.number} lancée, arrêt de l'ancien agent")
+    true
+}
+
+priv fn cannot_move(staged: Staged, why: str) -> bool needs { tdj.agent.Journal } {
+    tdj.agent.Journal.report("build perso : passage à la version ${staged.number} raté : $why")
+    false
+}
+
+/// Met la version posée à la place de `exe`, dont une copie reste dans `previous`. Un système
+/// refuse d'écrire dans un exécutable en marche, mais pas de le renommer.
+fn replace(exe: str, staged: Staged, previous: str) needs { std.sys.Fs } fails { std.sys.IoError, Changed } {
+    let bytes = std.sys.Fs.read(staged.path)?
+    if !staged.program.matches(bytes) { fail Changed {} }
+    write_executable(previous, std.sys.Fs.read(exe)?)?
+    let aside = "$exe.${staged.number}$ASIDE"
+    std.sys.Fs.rename(exe, aside)?
+    errdefer { let _ = try std.sys.Fs.rename(aside, exe) }
+    write_executable(exe, bytes)?
+}

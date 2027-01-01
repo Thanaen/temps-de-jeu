@@ -1,0 +1,99 @@
+/// Chemins et fichiers tels que les launchers les écrivent.
+namespace tdj.launchers
+
+fn file_name(path: str) -> Option<str> {
+    try std.path.file_name_in(std.path.host_flavor(), path)
+}
+
+fn has_extension(path: str, extension: str) -> bool {
+    if std.path.extension_view_in(std.path.host_flavor(), path) is .Some(found) {
+        found.eq_ignore_ascii_case(extension)
+    } else {
+        false
+    }
+}
+
+/// Un chemin tel que l'écrivent les installeurs : entre guillemets ou non, avec ou sans
+/// séparateur final. Vide, il n'en est pas un.
+fn installer_path(text: str) -> Option<str> {
+    let path: view str = text.trim_view()
+    let from: u64 = 0
+    let to = path.len()
+    while from < to && path.byte(from) == '"' { from += 1 }
+    while to > from && path.byte(to - 1) == '"' { to -= 1 }
+    while to > from && (path.byte(to - 1) == '/' || path.byte(to - 1) == '\\') { to -= 1 }
+    if from == to { .None } else { .Some(path[from..to].clone()) }
+}
+
+/// L'exécutable qu'un launcher déclare, absolu ou relatif au dossier du jeu.
+fn executable_in(dir: str, exe: str) -> Option<str> { .Some(tdj.join_path(dir, installer_path(exe)?)) }
+
+/// L'exécutable d'un jeu sans dossier, qui ne peut être qu'absolu.
+fn absolute_executable(exe: str) -> Option<str> {
+    let path = installer_path(exe)?
+    if std.path.is_abs_in(std.path.host_flavor(), path) { .Some(path) } else { .None }
+}
+
+/// Un exécutable qui lance autre chose (un jeu Flatpak, un script) : le déclarer ferait
+/// compter comme ce jeu tout ce qu'il lance d'autre. Un jeu ajouté à la main dans Heroic
+/// ou Lutris le désigne parfois.
+fn is_generic_runner(exe: str) -> bool {
+    let .Some(name) = file_name(exe) else { return false }
+    match std.text.ascii_lower_str(name) {
+        "flatpak" | "snap" | "env" | "sh" | "bash" | "dash" | "zsh" | "python" | "python3" | "java"
+            | "wine" | "wine64" | "proton" | "umu-run" | "gamescope" | "gamemoderun" | "xdg-open" => true
+        _ => false
+    }
+}
+
+fn is_dir(path: str) -> bool needs { std.sys.Fs } { kind_of(path) is .Some(.Dir) }
+
+fn is_file(path: str) -> bool needs { std.sys.Fs } { kind_of(path) is .Some(.File) }
+
+priv fn kind_of(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    let stat: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    if stat is .Some(found) { .Some(found.kind) } else { .None }
+}
+
+fn read_file(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } { try std.sys.Fs.read(path) }
+
+/// Les noms de `dir` que garde `keep`, triés ; aucun si le dossier ne se lit pas.
+fn names_in(dir: str, keep: str -> bool) -> Vec<str> needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(dir) ?? []
+    let names = [entry.name.clone() for entry in entries if keep(entry.name)]
+    names.sort()
+    names
+}
+
+/// Le dossier de configuration de l'utilisateur, là où l'OS le range.
+fn config_dir() -> Option<str> needs { std.sys.Env } {
+    if std.os.target() is .MacOs { application_support() } else { std.sys.config_dir() }
+}
+
+/// Le dossier de données de l'utilisateur, sous macOS et Linux.
+fn data_dir() -> Option<str> needs { std.sys.Env } {
+    if std.os.target() is .MacOs { return application_support() }
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(dir) && std.path.is_abs(dir) { return .Some(dir) }
+    .Some(tdj.join_path(std.sys.home_dir()?, ".local/share"))
+}
+
+priv fn application_support() -> Option<str> needs { std.sys.Env } {
+    .Some(tdj.join_path(std.sys.home_dir()?, "Library/Application Support"))
+}
+
+/// Le premier nom qui n'est pas vide.
+fn first_name(names: [Option<str>]) -> Option<str> {
+    for name in names {
+        if name is .Some(text) && !text.trim_view().is_empty() { return .Some(text.trim()) }
+    }
+    .None
+}
+
+/// La valeur, seule dans sa liste, ou une liste vide.
+fn just(move path: Option<str>) -> Vec<str> { if path is .Some(p) { [p] } else { [] } }
+
+/// Une durée positive que l'app sait compter, en millisecondes.
+fn known_ms(value: f64, unit_ms: f64) -> Option<i64> {
+    let ms = value * unit_ms
+    if ms > 0.0 && ms < 9.0e18 { .Some(ms.to_i64()) } else { .None }
+}

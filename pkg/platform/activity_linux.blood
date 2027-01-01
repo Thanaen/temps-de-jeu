@@ -1,0 +1,130 @@
+/// La dernière action sous Linux (research.md R6) : clavier et souris par la première
+/// source qui répond, manettes par evdev pendant qu'un jeu tourne.
+namespace tdj.platform
+
+/// Une source muette (bureau pas encore prêt à l'ouverture de session, ou relancé) est
+/// cherchée de nouveau, au plus une fois par minute.
+const PROBE_AGAIN_MS: i64 = 60_000
+
+@derive(Copy, Eq, Show)
+enum IdleSource {
+    /// Extension MIT-SCREEN-SAVER du serveur X.
+    X11
+    /// `ext-idle-notify-v1` du compositeur Wayland.
+    Wayland
+    /// `org.gnome.Mutter.IdleMonitor` (GNOME).
+    Mutter
+    /// `org.freedesktop.ScreenSaver` (KDE).
+    ScreenSaver
+    /// Mesure impossible : FR-056.
+    Missing
+}
+
+const MUTTER: Remote = Remote { name: "org.gnome.Mutter.IdleMonitor", path: "/org/gnome/Mutter/IdleMonitor/Core", interface: "org.gnome.Mutter.IdleMonitor" }
+const SCREEN_SAVER: Remote = Remote { name: "org.freedesktop.ScreenSaver", path: "/ScreenSaver", interface: "org.freedesktop.ScreenSaver" }
+
+linear struct LinuxActivity {
+    source: IdleSource = .Missing
+    probed_at: Option<tdj.Timestamp> = .None
+    // La connexion de la source, les deux autres vides.
+    x11: X11Link = X11Link {}
+    wayland: Option<WaylandIdle> = .None
+    bus: Option<Bus> = .None
+    gamepads: Gamepads = Gamepads.new()
+}
+
+fn LinuxActivity.new() -> LinuxActivity { .{} }
+
+fn close_linux_activity(move state: Mutex<LinuxActivity>) needs { Calls } {
+    let LinuxActivity { x11, wayland, bus, gamepads, .. } = Mutex.into_inner(move state)
+    x11.close()
+    if move wayland is .Some(open) { open.close() }
+    if move bus is .Some(open) { open.close() }
+    gamepads.close()
+}
+
+fn LinuxActivity.last_input(mut l: LinuxActivity) -> tdj.LastInput needs { Native } {
+    let now = tdj.now()
+    let .Some(keyboard) = l.keyboard(now) else { return .Unavailable }
+    .At(if l.gamepads.last_action(now) is .Some(pad) && pad > keyboard { pad } else { keyboard })
+}
+
+fn LinuxActivity.set_gamepads_enabled(mut l: LinuxActivity, enabled: bool) needs { Native } { l.gamepads.set_enabled(enabled) }
+
+fn LinuxActivity.keyboard(mut l: LinuxActivity, now: tdj.Timestamp) -> Option<tdj.Timestamp> needs { Native } {
+    if l.read_source(now) is .Some(at) { return .Some(at) }
+    if l.probed_at is .Some(at) && (now.ms - at.ms).abs() < PROBE_AGAIN_MS { return .None }
+    l.probed_at = .Some(now)
+    l.disconnect()
+    for source in idle_sources() {
+        l.source = source
+        l.connect()
+        if l.read_source(now) is .Some(at) { return .Some(at) }
+    }
+    l.disconnect()
+    .None
+}
+
+/// Les sources à essayer, dans l'ordre.
+fn idle_sources() -> Vec<IdleSource> needs { std.sys.Env } {
+    match Session.current() {
+        .X11 => [.X11]
+        .Wayland => [.Wayland, .Mutter, .ScreenSaver]
+        .Unknown => [.Mutter, .ScreenSaver]
+    }
+}
+
+/// Ouvre la connexion de la source, si elle n'est pas celle d'une source essayée avant.
+fn LinuxActivity.connect(mut l: LinuxActivity) needs { Native } {
+    match l.source {
+        // `X11Link` s'ouvre au premier besoin.
+        .X11 | .Missing => ()
+        .Wayland => l.replace_wayland(WaylandIdle.open())
+        .Mutter | .ScreenSaver => if l.bus is .None { l.replace_bus(session_bus()) }
+    }
+}
+
+fn LinuxActivity.disconnect(mut l: LinuxActivity) needs { Link } {
+    l.source = .Missing
+    l.x11.replace(.None)
+    l.replace_wayland(.None)
+    l.replace_bus(.None)
+}
+
+fn LinuxActivity.replace_wayland(mut l: LinuxActivity, move fresh: Option<WaylandIdle>) needs { Link } {
+    let old = std.mem.replace(mut l.wayland, move fresh)
+    if move old is .Some(open) { open.close() }
+}
+
+fn LinuxActivity.replace_bus(mut l: LinuxActivity, move fresh: Option<Bus>) needs { Link } {
+    let old = std.mem.replace(mut l.bus, move fresh)
+    if move old is .Some(open) { open.close() }
+}
+
+/// `None` si la source ne répond plus (bureau relancé) : mesure dégradée pour ce sondage.
+fn LinuxActivity.read_source(mut l: LinuxActivity, now: tdj.Timestamp) -> Option<tdj.Timestamp> needs { Native } {
+    let idle_ms: u64 = match l.source {
+        .Missing => return .None
+        .Wayland => return with_held(mut l.wayland, { mut wayland => wayland.last_input(now) }) ?? .None
+        .X11 => l.x11.ask({ mut x11 => x11.idle_ms() })?.to_u64()
+        .Mutter => (with_held(mut l.bus, { mut bus => bus.mutter_idle_ms() }) ?? .None)?
+        .ScreenSaver => (with_held(mut l.bus, { mut bus => bus.screen_saver_idle_ms() }) ?? .None)?
+    }
+    .Some(.{ ms: now.ms - idle_ms.to_i64() })
+}
+
+// Un service absent mais activable (xfce4-screensaver sous Sway) n'est pas lancé pour rien.
+
+fn Bus.mutter_idle_ms(mut b: Bus) -> Option<u64> needs { Ipc } {
+    if !b.has_owner(MUTTER.name) { return .None }
+    let reply = b.call(MUTTER, "GetIdletime", [])?
+    reply.long()
+}
+
+/// KDE répond en millisecondes, et non en secondes comme le dit la spécification (bogue
+/// KDE 313571, fermé sans correction).
+fn Bus.screen_saver_idle_ms(mut b: Bus) -> Option<u64> needs { Ipc } {
+    if !b.has_owner(SCREEN_SAVER.name) { return .None }
+    let reply = b.call(SCREEN_SAVER, "GetSessionIdleTime", [])?
+    .Some(reply.number()?.to_u64())
+}

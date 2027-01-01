@@ -1,0 +1,185 @@
+namespace tdj.platform
+
+// Requêtes dont seuls les tests se servent : ils jouent un programme et le gestionnaire de
+// fenêtres.
+const CREATE_WINDOW: u8 = 1
+const DESTROY_WINDOW: u8 = 4
+const CHANGE_PROPERTY: u8 = 18
+const FORCE_SCREEN_SAVER: u8 = 115
+
+/// Un programme qui ouvre des fenêtres. `first_id` est le premier identifiant que le
+/// serveur lui réserve.
+linear struct TestClient { x11: X11, first_id: u32 }
+
+fn TestClient.open(display: str) -> TestClient needs { Native } fails { NotFound } {
+    let number = display_number(display) ?? fail NotFound {}
+    let wire = match move Wire.open("/tmp/.X11-unix/X$number") { .Some(wire) => move wire, .None => fail NotFound {} }
+    let setup = x11_handshake(mut wire, .None) ?? []
+    wire.close()
+    // Le serveur redonne la même plage à la connexion suivante.
+    let first_id = u32_at(setup, 12) ?? fail NotFound {}
+    match move X11.open(display) { .Some(x11) => .{ x11: move x11, first_id }, .None => fail NotFound {} }
+}
+
+fn TestClient.close(move c: TestClient) needs { Native } {
+    let TestClient { x11, first_id: _ } = move c
+    x11.close()
+}
+
+/// Envoie une requête sans réponse, puis attend que le serveur l'ait traitée.
+fn TestClient.do(mut c: TestClient, code: u8, detail: u8, words: [u32]) needs { Native } {
+    assert c.x11.wire.send(x11_request(code, detail, words))
+    assert c.x11.wire.x11_atom("_NET_WM_PID") is .Some(_)
+}
+
+fn TestClient.create_window(mut c: TestClient) -> u32 needs { Native } {
+    // Parent, position, taille 10 × 10, bordure et classe `InputOutput`.
+    c.do(CREATE_WINDOW, 0, [c.first_id, c.x11.root, 0, 10 << 16 | 10, 1 << 16, 0, 0])
+    c.first_id
+}
+
+fn TestClient.set(mut c: TestClient, window: u32, name: u32, kind: u32, value: u32) needs { Native } {
+    c.do(CHANGE_PROPERTY, 0, [window, name, kind, 32, 1, value])
+}
+
+fn close_foreground(move f: LinuxForeground) needs { Native } { close_linux_foreground(Mutex.new(move f)) }
+
+@target(os: "linux")
+test "the active window of a process" {
+    provide { Native } {
+        let server = match move private_x()? { .Some(server) => move server, .None => return }
+        defer server.stop()
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("DISPLAY", server.address.clone()), ("XDG_SESSION_TYPE", "x11")])?) } {
+            let foreground = LinuxForeground.new()
+            defer close_foreground(move foreground)
+            let pid = std.sys.Process.pid()
+            // Sans gestionnaire de fenêtres, rien n'est actif.
+            assert foreground.current() == .Other
+            assert foreground.is_fullscreen(pid) == .Some(false)
+
+            let client = TestClient.open(server.address)?
+            defer client.close()
+            let atoms = client.x11.atoms
+            let window = client.create_window()
+            // Un client dans son propre espace de noms (Flatpak) écrit un pid qui n'existe
+            // pas sur l'hôte : le serveur X donne le vrai.
+            client.set(window, atoms.wm_pid, CARDINAL, 2)
+            client.set(window, atoms.wm_state, ATOM, atoms.fullscreen)
+            client.set(client.x11.root, atoms.active_window, WINDOW, window)
+            assert foreground.current() == .Process(pid)
+            assert foreground.is_fullscreen(pid) == .Some(true)
+            assert foreground.is_fullscreen(pid + 1) == .Some(false)
+
+            // La racine désigne une fenêtre détruite : rien au premier plan.
+            client.do(DESTROY_WINDOW, 0, [window])
+            assert foreground.current() == .Other
+        }
+    }
+}
+
+@target(os: "linux")
+test "a lost X server makes the foreground unknown" {
+    provide { Native } {
+        let server = match move private_x()? { .Some(server) => move server, .None => return }
+        errdefer server.stop()
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("DISPLAY", server.address.clone()), ("XDG_SESSION_TYPE", "x11")])?) } {
+            // Chaque observateur ne sonde qu'une fois après l'arrêt : une seconde sonde
+            // rouvrirait la connexion, vers un serveur qui a pu reprendre ce numéro (#229).
+            let foreground = LinuxForeground.new()
+            defer close_foreground(move foreground)
+            let fullscreen = LinuxForeground.new()
+            defer close_foreground(move fullscreen)
+            assert foreground.current() == .Other
+            assert fullscreen.is_fullscreen(1) == .Some(false)
+            server.stop()
+            assert foreground.current() == .Unknown
+            assert fullscreen.is_fullscreen(1) is .None
+        }
+    }
+}
+
+/// Sous Wayland, XWayland désigne ses fenêtres ; quand aucune n'a le focus, ses clients ne
+/// sont pas au premier plan, et les autres programmes, on ne sait pas (research.md R5).
+@target(os: "linux")
+test "an XWayland window under Wayland" {
+    provide { Native } {
+        let server = match move private_x()? { .Some(server) => move server, .None => return }
+        defer server.stop()
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("DISPLAY", server.address.clone()), ("XDG_SESSION_TYPE", "wayland")])?) } {
+            let foreground = LinuxForeground.new()
+            defer close_foreground(move foreground)
+            // Tant que XWayland ne tourne pas, aucun client X, et l'agent ne s'y connecte
+            // pas : GNOME le ferait démarrer.
+            assert foreground.current() == .NativeWayland { xwayland_clients: [] }
+            assert foreground.is_fullscreen(1) == .Some(false)
+            assert foreground.x11.open is .None
+
+            // Un processus de ce nom, pour l'écran que sert Xvfb.
+            let command = std.sys.Command { args: ["-c", "exec -a Xwayland sh -c 'read x' sh ${server.address}"], ..std.sys.command("bash") }
+            let xwayland = std.sys.spawn_io(command, std.sys.SpawnOptions.piped())?
+            defer xwayland.abort()
+            assert soon({ => xwayland_runs() })
+
+            // Sans gestionnaire qui publie la fenêtre active, aucun client n'est sûr
+            // d'être en arrière-plan.
+            assert foreground.current() == .NativeWayland { xwayland_clients: [] }
+            assert foreground.x11.open is .Some(_)
+
+            let client = TestClient.open(server.address)?
+            defer client.close()
+            let active = client.x11.atoms.active_window
+            let pid = std.sys.Process.pid()
+            // Mutter : une fenêtre Wayland native a le focus.
+            client.set(client.x11.root, active, WINDOW, 0)
+            let front = foreground.current()
+            assert front.holds([pid]) == .Some(false)
+            assert front.holds([1]) is .None
+            assert foreground.is_fullscreen(pid) == .Some(false)
+
+            let window = client.create_window()
+            client.set(client.x11.root, active, WINDOW, window)
+            assert foreground.current() == .Process(pid)
+        }
+    }
+}
+
+/// Un fichier de secrets : l'affichage, la méthode et le secret de chaque entrée.
+fn xauthority_of(entries: [(str, str, str)]) -> Vec<u8> {
+    let file = std.bytes.Bytes.new()
+    for (display, method, secret) in entries {
+        file.push_u16_be(256)
+        for field in ["machine", display.clone(), method.clone(), secret.clone()] {
+            file.push_u16_be(field.len().to_u16())
+            file.push_str(field)
+        }
+    }
+    file.into_vec()
+}
+
+test "x11 cookies are read whatever the machine name" {
+    let file = xauthority_of([("1", COOKIE_METHOD, "autre"), ("0", "XDM-AUTHORIZATION-1", "xdm"), ("0", COOKIE_METHOD, "secret"), ("", COOKIE_METHOD, "tous")])
+    assert x11_cookies(file, 0) == [std.bytes.of_str("secret"), std.bytes.of_str("tous")]
+    // Un fichier coupé garde ce qui précède.
+    assert x11_cookies(file[..file.len() - 1], 0) == [std.bytes.of_str("secret")]
+}
+
+@target(os: "linux")
+test "a display that asks for its secret" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let path = "${dir.path()}/Xauthority"
+        // Le premier secret n'est pas le bon : c'est celui d'un serveur précédent.
+        std.sys.Fs.write_atomic(path, xauthority_of([("", COOKIE_METHOD, "0123456789abcdef")]))?
+        let server = match move private_x(["-auth", path.clone()])? { .Some(server) => move server, .None => return }
+        defer server.stop()
+        std.sys.Fs.write_atomic(path, xauthority_of([("", COOKIE_METHOD, "fedcba9876543210"), ("", COOKIE_METHOD, "0123456789abcdef")]))?
+        for (file, front) in [(path, tdj.Front.Other), ("/absent", .Unknown)] {
+            provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("DISPLAY", server.address.clone()), ("XDG_SESSION_TYPE", "x11"), ("XAUTHORITY", file.clone())])?) } {
+                let foreground = LinuxForeground.new()
+                defer close_foreground(move foreground)
+                assert foreground.current() == front
+            }
+        }
+    }
+}

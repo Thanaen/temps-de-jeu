@@ -1,0 +1,21 @@
+namespace tdj.ui.logic
+
+fn dot_and_detail(now: FeedNow) -> Option<(Dot, str)> {
+    if FR.strip(now, day(2026, 12, 5)) is .Resting { dot, detail, .. } { .Some((dot, detail.clone())) } else { .None }
+}
+
+test "the strip says whether the tracking runs" {
+    assert FR.strip(.Waiting, day(2026, 12, 5)) == .Waiting
+    assert dot_and_detail(.Live { live: live_at_utc(false) }) == .Some((.Tracking, FR.live_idle_detail()))
+    assert dot_and_detail(.Lost { loss: .AgentGone, unrecognized: 0 }) == .Some((.Stopped, FR.live_lost_detail()))
+    // L'agent d'une autre version continue de suivre : le point reste plein.
+    assert dot_and_detail(.Lost { loss: .ProtocolMismatch, unrecognized: 0 }) == .Some((.Tracking, FR.live_mismatch_detail()))
+}
+
+test "a session tells since when, with its date if it began another day" {
+    let .Some(playing) = live_at_utc(true).playing else { assert false; return }
+    assert seen(FR.session_text(playing, day(2026, 12, 5)).since) == "depuis~20:12"
+    assert seen(FR.session_text(playing, day(2026, 12, 6)).since) == "depuis le~5~déc., 20:12"
+    let .Playing { text, .. } = FR.strip(.Live { live: live_at_utc(true) }, day(2026, 12, 5)) else { assert false; return }
+    assert seen(text.aria).contains("Astérie") && seen(text.aria).contains("1~minute")
+}

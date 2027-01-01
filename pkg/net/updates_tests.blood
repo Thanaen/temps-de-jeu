@@ -1,0 +1,96 @@
+namespace tdj.net
+
+priv fn package_route(body: [u8]) -> Route {
+    Route { path: "/updates/paquet.nupkg", answer: reply("200 OK", [("Content-Type", "application/octet-stream")], body) }
+}
+
+// Le relais renvoie vers le fichier publié, et rien dans la requête ne distingue une
+// installation d'une autre.
+test "follows the relay to the published file" {
+    provide { Loopback, http.Client.Reactor(LOCAL_HTTP), Internet.Fixed(true) } {
+        let routes: Vec<Route> = [
+            Route { path: "/updates/releases.win.json", answer: reply("302 Found", [("Location", "/publie.json")], b"") }
+            Route { path: "/publie.json", answer: json("{\"Assets\":[]}") }
+        ]
+        let (feed, asked) = with_relay(routes) { base => try fetch_feed(base, "win") }?
+        assert feed == .Ok("{\"Assets\":[]}")
+        assert lines(asked) == ["GET /updates/releases.win.json HTTP/1.1", "GET /publie.json HTTP/1.1"]
+        for one in asked {
+            assert header_names(one) == ["accept", "connection", "host", "user-agent"]
+            assert one.headers.contains(("user-agent", "temps-de-jeu"))
+        }
+    }
+}
+
+test "writes the package and says when it is missing" {
+    provide { Loopback, std.sys.SystemFs, std.sys.SystemEnv, http.Client.Reactor(LOCAL_HTTP), Internet.Fixed(true) } {
+        let dir = std.test.TempDir.with_prefix("tdj-net")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let to = dir.join("paquet.partial")?
+        let (saved, _) = with_relay([package_route(b"contenu")]) { base => try fetch_package(base, "paquet.nupkg", to) }?
+        assert saved is .Ok(_)
+        assert std.sys.Fs.read(to)? == b"contenu"
+        let (saved, _) = with_relay([]) { base => try fetch_package(base, "absent.nupkg", to) }?
+        assert saved == .Err(.Status { code: 404 })
+    }
+}
+
+test "a package larger than its limit is refused" {
+    provide { Loopback, std.sys.SystemFs, std.sys.SystemEnv, http.Client.Reactor(LOCAL_HTTP), Internet.Fixed(true) } {
+        let dir = std.test.TempDir.with_prefix("tdj-net")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let to = dir.join("paquet.partial")?
+        let (saved, _) = with_relay([package_route(b"contenu")]) { base =>
+            try {
+                save(request(.Get, "${base}updates/paquet.nupkg", [], TRANSFER)?, to, 6)?
+            }
+        }?
+        assert saved is .Err(.Body { .. })
+    }
+}
+
+priv const HALF: u64 = 256 * 1024
+
+/// Un serveur qui coupe l'accès à Internet de l'app au milieu du paquet.
+priv fn serve_half(listener: std.os.Fd, on: Shared<Atomic<bool>>)
+    needs { Loopback } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
+    let socket = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+    let until = http.read_deadline(std.sys.Clock.now(), 5_000)
+    defer socket.close_before(until)
+    while socket.read_line_str(4096, until)? is .Some(header) && !header.is_empty() {}
+    let half = std.Vec.filled(HALF, 0u8)
+    socket.write_all("HTTP/1.1 200 OK\r\nContent-Length: ${2 * HALF}\r\n\r\n", until)?
+    socket.write_all(half, until)?
+    on.with { on => on.store(false, .Relaxed) }
+    // L'app a pu déjà raccrocher.
+    let _rest: Option<()> = try socket.write_all(half, until)
+}
+
+/// « Accès à Internet », que le test coupe en route.
+priv layer Internet.Switch(move on: std.sync.Shared<std.sync.Atomic<bool>>): Internet {
+    fn allowed() -> bool {
+        on.with { on => on.load(.Relaxed) }
+    }
+}
+
+// FR-036 : le reste du paquet n'est pas lu.
+test "turning internet access off stops a download" {
+    let on = Shared.new_atomic(true)
+    defer Shared.release_atomic(move on)
+    provide { Loopback, std.sys.SystemFs, std.sys.SystemEnv, http.Client.Reactor(LOCAL_HTTP), Internet.Switch(on.share()) } {
+        let dir = std.test.TempDir.with_prefix("tdj-net")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let to = dir.join("paquet.partial")?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let saved = scope {
+            let server = fork { let _sent: Option<()> = try serve_half(listener, on) }
+            let saved = try fetch_package("http://127.0.0.1:$port/", "paquet.nupkg", to)
+            std.tasks.Task.join_ok(move server)
+            saved
+        }
+        assert saved == .Err(.Cut)
+        assert std.sys.Fs.stat(to)?.len < 2 * HALF
+    }
+}

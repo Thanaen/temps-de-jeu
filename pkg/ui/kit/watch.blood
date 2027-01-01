@@ -1,0 +1,230 @@
+/// Ce que la fenêtre montre, relu après chaque image.
+///
+/// Une vue se dessine sans savoir où elle tombe : la place d'un élément, le défilement d'une
+/// zone et ce que le pointeur survole ne se lisent que dans la scène. `Kit.watch` les y
+/// relit ; ce qui a changé revient à l'écran comme un message.
+namespace tdj.ui.kit
+
+@derive(Eq)
+pub struct Seen {
+    tip: Option<Tip> = .None
+    /// Les zones de la fenêtre, et celles des écrans fermés, qui gardent leur place.
+    spans: Vec<Span> = []
+    /// Le bouton dont le menu est ouvert, et la première entrée de ce menu.
+    trigger: Option<Placed> = .None
+    first_item: Option<ui.Id> = .None
+    focus: ui.Id = ui.Id.none()
+    /// Ce qui a le focus se voit, au moins en partie.
+    is_focus_shown: bool = false
+    /// Le curseur du champ qui a le focus.
+    cursor: Option<Cursor> = .None
+    /// Le pointeur a appuyé là : pas d'infobulle avant qu'il bouge.
+    pressed_at: Option<(f32, f32)> = .None
+}
+
+@derive(Copy, Eq)
+struct Placed { id: ui.Id, rect: ui.Rect }
+
+/// Ce que le kit écrit sur un élément pour le retrouver dans la scène.
+@derive(Copy, Eq, Show, ui.Choice)
+enum Note {
+    TipStart
+    TipEnd
+    TipBeside
+    /// Un morceau d'un élément qui a une infobulle : il en remplace le texte, sans la déplacer.
+    TipPart
+    /// Le pointeur seul l'atteint : hors de l'ordre de tabulation.
+    PointerOnly
+    /// Le segment choisi d'un groupe, son seul arrêt de tabulation.
+    GroupActive
+    GroupOther
+    MenuTrigger
+    MenuFirstItem
+    Message
+    /// Une jaquette qui n'est pas encore chargée : son fichier, et sa largeur.
+    Cover
+    /// Le point d'une session en cours, qu'il écrit.
+    Pulse
+}
+
+/// Les codes de `Mark.extra` que le moteur n'emploie pas.
+const FIRST_NOTE: u8 = 200
+
+/// Écrit `note` sur l'élément qui vient d'être fermé, ou sur le conteneur ouvert et encore
+/// vide. `min_width` : la note ne vaut que si l'élément est plus étroit.
+fn note<Msg>(mut v: ui.View<Msg>, note: Note, text: str = "", min_width: f32 = 0.0) {
+    // Un octet que rien ne lit : aucune autre description, vide elle aussi, n'est à la même place.
+    v.decl.bytes.push(0)
+    let value_at = v.decl.bytes.len().to_u32()
+    // `describe` sait quel élément est visé ; seul le code de ce qu'il écrit change.
+    v.describe(0, text)
+    for mark in mut v.decl.marks {
+        if mark.extra == 0 && mark.flags == 0 && mark.value_at == value_at && mark.value_len == text.len().to_u32() {
+            mark.extra = FIRST_NOTE + ui.Choice.index(note).to_u8()
+            mark.aux0 = std.f32.to_bits(min_width)
+        }
+    }
+}
+
+/// Hors de l'ordre de tabulation, pour l'élément qui vient d'être fermé.
+fn pointer_only<Msg>(mut v: ui.View<Msg>) { note(mut v, .PointerOnly) }
+
+/// À appeler après chaque image, tant qu'elle rend un événement à donner à `Kit.on`.
+/// `active` : la fenêtre est au premier plan.
+pub fn Kit.watch<Msg>(mut k: Kit, mut scene: ui.Scene<Msg>, active: bool) -> Option<Event> {
+    skip_pointer_only(mut scene)
+    k.hide_ring_from_pointer(mut scene)
+    if group_active(scene) is .Some(id) { return .Some(.Focus(id)) }
+    if skipped_by_tab(scene, k.seen.focus) is .Some(hidden) {
+        k.jumps.push(hidden.jump)
+        k.seen.focus = hidden.id
+        for jump in k.jumps { jump.run(mut scene) }
+        k.jumps.clear()
+        return .Some(.Focus(hidden.id))
+    }
+    if reveal_focus(scene, k.seen) is .Some(jump) { k.jumps.push(jump) }
+    for jump in k.jumps { jump.run(mut scene) }
+    k.jumps.clear()
+    if k.messages.watch(scene, active) is .Some(event) { return .Some(move event) }
+    if new_pulse(scene, k.pulse) is .Some(session) { return .Some(.Pulse(session)) }
+    let seen = Seen {
+        spans: spans_of(scene)
+        focus: scene.focused()
+        is_focus_shown: is_shown(scene, scene.focused())
+        cursor: field_cursor(scene)
+        pressed_at: pressed_at(scene, k.seen)
+    }
+    for span in k.seen.spans {
+        if !seen.spans.any({ shown => shown.area == span.area }) { seen.spans.push(span) }
+    }
+    for mark in scene.slab.v.decl.marks {
+        match note_of(mark) {
+            .Some(.MenuTrigger) => seen.trigger = placed(scene, mark.node.to_u64())
+            .Some(.MenuFirstItem) => seen.first_item = .Some(scene.slab.v.decl.id[mark.node.to_u64()])
+            _ => ()
+        }
+    }
+    if seen.pressed_at is .None { seen.tip = hovered_tip(scene) }
+    if seen == k.seen { .None } else { .Some(.Seen(move seen)) }
+}
+
+/// Le moteur montre l'anneau autour de tout focus que l'app donne. Après un clic, il n'a pas à
+/// paraître : comme au clic lui-même, la prochaine touche le montre.
+fn Kit.hide_ring_from_pointer<Msg>(mut k: Kit, mut scene: ui.Scene<Msg>) {
+    if scene.key_handled {
+        k.by_pointer = false
+        scene.key_handled = false
+    } else if scene.eph.pointer_focus || !scene.eph.press.is_none() {
+        k.by_pointer = true
+    }
+    if k.by_pointer && !scene.focused().is_none() { scene.eph.pointer_focus = true }
+}
+
+fn note_of(mark: ui.engine.Mark) -> Option<Note> {
+    if mark.extra < FIRST_NOTE { .None } else { ui.Choice.from_index<Note>((mark.extra - FIRST_NOTE).to_u64()) }
+}
+
+fn new_pulse<Msg>(scene: ui.Scene<Msg>, pulse: Option<Pulse>) -> Option<i64> {
+    let decl = scene.slab.v.decl
+    let dot = decl.marks.find { mark => note_of(mark) is .Some(.Pulse) }
+    let session = std.num.parse_i64(mark_text(decl, dot?)) ?? return .None
+    if pulse.map({ move p => p.session }) == .Some(session) { .None } else { .Some(session) }
+}
+
+fn placed<Msg>(scene: ui.Scene<Msg>, node: u64) -> Option<Placed> {
+    let id = scene.slab.v.decl.id[node]
+    scene.rect_of(id).map { move rect => Placed { id, rect } }
+}
+
+/// Celui qui a le focus reste dans l'ordre : Tab repart de lui.
+fn skip_pointer_only<Msg>(mut scene: ui.Scene<Msg>) {
+    let skipped = [
+        scene.slab.v.decl.id[mark.node.to_u64()].bits
+        for mark in scene.slab.v.decl.marks
+        if note_of(mark) is .Some(.PointerOnly | .GroupOther) && scene.slab.v.decl.id[mark.node.to_u64()] != scene.focused()
+    ]
+    if !skipped.is_empty() { scene.routing.displayed.tabs.retain { target => !skipped.contains(target.owner.key) } }
+}
+
+/// Une flèche a choisi un autre segment que celui qui a le focus : la sélection l'emmène.
+fn group_active<Msg>(scene: ui.Scene<Msg>) -> Option<ui.Id> {
+    let decl = scene.slab.v.decl
+    let from = decl.find(scene.focused())?
+    let left = decl.marks.any { mark => mark.node == from && note_of(mark) is .Some(.GroupOther) }
+    if !left { return .None }
+    for mark in decl.marks {
+        if note_of(mark) is .Some(.GroupActive) && decl.parent[mark.node.to_u64()] == decl.parent[from.to_u64()] {
+            return .Some(decl.id[mark.node.to_u64()])
+        }
+    }
+    .None
+}
+
+fn field_cursor<Msg>(scene: ui.Scene<Msg>) -> Option<Cursor> {
+    let id = scene.focused()
+    if scene.eph.selection is .Some(range) && range.field == id { return .Some(Cursor { anchor: range.anchor.to_u64(), caret: range.head.to_u64() }) }
+    if scene.eph.caret is .Some(caret) && caret.field == id { .Some(Cursor { anchor: caret.at.to_u64(), caret: caret.at.to_u64() }) } else { .None }
+}
+
+fn pressed_at<Msg>(scene: ui.Scene<Msg>, before: Seen) -> Option<(f32, f32)> {
+    let here = (scene.eph.pointer_x, scene.eph.pointer_y)
+    if !scene.eph.press.is_none() || before.pressed_at == .Some(here) { .Some(here) } else { .None }
+}
+
+/// Où le pointeur a appuyé la dernière fois, tant qu'il n'a pas bougé.
+pub fn Kit.pressed_at(k: Kit) -> Option<(f32, f32)> { k.seen.pressed_at }
+
+/// L'infobulle de ce que le pointeur survole : celle de l'élément le plus haut, ou de son
+/// plus proche parent qui en a une.
+fn hovered_tip<Msg>(scene: ui.Scene<Msg>) -> Option<Tip> {
+    if !(scene.eph.pointer is .Hovers) { return .None }
+    let decl = scene.slab.v.decl
+    let text: Option<str> = .None
+    let node = topmost(scene, scene.eph.pointer_x, scene.eph.pointer_y)?
+    loop {
+        for mark in decl.marks {
+            if mark.node.to_u64() != node { continue }
+            let place: TipPlace = match note_of(mark) {
+                .Some(.TipStart) => .Start
+                .Some(.TipEnd) => .End
+                .Some(.TipBeside) => .Beside
+                .Some(.TipPart) => {
+                    if text is .None { text = .Some(mark_text(decl, mark)) }
+                    continue
+                }
+                _ => continue
+            }
+            let here = placed(scene, node)?
+            let min_width = std.f32.from_bits(mark.aux0)
+            if min_width == 0.0 || here.rect.w + 0.5 < min_width {
+                return .Some(Tip { owner: here.id, anchor: here.rect, text: text ?? mark_text(decl, mark), place })
+            }
+        }
+        if decl.parent[node] == ui.NO_NODE { return .None }
+        node = decl.parent[node].to_u64()
+    }
+}
+
+fn mark_text(decl: ui.engine.Decl, mark: ui.engine.Mark) -> str {
+    let start = mark.value_at.to_u64()
+    decl.bytes.to_str_range(start, start + mark.value_len.to_u64()) ?? ""
+}
+
+/// L'élément peint le dernier sous le pointeur : un calque passe devant ce qu'il couvre.
+fn topmost<Msg>(scene: ui.Scene<Msg>, x: f32, y: f32) -> Option<u64> {
+    let shown = scene.slab.shown
+    let best: Option<u64> = .None
+    let best_floats = false
+    let decl = scene.slab.v.decl
+    for node in 0..std.num.min(decl.len(), shown.presented.len()) {
+        let floats = shown.style[node].overlay
+        // Un calque qui laisse passer les clics n'est rien par lui-même.
+        if decl.is_overlay(node) && !shown.style[node].blocks_input { continue }
+        if !ui.engine.clip_to(shown.clip[node], shown.presented[node]).contains(x, y) { continue }
+        if floats || !best_floats {
+            best = .Some(node)
+            best_floats = floats
+        }
+    }
+    best
+}

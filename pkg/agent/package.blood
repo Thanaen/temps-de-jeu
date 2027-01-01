@@ -1,0 +1,25 @@
+/// L'agent de suivi (research.md R2) : il sonde les processus, suit les sessions, les
+/// écrit en base, sert l'interface et tient l'icône de la zone de notification.
+Package {
+    name: "tdj.agent"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "tdj" }
+        Dep { name: "tdj.store", caps: [.Clock, .Fs, .Random, .Stdio] }
+        Dep { name: "tdj.platform", caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler], allow_ffi: true }
+        Dep { name: "tdj.ui.logic", caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "tdj.launchers", caps: [.Clock, .Env, .Fs, .Random, .Stdio], allow_ffi: true }
+        Dep { name: "tdj.net", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "tdj.update", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "image", source: .Blood }
+        Dep {
+            name: "menubar"
+            source: .Git { url: "https://github.com/lucilu1320/blood-menubar", tag: "v0.7.0" }
+            allow_ffi: true
+        }
+    ]
+}

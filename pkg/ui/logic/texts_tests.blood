@@ -1,0 +1,175 @@
+namespace tdj.ui.logic
+
+const FR: Texts = .{ lang: .Fr }
+const EN: Texts = .{ lang: .En }
+
+fn day(year: i32, month: std.time.Month, day: std.time.Day) -> tdj.Day { tdj.Day.of(.{ year, month, day }) }
+fn at(hour: i64, minute: i64) -> tdj.WallTime { tdj.WallTime.of(day(2026, 10, 13), (hour * 60 + minute) * 60) }
+fn minutes(n: i64) -> i64 { n * 60_000 }
+/// L'espace insécable, visible dans ce qu'un test compare.
+fn seen(text: str) -> str { text.replace("\u{a0}", "~") }
+
+test "short dates are written in the language of the app" {
+    assert seen(FR.date_short(day(2026, 10, 13))) == "13~oct."
+    assert EN.date_short(day(2026, 10, 13)) == "Oct 13"
+    assert seen(FR.date_short(day(2026, 1, 1))) == "1er~janv."
+    assert seen(FR.live_since_date("13 oct.", "10:16")) == "depuis le~13 oct., 10:16"
+}
+
+test "long dates name the day of the week" {
+    assert seen(FR.date_long(day(2026, 12, 4))) == "vendredi 4~décembre"
+    assert seen(FR.date_long(day(2026, 12, 1))) == "mardi 1er~décembre"
+    assert EN.date_long(day(2026, 12, 4)) == "Friday, December 4"
+    assert FR.date_month(day(2026, 11, 30)) == "30 novembre"
+    assert EN.date_month(day(2026, 11, 30)) == "November 30"
+}
+
+test "the day of a last session is written from today" {
+    // Le samedi 5 décembre 2026.
+    let today = day(2026, 12, 5)
+    assert FR.day_from(today, today) == "aujourd’hui"
+    assert FR.day_from(today.plus(-1), today) == "hier"
+    assert FR.day_from(today.plus(-2), today) == "jeudi"
+    assert FR.day_from(today.plus(-6), today) == "dimanche"
+    assert seen(FR.day_from(today.plus(-7), today)) == "28~nov."
+    assert seen(FR.day_from(day(2025, 10, 24), today)) == "24~oct.~2025"
+    assert EN.day_from(today.plus(-1), today) == "Yesterday"
+    assert EN.day_from(today.plus(-3), today) == "Wednesday"
+    assert EN.day_from(day(2025, 10, 24), today) == "Oct 24, 2025"
+    // Une session datée après aujourd'hui (horloge reculée) : sa date.
+    assert seen(FR.day_from(today.plus(1), today)) == "6~déc."
+}
+
+test "a day in a sentence takes its article only as a date" {
+    let today = day(2026, 12, 5)
+    assert EN.day_phrase(today, today) == "today"
+    assert FR.day_phrase(today.plus(-2), today) == "jeudi"
+    assert seen(FR.day_phrase(today.plus(-7), today)) == "le 28~nov."
+}
+
+test "clock times follow the hour cycle of the system" {
+    for lang in [tdj.Lang.Fr, tdj.Lang.En] {
+        let h24 = Texts { lang }
+        assert h24.clock_time(at(20, 12)) == "20:12"
+        assert h24.clock_time(at(0, 5)) == "00:05"
+        let h12 = Texts { lang, hour_cycle: .H12 }
+        assert seen(h12.clock_time(at(20, 12))) == "8:12~PM"
+        assert seen(h12.clock_time(at(0, 5))) == "12:05~AM"
+        assert seen(h12.clock_time(at(12, 0))) == "12:00~PM"
+        assert seen(h12.clock_time(at(9, 41))) == "9:41~AM"
+    }
+}
+
+test "unrecognized programs waiting agree in both languages" {
+    assert seen(EN.unrecognized_waiting(1)) == "1~unrecognized program needs an answer"
+    assert seen(EN.unrecognized_waiting(3)) == "3~unrecognized programs need an answer"
+}
+
+test "durations are written in hours and minutes" {
+    assert seen(FR.duration(minutes(125))) == "2~h~05"
+    assert seen(FR.duration(minutes(41))) == "41~min"
+    assert seen(FR.duration(minutes(60))) == "1~h~00"
+    assert seen(FR.duration(0)) == "0~min"
+    assert seen(FR.duration(minutes(42) - 1)) == "41~min"
+    assert seen(FR.duration(1)) == "moins de 1~min"
+    assert seen(EN.duration(59_000)) == "less than 1~min"
+    assert seen(FR.duration(minutes(20_000 * 60 + 5))) == "20~000~h~05"
+    assert seen(EN.duration(minutes(1_234 * 60 + 30))) == "1,234~h~30"
+}
+
+test "French counts zero and one as singular" {
+    assert seen(FR.games_count(0)) == "0~jeu"
+    assert seen(FR.games_count(1)) == "1~jeu"
+    assert seen(FR.games_count(2)) == "2~jeux"
+    assert seen(FR.games_count(1_240)) == "1~240~jeux"
+}
+
+test "English counts only one as singular" {
+    assert seen(EN.games_count(0)) == "0~games"
+    assert seen(EN.games_count(1)) == "1~game"
+    assert seen(EN.games_count(1_240)) == "1,240~games"
+}
+
+test "spoken durations agree in number in French" {
+    assert seen(FR.duration_spoken(minutes(84))) == "1~heure 24~minutes"
+    assert seen(FR.duration_spoken(minutes(120))) == "2~heures"
+    assert seen(FR.duration_spoken(minutes(121))) == "2~heures 1~minute"
+    assert seen(FR.duration_spoken(minutes(1))) == "1~minute"
+    assert seen(FR.duration_spoken(0)) == "0~minute"
+    assert FR.duration_spoken(20_000) == "moins d’une minute"
+}
+
+test "spoken durations agree in number in English" {
+    assert seen(EN.duration_spoken(minutes(84))) == "1~hour 24~minutes"
+    assert seen(EN.duration_spoken(0)) == "0~minutes"
+    assert seen(EN.duration_spoken(minutes(1))) == "1~minute"
+    assert seen(EN.duration_spoken(minutes(60 * 1_234))) == "1,234~hours"
+    assert EN.duration_spoken(20_000) == "less than a minute"
+}
+
+test "months and week days are written for the history" {
+    let first = day(2026, 12, 1)
+    assert FR.month_year(first) == "décembre 2026"
+    assert EN.month_year(first) == "December 2026"
+    assert FR.month_name(first) == "décembre"
+    assert FR.month_initial(first) == "D"
+    assert FR.weekday_day(first) == "mar. 1er"
+    assert FR.weekday_day(day(2026, 11, 30)) == "lun. 30"
+    assert EN.weekday_day(first) == "Tue 1"
+}
+
+test "the games beyond the top of a year are counted with the year" {
+    assert FR.others_year(1, 2026) == "et 1 autre jeu en 2026"
+    assert FR.others_year(12, 2025) == "et 12 autres jeux en 2025"
+    assert EN.others_year(3, 2026) == "and 3 other games in 2026"
+}
+
+test "the first sighting of a program is dated with its year when it is another" {
+    let today = day(2026, 12, 5)
+    let first = day(2026, 11, 28)
+    assert seen(FR.program_seen(4, first, today)) == "vu 4~fois depuis le 28~nov."
+    assert seen(FR.program_seen(1, first, today)) == "vu une fois, le 28~nov."
+    assert seen(FR.program_seen(2, day(2025, 12, 1), today)) == "vu 2~fois depuis le 1er~déc.~2025"
+    assert seen(EN.program_seen(4, first, today)) == "seen 4~times since Nov 28"
+    assert EN.program_seen(1, first, today) == "seen once, on Nov 28"
+}
+
+test "lists end with their last word" {
+    assert FR.list([]) == ""
+    assert FR.list(["A"]) == "A"
+    assert FR.list(["A", "B", "C"]) == "A, B et C"
+    assert EN.list(["A", "B"]) == "A and B"
+    assert seen(FR.list_semicolon(["A", "B", "C"])) == "A~; B~; C"
+}
+
+/// L'écart avec la période d'avant celle qui suit novembre 2026, arrêtée ou non.
+fn gap(compare: tdj.Compare, kind: tdj.PeriodKind, stage: bool) -> tdj.Gap {
+    let period = tdj.Period.containing(kind, day(2026, 11, 5), .Mon)
+    .{ compare, against: .{ period, until: if stage { .Some(at(20, 30)) } else { .None } } }
+}
+
+test "a gap names the period before" {
+    let more = tdj.Compare.More { ms: minutes(145) }
+    let less = tdj.Compare.Less { ms: minutes(41) }
+    // L'accueil : la semaine en cours.
+    assert seen(FR.compare(gap(more, .Week, true), .Written)) == "2~h~25~de plus que la semaine dernière à ce stade"
+    assert seen(FR.compare(gap(less, .Week, true), .Written)) == "41~min~de moins que la semaine dernière à ce stade"
+    assert FR.compare(gap(.Same, .Week, true), .Written) == "Autant que la semaine dernière à ce stade"
+    assert seen(EN.compare(gap(more, .Week, true), .Written)) == "2~h~25 more than last week at this point"
+    assert seen(EN.compare(gap(less, .Week, true), .Written)) == "41~min less than last week at this point"
+    assert EN.compare(gap(.Same, .Week, true), .Written) == "Same as last week at this point"
+    // L'Historique : chaque période nomme celle d'avant.
+    assert FR.compare(gap(.Same, .Week, false), .Written) == "Autant que la semaine précédente"
+    assert seen(FR.compare(gap(more, .Month, false), .Written)) == "2~h~25~de plus qu’en novembre"
+    assert seen(FR.compare(gap(less, .Year, true), .Written)) == "41~min~de moins qu’en 2026 à ce stade"
+    assert EN.compare(gap(.Same, .Month, true), .Written) == "Same as in November at this point"
+    assert seen(EN.compare(gap(more, .Year, false), .Written)) == "2~h~25 more than in 2026"
+    // Lu par un lecteur d'écran : la durée en toutes lettres.
+    assert seen(FR.compare(gap(more, .Month, true), .Spoken)) == "2~heures 25~minutes~de plus qu’en novembre à ce stade"
+}
+
+test "the system settings choose the language and the hours" {
+    let settings: tdj.RegionalSettings = .{ language: "fr-CA", first_weekday: .Sun, hour_cycle: .H12, reduce_motion: true }
+    assert Texts.of(settings) == .{ lang: .Fr, hour_cycle: .H12 }
+    assert Texts.of(.{ language: "de-DE", hour_cycle: .H24, ..settings }) == .{ lang: .En, hour_cycle: .H24 }
+}

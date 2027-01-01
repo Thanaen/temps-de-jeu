@@ -1,0 +1,68 @@
+/// Catalogue App Store sur `tests/fixtures/mac_app_store/`.
+namespace tdj.launchers
+
+/// Une application avec l'`Info.plist` du fixture, et un reçu de l'App Store si `receipt`.
+priv fn add_app(app: str, plist: str, receipt: bool) needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    copy_fixture("mac_app_store/$plist", tdj.join_path(app, "Contents/Info.plist"))?
+    if receipt { write_file(tdj.join_path(app, "Contents/_MASReceipt/receipt"), "recu")? }
+}
+
+test "games bought on the app store" {
+    provide { TestMachine } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let game = tdj.join_path(dir.path(), "Les Îles Pliées.app")
+        add_app(game, "game-Info.plist", true)?
+        add_app(tdj.join_path(dir.path(), "Carnet.app"), "app-Info.plist", true)?
+        add_app(tdj.join_path(dir.path(), "Îles copiées.app"), "game-Info.plist", false)?
+        assert mac_app_store_games(dir.path())? == [installed(
+            .MacAppStore,
+            "org.exemple.ilespliees",
+            "Les Îles Pliées",
+            [game.clone()],
+            [tdj.join_path(tdj.join_path(tdj.join_path(game, "Contents"), "MacOS"), "IlesPliees")],
+        )]
+    }
+}
+
+test "without games the app store says nothing" {
+    provide { TestMachine } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        add_app(tdj.join_path(dir.path(), "Carnet.app"), "app-Info.plist", true)?
+        assert is_not_installed(try mac_app_store_games(dir.path()))
+    }
+}
+
+/// Un dictionnaire binaire `{"A": "é" en UTF-16, "Long": "seize caracteres"}`.
+const BINARY_PLIST: [u8; 79] = b"bplist00\xd2\x01\x02\x03\x04\x51A\x54Long\x61\x00\xe9\x5f\x10\x10seize caracteres\x08\x0d\x0f\x14\x17\x00\x00\x00\x00\x00\x00\x01\x01\x00\x00\x00\x00\x00\x00\x00\x05\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x2a"
+
+test "a binary property list reads like the text one" {
+    let texts = plist_texts(BINARY_PLIST) ?? []
+    assert texts.len() == 2
+    assert texts.lookup("A") == .Some("é")
+    assert texts.lookup("Long") == .Some("seize caracteres")
+}
+
+test "a damaged property list has no texts" {
+    let bytes: [u8] = BINARY_PLIST
+    for cut in 0..bytes.len() { let _ = plist_texts(bytes[..cut]) }
+    assert plist_texts(bytes[..bytes.len() - 1]) is .None
+    assert plist_texts("bplist00") is .None
+    assert plist_texts("<plist><dict><key>A</key>") is .None
+}
+
+test "only the texts of the root dictionary are read" {
+    let plist = """
+        <?xml version="1.0"?>
+        <plist><dict>
+            <key>Liste</key><array><string>non</string></array>
+            <key>Sous</key><dict><key>Nom</key><string>non</string></dict>
+            <key>Vrai</key><true/>
+            <key>Nom</key><string>Fer &amp; <![CDATA[<feu>]]></string>
+        </dict></plist>
+        """
+    let texts = plist_texts(plist) ?? []
+    assert texts.len() == 1
+    assert texts.lookup("Nom") == .Some("Fer & <feu>")
+}

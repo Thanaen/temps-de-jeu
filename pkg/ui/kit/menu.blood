@@ -1,0 +1,184 @@
+/// Menu flottant (design-system.md, « Corriger en un geste ») : des entrées de 32 px, `danger`
+/// pour ce qui supprime ; l'entrée survolée ou atteinte au clavier prend le fond `bg_hover`.
+/// Il apparaît et disparaît d'un coup.
+///
+/// L'écran garde quel menu est ouvert. Tant que son bouton est `Press.Open`, il le dessine
+/// dans la racine de la fenêtre, avant `overlays` : le menu se pose sous le bouton et prend le
+/// focus ; fermé, il le rend au bouton. Échap, Tab, Maj+Tab et un clic dehors le ferment.
+namespace tdj.ui.kit
+
+pub enum MenuEntry<Msg> {
+    Item(MenuItem<Msg>)
+    /// Un filet avant ce qui supprime.
+    Separator
+    /// Le titre d'une liste ouverte depuis le menu : « Jeux fusionnés avec Astérie ».
+    Title(str)
+}
+
+pub struct MenuItem<Msg> {
+    pub icon: Icon
+    pub label: str
+    /// Ce que l'entrée explique en infobulle.
+    pub tip: str = ""
+    /// Sans explication, le nom dit en infobulle quand le libellé est coupé : le jeu seul de
+    /// « Séparer Prototype Lumen » (DESIGN.md, règle 13). Le libellé entier, sans lui.
+    pub name: str = ""
+    pub danger: bool = false
+    pub msg: Msg
+}
+
+/// Où est le menu ouvert, et le bouton à qui rendre le focus.
+@derive(Copy)
+struct MenuFocus {
+    first: Option<ui.Id> = .None
+    trigger: Option<ui.Id> = .None
+    /// Le second appui du double clic qui l'a ouvert ne le ferme pas : le premier décide seul.
+    fresh: bool = false
+}
+
+/// Au-delà, le nom est coupé par la fin.
+const MENU_MAX_WIDTH: f32 = 320.0
+const MENU_MIN_WIDTH: f32 = 216.0
+const MENU_ITEM_HEIGHT: f32 = 32.0
+const MENU_SEPARATOR_HEIGHT: f32 = 1.0 + 2.0 * tdj.ui.theme.S1
+const MENU_TITLE_HEIGHT: f32 = tdj.ui.theme.TYPE_CAPTION * tdj.ui.theme.LINE_HEIGHT_TEXT + 2.0 * tdj.ui.theme.S1
+/// Le contour et la marge entre une entrée et le bord du menu.
+const MENU_FRAME: f32 = 1.0 + tdj.ui.theme.S1
+/// Ce qui entoure le libellé d'une entrée : ses marges, l'icône et l'écart qui la suit.
+const MENU_ITEM_FRAME: f32 = 3.0 * tdj.ui.theme.S3 + ICON_SIZE
+/// Écart entre le bouton et ce qu'il ouvre.
+const DROPDOWN_GAP: f32 = 4.0
+const DOUBLE_CLICK_MS: i64 = 400
+
+/// Le focus va à la première entrée quand elle change, et revient au bouton à la fermeture,
+/// sauf si l'écran l'a donné ailleurs.
+fn MenuFocus.follow<Msg: Carries>(mut m: MenuFocus, seen: Seen, mut cmds: ui.Cmds<Msg>) {
+    if seen.first_item != m.first {
+        if m.first is .None {
+            m.fresh = true
+            cmds.after(std.time.millis(DOUBLE_CLICK_MS), Msg.kit(.MenuSettled))
+        }
+        match (seen.first_item, m.trigger) {
+            (.Some(first), _) => cmds.focus(first)
+            (.None, .Some(trigger)) => if seen.focus.is_none() { cmds.focus(trigger) }
+            (.None, .None) => ()
+        }
+        m.first = seen.first_item
+    }
+    if seen.trigger is .Some(trigger) { m.trigger = .Some(trigger.id) } else if seen.first_item is .None { m.trigger = .None }
+}
+
+pub fn menu<Msg: Carries + std.Clone + std.Storable>(mut v: ui.View<Msg>, k: Kit, key: str, label: str, entries: Vec<MenuEntry<Msg>>, move close: Msg) {
+    let words = font(tdj.ui.theme.TYPE_SMALL, .Medium)
+    let widest: f32 = 0.0
+    let height = 2.0 * MENU_FRAME
+    let items: Vec<u64> = []
+    for i in 0..entries.len() {
+        match entries[i] {
+            .Item(item) => {
+                widest = std.num.max(widest, v.measure_text(item.label, words) + 1.0)
+                height += MENU_ITEM_HEIGHT
+                items.push(i)
+            }
+            .Separator => height += MENU_SEPARATOR_HEIGHT
+            .Title(_) => height += MENU_TITLE_HEIGHT
+        }
+    }
+    let width = std.num.clamp(widest + MENU_ITEM_FRAME + 2.0 * MENU_FRAME, MENU_MIN_WIDTH, MENU_MAX_WIDTH)
+    dropdown(mut v, k, key, label, ui.Size { w: width, h: height }, close.clone()) { mut v =>
+        v.col("entries", ui.Box { pad: ui.Insets.all(MENU_FRAME) }) { mut v =>
+            for i in 0..entries.len() {
+                match entries[i] {
+                    .Item(item) => menu_item(mut v, k, item, items, i, close)
+                    .Separator => {
+                        v.col("line-$i", ui.Box { pad: ui.Insets.xy(0.0, tdj.ui.theme.S1) }) { mut v => hairline(mut v, "line", k.colors.border_subtle) }
+                    }
+                    .Title(title) => {
+                        v.col("title-$i", ui.Box { pad: ui.Insets.xy(tdj.ui.theme.S3, tdj.ui.theme.S1) }) { mut v =>
+                            text(mut v, "title", title, font(tdj.ui.theme.TYPE_CAPTION), k.colors.text_secondary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn menu_item<Msg: Carries + std.Clone + std.Storable>(mut v: ui.View<Msg>, k: Kit, item: MenuItem<Msg>, items: Vec<u64>, at: u64, close: Msg) {
+    let ink = if item.danger { k.colors.danger } else { k.colors.text_primary }
+    let words = font(tdj.ui.theme.TYPE_SMALL, .Medium)
+    let natural = v.measure_text(item.label, words)
+    let list = v.scope_id()
+    let row = v.style(ui.Style {
+        pad: ui.Insets.xy(tdj.ui.theme.S3, 0.0)
+        radius: tdj.ui.theme.RADIUS_MD
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(k.colors.bg_hover)
+    })
+    v.row("item-$at", ui.Box { h: .Fixed(MENU_ITEM_HEIGHT), gap: tdj.ui.theme.S3, align: .Center, style: row }) { mut v =>
+        let id = v.scope_id()
+        v.on_click(item.msg.clone())
+        v.describe_label(item.label)
+        v.stack("icon", ui.Box { w: .Hug }) { mut v =>
+            icon(mut v, "icon", item.icon, ICON_SIZE, ink)
+            without_ring(mut v, id)
+        }
+        one_line(mut v, "label", item.label, words, ink)
+        v.decorative()
+    }
+    let rank = items.index_of(at) ?? 0
+    v.on_key(.Down, ui.Mods {}, focus_item(list, items[(rank + 1) % items.len()]))
+    v.on_key(.Up, ui.Mods {}, focus_item(list, items[(rank + items.len() - 1) % items.len()]))
+    v.on_key(.Home, ui.Mods {}, focus_item(list, items[0]))
+    v.on_key(.End, ui.Mods {}, focus_item(list, items[items.len() - 1]))
+    closing_keys(mut v, close)
+    if item.tip.is_empty() {
+        tip_when_cut(mut v, if item.name.is_empty() { item.label } else { item.name }, .Beside, natural + MENU_ITEM_FRAME)
+    } else {
+        tip(mut v, item.tip, .Beside)
+    }
+    if rank == 0 { focus_on_open(mut v) }
+}
+
+fn focus_item<Msg: Carries>(list: ui.Id, item: u64) -> Msg { Msg.kit(.Focus(list.child("item-$item"))) }
+
+/// Ce qui ferme un panneau ouvert depuis un bouton : Échap, et Tab, qui le quitte au lieu de
+/// s'y promener. Pour l'élément qui vient d'être fermé.
+fn closing_keys<Msg: std.Clone>(mut v: ui.View<Msg>, close: Msg) {
+    v.on_key(.Escape, ui.Mods {}, close.clone())
+    v.on_key(.Tab, ui.Mods {}, close.clone())
+    v.on_key(.Tab, ui.Mods { shift: true }, close.clone())
+}
+
+/// L'élément qui vient d'être fermé prend le focus à l'ouverture de son panneau.
+pub fn focus_on_open<Msg>(mut v: ui.View<Msg>) { note(mut v, .MenuFirstItem) }
+
+/// Un panneau de taille `size` sous le bouton `Press.Open`, bord droit sur bord droit ;
+/// au-dessus s'il manque de place dessous. Un clic dehors envoie `close`.
+@inline
+pub fn dropdown<Msg: Carries + std.Storable>(mut v: ui.View<Msg>, k: Kit, key: str, label: str, size: ui.Size, move close: Msg, body: |mut ui.View<Msg>| -> ()) {
+    if k.seen.trigger is .Some(trigger) {
+        let (x, y) = dropdown_origin(trigger.rect, size, v.width(), v.height())
+        let layer = v.style(ui.Style { overlay: true, blocks_input: true })
+        v.stack(key, ui.Box { h: .Fill, style: layer }) { mut v =>
+            v.col("outside", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.on_click(if k.menu.fresh { Carries.kit<Msg>(.Focus(k.menu.first ?? ui.Id.none())) } else { move close })
+                v.decorative()
+            }
+            pointer_only(mut v)
+            v.stack("at", ui.Box { pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+                let panel = v.style(panel_style(k.colors, tdj.ui.theme.RADIUS_LG, ui.Insets.zero()))
+                v.col("panel", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: panel }) { mut v =>
+                    v.describe_label(label)
+                    body(mut v)
+                }
+            }
+        }
+    }
+}
+
+fn dropdown_origin(trigger: ui.Rect, size: ui.Size, window_w: f32, window_h: f32) -> (f32, f32) {
+    let below = trigger.y + trigger.h + DROPDOWN_GAP
+    let y = if below + size.h > window_h { trigger.y - DROPDOWN_GAP - size.h } else { below }
+    (std.num.max(std.num.min(trigger.x + trigger.w, window_w) - size.w, 0.0), std.num.max(y, 0.0))
+}

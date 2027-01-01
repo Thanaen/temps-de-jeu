@@ -1,0 +1,84 @@
+/// Le cadre de la fenêtre principale : la barre d'onglets, puis l'écran. La coquille ne défile
+/// pas : chaque écran a sa zone qui défile, sous son en-tête s'il en a un.
+namespace tdj.ui.kit
+
+/// La racine de la fenêtre. `above` pose les menus et la boîte de dialogue ouverts au-dessus de
+/// l'écran et du message ; l'infobulle vient par-dessus.
+@inline
+pub fn window_root<Msg: Carries + std.Storable>(mut v: ui.View<Msg>, k: Kit, above: |mut ui.View<Msg>| -> (), body: |mut ui.View<Msg>| -> ()) {
+    v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(k.colors.bg_app) }) }) { mut v =>
+        v.col("window", ui.Box.fill()) { mut v => body(mut v) }
+        draw_message(mut v, k)
+        above(mut v)
+        draw_tip(mut v, k)
+    }
+    focus_own_shape(mut v, k)
+}
+
+/// Les onglets à gauche, `right` puis l'icône des Réglages à droite.
+pub fn tab_bar<Msg: Carries + std.Storable>(
+    mut v: ui.View<Msg>, k: Kit, active: tdj.ui.logic.Tab, open: |tdj.ui.logic.Tab| -> Msg, right: |mut ui.View<Msg>| -> (),
+) {
+    v.row("tabs", ui.Box { h: .Fixed(tdj.ui.theme.SIZE_TAB_BAR_HEIGHT), justify: .Center }) { mut v =>
+        // Le libellé du premier onglet s'aligne sur la marge de la page.
+        let pad = ui.Insets { left: tdj.ui.theme.SIZE_PAGE_MARGIN - tdj.ui.theme.S2, top: 0.0, right: tdj.ui.theme.SIZE_PAGE_MARGIN, bottom: 0.0 }
+        v.row("page", ui.Box { h: .Fill, max_w: tdj.ui.theme.SIZE_CONTENT_MAX_WIDTH, pad, gap: tdj.ui.theme.S3, align: .Center }) { mut v =>
+            v.row("nav", ui.Box { w: .Hug, h: .Fill, gap: tdj.ui.theme.S2 }) { mut v =>
+                v.describe_label(k.texts.nav_label())
+                for tab in tdj.ui.logic.NAV { nav_tab(mut v, k, tab, tab == active, open(tab)) }
+            }
+            v.spacer("space", .Fill, .Fixed(0.0))
+            right(mut v)
+            settings_tab(mut v, k, active == .Settings, open(.Settings))
+        }
+    }
+    hairline(mut v, "tabs-edge", k.colors.border_subtle)
+}
+
+fn nav_tab<Msg>(mut v: ui.View<Msg>, k: Kit, tab: tdj.ui.logic.Tab, on: bool, move msg: Msg) {
+    let label = k.texts.tab(tab)
+    v.stack("$tab", ui.Box { w: .Hug, h: .Fill }) { mut v =>
+        let id = v.scope_id()
+        v.on_click(move msg)
+        v.describe_label(label)
+        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        let target = v.style(ui.Style { focus_for: id, radius: tdj.ui.theme.RADIUS_MD, pad: ui.Insets.xy(tdj.ui.theme.S2, 0.0) })
+        v.row("middle", ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v =>
+            v.row("target", ui.Box { w: .Hug, h: .Fixed(tdj.ui.theme.SIZE_CONTROL_HEIGHT), align: .Center, style: target }) { mut v =>
+                v.text("label", label, v.style(ui.Style {
+                    font: font(tdj.ui.theme.TYPE_BODY, .Medium)
+                    color: .Some(if on { k.colors.text_primary } else { k.colors.text_secondary })
+                    hover_color: .Some(k.colors.text_primary)
+                    inherit_hover: true
+                    transition: .Snap
+                }))
+                v.decorative()
+            }
+        }
+        if on {
+            v.col("underline", ui.Box { h: .Fill, justify: .End }) { mut v =>
+                v.rect("line", ui.Box { h: .Fixed(2.0), style: v.style(ui.Style { bg: .Some(k.colors.text_primary) }) })
+                v.decorative()
+            }
+        }
+    }
+}
+
+/// Collé à la marge de droite : l'infobulle s'y cale.
+fn settings_tab<Msg>(mut v: ui.View<Msg>, k: Kit, on: bool, move msg: Msg) {
+    let label = k.texts.tab(.Settings)
+    let side: ui.Sizing = .Fixed(tdj.ui.theme.SIZE_CONTROL_HEIGHT)
+    let style = v.style(ui.Style {
+        radius: tdj.ui.theme.RADIUS_MD
+        bg: if on { .Some(k.colors.bg_raised) } else { .None }
+        hover_bg: .Some(k.colors.bg_hover)
+        transition: .Snap
+    })
+    v.row("settings", ui.Box { w: side, h: side, align: .Center, justify: .Center, style }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(label)
+        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        hover_icon(mut v, k, .Settings, 18.0, if on { k.colors.text_primary } else { k.colors.text_secondary })
+    }
+    tip(mut v, label, .End)
+}

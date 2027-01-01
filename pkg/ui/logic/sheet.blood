@@ -1,0 +1,380 @@
+/// La fiche d'un jeu (T054, FR-011) : ses valeurs, son graphique, ses sessions et ses amis.
+///
+/// Deux sources, comme l'accueil : la fiche lue dans la base et l'état en direct de l'agent.
+/// Entre deux points de contrôle, la base retarde sur la session en cours : son avance
+/// s'ajoute à la session, au temps de jeu et au jour où elle a commencé (FR-054), pour que
+/// la fiche, le bandeau et l'accueil se recoupent (DESIGN.md, règle 16).
+namespace tdj.ui.logic
+
+/// Le graphique de la fiche montre les huit dernières semaines.
+pub const WEEK_SLOTS: i64 = 8
+/// Sessions montrées avant « Les 31 sessions ».
+pub const SHOWN_SESSIONS: u64 = 5
+/// Sessions ajoutées à chaque dépliage : la liste grandit par pages.
+pub const SESSION_PAGE: u64 = 50
+/// Amis montrés avant de déplier la liste.
+const SHOWN_FRIENDS: u64 = 5
+/// Jusqu'à trois jeux absorbés, une entrée « Séparer <jeu> » chacun ; au-delà, une seule
+/// entrée « Séparer… » ouvre leur liste.
+const MENU_SPLIT_INLINE: u64 = 3
+
+/// La fiche telle qu'elle s'affiche.
+@derive(Eq, Show)
+pub struct Sheet {
+    /// La fiche de la base, avance du direct comprise.
+    pub detail: tdj.GameDetail
+    /// La session que l'agent mesure en ce moment. Une session restée ouverte quand l'agent
+    /// ne répond plus n'est pas « en cours ».
+    pub ongoing: Option<tdj.SessionId>
+}
+
+/// L'avance ne vaut que pour la session en cours du jeu affiché, déjà dans la base : rien si
+/// le jeu en cours est un autre.
+pub fn Sheet.compose(detail: tdj.GameDetail, live: Option<LiveNow>) -> Sheet {
+    let sheet: Sheet = .{ detail: detail.clone(), ongoing: .None }
+    let .Some(message) = live else { return sheet }
+    let .Some(playing) = message.playing else { return sheet }
+    if playing.session.game_id != detail.id { return sheet }
+    // Deux sessions du jeu peuvent être ouvertes à la fois (un jeu fusionné et le sien) :
+    // celle du direct n'est pas forcément la plus récente.
+    let found = detail.sessions.find_index({ s => s.is_open && measures(playing.session, s.started_at) })
+    let .Some(at) = found else { return sheet }
+    let ahead_ms = std.num.max(playing.session.active_ms - detail.sessions[at].active_ms, 0)
+    sheet.ongoing = .Some(detail.sessions[at].id)
+    sheet.detail.sessions[at].active_ms += ahead_ms
+    sheet.detail.active_ms += ahead_ms
+    // Le jeu est resté ouvert au moins le temps où il a été joué.
+    sheet.detail.launched_ms += ahead_ms
+    add_to_day(mut sheet.detail.days, detail.sessions[at].started.day(), ahead_ms)
+    sheet
+}
+
+/// Ajoute du temps à un jour ; un jour sans temps n'a pas encore de ligne.
+fn add_to_day(mut days: Vec<tdj.DayTotal>, day: tdj.Day, more_ms: i64) {
+    if days.find_index({ d => d.day == day }) is .Some(at) {
+        days[at].active_ms += more_ms
+    } else {
+        days.push(.{ day, active_ms: more_ms })
+        days.sort_by_key { d => d.day }
+    }
+}
+
+/// La session moyenne ; `None` sans session.
+pub fn Sheet.average_ms(s: Sheet) -> Option<i64> {
+    let count = s.detail.sessions.len().to_i64()
+    if count == 0 { .None } else { .Some(s.detail.active_ms / count) }
+}
+
+/// Temps actif des jours `days`.
+fn Sheet.played(s: Sheet, days: Days) -> i64 {
+    sum([d.active_ms for d in s.detail.days if days.contains(d.day)])
+}
+
+/// La ligne sous le nom : « Steam · suivi depuis le 12 oct. 2026 · dernière session
+/// aujourd'hui », ou « Steam · une session, hier ».
+pub fn Texts.sheet_meta(t: Texts, sheet: Sheet, today: tdj.Day) -> Vec<str> {
+    let detail = sheet.detail
+    let parts: Vec<str> = []
+    if !detail.launchers.is_empty() { parts.push(std.text.join([l.display_name() for l in detail.launchers], ", ")) }
+    let count = detail.sessions.len()
+    if count == 0 { return parts }
+    let when = t.day_phrase(detail.sessions[0].started.day(), today)
+    if count == 1 {
+        parts.push(t.game_one_session(when))
+    } else {
+        let first = detail.sessions[count - 1].started.day()
+        parts.push(t.game_since(t.date_with_year(t.date_short(first), first.date().year)))
+        parts.push(t.game_last(when))
+    }
+    parts
+}
+
+/// Une valeur de l'en-tête.
+@derive(Eq, Show)
+pub struct Stat {
+    pub label: str
+    pub tip: Option<str>
+    pub value: StatValue
+    pub weight: StatWeight
+}
+
+@derive(Copy, Eq, Show)
+pub enum StatValue {
+    Duration { ms: i64, form: DurationForm }
+    Count { n: u64 }
+}
+
+@derive(Copy, Eq, Show)
+pub enum StatWeight {
+    /// Le temps de jeu, en plus grand.
+    Main
+    Plain
+    /// Pas du temps joué, ou pas compté par nous : en couleur secondaire.
+    Quiet
+}
+
+/// Les valeurs de l'en-tête. Un jeu sans session n'a que son temps de jeu et celui d'avant
+/// le suivi.
+pub fn Texts.sheet_stats(t: Texts, sheet: Sheet, precision: tdj.Precision) -> Vec<Stat> {
+    let detail = sheet.detail
+    let play_tip = match precision {
+        .Full => t.game_play_time_tip()
+        .Degraded => t.game_play_time_tip_degraded()
+    }
+    let stats: Vec<Stat> = [
+        .{ label: t.game_play_time(), tip: .Some(play_tip), value: .Duration { ms: detail.active_ms, form: .Full }, weight: .Main },
+    ]
+    if sheet.average_ms() is .Some(average_ms) {
+        stats.push(.{ label: t.game_sessions(), tip: .None, value: .Count { n: detail.sessions.len() }, weight: .Plain })
+        stats.push(.{ label: t.game_average(), tip: .None, value: .Duration { ms: average_ms, form: .Full }, weight: .Plain })
+        stats.push(.{
+            label: t.game_open(), tip: .Some(t.game_open_tip())
+            value: .Duration { ms: detail.launched_ms, form: .Full }, weight: .Quiet
+        })
+    }
+    for prior in detail.before_tracking {
+        let launcher = prior.launcher.display_name()
+        stats.push(.{
+            label: t.game_before(launcher), tip: .Some(t.game_before_tip(launcher))
+            value: .Duration { ms: prior.total_ms, form: .Approximate }, weight: .Quiet
+        })
+    }
+    stats
+}
+
+/// Le regroupement du graphique : par semaine d'abord, c'est l'évolution dans le temps que
+/// la fiche raconte (FR-011).
+@derive(Copy, Eq, Show)
+pub enum Grouping {
+    Weeks
+    Days
+}
+
+pub fn Texts.sheet_chart(
+    t: Texts, sheet: Sheet, grouping: Grouping, today: tdj.Day, first_weekday: std.time.Weekday,
+) -> Chart {
+    match grouping {
+        .Weeks => .{ title: t.game_chart_weeks(), unit: .Week, columns: t.week_columns(sheet, today, first_weekday) }
+        .Days => .{ title: t.game_chart_days(), unit: .Day, columns: t.day_columns(sheet, today, first_weekday) }
+    }
+}
+
+/// Les huit dernières semaines, remplies par la droite : celles d'avant la première session
+/// n'ont ni barre ni nom (design-system.md, « Barres »). Le nom d'une semaine est son premier
+/// jour ; le mois n'est écrit qu'à la première colonne et quand il change.
+fn Texts.week_columns(t: Texts, sheet: Sheet, today: tdj.Day, first_weekday: std.time.Weekday) -> Vec<ChartColumn> {
+    let current = tdj.Period.week(today, first_weekday).first
+    let start = sheet.first_day().map { move day => tdj.Period.week(day, first_weekday).first }
+    let columns: Vec<ChartColumn> = []
+    let written_month: Option<u64> = .None
+    for slot in 0..WEEK_SLOTS {
+        let first = current.plus(7 * (slot + 1 - WEEK_SLOTS))
+        if first < (start ?? today.plus(1)) {
+            columns.push(.{ label: "", name: "", active_ms: .None, current: false, selected: false, parts: [] })
+            continue
+        }
+        let month = first.date().month.to_u64()
+        let label = if written_month == .Some(month) { "${day_of_month(first)}" } else { t.date_short(first) }
+        written_month = .Some(month)
+        columns.push(.{
+            label, name: t.week_of(t.date_month(first))
+            active_ms: .Some(sheet.played(.{ first, last: first.plus(6) })), current: first == current, selected: false
+            parts: []
+        })
+    }
+    columns
+}
+
+/// Les sept jours de la semaine en cours. Un jour à venir ou d'avant la première session n'a
+/// pas de barre.
+fn Texts.day_columns(t: Texts, sheet: Sheet, today: tdj.Day, first_weekday: std.time.Weekday) -> Vec<ChartColumn> {
+    let start = sheet.first_day() ?? today.plus(1)
+    let monday = tdj.Period.week(today, first_weekday).first
+    let columns: Vec<ChartColumn> = []
+    for i in 0..7i64 {
+        let day = monday.plus(i)
+        let active_ms: Option<i64> = if start <= day && day <= today { .Some(sheet.played(.one(day))) } else { .None }
+        columns.push(ChartColumn.day(t, day, active_ms, day == today))
+    }
+    columns
+}
+
+/// Le premier jour joué.
+fn Sheet.first_day(s: Sheet) -> Option<tdj.Day> {
+    if s.detail.days.is_empty() { .None } else { .Some(s.detail.days[0].day) }
+}
+
+/// Ce que dit le bouton sous la liste des sessions.
+@derive(Copy, Eq, Show)
+pub enum Expand {
+    /// « Les 31 sessions » : la suite tient en une page.
+    All { total: u64 }
+    /// « 50 sessions de plus ».
+    More
+    /// « Réduire la liste ».
+    Collapse
+}
+
+/// Le bouton sous une liste de `total` sessions dont `shown` sont montrées ; `None` quand la
+/// liste tient sans lui.
+pub fn expand(total: u64, shown: u64) -> Option<Expand> {
+    if total <= SHOWN_SESSIONS {
+        .None
+    } else if shown >= total {
+        .Some(.Collapse)
+    } else if total - shown <= SESSION_PAGE {
+        .Some(.All { total })
+    } else {
+        .Some(.More)
+    }
+}
+
+/// Combien de sessions montrer après un clic sur le bouton.
+pub fn Expand.shown_next(e: Expand, shown: u64) -> u64 {
+    match e {
+        .All { .. } | .More => shown + SESSION_PAGE
+        .Collapse => SHOWN_SESSIONS
+    }
+}
+
+pub fn Texts.expand(t: Texts, button: Expand) -> str {
+    match button {
+        .All { total } => t.game_all_sessions(total)
+        .More => t.game_more_sessions(SESSION_PAGE)
+        .Collapse => t.home_collapse()
+    }
+}
+
+/// Une session de la liste : le jour, les heures dessous, puis la durée.
+@derive(Eq, Show)
+pub struct SessionLine {
+    pub day: str
+    /// « 20:12 – 22:40 », ou « 20:12 – en cours ».
+    pub hours: str
+    /// La ligne lue, amis compris.
+    pub aria: str
+}
+
+pub fn Texts.session_line(t: Texts, sheet: Sheet, session: tdj.GameSession, today: tdj.Day) -> SessionLine {
+    let day = session.started.day()
+    let started = t.clock_time(session.started)
+    let spoken_day = t.session_day_spoken(day, today)
+    let (ended, spoken) = if sheet.ongoing == .Some(session.id) {
+        (t.game_ongoing(), t.session_aria_ongoing(spoken_day, session.started, session.active_ms))
+    } else {
+        (t.clock_time(session.ended), t.session_aria(spoken_day, session.started, session.ended, session.active_ms))
+    }
+    .{
+        day: t.session_day_label(day, today), hours: "$started – $ended"
+        aria: t.spoken_with_friends(spoken, session.friends)
+    }
+}
+
+/// Le jour d'une session, en tête de sa ligne : « Aujourd'hui », « Hier », « Ven. 4 déc. »,
+/// « Mar. 24 oct. 2025 ».
+fn Texts.session_day_label(t: Texts, day: tdj.Day, today: tdj.Day) -> str {
+    capitalized(if is_near(day, today) {
+        t.day_from(day, today)
+    } else {
+        t.session_day(t.weekday_short(day), t.date_short_from(day, today))
+    })
+}
+
+/// Le jour d'une session pour un lecteur d'écran : « aujourd'hui », « hier », sinon la date
+/// entière, et l'année quand ce n'est pas celle-ci.
+fn Texts.session_day_spoken(t: Texts, day: tdj.Day, today: tdj.Day) -> str {
+    let year = day.date().year
+    if is_near(day, today) {
+        t.day_from(day, today)
+    } else if year == today.date().year {
+        t.date_long(day)
+    } else {
+        t.date_with_year(t.date_long(day), year)
+    }
+}
+
+/// Aujourd'hui ou hier, qui se nomment ainsi.
+fn is_near(day: tdj.Day, today: tdj.Day) -> bool { day == today || day == today.plus(-1) }
+
+/// Un ami de la fiche (specs/002-amis-de-jeu).
+@derive(Eq, Show)
+pub struct FriendLine {
+    /// « 12 sessions ensemble », ou que rien ne dit qu'ils l'étaient.
+    pub detail: str
+    pub active_ms: i64
+    pub weight: StatWeight
+    pub tip: Option<str>
+    pub aria: str
+}
+
+pub fn Texts.friend_line(t: Texts, friend: tdj.GameFriend) -> FriendLine {
+    let sure = friend.sessions > 0
+    let detail = if sure { t.friend_sessions(friend.sessions.to_u64()) } else { t.friend_possible() }
+    let active_ms = if sure { friend.together_ms } else { friend.possible_ms }
+    let aria = t.friend_aria(friend.name, detail, t.duration_spoken(active_ms))
+    .{
+        detail, active_ms, weight: if sure { .Plain } else { .Quiet }
+        tip: if sure { .None } else { .Some(t.friend_possible_tip()) }, aria
+    }
+}
+
+pub fn shown_friends(count: u64, listing: Listing) -> u64 {
+    match listing {
+        .All => count
+        .Top => std.num.min(count, SHOWN_FRIENDS)
+    }
+}
+
+/// Le bouton sous la liste des amis ; `None` quand elle tient sans lui.
+pub fn Texts.friends_expander(t: Texts, count: u64, listing: Listing) -> Option<str> {
+    if count <= SHOWN_FRIENDS { return .None }
+    .Some(match listing {
+        .All => t.home_collapse()
+        .Top => t.game_all_friends(count)
+    })
+}
+
+/// Une entrée du menu Corriger de la fiche, dans l'ordre du menu.
+@derive(Eq, Show)
+pub enum GameAction {
+    Rename
+    Merge
+    Split { game: tdj.AbsorbedGame }
+    /// Ouvre la liste des jeux absorbés.
+    SplitMany
+    NotGame
+    Delete
+}
+
+pub fn game_actions(detail: tdj.GameDetail) -> Vec<GameAction> {
+    let actions: Vec<GameAction> = [.Rename]
+    if detail.has_other_game { actions.push(.Merge) }
+    if detail.absorbed.len() > MENU_SPLIT_INLINE {
+        actions.push(.SplitMany)
+    } else {
+        for game in detail.absorbed { actions.push(.Split { game: game.clone() }) }
+    }
+    if detail.has_programs { actions.push(.NotGame) }
+    actions.push(.Delete)
+    actions
+}
+
+pub fn Texts.game_action(t: Texts, action: GameAction) -> str {
+    match action {
+        .Rename => t.game_rename()
+        .Merge => t.game_merge()
+        .Split { game } => t.game_split(game.name)
+        .SplitMany => t.game_split_many()
+        .NotGame => t.program_not_game()
+        .Delete => t.game_delete()
+    }
+}
+
+/// Ce que l'entrée fait, quand son nom ne le dit pas entièrement.
+pub fn Texts.game_action_tip(t: Texts, action: GameAction) -> Option<str> {
+    match action {
+        .NotGame => .Some(t.game_not_game_tip())
+        .Delete => .Some(t.game_delete_tip())
+        .Rename | .Merge | .Split { .. } | .SplitMany => .None
+    }
+}

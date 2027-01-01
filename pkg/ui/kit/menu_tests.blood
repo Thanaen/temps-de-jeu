@@ -1,0 +1,108 @@
+/// Le menu flottant : focus, touches, fermeture.
+namespace tdj.ui.kit.tests
+
+/// `chosen` vaut 1 quand le menu est ouvert, 2 quand il montre sa seconde liste.
+fn draw_menu(s: Scenario, mut v: ui.View<Act>) {
+    v.stack("root", ui.Box.fill()) { mut v =>
+        v.row("page", ui.Box { justify: .End }) { mut v =>
+            tdj.ui.kit.button(mut v, s.kit, "before", tdj.ui.kit.Button { label: "Avant" }, .Did("before"))
+            tdj.ui.kit.icon_button(mut v, s.kit, "more", tdj.ui.kit.IconButton {
+                icon: .More, label: "Actions", press: if s.chosen > 0 { .Open } else { .Ready }
+            }, .Chose(if s.chosen > 0 { 0 } else { 1 }))
+        }
+        if s.chosen > 0 {
+            let first = if s.chosen == 1 { "Fusionner avec…" } else { "Séparer Astérie" }
+            tdj.ui.kit.menu(mut v, s.kit, "menu", "Actions", [
+                .Item(tdj.ui.kit.MenuItem { icon: .Merge, label: first, msg: .Chose(2) }),
+                .Item(tdj.ui.kit.MenuItem { icon: .Ban, label: "Ce n’est pas un jeu", tip: "Le programme n’est plus suivi.", msg: .Did("ban") }),
+                .Separator,
+                .Item(tdj.ui.kit.MenuItem { icon: .Trash, label: "Supprimer le jeu…", danger: true, msg: .Did("delete") }),
+            ], .Chose(0))
+        }
+        tdj.ui.kit.overlays(mut v, s.kit)
+    }
+}
+
+const MORE: [str; 3] = ["root", "page", "more"]
+
+fn item(index: str) -> [str; 6] { ["root", "menu", "at", "panel", "entries", "item-$index"] }
+
+fn opened() -> Bench {
+    let b = Bench.open(draw_menu)
+    b.click(MORE)
+    // Au-delà d'un double clic.
+    b.wait(1000)
+    b
+}
+
+test "a menu opens under its button and takes the focus" {
+    let b = opened()
+    let button = b.rect(MORE)
+    let panel = b.rect(["root", "menu", "at", "panel"])
+    assert panel.y == button.y + button.h + 4.0
+    assert panel.x + panel.w == button.x + button.w
+    assert b.focused(item("0"))
+}
+
+test "arrows wrap around the entries and home and end reach the ends" {
+    let b = opened()
+    b.key(.Down)
+    assert b.focused(item("1"))
+    b.key(.Down)
+    assert b.focused(item("3"))
+    b.key(.Down)
+    assert b.focused(item("0"))
+    b.key(.Up)
+    assert b.focused(item("3"))
+    b.key(.Home)
+    assert b.focused(item("0"))
+    b.key(.End)
+    assert b.focused(item("3"))
+}
+
+test "escape, tab and shift tab close the menu and give the focus back" {
+    for (key, shift) in [(ui.KeyIn.Escape, false), (ui.KeyIn.Tab, false), (ui.KeyIn.Tab, true)] {
+        let b = opened()
+        b.key(key, shift)
+        assert !b.shows(["root", "menu"])
+        assert b.focused(MORE)
+    }
+}
+
+test "a click outside closes the menu and does nothing else" {
+    let b = opened()
+    b.click(["root", "page", "before"])
+    assert !b.shows(["root", "menu"])
+    assert b.s.did.is_empty()
+}
+
+test "the second press of a double click leaves the menu open" {
+    let b = Bench.open(draw_menu)
+    b.click(MORE)
+    b.click(MORE)
+    assert b.shows(["root", "menu"])
+}
+
+test "enter chooses the entry with the focus" {
+    let b = opened()
+    b.key(.Down)
+    b.key(.Enter)
+    assert b.s.did == ["ban"]
+}
+
+test "a menu that changes its entries keeps the focus on the first one" {
+    let b = opened()
+    b.key(.Enter)
+    assert b.s.chosen == 2 && b.focused(item("0"))
+    b.key(.Escape)
+    assert b.focused(MORE)
+}
+
+test "the tooltip of an entry sits beside the menu, at its height" {
+    let b = opened()
+    b.hover(item("1"))
+    b.wait(1000)
+    let tip = b.rect(["root", "tip", "panel"])
+    assert tip.x + tip.w == b.rect(["root", "menu", "at", "panel"]).x - 8.0
+    assert tip.y == b.rect(item("1")).y
+}

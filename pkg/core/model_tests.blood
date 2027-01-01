@@ -1,0 +1,25 @@
+namespace tdj
+
+test "every value round trips through its text" {
+    for l in LAUNCHERS {
+        assert Launcher.parse(l.as_str()) == .Some(l)
+        assert SourceKind.parse(SourceKind.Launcher(l).as_str()) == .Some(.Launcher(l))
+    }
+    let sources: Vec<SourceKind> = [.Catalog, .Emulator, .Manual]
+    for s in sources { assert SourceKind.parse(s.as_str()) == .Some(s) }
+    let states: Vec<ProgramState> = [.Game, .Unrecognized, .Dismissed]
+    for s in states { assert ProgramState.parse(s.as_str()) == .Some(s) }
+}
+
+test "the protocol and the database write a value the same way" {
+    for l in LAUNCHERS { assert std.json.encode(l) == "\"${l.as_str()}\"" }
+    let states: Vec<ProgramState> = [.Game, .Unrecognized, .Dismissed]
+    for s in states { assert std.json.encode(s) == "\"${s.as_str()}\"" }
+    let precisions: Vec<Precision> = [.Full, .Degraded]
+    for p in precisions { assert std.json.encode(p) == "\"${p.as_str()}\"" }
+}
+
+test "unknown text is rejected" {
+    assert Launcher.parse("xbox") is .None
+    assert SourceKind.parse("") is .None
+}

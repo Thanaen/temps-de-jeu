@@ -1,11 +1,13 @@
 # Contrat : échanges entre l'agent et l'interface
 
-Socket local : tube nommé `\\.\pipe\temps-de-jeu-<utilisateur>` sous Windows, socket Unix `temps-de-jeu.sock` dans le répertoire d'exécution de l'utilisateur (`$XDG_RUNTIME_DIR`, ou le dossier de données de l'app sous macOS). Un message JSON par ligne. Le socket est aussi le verrou d'instance unique de l'agent (voir [research.md](../research.md), R12).
+Socket local : tube nommé `\\.\pipe\temps-de-jeu-<utilisateur>` sous Windows, socket Unix `temps-de-jeu.sock` dans le répertoire d'exécution de l'utilisateur (`$XDG_RUNTIME_DIR`, ou le dossier de données de l'app sous macOS). Un message JSON par ligne, saut de ligne compris dans sa taille : 16 Mio au plus pour ce que l'agent reçoit (`MAX_LINE`, `pkg/platform/ipc.blood`), car toute session du même utilisateur peut lui écrire, et 256 Mio au plus pour ce qu'il envoie (`MAX_ANSWER`), car un export porte tout l'historique. Une réponse plus longue devient un échec `internal`. Le socket est aussi le verrou d'instance unique de l'agent (voir [research.md](../research.md), R12).
 
 ## Connexion
 
 1. L'interface se connecte ; si personne n'écoute, elle lance `temps-de-jeu --agent` et réessaie pendant 2 secondes.
-2. Premier message de chaque côté : `{"type":"hello","protocol":1,"app_version":"x.y.z"}`. Versions de protocole différentes : l'interface affiche qu'il faut redémarrer l'app, et l'agent continue de suivre. Il n'accepte alors que `quit`, dont la forme ne change jamais : « Quitter et arrêter le suivi » arrête ainsi un agent de toute version.
+2. Premier message de chaque côté : `{"type":"hello","protocol":2,"app_version":"x.y.z"}`. Versions de protocole différentes : l'interface affiche qu'il faut redémarrer l'app, et l'agent continue de suivre. Il n'accepte alors que `quit`, dont la forme ne change jamais : « Quitter et arrêter le suivi » arrête ainsi un agent de toute version.
+
+La version 2 (2026-12-31) ajoute `read` et `answer` : l'agent devient le seul processus qui ouvre la base.
 
 ## Agent → interface
 
@@ -40,6 +42,42 @@ Codes d'erreur : `not_found`, `invalid`, `internal` (échec de l'agent : base, d
 - `not_found` : l'objet n'existe pas, ou attend d'être effacé, et n'existe donc plus pour l'utilisateur. Attendent d'être effacés : un jeu ou une session pendant le délai d'annulation de leur suppression, un jeu dont tous les programmes sont écartés pendant leur délai (la purge l'efface avec eux), une session ou un programme suivi d'un jeu supprimé (ils partent avec lui).
 - `invalid` : la commande est mal formée, ou contraire à l'état de l'objet, qui existe. Par exemple un jeton d'annulation expiré, un jeu fusionné visé par une autre commande que `split_game`, une session ouverte, ou un programme écarté pendant son délai d'annulation : il n'est pas effacé à l'échéance mais réduit à son nom, et c'est `undo` qui sert.
 
+```json
+{"type":"answer","request_id":9,"answer":{"kind":"library","games":[…]}}
+```
+
+La réponse à une lecture (voir « Lectures »).
+
+## Lectures
+
+L'interface n'ouvre jamais la base. Elle envoie une question, l'agent rend la réponse de même `kind` :
+
+```json
+{"type":"read","request_id":9,"query":{"kind":"history","period":{"kind":"week","first":"2026-11-30","last":"2026-12-06"},"now":0,"detail":{"kind":"day","day":"2026-11-30"}}}
+```
+
+| `kind` | Question | Réponse |
+| --- | --- | --- |
+| `week` | `week`, `now` (heure locale de l'interface) | `stats` : tout ce que montre l'accueil |
+| `history` | `period`, `now`, `detail` (`day` ou `games`) | `history` |
+| `library` | | `games` |
+| `game` | `game` | `detail`, `null` si le jeu n'existe pas ou attend d'être effacé |
+| `unrecognized` | | `programs` |
+| `dismissed` | | `programs` |
+| `program` | `program` | `state` : `game`, `unrecognized` ou `dismissed`, dès la décision ; `null` si le programme n'existe plus |
+| `covers` | | `covers` |
+| `settings` | | `settings` |
+| `export` | `format` : `csv` ou `json` | `files` : le nom et le texte de chaque fichier ([export.md](export.md)) |
+
+Les champs sont ceux de `Query` et `Answer`, dans `pkg/core/read.blood`.
+
+- Chaque réponse vient d'un seul instantané de la base : ses totaux se recoupent.
+- Une lecture qui échoue rend un `result` en erreur `internal`. Une réponse trop longue pour une ligne aussi.
+- Une réponse reste vraie jusqu'au `data_changed` suivant. L'interface redemande alors ce qu'elle affiche.
+- L'interface attend une réponse 2 secondes. Elle attend 30 secondes un export et `wipe_all`.
+- L'agent lit entre deux sondages, sur le fil du suivi.
+- Sans agent, ou avec un agent d'une autre version de protocole, l'interface n'a rien à lire : elle garde ses dernières réponses et le dit.
+
 ## Interface → agent
 
 Chaque commande porte un `request_id`. Les commandes annulables renvoient un `undo_token` valable jusqu'à `undo_until`. Chaque fenêtre de l'interface envoie ses commandes l'une après l'autre, chacune sur sa connexion : la suivante part quand la précédente a sa réponse ou l'a attendue en vain. L'agent les reçoit ainsi dans l'ordre des gestes de l'utilisateur, sauf après une commande restée sans réponse à temps, qui peut encore arriver plus tard.
@@ -57,11 +95,11 @@ Chaque commande porte un `request_id`. Les commandes annulables renvoient un `un
 | `restore_dismissed` | `program_id` d'un programme écarté dont le délai d'annulation est passé (`not_found` s'il n'existe pas, `invalid` sinon) : il redevient non reconnu, et sera proposé la prochaine fois qu'il tourne | FR-024 | non |
 | `wipe_all` | `confirmed: true` | FR-026 | non, confirmation dans l'interface |
 | `set_setting` | `key`, `value` : `internet_access`, `1` ou `0` ; toute autre paire est refusée (`invalid`) | FR-036 | non |
-| `refresh_metadata` | `game_id` | FR-035 | non |
+| `refresh_metadata` | `game_id` ; réservée : l'interface ne l'envoie pas et l'agent répond `internal` | FR-035 | non |
 | `install_update` | ; refusé (`invalid`) quand `update_ready` serait faux. Une fois la réponse partie, l'agent s'arrête, la fenêtre se ferme, et la nouvelle version la rouvre | FR-038 | non |
 | `quit` | | « Quitter et arrêter le suivi » | non |
 
-L'export (FR-031) ne passe pas par l'agent : l'interface lit la base en lecture seule et écrit le fichier choisi.
+L'export (FR-031) passe par la lecture `export` : l'agent rend le texte des fichiers, l'interface les écrit dans le dossier choisi.
 
 ## Fenêtre principale
 

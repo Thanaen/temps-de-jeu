@@ -1,0 +1,164 @@
+/// Vocabulaire partagé par la détection, le stockage et l'interface
+/// (data-model.md). Chaque valeur a une forme texte stable : c'est elle que la
+/// base enregistre, et celle que porte le protocole (contracts/ipc.md).
+namespace tdj
+
+/// Identifiant d'un jeu en base (`game.id`).
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+@std.Json(transparent)
+pub struct GameId { pub id: i64 }
+
+/// Identifiant d'un programme en base (`program.id`).
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+@std.Json(transparent)
+pub struct ProgramId { pub id: i64 }
+
+/// Identifiant d'une session en base (`session.id`).
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+@std.Json(transparent)
+pub struct SessionId { pub id: i64 }
+
+/// Launcher qui fournit un catalogue de jeux installés (FR-002, research.md R7).
+/// L'ordre des variantes est celui de l'affichage.
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Launcher {
+    Steam
+    Epic
+    Gog
+    @std.Json(rename: "battlenet")
+    BattleNet
+    Ea
+    Ubisoft
+    Lutris
+    Heroic
+    MacAppStore
+}
+
+pub const LAUNCHERS: [Launcher; 9] = [
+    .Steam, .Epic, .Gog, .BattleNet, .Ea, .Ubisoft, .Lutris, .Heroic, .MacAppStore,
+]
+
+pub fn Launcher.as_str(l: Launcher) -> str {
+    match l {
+        .Steam => "steam"
+        .Epic => "epic"
+        .Gog => "gog"
+        .BattleNet => "battlenet"
+        .Ea => "ea"
+        .Ubisoft => "ubisoft"
+        .Lutris => "lutris"
+        .Heroic => "heroic"
+        .MacAppStore => "mac_app_store"
+    }
+}
+
+pub fn Launcher.parse(s: str) -> Option<Launcher> {
+    for l in LAUNCHERS {
+        if l.as_str() == s { return .Some(l) }
+    }
+    .None
+}
+
+/// Le nom affiché, tel que ses joueurs l'écrivent : un nom propre, le même dans
+/// toutes les langues.
+pub fn Launcher.display_name(l: Launcher) -> str {
+    match l {
+        .Steam => "Steam"
+        .Epic => "Epic Games Store"
+        .Gog => "GOG"
+        .BattleNet => "Battle.net"
+        .Ea => "EA app"
+        .Ubisoft => "Ubisoft Connect"
+        .Lutris => "Lutris"
+        .Heroic => "Heroic"
+        .MacAppStore => "Mac App Store"
+    }
+}
+
+/// D'où vient le lien entre un jeu et un identifiant externe (`game_source`).
+@derive(Copy, Eq, Hash, Show)
+pub enum SourceKind {
+    Launcher(Launcher)
+    /// Catalogue embarqué de jeux connus (research.md R8, règle 3).
+    Catalog
+    Emulator
+    /// Ajouté par l'utilisateur (« C'est un jeu »).
+    Manual
+}
+
+pub fn SourceKind.as_str(s: SourceKind) -> str {
+    match s {
+        .Launcher(l) => l.as_str()
+        .Catalog => "catalog"
+        .Emulator => "emulator"
+        .Manual => "manual"
+    }
+}
+
+pub fn SourceKind.parse(s: str) -> Option<SourceKind> {
+    match s {
+        "catalog" => .Some(.Catalog)
+        "emulator" => .Some(.Emulator)
+        "manual" => .Some(.Manual)
+        _ => if Launcher.parse(s) is .Some(l) { .Some(.Launcher(l)) } else { .None }
+    }
+}
+
+/// Règle qui a reconnu le programme d'une session (`session.detection`).
+@derive(Copy, Eq, Hash, Show)
+pub enum Detection {
+    Launcher(Launcher)
+    Catalog
+    Emulator
+    /// Indices de jeu (research.md R8, règle 6) : programme non reconnu.
+    Heuristic
+    /// Correction de l'utilisateur.
+    User
+}
+
+/// Forme texte : `launcher:<nom>`, `catalog`, `emulator`, `heuristic`, `user`.
+pub fn Detection.to_text(d: Detection) -> str {
+    match d {
+        .Launcher(l) => "launcher:${l.as_str()}"
+        .Catalog => "catalog"
+        .Emulator => "emulator"
+        .Heuristic => "heuristic"
+        .User => "user"
+    }
+}
+
+/// État d'un programme (data-model.md, transitions de `program`).
+@derive(Copy, Eq, Hash, Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum ProgramState { Game, Unrecognized, Dismissed }
+
+pub fn ProgramState.as_str(s: ProgramState) -> str {
+    match s {
+        .Game => "game"
+        .Unrecognized => "unrecognized"
+        .Dismissed => "dismissed"
+    }
+}
+
+pub fn ProgramState.parse(s: str) -> Option<ProgramState> {
+    match s {
+        "game" => .Some(.Game)
+        "unrecognized" => .Some(.Unrecognized)
+        "dismissed" => .Some(.Dismissed)
+        _ => .None
+    }
+}
+
+/// Précision d'une mesure (FR-056) : `Degraded` quand le premier plan ou
+/// l'activité n'ont pas pu être observés.
+@derive(Copy, Eq, Hash, Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Precision { Full, Degraded }
+
+pub fn Precision.as_str(p: Precision) -> str {
+    match p {
+        .Full => "full"
+        .Degraded => "degraded"
+    }
+}

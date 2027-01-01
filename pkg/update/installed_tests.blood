@@ -1,0 +1,64 @@
+namespace tdj.update
+
+/// Écrit par vpk 1.2.161, aux noms près.
+priv const MANIFEST: str = r#"<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2010/07/nuspec.xsd">
+<metadata>
+<id>Essai.App</id>
+<title>Essai &amp; App</title>
+<version>1.2.3</version>
+<channel>win</channel>
+<shortcutAumid>velopack.Essai.App</shortcutAumid>
+</metadata>
+</package>"#
+
+priv fn put(dir: str, name: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.write_atomic("$dir/$name", text)?
+}
+
+priv fn place() -> Place { Place { root: "/app", updater: "/app/Update.exe", packages: "/app/packages" } }
+
+test "an installed copy is described by its manifest" {
+    provide { std.sys.MemFs() } {
+        put("/app", "Update.exe", "")?
+        put("/app/current", "sq.version", MANIFEST)?
+        assert describe("/app/current/sq.version", "win", place()) == .Some(Installed {
+            id: "Essai.App"
+            version: Version { major: 1, minor: 2, patch: 3, released: true }
+            channel: "win"
+            app_user_model_id: "velopack.Essai.App"
+            root: "/app"
+            updater: "/app/Update.exe"
+            packages: "/app/packages"
+        })
+    }
+}
+
+test "an app image keeps its packages in the data folder" {
+    let env = std.sys.EnvMap.from([("APPIMAGE", "/home/a/essai.AppImage")])?
+    provide { std.sys.MemFs(), std.sys.Env.Fixed(move env) } {
+        put("/home/a", "essai.AppImage", "")?
+        put("/tmp/mount/usr/bin", "UpdateNix", "")?
+        put("/tmp/mount/usr/bin", "sq.version", "<package><metadata><id>Essai.App</id><version>1.2.3</version></metadata></package>")?
+        let .Some(app) = of_app_image("/tmp/mount/usr/bin/essai", "/home/a/data") else { assert false; return }
+        assert app.root == "/home/a/essai.AppImage"
+        assert app.updater == "/tmp/mount/usr/bin/UpdateNix"
+        assert app.packages == "/home/a/data/updates"
+        assert app.channel == "linux"
+        // Le même exécutable, sorti de son image.
+        assert of_app_image("/home/a/essai", "/home/a/data") is .None
+    }
+}
+
+test "a development build is not an installed copy" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty } {
+        assert Installed.of("/dev/target/debug/temps-de-jeu", "/dev/data") is .None
+        // `Update.exe` sans description du paquet, ou l'inverse.
+        put("/app/current", "sq.version", MANIFEST)?
+        assert describe("/app/current/sq.version", "win", place()) is .None
+        put("/app", "Update.exe", "")?
+        put("/app/current", "sq.version", "<package>")?
+        assert describe("/app/current/sq.version", "win", place()) is .None
+    }
+}

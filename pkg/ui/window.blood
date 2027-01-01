@@ -1,0 +1,196 @@
+/// La fenêtre de l'interface : la principale (`temps-de-jeu`) ou le popover de la zone de
+/// notification (`temps-de-jeu --popover`). Chacune est seule dans son processus.
+///
+/// ```
+/// let w = tdj.ui.AppWindow.main("Temps de Jeu", .Dark, reduced_motion)
+/// defer w.close()
+/// while w.turn(mut app, draw, update) {
+///     while try inbox.try_recv() is .Ok(event) { w.send(mut app, .Feed(event), update) }
+/// }
+/// ```
+namespace tdj.ui
+
+/// L'état d'une fenêtre : le kit, que `AppWindow.turn` tient à jour, et ce que l'app y montre.
+pub struct App<S> {
+    pub kit: tdj.ui.kit.Kit
+    pub model: S
+}
+
+@derive(Copy, Eq)
+priv enum Win { Only }
+
+pub struct AppWindow<Msg> {
+    runner: ui.app.Runner<Win, Msg>
+    title: str
+    spec: ui.app.WindowSpec
+    popover: Option<Popover> = .None
+    was_focused: bool = false
+}
+
+/// Un popover attend d'être sur un écran pour savoir où se poser.
+struct Popover {
+    anchor: Option<tdj.platform.Anchor>
+    /// L'écran où il s'est ouvert, et sa place dessus.
+    placed: Option<Placed> = .None
+}
+
+@derive(Eq)
+struct Placed { screen: Screen, place: tdj.ui.logic.Placement }
+
+/// La taille d'ouverture, au centre de l'écran.
+const OPENING: ui.Size = ui.Size { w: 1080.0, h: 760.0 }
+
+pub fn AppWindow.main<Msg>(title: str, theme: ui.tokens.Theme, reduced_motion: bool) -> AppWindow<Msg> needs { ui.WindowHost, std.sys.Fs, std.sys.Process } {
+    let kind: ui.app.WindowKind = .Standard {
+        initial_size: OPENING
+        min: .Some(ui.Size { w: tdj.ui.theme.SIZE_WINDOW_MIN_WIDTH, h: tdj.ui.theme.SIZE_WINDOW_MIN_HEIGHT })
+    }
+    open_window(title, kind, theme, reduced_motion, .None)
+}
+
+/// Une fenêtre sans bord de `height` px de haut près de `anchor`, l'icône de la zone de
+/// notification. Elle se ferme quand elle perd le focus.
+pub fn AppWindow.popover<Msg>(
+    title: str, anchor: Option<tdj.platform.Anchor>, height: f64, theme: ui.tokens.Theme, reduced_motion: bool,
+) -> AppWindow<Msg> needs { ui.WindowHost, std.sys.Fs, std.sys.Process } {
+    let size = ui.Size { w: tdj.ui.logic.POPOVER_WIDTH.to_f32(), h: height.to_f32() }
+    let kind: ui.app.WindowKind = .FloatingPanel { size, focus: .Activating, close: .Close, visible: false }
+    open_window(title, kind, theme, reduced_motion, .Some(Popover { anchor }))
+}
+
+fn open_window<Msg>(
+    title: str, kind: ui.app.WindowKind, theme: ui.tokens.Theme, reduced_motion: bool, move popover: Option<Popover>,
+) -> AppWindow<Msg> needs { ui.WindowHost, std.sys.Fs, std.sys.Process } {
+    let runner = ui.app.Runner.open<Win, Msg>()
+    runner.set_fonts(tdj.ui.theme.fonts())
+    // Le premier tour rend la main dès que la fenêtre est ouverte, pour qu'on prenne son `Waker`.
+    runner.wake_now()
+    let motion: ui.MotionPref = if reduced_motion { .Reduced } else { .Full }
+    AppWindow { runner, title: title.clone(), spec: ui.app.WindowSpec { kind, theme, motion }, popover }
+}
+
+pub fn AppWindow.close<Msg>(mut w: AppWindow<Msg>) needs { ui.WindowHost } { w.runner.close() }
+
+/// Dessine ce qui a changé, puis attend une entrée, un délai ou `Waker.wake`. Faux quand la
+/// fenêtre s'est fermée.
+pub fn AppWindow.turn<S: std.Storable, Msg: tdj.ui.kit.Carries + std.Clone + std.Storable>(
+    mut w: AppWindow<Msg>, mut app: App<S>, draw: |App<S>, mut ui.View<Msg>| -> (), update: |mut App<S>, move Msg, mut ui.Cmds<Msg>| -> (),
+) -> bool needs { ui.WindowHost, std.sys.Fs } {
+    let (title, spec) = (w.title.clone(), w.spec)
+    app.kit.reduced_motion = spec.motion is .Reduced
+    let goes_on = w.runner.next(
+        mut app,
+        { _, mut sh => sh.window_with(.Only, title, spec) },
+        { _, app, mut v => draw(app, mut v) },
+        { mut app, move msg, mut cmds => update(mut app, move msg, mut cmds) },
+    )
+    if !goes_on { return false }
+    w.place_popover()
+    let info = w.runner.window(.Only) ?? ui.WindowInfo {}
+    if w.popover is .Some(_) && w.was_focused && !info.focused { return false }
+    w.was_focused = info.focused
+    w.load_cover(mut app.kit, info.scale)
+    if w.watch(mut app.kit, info.focused) is .Some(event) {
+        w.send(mut app, tdj.ui.kit.Carries.kit<Msg>(move event), update)
+    }
+    // `next` dessine avant d'attendre : sans ce réveil, ce que montre la nouvelle image ne se
+    // lirait qu'à l'entrée suivante.
+    if w.is_stale() { w.runner.wake_now() }
+    true
+}
+
+/// Donne à l'app un message venu d'ailleurs que de la fenêtre.
+pub fn AppWindow.send<S: std.Storable, Msg: std.Storable>(
+    mut w: AppWindow<Msg>, mut app: App<S>, move msg: Msg, update: |mut App<S>, move Msg, mut ui.Cmds<Msg>| -> (),
+) needs { ui.WindowHost } {
+    let _ = w.runner.send(mut app, .Only, move msg, { mut app, move msg, mut cmds => update(mut app, move msg, mut cmds) })
+    w.runner.wake_now()
+}
+
+/// Ramène la fenêtre au premier plan, restaurée si elle était réduite.
+pub fn AppWindow.show<Msg>(w: AppWindow<Msg>) needs { ui.WindowHost } {
+    let host = w.runner.window_handle(.Only)
+    // Sous Linux, le moteur ignore l'ordre de montrer une fenêtre qu'il croit visible, même
+    // réduite ou couverte : elle se retire d'abord.
+    if std.os.target() is .Linux && !w.was_focused { let _ = ui.WindowHost.set_visible(host, 0) }
+    let _ = ui.WindowHost.set_visible(host, 1)
+}
+
+/// Où le popover s'est posé ; `None` tant qu'il n'est pas à l'écran.
+pub fn AppWindow.placement<Msg>(w: AppWindow<Msg>) -> Option<tdj.ui.logic.Placement> { .Some(w.popover?.placed?.place) }
+
+/// Réveille `turn` depuis un autre fil. À prendre après le premier tour, quand la fenêtre
+/// est ouverte.
+@derive(Copy)
+pub struct Waker { window: u64 }
+
+pub fn AppWindow.waker<Msg>(w: AppWindow<Msg>) -> Waker { Waker { window: w.runner.window_handle(.Only) } }
+
+/// La seule entrée de la fenêtre faite pour être appelée de n'importe quel fil ;
+/// `ui.WindowHost` entier ne se partage pas.
+pub shareable extern service Wakeup {
+    fn post_event(host: u64, kind: u64, mods: u64, a: i64, b: i64) -> u64 = "blood_ui_post_event"
+}
+
+/// Un type d'événement que le moteur ne connaît pas : il réveille sans rien faire d'autre.
+const WAKE_EVENT: u64 = 0x5444
+
+pub fn Waker.wake(w: Waker) needs { Wakeup } { let _ = Wakeup.post_event(w.window, WAKE_EVENT, 0, 0, 0) }
+
+/// La fenêtre que tient le moteur, prise le temps de `body`.
+fn AppWindow.with_slot<Msg: std.Storable>(mut w: AppWindow<Msg>, body: |mut ui.app.WindowSlot<Win, Msg>| -> ()) {
+    let .Some(ix) = w.runner.find_slot(.Only) else { return }
+    let leased = w.runner.take_slot(ix)
+    if move leased is .Some(slot) {
+        defer w.runner.restore_slot(ix, move slot)
+        body(mut slot)
+    }
+}
+
+fn AppWindow.watch<Msg: std.Storable>(mut w: AppWindow<Msg>, mut kit: tdj.ui.kit.Kit, active: bool) -> Option<tdj.ui.kit.Event> {
+    let event: Option<tdj.ui.kit.Event> = .None
+    w.with_slot { mut slot => event = kit.watch(mut slot.session.scene, active) }
+    event
+}
+
+/// Quelque chose a changé depuis la dernière image.
+fn AppWindow.is_stale<Msg: std.Storable>(mut w: AppWindow<Msg>) -> bool {
+    let is_stale = false
+    w.with_slot { mut slot => is_stale = !(slot.session.scene.pending is .Idle) }
+    is_stale
+}
+
+/// Une jaquette par tour : la fenêtre reste vive pendant qu'une liste se remplit.
+fn AppWindow.load_cover<Msg: std.Storable>(mut w: AppWindow<Msg>, mut kit: tdj.ui.kit.Kit, scale: f32) needs { ui.WindowHost, std.sys.Fs } {
+    let has_loaded = false
+    w.with_slot { mut slot => has_loaded = kit.load_cover(slot.session.scene, mut slot.sh, scale) }
+    if has_loaded { w.runner.invalidate(.Only) }
+}
+
+fn AppWindow.place_popover<Msg: std.Storable>(mut w: AppWindow<Msg>) needs { ui.WindowHost } {
+    let .Some(popover) = w.popover else { return }
+    if popover.placed is .Some(_) { return }
+    // L'icône vient d'être cliquée : le pointeur est sur son écran.
+    let display: Option<ui.DisplayMetrics> = .None
+    w.runner.with_window(.Only) { mut sh => display = sh.display_at_pointer() }
+    let .FloatingPanel { size, .. } = w.spec.kind else { return }
+    w.show_popover(popover.anchor, if display is .Some(metrics) { Screen.of(metrics) } else { Screen.unknown() }, size.h.to_f64())
+}
+
+fn AppWindow.show_popover<Msg: std.Storable>(mut w: AppWindow<Msg>, anchor: Option<tdj.platform.Anchor>, screen: Screen, height: f64) {
+    let place = screen.place(anchor, height)
+    let origin = screen.origin(place, height)
+    w.popover = .Some(Popover { anchor, placed: .Some(Placed { screen: screen.clone(), place }) })
+    let size = ui.Size { w: tdj.ui.logic.POPOVER_WIDTH.to_f32(), h: height.to_f32() }
+    w.spec.kind = .FloatingPanel { size, origin: .Some(origin), focus: .Activating, close: .Close, visible: true }
+    w.runner.wake_now()
+}
+
+/// Une session commence alors que le popover a la hauteur du repos : il grandit en restant
+/// collé à l'icône.
+pub fn AppWindow.grow_popover<Msg: std.Storable>(mut w: AppWindow<Msg>, height: f64) {
+    let .Some(popover) = w.popover else { return }
+    let .Some(placed) = popover.placed else { return }
+    let .FloatingPanel { size, .. } = w.spec.kind else { return }
+    if size.h.to_f64() < height { w.show_popover(popover.anchor, placed.screen, height) }
+}

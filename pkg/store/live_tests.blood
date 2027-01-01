@@ -1,0 +1,71 @@
+namespace tdj.store
+
+priv const MONDAY: i64 = SATURDAY + 2 * 24 * HOUR
+
+test "today counts what the stats count" {
+    provide { Fresh, Ready } {
+        let hades = game_for_title(steam_title("Hades", "1"), .{ ms: 0 })?
+        let celeste = game_for_title(steam_title("Celeste", "2"), .{ ms: 0 })?
+        let gone = game_for_title(steam_title("Gone", "3"), .{ ms: 0 })?
+        let a = find_or_create_program("a", "a", .Some(hades))?.id
+        let b = find_or_create_program("b", "b", .Some(celeste))?.id
+        let c = find_or_create_program("c", "c", .Some(gone))?.id
+        let unknown = find_or_create_program("u", "u", .None)?.id
+        let played: Vec<(tdj.ProgramId, i64, i64)> = [
+            (a, MONDAY, 1_000), (a, MONDAY - 24 * HOUR, 50_000), (b, MONDAY, 200), (c, MONDAY, 7_000), (unknown, MONDAY, 9_000),
+        ]
+        for (program, at_ms, active_ms) in played { let _ = past_session(program, at_ms, 0, active_ms, active_ms)? }
+        let deleted = past_session(a, MONDAY, 0, 40, 40)?
+        let _ = sql"UPDATE session SET purge_after = 9 WHERE id = ${deleted.id}".exec()?
+        erase_game(gone)?
+        assert day_active_ms(day("2026-12-07"))? == 1_200
+        assert day_active_ms(day("2026-12-01"))? == 0
+
+        // Fusionné dans un jeu en cours d'effacement : plus compté.
+        merge_into(celeste, gone)?
+        assert day_active_ms(day("2026-12-07"))? == 1_000
+    }
+}
+
+test "unrecognized programs are counted until decided" {
+    provide { Fresh, Ready } {
+        assert unrecognized_pending()? == 0
+        for identity in ["/a", "/b", "/c"] {
+            let program = find_or_create_program(identity, identity, .None)?.id
+            for at_ms in [MONDAY, MONDAY + 24 * HOUR] { let _ = past_session(program, at_ms, 0, 1_000, 1_000)? }
+        }
+        // Pas encore vu tourner : rien n'attend de décision.
+        let _ = find_or_create_program("/d", "d", .None)?
+        let _ = sql"UPDATE program SET purge_after = 9 WHERE identity = '/b'".exec()?
+        let _ = sql"UPDATE program SET state = 'dismissed' WHERE identity = '/c'".exec()?
+        assert unrecognized_pending()? == 1
+    }
+}
+
+test "the shown name prefers the user then the official name" {
+    provide { Fresh, Ready } {
+        let hades = game_for_title(steam_title("hades.exe", "1"), .{ ms: 0 })?
+        let target = game_for_title(steam_title("Celeste", "2"), .{ ms: 0 })?
+        assert shown_game(hades)? == .Some(.{ id: hades, name: "hades.exe" })
+        let _ = set_metadata(hades, .{ official_name: .Some("Hades"), cover: .None }, .{ ms: 0 })?
+        assert shown_game(hades)? == .Some(.{ id: hades, name: "Hades" })
+        rename_game(hades, "Mon Hades")?
+        assert shown_game(hades)? == .Some(.{ id: hades, name: "Mon Hades" })
+        // Fusionné : le nom et l'identifiant sont ceux de la cible.
+        merge_games(hades, target)?
+        assert shown_game(hades)? == .Some(.{ id: target, name: "Celeste" })
+        assert shown_game(.{ id: 999 })? == .None
+    }
+}
+
+/// Le regroupement des sessions en cours ne change pas pendant le délai d'annulation.
+test "a game awaiting its deletion still groups its sessions" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        merge_games(h.prototype, h.asterie)?
+        let _ = delete_game(h.asterie, .{ ms: 0 })?
+        assert shown_game(h.prototype)? == .None
+        assert stats_game(h.prototype)? == .Some(h.asterie)
+        assert stats_game(.{ id: 999 })? == .None
+    }
+}

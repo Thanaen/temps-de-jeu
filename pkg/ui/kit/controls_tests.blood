@@ -1,0 +1,113 @@
+/// Le comportement des petits contrôles : clavier, focus, infobulle.
+namespace tdj.ui.kit.tests
+
+const LONG_NAME: str = "Chroniques d’Aldéria : L’Héritage des Sept Couronnes"
+
+const PERIODS: [str; 3] = ["Semaine", "Mois", "Année"]
+
+fn draw_controls(s: Scenario, mut v: ui.View<Act>) {
+    v.stack("root", ui.Box.fill()) { mut v =>
+        v.col("page", ui.Box { gap: 8.0 }) { mut v =>
+            tdj.ui.kit.button(mut v, s.kit, "a", tdj.ui.kit.Button { label: "A" }, .Did("a"))
+            tdj.ui.kit.icon_button(mut v, s.kit, "help", tdj.ui.kit.IconButton { icon: .Help, label: "Aide" }, .Did("help"))
+            v.col("narrow", ui.Box { w: .Fixed(80.0) }) { mut v => tdj.ui.kit.name(mut v, "name", LONG_NAME, tdj.ui.kit.font(13.0), s.kit.colors.text_primary) }
+            tdj.ui.kit.name(mut v, "wide", "Astérie", tdj.ui.kit.font(13.0), s.kit.colors.text_primary)
+            tdj.ui.kit.button(mut v, s.kit, "off", tdj.ui.kit.Button { label: "Off", press: .Disabled }, .Did("off"))
+            tdj.ui.kit.segmented(mut v, s.kit, "period", "Période", [
+                tdj.ui.kit.Segment { label: PERIODS[i], msg: .Chose(i) } for i in 0..3u64
+            ], s.chosen)
+            tdj.ui.kit.toggle(mut v, s.kit, "net", tdj.ui.kit.Toggle { label: "Internet", description: "", on: s.chosen == 1 }, .Did("net"))
+        }
+        tdj.ui.kit.overlays(mut v, s.kit)
+    }
+}
+
+const HELP: [str; 3] = ["root", "page", "help"]
+const NAME: [str; 4] = ["root", "page", "narrow", "name"]
+
+test "tab visits each control once and skips names and disabled buttons" {
+    let b = Bench.open(draw_controls)
+    b.key(.Tab)
+    assert b.focused(["root", "page", "a"])
+    b.key(.Tab)
+    assert b.focused(HELP)
+    b.key(.Tab)
+    assert b.focused(["root", "page", "period", "segment-0"])
+    b.key(.Tab)
+    assert b.focused(["root", "page", "net"])
+    b.key(.Tab, true)
+    assert b.focused(["root", "page", "period", "segment-0"])
+}
+
+test "enter and space press the focused control" {
+    let b = Bench.open(draw_controls)
+    b.key(.Tab)
+    b.key(.Enter)
+    b.key(.Space)
+    assert b.s.did == ["a", "a"]
+}
+
+test "a disabled button ignores the pointer" {
+    let b = Bench.open(draw_controls)
+    b.click(["root", "page", "off"])
+    assert b.s.did.is_empty()
+}
+
+test "arrows choose the next segment, take the focus along and stop at the ends" {
+    let b = Bench.open(draw_controls)
+    b.click(["root", "page", "period", "segment-1"])
+    assert b.s.chosen == 1
+    b.key(.Right)
+    assert b.s.chosen == 2 && b.focused(["root", "page", "period", "segment-2"])
+    b.key(.Right)
+    assert b.s.chosen == 2
+    b.key(.Left)
+    b.key(.Left)
+    b.key(.Left)
+    assert b.s.chosen == 0 && b.focused(["root", "page", "period", "segment-0"])
+}
+
+test "a tooltip waits, then shows, and leaves with the pointer" {
+    let b = Bench.open(draw_controls)
+    b.hover(HELP)
+    assert !b.shows(["root", "tip"])
+    b.wait(tdj.ui.theme.TOOLTIP_DELAY_MS.to_u64() - 1)
+    assert !b.shows(["root", "tip"])
+    b.wait(1)
+    assert b.shows(["root", "tip"])
+    let tip = b.rect(["root", "tip", "panel"])
+    let button = b.rect(HELP)
+    assert tip.y == button.y + button.h + 4.0
+    b.input(.Move { x: 700.0, y: 500.0 })
+    assert !b.shows(["root", "tip"])
+}
+
+test "a press hides the tooltip until the pointer moves" {
+    let b = Bench.open(draw_controls)
+    b.hover(HELP)
+    b.wait(1000)
+    b.click(HELP)
+    b.wait(1000)
+    assert !b.shows(["root", "tip"])
+    let r = b.rect(HELP)
+    b.input(.Move { x: r.x + 3.0, y: r.y + 3.0 })
+    b.wait(1000)
+    assert b.shows(["root", "tip"])
+}
+
+test "a name has a tooltip only when it is cut" {
+    let b = Bench.open(draw_controls)
+    b.hover(NAME)
+    b.wait(1000)
+    assert b.shows(["root", "tip"])
+    b.hover(["root", "page", "wide"])
+    b.wait(1000)
+    assert !b.shows(["root", "tip"])
+}
+
+test "a toggle asks for a change by its whole target" {
+    let b = Bench.open(draw_controls)
+    let r = b.rect(["root", "page", "net"])
+    b.press(r.x + 1.0, r.y + 1.0)
+    assert b.s.did == ["net"]
+}

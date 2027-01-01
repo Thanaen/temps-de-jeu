@@ -1,0 +1,123 @@
+namespace tdj.ui.logic
+
+fn export_base(move files: Vec<tdj.ExportFile>) -> Base {
+    let base = three_games()
+    base.export = files
+    base
+}
+
+fn csv_files() -> Vec<tdj.ExportFile> {
+    [.{ name: "temps-de-jeu-sessions.csv", text: "sessions" }, .{ name: "temps-de-jeu-temps-anterieur.csv", text: "antérieur" }]
+}
+
+fn json_file() -> Vec<tdj.ExportFile> { [.{ name: "temps-de-jeu.json", text: "{}" }] }
+
+/// Le dossier choisi au sélecteur, puis l'export écrit.
+fn Window.export_to(
+    mut w: Window, format: tdj.ExportFormat, move folder: str,
+) needs { Agent, std.sys.Fs, std.sys.Stdio } {
+    let _ = w.settings.start_export(format)
+    w.react(w.settings.picked(.Folder(folder)))
+}
+
+fn file_text(folder: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    .Some(std.sys.Fs.read_text(tdj.join_path(folder, name)) ?? return .None)
+}
+
+test "a taken name gets the next number" {
+    assert numbered("temps-de-jeu.json", 1) == "temps-de-jeu.json"
+    assert numbered("temps-de-jeu.json", 2) == "temps-de-jeu (2).json"
+    assert numbered("sans-extension", 3) == "sans-extension (3)"
+}
+
+test "a drive root keeps its path" {
+    assert folder_name("/home/joueur/Documents") == "Documents"
+    assert folder_name("/") == "/"
+}
+
+test "a long folder name is cut at its end" {
+    assert folder_name("/home/joueur/Sauvegardes de l’historique de jeu de toute l’année") == "Sauvegardes de l’historique de…"
+    assert folder_name("Une longueur de trente-deux sign") == "Une longueur de trente-deux sign"
+}
+
+test "json lands in the chosen folder" {
+    provide { TestAgent(export_base(json_file())), std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let w = Window.open(.Tab(.Settings))
+        w.export_to(.Json, dir.path())
+        assert file_text(dir.path(), "temps-de-jeu.json") == .Some("{}")
+        assert w.area.message() is .Some(m) && m.text == FR.settings_export_done_json(folder_name(dir.path()), "temps-de-jeu.json")
+        assert w.settings.exporting() == .None
+    }
+}
+
+test "csv files never replace one and share their number" {
+    provide { TestAgent(export_base(csv_files())), std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        std.sys.write_text(tdj.join_path(dir.path(), "temps-de-jeu-temps-anterieur.csv"), "à garder")?
+        let w = Window.open(.Tab(.Settings))
+        w.export_to(.Csv, dir.path())
+        assert file_text(dir.path(), "temps-de-jeu-temps-anterieur.csv") == .Some("à garder")
+        assert file_text(dir.path(), "temps-de-jeu-sessions (2).csv") == .Some("sessions")
+        assert file_text(dir.path(), "temps-de-jeu-temps-anterieur (2).csv") == .Some("antérieur")
+        // Celui créé avant de trouver l'autre pris n'est pas resté.
+        assert file_text(dir.path(), "temps-de-jeu-sessions.csv") == .None
+        assert w.area.message() is .Some(m) && m.text == FR.settings_export_done_csv(folder_name(dir.path()), 2)
+    }
+}
+
+test "the csv message counts the file of the friends" {
+    let files = csv_files()
+    files.push(.{ name: "temps-de-jeu-amis.csv", text: "amis" })
+    provide { TestAgent(export_base(move files)), std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let w = Window.open(.Tab(.Settings))
+        w.export_to(.Csv, dir.path())
+        assert file_text(dir.path(), "temps-de-jeu-amis.csv") == .Some("amis")
+        assert w.area.message() is .Some(m) && m.text == FR.settings_export_done_csv(folder_name(dir.path()), 3)
+    }
+}
+
+test "a folder that refuses the files is named" {
+    provide { TestAgent(export_base(csv_files())), std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let w = Window.open(.Tab(.Settings))
+        w.export_to(.Csv, tdj.join_path(dir.path(), "Disparu"))
+        assert w.message() == "L’historique n’a pas pu être écrit dans Disparu~: rien n’a été exporté."
+    }
+}
+
+test "what was erased meanwhile is not exported" {
+    provide { TestAgent(export_base([])), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Tab(.Settings))
+        w.export_to(.Json, "nulle part")
+        assert w.message() == "Rien à exporter pour l’instant."
+    }
+}
+
+test "one picker at a time, and a closed one leaves nothing behind" {
+    provide { TestAgent(export_base(json_file())), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Tab(.Settings))
+        assert w.settings.start_export(.Json)
+        assert !w.settings.start_export(.Csv)
+        assert w.settings.exporting() == .Some(.Json)
+        w.react(w.settings.picked(.Closed))
+        assert w.message() == ""
+        assert w.settings.start_export(.Csv)
+        w.react(w.settings.picked(.NoPicker))
+        assert w.settings.exporting() == .None
+        assert w.area.message() is .Some(_)
+    }
+}
+
+test "without a picker the export goes to the downloads" {
+    let dirs = "# commentaire\nXDG_DESKTOP_DIR=\"$$HOME/Bureau\"\nXDG_DOWNLOAD_DIR=\"$$HOME/Téléchargements\"\n"
+    assert downloads(dirs, "/home/ada") == .Some("/home/ada/Téléchargements")
+    assert downloads("XDG_DOWNLOAD_DIR=\"/mnt/gros\"", "/home/ada") == .Some("/mnt/gros")
+    assert downloads("XDG_DOWNLOAD_DIR=\"ailleurs\"", "/home/ada") == .None
+    assert downloads("", "/home/ada") == .None
+}

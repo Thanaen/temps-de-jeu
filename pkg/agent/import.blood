@@ -1,0 +1,36 @@
+/// Import du temps antérieur (FR-032) : au premier lancement, le temps que les launchers
+/// connaissent devient le temps « avant Temps de Jeu » de chaque jeu, une seule fois, même
+/// après « Tout effacer ».
+namespace tdj.agent
+
+/// Importe le temps des launchers si ce n'est pas déjà fait. Un launcher absent est ignoré
+/// sans message (US 6, scénario 3). Un launcher installé mais illisible (sa base verrouillée
+/// pendant qu'il tourne, par exemple) est relu aux démarrages suivants, seul, jusqu'à ce
+/// qu'il soit lu.
+fn import_prior_time_once() needs { sql.Db, tdj.launchers.Catalogs, std.sys.Clock } fails { sql.Error } {
+    let .Some(to_read) = tdj.store.prior_time_to_read()? else { return }
+    let times: Vec<tdj.store.NamedPlaytime> = []
+    let pending: Vec<tdj.Launcher> = []
+    for launcher in tdj.launchers.Catalogs.launchers() {
+        if !to_read.contains(launcher) { continue }
+        let known = known_playtime(launcher) catch {
+            tdj.launchers.CatalogError.NotInstalled => continue
+            tdj.launchers.CatalogError.Io { .. } | tdj.launchers.CatalogError.Format { .. } => { pending.push(launcher); continue }
+        }
+        times.append_move(known)
+    }
+    tdj.store.import_prior_time(times, pending, tdj.now())?
+}
+
+/// Le temps des seuls jeux installés : leur nom vient du catalogue, et le temps d'une appli
+/// qui n'est pas un jeu (Wallpaper Engine chez Steam) reste dehors.
+fn known_playtime(launcher: tdj.Launcher) -> Vec<tdj.store.NamedPlaytime> needs { tdj.launchers.Catalogs } fails { tdj.launchers.CatalogError } {
+    // Le temps d'abord : c'est lui qui signale une installation de Lutris illisible à côté
+    // d'une autre. Lu après les jeux, il manquerait celle qui se libère entre les deux.
+    let read = try tdj.launchers.Catalogs.prior_playtime(launcher)
+    let installed = tdj.launchers.Catalogs.installed_games(launcher)?
+    let names: Map<str, str> = Map.new()
+    for game in move installed { names.insert(game.external_id, game.name) }
+    let played = move read?
+    [tdj.store.NamedPlaytime { name, time } for time in move played if names.get_cloned(time.external_id) is .Some(name)]
+}

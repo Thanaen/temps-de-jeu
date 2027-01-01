@@ -1,0 +1,190 @@
+namespace tdj.ui.logic
+
+/// Le samedi 5 décembre 2026 à 21 h 36 UTC.
+const NOW: tdj.Timestamp = .{ ms: 1_796_506_560_000 }
+
+/// Une partie commencée à 20 h 12, le même jour, et mesurée une minute.
+fn agent_live(playing: bool) -> tdj.Live {
+    let current: Option<tdj.CurrentSession> = if playing {
+        .Some(.{
+            game_id: .{ id: 1 }, name: "Astérie", session_started_at: .{ ms: NOW.ms - minutes(84) }
+            active_ms: minutes(1)
+        })
+    } else {
+        .None
+    }
+    .{
+        now: NOW, current, today_active_ms: minutes(10), unrecognized_pending: 2, precision: .Degraded
+        autostart: .DisabledByUser, update_available: .Some("0.2.0"), update_ready: true
+    }
+}
+
+/// Le même message, reçu à l'heure de Greenwich.
+fn live_at_utc(playing: bool) -> LiveNow {
+    let sent = agent_live(playing)
+    let started: Option<Playing> = match sent.current {
+        .Some(session) => .Some(.{ session: session.clone(), started: tdj.WallTime.at(session.session_started_at, 0) })
+        .None => .None
+    }
+    .{
+        playing: started, today_active_ms: sent.today_active_ms, on: tdj.WallTime.at(NOW, 0).day(), unrecognized: 2
+        precision: .Degraded, autostart: .DisabledByUser, update: .Some(.{ version: "0.2.0", ready: true })
+    }
+}
+
+fn with_active(ms: i64) -> LiveNow {
+    let live = live_at_utc(true)
+    if live.playing is .Some(playing) {
+        let session = playing.session.clone()
+        session.active_ms = ms
+        live.playing = .Some(.{ session, started: playing.started })
+    }
+    live
+}
+
+fn feed_with(live: LiveNow) -> Feed {
+    let feed = Feed.new()
+    feed.receive(.Live { live: live.clone() }, 0)
+    feed
+}
+
+fn shown(feed: Feed, at_ms: i64) -> (Option<i64>, i64) {
+    let .Live { live } = feed.now(at_ms) else { return (.None, -1) }
+    (if live.playing is .Some(playing) { .Some(playing.session.active_ms) } else { .None }, live.today_active_ms)
+}
+
+test "nothing is known before the first message" { assert Feed.new().now(0) == .Waiting }
+
+test "a session moves on between two messages" {
+    let feed = feed_with(live_at_utc(true))
+    assert shown(feed, 7_400) == (.Some(minutes(1) + 7_400), minutes(10) + 7_400)
+    let .Live { live } = feed.now(7_400) else { assert false; return }
+    assert live.precision == .Degraded
+    assert live.autostart == .DisabledByUser
+    assert live.unrecognized == 2
+    assert live.update == .Some(.{ version: "0.2.0", ready: true })
+}
+
+test "without a session nothing moves" {
+    assert shown(feed_with(live_at_utc(false)), 60_000) == (.None, minutes(10))
+}
+
+test "a session of another day does not move today" {
+    // Après minuit, l'agent range la partie au jour où elle a commencé (FR-054).
+    let live = live_at_utc(true)
+    if live.playing is .Some(playing) {
+        live.playing = .Some(.{ session: playing.session.clone(), started: .{ seconds: playing.started.seconds - tdj.DAY_SECONDS } })
+    }
+    assert shown(feed_with(live), 4_000) == (.Some(minutes(1) + 4_000), minutes(10))
+}
+
+test "a silent agent stops the interpolation after 15 seconds" {
+    assert shown(feed_with(live_at_utc(true)), 300_000) == (.Some(minutes(1) + 15_000), minutes(10) + 15_000)
+}
+
+test "an absent player stops the time when two messages show no progress" {
+    let feed = feed_with(live_at_utc(true))
+    feed.receive(.Live { live: live_at_utc(true) }, 10_000)
+    assert shown(feed, 15_000).0 == .Some(minutes(1))
+    // Le joueur revient : le temps repart.
+    feed.receive(.Live { live: with_active(minutes(1) + 3_000) }, 20_000)
+    assert shown(feed, 22_000).0 == .Some(minutes(1) + 5_000)
+}
+
+test "closing keeps the last known programs and rereads the base" {
+    let feed = feed_with(live_at_utc(true))
+    feed.receive(.Closed { loss: .AgentGone }, 0)
+    assert feed.now(0) == .Lost { loss: .AgentGone, unrecognized: 2 }
+    assert feed.now(0).unrecognized() == 2
+    assert feed.data_version == 1
+    feed.receive(.Closed { loss: .ProtocolMismatch }, 0)
+    assert feed.now(0) == .Lost { loss: .ProtocolMismatch, unrecognized: 2 }
+}
+
+/// Une horloge arrêtée, dont le fuseau est `seconds` à l'est de Greenwich.
+layer ZoneClock(seconds: i64): std.sys.Clock {
+    fn wall() -> std.time.Timestamp { .{ ns: NOW.ms * 1_000_000 } }
+    fn now() -> u64 { 0 }
+    fn sleep(_d: std.time.Duration) { () }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { seconds }
+}
+
+test "dates are read in the zone of the interface" {
+    provide { std.sys.Clock.Fixed } { assert LiveNow.of(agent_live(true)) == live_at_utc(true) }
+    provide { ZoneClock(3_600) } {
+        // À Paris, il est 22 h 36 : toujours samedi.
+        let live = LiveNow.of(agent_live(true))
+        assert live.on.to_text() == "2026-12-05"
+        let .Some(playing) = live.playing else { assert false; return }
+        assert FR.clock_time(playing.started) == "21:12"
+    }
+    provide { ZoneClock(9 * 3_600) } { assert LiveNow.of(agent_live(true)).on.to_text() == "2026-12-06" }
+}
+
+test "the next shown minute comes from the session or the day" {
+    // Partie à 1 min, jour à 10 min : rien ne change dans les 15 s.
+    assert feed_with(live_at_utc(true)).next_change(0) == .None
+    assert feed_with(with_active(minutes(1) - 1_000)).next_change(0) == .Some(1_000)
+    let day = live_at_utc(true)
+    day.today_active_ms = minutes(10) + 50_000
+    let feed = feed_with(day)
+    assert feed.next_change(0) == .Some(10_000)
+    assert feed.next_change(4_000) == .Some(6_000)
+    // Déjà passé, la suivante est trop loin.
+    assert feed.next_change(10_000) == .None
+}
+
+test "nothing is planned without a moving session" {
+    assert Feed.new().next_change(0) == .None
+    assert feed_with(live_at_utc(false)).next_change(0) == .None
+    let soon = with_active(minutes(1) - 1_000)
+    let feed = feed_with(soon)
+    // Agent muet.
+    assert feed.next_change(MAX_INTERPOLATION_MS) == .None
+    // Joueur absent.
+    feed.receive(.Live { live: soon }, 0)
+    assert feed.next_change(0) == .None
+}
+
+test "zero and below change when the time passes zero" {
+    let zero = with_active(0)
+    zero.today_active_ms = 0
+    assert feed_with(zero).next_change(0) == .Some(1)
+    let below = with_active(-5_000)
+    below.today_active_ms = 30_000
+    assert feed_with(below).next_change(0) == .Some(5_001)
+}
+
+/// Les réveils de l'écran entre deux messages.
+fn wake_ups(feed: Feed, from_ms: i64, until_ms: i64) -> Vec<i64> {
+    let at = from_ms
+    let woken: Vec<i64> = []
+    while feed.next_change(at) is .Some(wait) {
+        at += wait
+        if at >= until_ms { break }
+        woken.push(at)
+    }
+    woken
+}
+
+test "a shown minute changes on time" {
+    // La partie passe à « 1 min » dans 1 s, le jour à « 11 min » dans 5 s.
+    let live = with_active(minutes(1) - 1_000)
+    live.today_active_ms = minutes(10) + 55_000
+    // Sans message, le temps s'arrête après 15 s.
+    assert wake_ups(feed_with(live), 0, 65_000) == [1_000, 5_000]
+}
+
+/// Garde-fou de docs/perf/interface-ouverte.md : l'agent écrit toutes les 10 s, puis la
+/// partie et le jour changent de minute une fois par minute chacun.
+test "ten minutes of play redraw once per shown minute" {
+    let feed = Feed.new()
+    let redraws = 0u64
+    for step in 0..60i64 {
+        let live = with_active(3_000 + step * 10_000)
+        live.today_active_ms = 47_000 + step * 10_000
+        feed.receive(.Live { live }, step * 10_000)
+        redraws += 1 + wake_ups(feed, step * 10_000, (step + 1) * 10_000).len()
+    }
+    assert redraws == 60 + 20
+}

@@ -1,0 +1,99 @@
+/// Une copie de l'app que Velopack a posée, et le peu que ses programmes attendent d'elle.
+namespace tdj.update
+
+/// Posée par `Setup.exe`, extraite de `Portable.zip`, ou une AppImage.
+@derive(Eq, Show)
+pub struct Installed {
+    pub id: str
+    pub version: Version
+    /// `win`, `linux` ou `linux-arm64` (contracts/packaging.md).
+    pub channel: str
+    /// Sous Windows, ce que porte le raccourci : la fenêtre le reprend pour se ranger
+    /// sous la même icône dans la barre des tâches.
+    pub app_user_model_id: str
+    /// Le dossier que Velopack remplace, ou l'AppImage.
+    pub root: str
+    /// `Update.exe` ou `UpdateNix`.
+    pub updater: str
+    pub packages: str
+}
+
+/// La copie dont vient l'exécutable `exe`. `None` pour un exécutable construit à la
+/// main ou celui du build perso : la nouvelle version est alors seulement signalée.
+/// macOS n'a pas de canal. `data_dir` est le dossier de données de l'app.
+pub fn Installed.of(exe: str, data_dir: str) -> Option<Installed> needs { std.sys.Env, std.sys.Fs } {
+    match std.os.target() {
+        .Windows => of_folder(exe)
+        .Linux => of_app_image(exe, data_dir)
+        .MacOs | .Wasm => .None
+    }
+}
+
+/// `<root>\current\temps-de-jeu.exe`, à côté de `<root>\Update.exe`.
+priv fn of_folder(exe: str) -> Option<Installed> needs { std.sys.Fs } {
+    let .Some(current) = std.path.parent_view_in(.Windows, exe) else { return .None }
+    let .Some(root) = std.path.parent_view_in(.Windows, current) else { return .None }
+    describe("$current\\sq.version", "win", Place {
+        root: root.to_owned(), updater: "$root\\Update.exe", packages: "$root\\packages",
+    })
+}
+
+/// `<montage>/usr/bin/temps-de-jeu`, à côté de `UpdateNix`. Les paquets vont dans le
+/// dossier de données : Velopack les met d'office dans `/var/tmp/velopack`, où un autre
+/// compte de la machine pourrait déposer le sien.
+priv fn of_app_image(exe: str, data_dir: str) -> Option<Installed> needs { std.sys.Env, std.sys.Fs } {
+    let .Some(bin) = std.path.parent_view_in(.Posix, exe) else { return .None }
+    let .Some(image) = std.sys.Env.var("APPIMAGE") else { return .None }
+    if !bin.ends_with("/usr/bin") || !is_file(image) { return .None }
+    describe("$bin/sq.version", "linux", Place {
+        root: image, updater: "$bin/UpdateNix", packages: "$data_dir/updates",
+    })
+}
+
+priv struct Place {
+    root: str
+    updater: str
+    packages: str
+}
+
+/// `manifest` est le chemin de `sq.version`, la description du paquet que Velopack pose
+/// à côté de l'exécutable. Elle tait le canal quand c'est `default_channel`.
+priv fn describe(manifest: str, default_channel: str, move place: Place) -> Option<Installed> needs { std.sys.Fs } {
+    if !is_file(place.updater) { return .None }
+    let read: Option<Map<str, str>> = try { xml_fields(std.sys.Fs.read(manifest)?)? }
+    let .Some(fields) = move read else { return .None }
+    let .Some(id) = fields.get_cloned("id") else { return .None }
+    let .Some(version) = Version.parse(fields.get_cloned("version") ?? "") else { return .None }
+    let Place { root, updater, packages } = move place
+    .Some(Installed {
+        app_user_model_id: fields.get_cloned("shortcutAumid") ?? "velopack.$id"
+        channel: fields.get_cloned("channel") ?? default_channel.clone()
+        id, version, root, updater, packages
+    })
+}
+
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    let found: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+    if found is .Some(stat) { stat.kind is .File } else { false }
+}
+
+/// Les textes non vides des éléments, par nom.
+priv fn xml_fields(text: [u8]) -> Map<str, str> fails { xml.Error } {
+    let scanner = xml.Scanner.new()
+    scanner.push(text)
+    scanner.finish()
+    let fields: Map<str, str> = Map.new()
+    let element = ""
+    while scanner.next()? is .Token(token) {
+        match token.kind {
+            .StartTag => element = token.local(scanner.buffer()).to_str() ?? ""
+            .EndTag => element = ""
+            .Text => {
+                let value = xml.decode(token.content(scanner.buffer())).trim()
+                if !element.is_empty() && !value.is_empty() { fields.insert(element.clone(), value) }
+            }
+            _ => ()
+        }
+    }
+    fields
+}

@@ -1,0 +1,236 @@
+namespace tdj.perso_net
+
+priv const EXE: str = "temps-de-jeu.exe"
+priv const FONTS: str = "fonts.zip"
+priv const DIGEST: str = "sha256:00112233445566778899AABBCCDDEEFF00112233445566778899aabbccddeeff"
+priv const API: str = "/repos/moi/prive"
+
+priv fn reply(path: str, status: u16, body: str) -> http.StubRoute {
+    http.StubRoute.any(.Exact { path: path.clone() }, .Ok { status, body: std.bytes.of_str(body) })
+}
+
+/// Le dépôt `moi/prive`, dont l'API répond par `routes`.
+priv fn github(move routes: Vec<http.StubRoute>) -> http.ClientStubConfig {
+    http.ClientStubConfig { routes, ..http.ClientStubConfig.empty() }
+}
+
+priv fn release(tag: str, digest: Option<str>) -> Vec<http.StubRoute> {
+    let quoted = if digest is .Some(known) { "\"$known\"" } else { "null" }
+    let assets = "[{\"name\":\"notes.txt\",\"url\":\"https://api.example/assets/1\",\"digest\":null},{\"name\":\"$EXE\",\"url\":\"https://api.example/assets/2\",\"digest\":$quoted}]"
+    [reply("$API/releases/latest", 200, "{\"tag_name\":\"$tag\",\"assets\":$assets}")]
+}
+
+priv fn lines() -> Vec<str> needs { http.ClientStubCtrl } {
+    ["${asked.method.name()} ${asked.url}" for asked in http.ClientStubCtrl.requests()]
+}
+
+test "the latest build with its executable and digest" {
+    provide {
+        http.Client.Stub(github(release("perso-42", .Some(DIGEST)))), tdj.net.Internet.Fixed(true),
+        Repository.GitHub("moi/prive", "jeton-secret"),
+    } {
+        let half: [u8; 16] = [0, 17, 34, 51, 68, 85, 102, 119, 136, 153, 170, 187, 204, 221, 238, 255]
+        let sha256: [u8; 32] = [0; 32]
+        for at in 0..32 { sha256[at] = half[at % 16] }
+        assert Repository.latest(EXE, FONTS)? == .Some(Build { number: 42, program: Asset { url: "https://api.example/assets/2", sha256 }, fonts: .None })
+        let asked = http.ClientStubCtrl.requests()
+        assert asked.len() == 1
+        assert asked[0].url == "https://api.github.com/repos/moi/prive/releases/latest"
+        assert asked[0].headers.get("Authorization") == .Some("Bearer jeton-secret")
+    }
+}
+
+test "no release is no build" {
+    provide {
+        http.Client.Stub(github([reply("$API/releases/latest", 404, "{}")])), tdj.net.Internet.Fixed(true),
+        Repository.GitHub("moi/prive", "jeton-secret"),
+    } {
+        assert Repository.latest(EXE, FONTS)? is .None
+    }
+}
+
+test "a release of another kind is no build" {
+    provide {
+        http.Client.Stub(github(release("v1.0.0", .Some(DIGEST)))), tdj.net.Internet.Fixed(true),
+        Repository.GitHub("moi/prive", "jeton-secret"),
+    } {
+        assert Repository.latest(EXE, FONTS)? is .None
+    }
+}
+
+test "a release without the executable is no build" {
+    provide {
+        http.Client.Stub(github(release("perso-3", .Some(DIGEST)))), tdj.net.Internet.Fixed(true),
+        Repository.GitHub("moi/prive", "jeton-secret"),
+    } {
+        assert Repository.latest("autre.exe", FONTS)? is .None
+    }
+}
+
+test "an executable without a readable sha256 is refused" {
+    let digests: Vec<Option<str>> = [.None, .Some("sha512:abcd"), .Some("sha256:abcd")]
+    for digest in digests {
+        provide {
+            http.Client.Stub(github(release("perso-3", digest))), tdj.net.Internet.Fixed(true),
+            Repository.GitHub("moi/prive", "jeton-secret"),
+        } {
+            assert (try Repository.latest(EXE, FONTS)) == .Err(.Digest)
+        }
+    }
+}
+
+test "the fonts of a release come with their own digest" {
+    let assets = "[{\"name\":\"$EXE\",\"url\":\"u1\",\"digest\":\"$DIGEST\"},{\"name\":\"$FONTS\",\"url\":\"u2\",\"digest\":\"sha256:${"ab".repeat(32)}\"}]"
+    provide {
+        http.Client.Stub(github([reply("$API/releases/latest", 200, "{\"tag_name\":\"perso-3\",\"assets\":$assets}")])), tdj.net.Internet.Fixed(true),
+        Repository.GitHub("moi/prive", "jeton-secret"),
+    } {
+        let .Some(build) = Repository.latest(EXE, FONTS)? else { fail NotFound {} }
+        assert build.fonts == .Some(Asset { url: "u2", sha256: [0xab; 32] })
+    }
+}
+
+test "a refused token is an error" {
+    provide {
+        http.Client.Stub(github([reply("$API/releases/latest", 401, "{}")])), tdj.net.Internet.Fixed(true),
+        Repository.GitHub("moi/prive", "jeton-secret"),
+    } {
+        assert (try Repository.latest(EXE, FONTS)) == .Err(.Status { code: 401 })
+    }
+}
+
+priv const ASSET: str = "https://api.github.com/repos/moi/prive/releases/assets/2"
+
+priv fn published(bytes: [u8]) -> Asset { Asset { url: ASSET, sha256: std.crypto.sha256(bytes) } }
+
+test "the download matches its digest" {
+    provide {
+        http.Client.Stub(github([reply("$API/releases/assets/2", 200, "MZ nouvelle version")])), tdj.net.Internet.Fixed(true),
+        Repository.GitHub("moi/prive", "jeton-secret"),
+    } {
+        assert Repository.download(published(b"MZ nouvelle version"))? == b"MZ nouvelle version"
+        assert http.ClientStubCtrl.requests()[0].headers.get("Accept") == .Some("application/octet-stream")
+    }
+}
+
+test "a download with another digest is refused" {
+    provide {
+        http.Client.Stub(github([reply("$API/releases/assets/2", 200, "autre chose")])), tdj.net.Internet.Fixed(true),
+        Repository.GitHub("moi/prive", "jeton-secret"),
+    } {
+        assert (try Repository.download(published(b"MZ nouvelle version"))) == .Err(.Digest)
+    }
+}
+
+/// GitHub redirige un téléchargement vers son stockage.
+priv fn moved_to_storage() -> Vec<http.StubRoute> {
+    let headers = http.ClientHeaders.new()
+    headers.append("Location", "https://stockage.example/objet?signature=x") ?? ()
+    [
+        http.StubRoute.any(.Url { url: ASSET }, .Ok { status: 302, headers })
+        http.StubRoute.text(.Get, .Exact { path: "/objet" }, 200, "MZ")
+    ]
+}
+
+test "the token does not follow a redirect to another host" {
+    provide {
+        http.Client.Stub(github(moved_to_storage())), tdj.net.Internet.Fixed(true),
+        Repository.GitHub("moi/prive", "jeton-secret"),
+    } {
+        assert Repository.download(published(b"MZ"))? == b"MZ"
+        let asked = http.ClientStubCtrl.requests()
+        assert asked.len() == 2
+        assert asked[0].headers.contains("Authorization")
+        assert asked[1].url == "https://stockage.example/objet?signature=x"
+        assert !asked[1].headers.contains("Authorization")
+    }
+}
+
+priv fn git_routes() -> Vec<http.StubRoute> {
+    [
+        reply("$API/git/ref/heads/main", 200, "{\"object\":{\"sha\":\"parent\"}}")
+        reply("$API/git/commits/parent", 200, "{\"tree\":{\"sha\":\"arbre\"}}")
+        reply("$API/git/blobs", 201, "{\"sha\":\"blob\"}")
+        reply("$API/git/trees", 201, "{\"sha\":\"nouvel-arbre\"}")
+        reply("$API/git/commits", 201, "{\"sha\":\"commit\"}")
+        reply("$API/git/refs/heads/main", 200, "{\"object\":{\"sha\":\"commit\"}}")
+    ]
+}
+
+/// Le corps JSON de la requête `asked`.
+priv fn sent(asked: http.ClientRequest) -> str {
+    if asked.body is .Json(text) { text.clone() } else { "" }
+}
+
+test "files are written in one commit on top of the branch" {
+    provide {
+        http.Client.Stub(github(git_routes())), tdj.net.Internet.Fixed(true),
+        Repository.GitHub("moi/prive", "jeton-secret"),
+    } {
+        Repository.commit_files("main", "Données du jour", [
+            File { path: "donnees/base.sqlite3", bytes: b"SQLite".to_vec() }
+            File { path: "donnees/infos.json", bytes: b"{}".to_vec() }
+        ])?
+        let git = "https://api.github.com/repos/moi/prive/git"
+        assert lines() == [
+            "GET $git/ref/heads/main"
+            "GET $git/commits/parent"
+            "POST $git/blobs"
+            "POST $git/blobs"
+            "POST $git/trees"
+            "POST $git/commits"
+            "PATCH $git/refs/heads/main"
+        ]
+        let asked = http.ClientStubCtrl.requests()
+        assert sent(asked[2]) == "{\"content\":\"U1FMaXRl\",\"encoding\":\"base64\"}"
+        assert sent(asked[3]) == "{\"content\":\"e30=\",\"encoding\":\"base64\"}"
+        let entry = "\"mode\":\"100644\",\"type\":\"blob\",\"sha\":\"blob\"}"
+        assert sent(asked[4]) == "{\"base_tree\":\"arbre\",\"tree\":[{\"path\":\"donnees/base.sqlite3\",$entry,{\"path\":\"donnees/infos.json\",$entry]}"
+        assert sent(asked[5]) == "{\"message\":\"Données du jour\",\"tree\":\"nouvel-arbre\",\"parents\":[\"parent\"]}"
+        assert sent(asked[6]) == "{\"sha\":\"commit\"}"
+    }
+}
+
+test "a refused step stops the commit" {
+    provide {
+        http.Client.Stub(github([reply("$API/git/ref/heads/main", 404, "{}")])), tdj.net.Internet.Fixed(true),
+        Repository.GitHub("moi/prive", "jeton-secret"),
+    } {
+        let written = try Repository.commit_files("main", "m", [File { path: "a", bytes: [] }])
+        assert written is .Err(.Status { code: 404 })
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "feedback becomes an issue" {
+    provide {
+        http.Client.Stub(github([reply("$API/issues", 201, "{\"number\":1}")])), tdj.net.Internet.Fixed(true),
+        Repository.GitHub("moi/prive", "jeton-secret"),
+    } {
+        Repository.open_issue("Retour", "Le graphe saute.")?
+        let asked = http.ClientStubCtrl.requests()
+        assert lines() == ["POST https://api.github.com/repos/moi/prive/issues"]
+        assert sent(asked[0]) == "{\"title\":\"Retour\",\"body\":\"Le graphe saute.\"}"
+    }
+}
+
+test "a file link points to the repository on github" {
+    provide {
+        http.Client.Stub(github([])), tdj.net.Internet.Fixed(true),
+        Repository.GitHub("moi/prive", "jeton-secret"),
+    } {
+        assert Repository.raw_link("main", "retours/7/1.png") == "https://github.com/moi/prive/blob/main/retours/7/1.png?raw=true"
+    }
+}
+
+// FR-036.
+test "nothing leaves while internet access is off" {
+    provide {
+        http.Client.Stub(github(git_routes())), tdj.net.Internet.Fixed(false),
+        Repository.GitHub("moi/prive", "jeton-secret"),
+    } {
+        assert (try Repository.latest(EXE, FONTS)) == .Err(.Cut)
+        assert (try Repository.open_issue("Retour", "")) is .Err(.Cut)
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}

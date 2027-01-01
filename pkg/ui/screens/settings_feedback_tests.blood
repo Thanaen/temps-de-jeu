@@ -1,0 +1,74 @@
+/// Le retour du build perso : ses images, son champ, et la réponse du sélecteur de fichiers.
+namespace tdj.ui.settings
+
+fn joined(extension: str, move bytes: Vec<u8>) -> Option<tdj.platform.FeedbackImage> {
+    if attachment(extension, move bytes) is .Some(.Image(image)) { .Some(image) } else { .None }
+}
+
+/// Un BMP de 1 × 1 pixel, 24 bits.
+fn tiny_bmp() -> Vec<u8> {
+    let bytes: Vec<u8> = Vec.filled(58, 0)
+    for (at, value) in [(0u64, 0x42u8), (1, 0x4D), (2, 58), (10, 54), (14, 40), (18, 1), (22, 1), (26, 1), (28, 24), (54, 0x10), (55, 0x20), (56, 0x30)] {
+        bytes[at] = value
+    }
+    bytes
+}
+
+test "a png or a jpeg is kept as is" {
+    assert joined("png", [1, 2, 3]) == .Some(.{ format: .Png, bytes: [1, 2, 3] })
+    assert joined("jpg", [4]) == .Some(.{ format: .Jpeg, bytes: [4] })
+}
+
+test "a bitmap becomes a png, from a file or from the clipboard" {
+    let png: Vec<u8> = [0x89, 0x50, 0x4E, 0x47]
+    assert joined("bmp", tiny_bmp()) is .Some(file) && file.format == .Png && file.bytes[..4] == png[..]
+    assert as_png(try image.bmp_decode_dib(tiny_bmp()[14..], IMAGE_CAPS)) is .Image(pasted) && pasted.format == .Png && pasted.bytes[..4] == png[..]
+}
+
+test "something that is not an image is refused" {
+    assert attachment("bmp", std.bytes.of_str("pas une image")) is .Some(.Refused(_))
+    assert attachment("txt", [1]) is .None
+}
+
+test "an image over the limit is refused with the limit" {
+    let heavy: Vec<u8> = Vec.filled(tdj.FEEDBACK_IMAGE_MAX_BYTES + 1, 0)
+    assert attachment("png", move heavy) is .Some(.Refused(why)) && why == "plus de ${weight(tdj.FEEDBACK_IMAGE_MAX_BYTES)}"
+}
+
+test "a weight reads in kilobytes then megabytes" {
+    assert weight(1) == "1 Ko"
+    assert weight(245 * 1024) == "245 Ko"
+    assert weight(3 * 1024 * 1024 + 200 * 1024) == "3,2 Mo"
+}
+
+test "images beyond the tenth are refused, and the message says so" {
+    let feedback = Feedback.new()
+    feedback.join_all([.Image(.{ format: .Png, bytes: [1] }) for _ in 0..tdj.FEEDBACK_MAX_IMAGES + 1])
+    assert feedback.images.len() == tdj.FEEDBACK_MAX_IMAGES
+    assert feedback.status == "10 images jointes. Pas jointe : 10 images au plus par retour."
+}
+
+test "the picker answer goes to the export or to the feedback" {
+    provide { std.sys.SystemFs } {
+        let fallback: tdj.ui.logic.Picked = .Folder("documents")
+        assert answer_of(.Folder, .Chosen(["ici"]), fallback) is .Picked(.Folder(folder)) && folder == "ici"
+        assert answer_of(.Folder, .Closed, fallback) is .Picked(.Closed)
+        assert answer_of(.Folder, .NoPicker, fallback) is .Picked(.Folder(folder)) && folder == "documents"
+        assert answer_of(.Files, .Closed, fallback) is .Feedback(.Joined(images)) && images.is_empty()
+        assert answer_of(.Files, .NoPicker, fallback) is .Feedback(.NoPicker)
+        assert answer_of(.Files, .Chosen(["notes.txt"]), fallback) is .Feedback(.Joined(images)) && images.len() == 1 && images[0] is .Refused(_)
+    }
+}
+
+test "a second picker answers like the first" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, tdj.ui.Wakeup } {
+        let desk = Desk.new(tdj.ui.Waker { window: 0 })
+        defer desk.finish()
+        for folder in ["un", "deux"] {
+            desk.answer(.Folder).give(.Chosen([folder.clone()]))
+            assert desk.next() is .Some(.Picked(.Folder(chosen))) && chosen == folder
+        }
+        desk.tell(.Picked(.Closed))
+        assert desk.next() is .Some(.Picked(.Closed))
+    }
+}

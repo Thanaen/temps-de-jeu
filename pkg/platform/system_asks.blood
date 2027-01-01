@@ -1,0 +1,56 @@
+/// Ce que le système demande à l'agent : finir avec la session de l'utilisateur, ou rouvrir la
+/// fenêtre.
+///
+/// Fermer la session ou arrêter l'ordinateur ne passe par aucune erreur ni aucun signal : Windows
+/// l'annonce aux fenêtres de premier niveau (`system_asks_windows.blood`), macOS au délégué de
+/// l'app (`system_asks_macos.blood`), et tous deux arrêtent le processus dès que l'annonce est
+/// traitée. Elle est donc retenue, le temps que l'agent écrive ses sessions et finisse de
+/// lui-même.
+///
+/// Sous Linux, rien n'est annoncé.
+namespace tdj.platform
+
+@derive(Copy, Eq, Show)
+pub enum SystemAsk {
+    /// La session se ferme : le processus doit écrire et finir dans les `GRACE_MS`.
+    EndSession
+    /// L'app a été relancée pendant que ce processus tourne : macOS le réveille au lieu d'en
+    /// lancer un autre.
+    Reopen
+}
+
+/// Le temps pendant lequel l'annonce est retenue. Windows arrête de force au bout de 5 secondes.
+const GRACE_MS: u32 = 4_500
+
+pub linear struct SystemAsks {
+    /// Sous Windows : l'événement que la fenêtre signale, et le fil où elle vit.
+    priv ending: u64 = 0
+    priv window: Option<std.sys.Thread<()>> = .None
+    /// Sous macOS : ce que le délégué dit arrive ici.
+    priv ear: Option<MacEar> = .None
+}
+
+/// À ouvrir une fois, sur le fil principal, et à garder jusqu'à la fin du processus. `None` là où
+/// le système ne demande rien.
+pub fn SystemAsks.open() -> Option<SystemAsks> needs { Native, std.sys.Threads } fails { std.sys.IoError } {
+    match std.os.target() {
+        .Windows => {
+            let (ending, window) = watch_for_end()?
+            .Some(.{ ending, window: .Some(move window) })
+        }
+        .MacOs => .Some(.{ ear: .Some(MacEar.open()?) })
+        .Linux | .Wasm => .None
+    }
+}
+
+/// Attend, sans fin, la prochaine demande. `None` : il n'en viendra plus.
+pub fn SystemAsks.next(s: SystemAsks) -> Option<SystemAsk> needs { Calls } {
+    if s.ear is .Some(ear) { return ear.next() }
+    if wait_for_end(s.ending) { .Some(.EndSession) } else { .None }
+}
+
+pub fn SystemAsks.release(move s: SystemAsks) needs { Calls } {
+    let SystemAsks { ending: _, window, ear } = move s
+    if move window is .Some(thread) { thread.join() }
+    if move ear is .Some(open) { open.release() }
+}

@@ -1,0 +1,57 @@
+/// Bascule (design-system.md, section 4) : une piste de 40 × 24 dans une cible de 44 × 32,
+/// sans l'accent, réservé au présent. La pastille glisse, d'un coup en mouvement réduit.
+namespace tdj.ui.kit
+
+pub struct Toggle {
+    /// Le nom du réglage, lu avec l'état de la bascule.
+    pub label: str
+    pub description: str
+    pub on: bool
+    /// L'app ne peut pas le changer (FR-016) : la bascule reste atteignable au clavier, pour
+    /// que sa description soit lue, mais ne change pas d'état.
+    pub locked: bool = false
+}
+
+const TRACK: ui.Size = ui.Size { w: 40.0, h: 24.0 }
+const KNOB: f32 = 16.0
+/// De la pastille au bord de la piste, contour compris.
+const KNOB_INSET: f32 = 4.0
+const LOCKED_ALPHA: f32 = 0.45
+
+/// `msg` demande l'autre état.
+pub fn toggle<Msg: Carries>(mut v: ui.View<Msg>, k: Kit, key: str, t: Toggle, move msg: Msg) {
+    let (track, border, knob) = if t.locked {
+        (ui.Color.clear(), k.colors.border_strong, k.colors.text_primary.with_alpha(LOCKED_ALPHA))
+    } else if t.on {
+        (k.colors.text_primary, k.colors.text_primary, k.colors.bg_app)
+    } else {
+        (k.colors.bg_raised, k.colors.border_strong, k.colors.text_secondary)
+    }
+    v.row(key, ui.Box { w: .Fixed(44.0), h: .Fixed(tdj.ui.theme.SIZE_CONTROL_HEIGHT), align: .Center, justify: .Center }) { mut v =>
+        let id = v.scope_id()
+        v.on_click(if t.locked { Msg.kit(.Focus(id)) } else { move msg })
+        v.describe_switch(t.on)
+        v.describe_label(t.label)
+        v.describe(0, t.description)
+        let travel = if t.on { TRACK.w - KNOB - 2.0 * KNOB_INSET } else { 0.0 }
+        let rail = v.style(ui.Style {
+            pad: ui.Insets { left: KNOB_INSET + travel, top: KNOB_INSET, right: 0.0, bottom: 0.0 }
+            corners: .Capsule
+            border_w: 1.0
+            border: .Some(border)
+            bg: .Some(track)
+            focus_for: id
+            transition: .Snap
+        })
+        v.stack("track", ui.Box { w: .Fixed(TRACK.w), h: .Fixed(TRACK.h), style: rail }) { mut v =>
+            let round = v.style(ui.Style {
+                corners: .Circle
+                bg: .Some(knob)
+                animate: true
+                transition: .Curve(motion.Spring { duration: tdj.ui.theme.FAST_MS.to_f32() / 1000.0, bounce: 0.0 })
+            })
+            v.rect("knob", ui.Box { w: .Fixed(KNOB), h: .Fixed(KNOB), style: round })
+            v.decorative()
+        }
+    }
+}

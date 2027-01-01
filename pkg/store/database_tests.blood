@@ -1,0 +1,164 @@
+namespace tdj.store
+
+/// Une copie de la base `testdata/$name`, faite par SQLite (`scripts/make-store-fixtures.py`).
+priv fn fixture_in(dir: str, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = tdj.join_path(dir, "t.db")
+    for suffix in ["", "-wal"] {
+        let source = "pkg/store/testdata/$name.db$suffix"
+        if std.sys.Fs.exists(source)? { std.sys.Fs.write("$path$suffix", std.sys.Fs.read(source)?)? }
+    }
+    path
+}
+
+/// Le schéma, puis chaque ligne de chaque table : ce qui fait que deux bases sont la même.
+priv fn contents() -> Vec<str> needs { sql.Db, sql.sqlite.Sqlite } fails { sql.Error } {
+    let out = sql.column<str>(sql"SELECT type || ' ' || name || ' ' || COALESCE(sql, '') FROM sqlite_master ORDER BY type, name")?
+    out.push("user_version ${sql.sqlite.Sqlite.pragma_i64("user_version")?}")
+    for table in sql.column<str>(sql"SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")? {
+        // Sans connaître les colonnes : un enregistrement brut.
+        let .Rows { rows } = sql.Db.run(.Auto, .Query, "SELECT * FROM $table ORDER BY 1, 2", [], 0)? else { continue }
+        for row in rows.items { out.push("$table $row") }
+    }
+    out
+}
+
+/// Les étapes publiées ne changent plus : les bases des utilisateurs en viennent.
+test "a published migration never changes" {
+    provide { Machine } {
+        for (file, text) in [
+            ("0001_initial", M0001_INITIAL), ("0002_cover_tint", M0002_COVER_TINT), ("0003_source_unknown", M0003_SOURCE_UNKNOWN),
+            ("0004_session_purge", M0004_SESSION_PURGE), ("0005_friends", M0005_FRIENDS),
+        ] {
+            assert std.sys.Fs.read_text("pkg/store/testdata/migrations/$file.sql")? == text
+        }
+    }
+}
+
+test "a database of any older version becomes the same as SQLite makes it" {
+    provide { Machine } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let expected = provide { sql.sqlite.Open(fixture_in(dir.path(), "v5")?, options()) } { contents()? }
+        for version in ["v1", "v2", "v3", "v4", "v5"] {
+            let old = tdj.join_path(dir.path(), version)
+            std.sys.Fs.make_dir_all(old)?
+            provide { sql.sqlite.Open(fixture_in(old, version)?, options()), Ready } { assert contents()? == expected }
+        }
+    }
+}
+
+/// Ce que SQLite et l'app en Rust ont écrit se lit et se continue, journal compris.
+test "a database left by the app in Rust opens unchanged" {
+    provide { Machine } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = fixture_in(dir.path(), "v5-journal")?
+        provide { sql.sqlite.Open(path, options()), Ready } {
+            let playing = sheet(.{ id: 2 })?
+            assert playing.name == "L'orbite « basse »"
+            assert playing.active_ms == 3_600_000 + 1_500_000
+            assert playing.sessions[0].is_open
+            assert playing.sessions[0].friends == .Some(.{ tie: .Together, names: ["Ada"] })
+            assert !internet_access()?
+            // La session d'Astérie et le jeu Brume attendaient leur effacement.
+            assert on_agent_start(.{ ms: 1_796_600_000_000 })? == .{ sessions: 1, games: 1, deleted_identities: [], programs_reduced: 0 }
+        }
+        provide { sql.sqlite.Open(path, options()), Ready } {
+            assert count("session")? == 5
+            assert count("session WHERE is_open = 1")? == 0
+            assert [g.id.id for g in library()?] == [1, 2]
+        }
+    }
+}
+
+test "a database of a newer version is left alone" {
+    provide { Machine } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = fixture_in(dir.path(), "v5")?
+        provide { sql.sqlite.Open(path, options()) } { sql.sqlite.Sqlite.pragma_exec("user_version = 6")? }
+        let refused = try {
+            provide { sql.sqlite.Open(path, options()), Ready } { false }
+        } catch { NewerSchema { version } => version == 6, _ => ? }
+        assert refused
+    }
+}
+
+/// Une étape qui échoue ne laisse rien d'elle, ni son numéro de version.
+test "a migration that fails leaves the database as it was" {
+    provide { Machine } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = fixture_in(dir.path(), "v4")?
+        provide { sql.sqlite.Open(path, options()) } {
+            // L'étape 5 crée `friend`, puis échoue sur cette table.
+            sql.exec_script("CREATE TABLE session_friend (a INTEGER, b INTEGER)")?
+            let before = contents()?
+            let failed = try { provide { Ready } { false } } catch { sql.Error.UniqueViolation => true, _ => ? }
+            assert failed
+            assert contents()? == before
+        }
+    }
+}
+
+test "created from scratch then reopened without loss" {
+    provide { Machine } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = tdj.join_path(dir.path(), "t.db")
+        provide { sql.sqlite.Open(path, options()), Ready } {
+            let _ = known_history()?
+        }
+        provide { sql.sqlite.Open(path, options()), Ready } {
+            assert sql.sqlite.Sqlite.pragma_i64("user_version")? == 5
+            assert sql.sqlite.Sqlite.pragma_str("journal_mode")? == "wal"
+            assert [(g.name.clone(), g.active_ms / HOUR) for g in library()?] == [("Astérie", 7), ("Orbite basse", 1), ("Prototype Lumen", 0)]
+        }
+    }
+}
+
+/// `synchronous = FULL` et `fullfsync` : FR-007 (#77).
+test "every commit reaches the disk" {
+    provide { Fresh, Ready } {
+        assert sql.sqlite.Sqlite.pragma_i64("synchronous")? == 2
+        assert sql.sqlite.Sqlite.pragma_i64("fullfsync")? == 1
+        assert sql.sqlite.Sqlite.pragma_i64("foreign_keys")? == 1
+        // Une connexion rouverte après une erreur du disque perd ces réglages : l'écriture
+        // suivante le voit.
+        for reset in ["synchronous = NORMAL", "fullfsync = OFF"] {
+            sql.sqlite.Sqlite.pragma_exec(reset)?
+            set_app_state("k", "1")?
+            assert sql.sqlite.Sqlite.pragma_i64("synchronous")? == 2
+            assert sql.sqlite.Sqlite.pragma_i64("fullfsync")? == 1
+        }
+    }
+}
+
+test "internet access is on until turned off" {
+    provide { Fresh, Ready } {
+        assert internet_access()?
+        for on in [false, true, false] {
+            set_internet_access(on)?
+            assert internet_access()? == on
+        }
+    }
+}
+
+test "app state keeps the last value" {
+    provide { Fresh, Ready } {
+        assert app_state("k")? == .None
+        set_app_state("k", "1")?
+        set_app_state("k", "2")?
+        assert app_state("k")? == .Some("2")
+    }
+}
+
+test "total changes moves with writes only" {
+    provide { Fresh, Ready } {
+        let before = total_changes()?
+        let _ = app_state("k")?
+        assert total_changes()? == before
+        set_app_state("k", "1")?
+        assert total_changes()? > before
+    }
+}

@@ -1,0 +1,16 @@
+/// Les catalogues de jeux installés des launchers (research.md R7), lus sur le disque.
+Package {
+    name: "tdj.launchers"
+    caps: [.Clock, .Env, .Fs, .Random, .Stdio]
+    test_caps: [.Clock, .Env, .Fs, .Random, .Stdio]
+    deps: [
+        Dep { name: "tdj" }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
+        Dep { name: "xml", source: .Blood }
+        Dep { name: "yaml", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: ["RegCloseKey", "RegEnumKeyExW", "RegGetValueW", "RegOpenKeyExW"]
+        windows: Link { libs: ["advapi32"] }
+    }
+}

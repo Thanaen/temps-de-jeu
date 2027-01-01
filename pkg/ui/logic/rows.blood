@@ -1,0 +1,58 @@
+/// Les lignes d'une liste d'écran : ce que dit la base, et les demandes envoyées, dont la
+/// ligne est déjà partie.
+namespace tdj.ui.logic
+
+@derive(Eq, Show)
+pub struct Rows<K> {
+    /// À la dernière lecture réussie, dans l'ordre.
+    ids: Vec<K> = []
+    /// Demandes sans réponse encore.
+    asked: Vec<K> = []
+}
+
+@derive(Copy, Eq, Show)
+pub enum Taken<K> {
+    /// Elle n'est plus affichée : un second clic ne renvoie rien.
+    Already
+    /// `next` prend le focus : la suivante, ou la précédente si c'était la dernière ;
+    /// `None` la liste vidée.
+    Now { next: Option<K> }
+}
+
+pub fn Rows.new<K>() -> Rows<K> { .{} }
+
+/// La liste que la base vient de dire.
+pub fn Rows.set<K>(mut r: Rows<K>, move ids: Vec<K>) { r.ids = ids }
+
+pub fn Rows.listed<K: std.Eq>(r: Rows<K>, id: K) -> bool { r.ids.any { listed => listed == id } }
+
+/// Une demande sur la ligne attend sa réponse : elle est déjà partie.
+pub fn Rows.is_asked<K: std.Eq>(r: Rows<K>, id: K) -> bool { r.asked.any { asked => asked == id } }
+
+pub fn Rows.shows<K: std.Eq>(r: Rows<K>, id: K) -> bool { r.listed(id) && !r.is_asked(id) }
+
+/// Les lignes affichées, dans l'ordre.
+pub fn Rows.visible<K: std.Eq + std.Copy>(r: Rows<K>) -> Vec<K> { [id.clone() for id in r.ids if !r.is_asked(id)] }
+
+/// Dans la liste ou non : `None` tant qu'une demande sur la ligne attend sa réponse.
+pub fn Rows.listing<K: std.Eq>(r: Rows<K>, id: K) -> Option<bool> {
+    if r.is_asked(id) { .None } else { .Some(r.listed(id)) }
+}
+
+/// Retire la ligne en attendant la réponse à sa demande.
+pub fn Rows.take<K: std.Eq + std.Copy>(mut r: Rows<K>, id: K) -> Taken<K> {
+    let visible = r.visible()
+    let .Some(at) = visible.find_index({ shown => shown == id }) else { return .Already }
+    r.asked.push(id)
+    let next: Option<K> = if at + 1 < visible.len() {
+        .Some(visible[at + 1].clone())
+    } else if at > 0 {
+        .Some(visible[at - 1].clone())
+    } else {
+        .None
+    }
+    .Now { next }
+}
+
+/// La réponse à la demande sur `id` est arrivée.
+pub fn Rows.answered<K: std.Eq>(mut r: Rows<K>, id: K) { r.asked.retain { asked => asked != id } }

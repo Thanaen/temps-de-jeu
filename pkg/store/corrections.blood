@@ -1,0 +1,109 @@
+/// Corrections de l'utilisateur (data-model.md « Opérations et leurs effets ») : ce qu'elles
+/// partagent, la règle de refus, l'effacement annulable et son annulation.
+///
+/// L'annulation remet l'état exact d'avant, que `Erasure` garde ; à l'échéance, la purge
+/// (`purge.blood`) efface ce qui attendait.
+namespace tdj.store
+
+/// Pourquoi une correction est refusée (contracts/ipc.md).
+@derive(Copy, Eq, Show)
+pub enum Refused {
+    /// L'objet n'existe pas, ou attend d'être effacé.
+    NotFound
+    /// Contraire à l'état de l'objet, qui existe : jeu fusionné, session ouverte, programme
+    /// écarté pendant son délai…
+    Invalid
+}
+
+/// Un effacement annulable jusqu'à `until` : « Ce n'est pas un jeu » (FR-020, FR-021),
+/// « Supprimer la session » (FR-023) ou « Supprimer le jeu » (FR-026). Les lignes touchées
+/// portent l'échéance `until`.
+@derive(Eq, Show)
+pub struct Erasure {
+    /// Programmes écartés, avec leur état d'avant.
+    dismissed: Vec<Before>
+    /// Lignes marquées de l'échéance sans changer d'état : l'annulation la retire. Celles
+    /// qui attendaient déjà leur propre échéance n'y sont pas.
+    games: Vec<tdj.GameId>
+    sessions: Vec<tdj.SessionId>
+    pub until: tdj.Timestamp
+}
+
+/// Un programme tel qu'il était avant d'être écarté.
+@derive(Eq, Show, sql.Row)
+struct Before {
+    id: i64
+    identity: str
+    state: str
+    game_id: Option<i64>
+    decided_by_user: bool
+}
+
+/// Clés de reconnaissance des programmes écartés : l'agent oublie ce qu'il en avait conclu.
+/// Une suppression ne change pas ce que l'agent suit avant l'échéance : elle n'en a pas.
+pub fn Erasure.identities(erasure: Erasure) -> Vec<str> { [p.identity.clone() for p in erasure.dismissed] }
+
+/// Un jeu que vise une correction, tel que l'utilisateur le voit.
+@derive(Copy, Eq)
+priv enum Placement {
+    /// Affiché à son nom.
+    Shown
+    /// Fusionné : il ne s'affiche que sous le jeu qui l'a absorbé, et seul « Séparer » le
+    /// vise.
+    Merged
+}
+
+/// Refuse le jeu s'il n'est pas à cette place (`Invalid`), ou s'il n'existe plus pour
+/// l'utilisateur (`NotFound`, voir `awaits_erasure`) : la purge l'efface, et ce qu'on lui
+/// ferait d'ici là serait perdu.
+priv fn expect_game(game: tdj.GameId, place: Placement) needs { sql.Db } fails { sql.Error, Refused } {
+    let merged: Option<bool> = sql"""
+        SELECT merged_into IS NOT NULL FROM game g WHERE id = ${game.id} AND NOT ${awaits_erasure()}
+    """.scalar_opt()?
+    let .Some(merged) = merged else { fail Refused.NotFound }
+    if merged != (place == .Merged) { fail Refused.Invalid }
+}
+
+@derive(Copy, sql.Row)
+priv struct IdRow { id: i64 }
+
+/// Pose l'échéance `until` sur les sessions que `chosen` garde et qui n'en attendent pas
+/// déjà une ; rend leurs identifiants, pour l'annulation.
+priv fn mark_sessions(chosen: sql.Query, until: tdj.Timestamp) -> Vec<tdj.SessionId> needs { sql.Db } fails { sql.Error } {
+    let marked: Vec<IdRow> = rows(sql"SELECT id FROM session WHERE purge_after IS NULL AND ${chosen}")?
+    let _ = sql"UPDATE session SET purge_after = ${until.ms} WHERE purge_after IS NULL AND ${chosen}".exec()?
+    [tdj.SessionId { id: s.id } for s in marked]
+}
+
+/// Pose l'échéance `until` sur le jeu et sur les jeux fusionnés dans le sien, qui
+/// s'affichent sous lui ; rend leurs identifiants, pour l'annulation.
+priv fn mark_games(game: tdj.GameId, until: tdj.Timestamp) -> Vec<tdj.GameId> needs { sql.Db } fails { sql.Error } {
+    let ids = sql.column<i64>(sql"SELECT id FROM game WHERE purge_after IS NULL AND id IN ${under(game)}")?
+    for id in ids { let _ = sql"UPDATE game SET purge_after = ${until.ms} WHERE id = $id".exec()? }
+    [tdj.GameId { id } for id in ids]
+}
+
+/// Annule un effacement : chaque ligne retrouve son état exact. Une ligne qui n'attend plus
+/// cette échéance (purgée entre-temps) n'est pas touchée ; rend faux si aucune ne
+/// l'attendait plus.
+pub fn undo_erasure(erasure: Erasure) -> bool needs { sql.Db } fails { sql.Error } {
+    let until = erasure.until.ms
+    let restored = sql.tx_write { tx =>
+        let restored = 0
+        for p in erasure.dismissed {
+            restored += tx.exec(sql"""
+                UPDATE program SET state = ${p.state}, game_id = ${p.game_id}, decided_by_user = ${p.decided_by_user},
+                                   purge_after = NULL
+                WHERE id = ${p.id} AND state = 'dismissed' AND purge_after = $until
+            """)?
+        }
+        for game in erasure.games {
+            restored += tx.exec(sql"UPDATE game SET purge_after = NULL WHERE id = ${game.id} AND purge_after = $until")?
+        }
+        for session in erasure.sessions {
+            restored += tx.exec(sql"UPDATE session SET purge_after = NULL WHERE id = ${session.id} AND purge_after = $until")?
+        }
+        restored
+    }?
+    restored > 0
+}

@@ -10,6 +10,8 @@ description: "Tâches de la v1 : suivi automatique du temps de jeu"
 
 **Organisation** : une phase par user story, dans l'ordre de priorité de la spec. Les tâches sont regroupées en **lots** (L01, L02…) : un lot = une issue = une PR. La table « Lots et issues » en fin de fichier fait le lien.
 
+**Note du 2026-12-31** : ces tâches ont construit la version Rust de l'app, réécrite depuis en Blood. Elles restent telles quelles, comme historique : leurs chemins `crates/…` et leurs commandes `cargo` n'existent plus. L'arborescence actuelle est dans [plan.md](plan.md).
+
 ## Format : `[ID] [P?] [Story] Description`
 
 - **[P]** : parallélisable (fichiers différents, aucune dépendance sur une tâche non finie).

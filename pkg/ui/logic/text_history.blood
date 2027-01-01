@@ -1,0 +1,164 @@
+/// L'Historique (FR-012).
+namespace tdj.ui.logic
+
+pub fn Texts.history_period_label(t: Texts) -> str { match t.lang { .Fr => "Période", .En => "Period" } }
+pub fn Texts.history_week(t: Texts) -> str { match t.lang { .Fr => "Semaine", .En => "Week" } }
+pub fn Texts.history_month(t: Texts) -> str { match t.lang { .Fr => "Mois", .En => "Month" } }
+pub fn Texts.history_year(t: Texts) -> str { match t.lang { .Fr => "Année", .En => "Year" } }
+
+pub fn Texts.history_prev_week(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Semaine précédente"
+        .En => "Previous week"
+    }
+}
+
+pub fn Texts.history_next_week(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Semaine suivante"
+        .En => "Next week"
+    }
+}
+
+pub fn Texts.history_prev_month(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Mois précédent"
+        .En => "Previous month"
+    }
+}
+
+pub fn Texts.history_next_month(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Mois suivant"
+        .En => "Next month"
+    }
+}
+
+pub fn Texts.history_prev_year(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Année précédente"
+        .En => "Previous year"
+    }
+}
+
+pub fn Texts.history_next_year(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Année suivante"
+        .En => "Next year"
+    }
+}
+
+pub fn Texts.history_total(t: Texts) -> str { match t.lang { .Fr => "Temps de jeu", .En => "Play time" } }
+
+pub fn Texts.history_chart_days(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Temps de jeu par jour"
+        .En => "Play time per day"
+    }
+}
+
+pub fn Texts.history_chart_months(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Temps de jeu par mois"
+        .En => "Play time per month"
+    }
+}
+
+pub fn Texts.history_months_caption(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Par mois, en heures"
+        .En => "Per month, in hours"
+    }
+}
+
+/// La légende des teintes du calendrier, lue d'un bloc.
+pub fn Texts.history_scale(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Échelle\u{a0}: de moins à plus de temps de jeu"
+        .En => "Scale: from less to more play time"
+    }
+}
+
+pub fn Texts.history_less(t: Texts) -> str { match t.lang { .Fr => "Moins", .En => "Less" } }
+pub fn Texts.history_more(t: Texts) -> str { match t.lang { .Fr => "Plus", .En => "More" } }
+
+pub fn Texts.history_no_session_today(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Aucune session aujourd’hui pour l’instant."
+        .En => "No sessions today yet."
+    }
+}
+
+pub fn Texts.history_no_session_day(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Aucune session ce jour-là."
+        .En => "No sessions that day."
+    }
+}
+
+/// `month` vient de `month_year`.
+pub fn Texts.history_calendar(t: Texts, month: str) -> str {
+    match t.lang {
+        .Fr => "Calendrier, $month"
+        .En => "Calendar, $month"
+    }
+}
+
+pub fn Texts.history_day_future(t: Texts, date: str) -> str {
+    match t.lang {
+        .Fr => "$date, à venir"
+        .En => "$date, upcoming"
+    }
+}
+
+pub fn Texts.history_day_untracked(t: Texts, date: str) -> str {
+    match t.lang {
+        .Fr => "$date, avant le début du suivi"
+        .En => "$date, before tracking started"
+    }
+}
+
+pub fn Texts.history_session_aria(t: Texts, name: str, started: tdj.WallTime, ended: tdj.WallTime, active_ms: i64) -> str {
+    match t.lang {
+        .Fr => "$name, de ${t.clock_time(started)} à ${t.clock_time(ended)}\u{a0}: ${t.duration_spoken(active_ms)}"
+        .En => "$name, ${t.clock_time(started)} to ${t.clock_time(ended)}: ${t.duration_spoken(active_ms)}"
+    }
+}
+
+pub fn Texts.history_session_aria_ongoing(t: Texts, name: str, started: tdj.WallTime, active_ms: i64) -> str {
+    match t.lang {
+        .Fr => "$name, depuis ${t.clock_time(started)}, en cours\u{a0}: ${t.duration_spoken(active_ms)}"
+        .En => "$name, since ${t.clock_time(started)}, ongoing: ${t.duration_spoken(active_ms)}"
+    }
+}
+
+pub fn Texts.history_no_games_year(t: Texts, year: i32) -> str {
+    match t.lang {
+        .Fr => "Aucun jeu lancé en ${year}."
+        .En => "No games played in ${year}."
+    }
+}
+
+pub fn Texts.history_no_games_year_current(t: Texts, year: i32) -> str {
+    match t.lang {
+        .Fr => "Aucun jeu lancé en $year pour l’instant."
+        .En => "No games played in $year yet."
+    }
+}
+
+/// `date` : « 12 octobre 2026 ».
+pub fn Texts.history_tracking_since(t: Texts, date: str) -> str {
+    match t.lang {
+        .Fr => "Le suivi a commencé le ${date}."
+        .En => "Tracking started on ${date}."
+    }
+}
+
+pub fn Texts.others_year(t: Texts, n: u64, year: i32) -> str {
+    match (t.lang, t.plural(n)) {
+        (.Fr, .One) => "et ${t.number(n)} autre jeu en $year"
+        (.Fr, .Other) => "et ${t.number(n)} autres jeux en $year"
+        (.En, .One) => "and ${t.number(n)} other game in $year"
+        (.En, .Other) => "and ${t.number(n)} other games in $year"
+    }
+}

@@ -1,2 +1,7 @@
-# Fichiers d'icône générés (tdj-core, test icones) : jamais de conversion des fins de ligne.
+# Partout des fins de ligne LF, Windows compris : Bash ne lit pas les scripts en
+# CRLF, et un texte écrit sur plusieurs lignes dans un `.blood` les garderait.
+* text=auto eol=lf
+# Fichiers d'icône générés (pkg/core/icons_tests.blood) : jamais de conversion.
 assets/icons/** -text
+# Bases SQLite et leurs journaux : des octets, comparés par les tests.
+pkg/store/testdata/*.db* -text

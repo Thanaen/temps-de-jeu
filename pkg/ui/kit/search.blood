@@ -1,0 +1,96 @@
+/// Champ de recherche (design-system.md, section 4) : loupe, saisie, puis la croix « Vider la
+/// recherche » tant que le champ contient du texte. Échap le vide aussi.
+namespace tdj.ui.kit
+
+/// La saisie, que l'écran garde. Il lui rend ses événements avec `Search.on`.
+@derive(Default)
+pub struct Search { field: ui.TextField = ui.TextField {} }
+
+pub enum SearchEvent {
+    Typed(ui.FieldChange)
+    /// Vide le champ, qui prend ou garde le focus.
+    Clear { field: ui.Id }
+}
+
+/// Hauteur de ligne de la saisie, celle des maquettes.
+const SEARCH_LINE: f32 = 18.0
+/// Entre le contour du champ et la loupe.
+const SEARCH_INSET: f32 = 10.0
+
+/// Sans espaces autour ; à comparer par `tdj.search_key`.
+pub fn Search.typed(s: Search) -> str { s.field.value.trim().clone() }
+
+pub fn Search.is_empty(s: Search) -> bool { s.field.value.is_empty() }
+
+pub fn Search.on<Msg>(mut s: Search, move event: SearchEvent, mut cmds: ui.Cmds<Msg>) {
+    match move event {
+        .Typed(change) => { let _ = s.field.apply_change(change) }
+        .Clear { field } => {
+            s.clear()
+            cmds.focus(field)
+        }
+    }
+}
+
+pub fn Search.clear(mut s: Search) { s.field = ui.TextField {} }
+
+/// Ctrl+F : le focus dans le champ d'identité `search` (`id_of`), son texte sélectionné.
+pub fn Search.focus<Msg>(mut s: Search, search: ui.Id, mut cmds: ui.Cmds<Msg>) {
+    s.field.select_all()
+    cmds.focus(search.child("field"))
+}
+
+/// `label` est le texte indicatif et le nom lu. Les flèches ou Entrée se prennent par
+/// `v.on_key` juste après.
+pub fn search_field<Msg: Carries + std.Storable>(
+    mut v: ui.View<Msg>, k: Kit, key: str, s: Search, label: str, w: ui.Sizing, send: |move SearchEvent| -> Msg,
+    keys: |mut ui.View<Msg>| -> (),
+) {
+    let id = v.scope_id().child(key).child("field")
+    let frame = v.style(ui.Style {
+        radius: tdj.ui.theme.RADIUS_MD
+        border_w: 1.0
+        border: .Some(k.colors.border_strong)
+        bg: .Some(k.colors.bg_surface)
+        hover_bg: .Some(k.colors.bg_hover)
+        transition: .Snap
+        focus_for: id
+    })
+    let pad = ui.Insets { left: SEARCH_INSET + 1.0, top: 0.0, right: 0.0, bottom: 0.0 }
+    v.row(key, ui.Box { w, h: .Fixed(tdj.ui.theme.SIZE_CONTROL_HEIGHT), gap: tdj.ui.theme.S2, pad, align: .Center, style: frame }) { mut v =>
+        v.on_click(Carries.kit<Msg>(.Focus(id)))
+        pointer_only(mut v)
+        icon(mut v, "icon", .Search, ICON_SIZE, k.colors.text_tertiary)
+        let ink = v.style(ui.Style {
+            pad: ui.Insets.zero()
+            bg: .Some(ui.Color.clear())
+            color: .Some(if s.is_empty() { k.colors.text_tertiary } else { k.colors.text_primary })
+            caret_ink: .Some(k.colors.text_primary)
+        })
+        let line = ui.Font { line_height: SEARCH_LINE, ..font(tdj.ui.theme.TYPE_SMALL) }
+        let spec = ui.FieldSpec { h: .Fixed(SEARCH_LINE), font: .Some(line), style: ink }
+        v.text_field("field", label, s.field, spec) { move change => send(.Typed(move change)) }
+        if !s.is_empty() { v.on_key(.Escape, ui.Mods {}, send(.Clear { field: id })) }
+        undo_key(mut v, k)
+        keys(mut v)
+        if s.is_empty() {
+            v.spacer("end", .Fixed(0.0), .Fixed(0.0))
+        } else {
+            clear_button(mut v, k, send(.Clear { field: id }))
+        }
+    }
+}
+
+/// Hors de l'ordre de tabulation : Échap fait la même chose.
+fn clear_button<Msg>(mut v: ui.View<Msg>, k: Kit, move msg: Msg) {
+    let side: ui.Sizing = .Fixed(tdj.ui.theme.SIZE_CONTROL_HEIGHT)
+    let label = k.texts.search_clear()
+    let style = v.style(ui.Style { radius: tdj.ui.theme.RADIUS_MD, hover_bg: .Some(k.colors.bg_hover), transition: .Snap })
+    v.row("clear", ui.Box { w: side, h: side, align: .Center, justify: .Center, style }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(label)
+        hover_icon(mut v, k, .Close, ICON_SIZE, k.colors.text_secondary)
+    }
+    tip(mut v, label, .End)
+    pointer_only(mut v)
+}

@@ -1,0 +1,280 @@
+/// La coquille de la fenêtre principale : la barre d'onglets, le bandeau, et l'écran ouvert.
+///
+/// Un écran est un module de `screens/`, que la coquille appelle toujours de la même façon :
+///
+/// - `Model`, son état, et `Msg`, ce que ses éléments envoient, porté par le `Msg` d'ici ;
+/// - `draw(m, cx, k, mut v)` le dessine dans une colonne de clé `SCREEN` ;
+/// - `update(mut m, move msg, mut cx, mut k, mut cmds)` répond à un de ses messages ;
+/// - `enter` l'ouvre, et rend l'élément qui prend le focus s'il y en a un ; `leave` le ferme ;
+/// - `refresh(mut m, mut cx, mut k)` demande ses lectures et retire ce qui est échu : appelé à
+///   l'ouverture, à chaque événement de l'agent et à chaque minute, même l'écran caché ; à
+///   rappeler quand l'écran change lui-même ce qu'il montre ;
+/// - `answered`, `reported` et `message` reçoivent la réponse à une lecture, à une commande, et
+///   la suite d'un message flottant de son sujet.
+///
+/// Un écran en ouvre un autre par `cmds.send(.Open(screen))`, montre un message par
+/// `k.notice`, lit par `cx.ask` et commande par `cx.order`.
+namespace tdj.ui
+
+pub enum Msg {
+    Kit(tdj.ui.kit.Event)
+    Open(tdj.ui.logic.Screen)
+    /// Une minute commence, une durée affichée change, ou une annulation échoit.
+    Tick
+    Feed(tdj.ui.logic.FeedEvent)
+    Answered(tdj.ui.logic.Reread)
+    Reported(tdj.ui.logic.Report)
+    InstallUpdate
+    /// Ctrl+F ou Cmd+F.
+    Find
+    Home(tdj.ui.home.Msg)
+    History(tdj.ui.history.Msg)
+    Games(tdj.ui.games.Msg)
+    Game(tdj.ui.game.Msg)
+    Programs(tdj.ui.programs.Msg)
+    Settings(tdj.ui.settings.Msg)
+}
+
+impl tdj.ui.kit.Carries for Msg { fn kit(move event: tdj.ui.kit.Event) -> Msg { .Kit(move event) } }
+
+pub struct Model {
+    pub cx: Context
+    screen: tdj.ui.logic.Screen = .Tab(.Home)
+    /// Ils ont été ouverts : qui a coupé le démarrage automatique exprès n'est pas relancé
+    /// (FR-016).
+    settings_seen: bool = false
+    install: tdj.ui.logic.UpdateInstall = .Ready
+    covers_dir: str
+    covers: tdj.ui.logic.Reading = tdj.ui.logic.Reading.new()
+    home: tdj.ui.home.Model
+    history: tdj.ui.history.Model
+    games: tdj.ui.games.Model
+    game: tdj.ui.game.Model
+    /// Les programmes non reconnus et les programmes écartés.
+    programs: tdj.ui.programs.Model
+    settings: tdj.ui.settings.Model
+}
+
+/// La colonne de l'écran ouvert, par ses clés depuis la racine de la fenêtre.
+const SCREEN: [str; 3] = ["root", "window", "screen"]
+
+/// L'élément de l'écran ouvert à ces clés, pour `cmds.focus` et `Kit.scroll_to`.
+pub fn screen_id(path: [str]) -> ui.Id {
+    let id = tdj.ui.kit.id_of(SCREEN)
+    for key in path { id = id.child(key) }
+    id
+}
+
+/// `covers_dir` : le dossier des jaquettes ; vide, chaque jeu garde son remplaçant.
+pub fn Model.new(move cx: Context, covers_dir: str) -> Model {
+    let home = tdj.ui.home.Model.new(cx)
+    let history = tdj.ui.history.Model.new(cx)
+    let games = tdj.ui.games.Model.new(cx)
+    let game = tdj.ui.game.Model.new(cx)
+    let programs = tdj.ui.programs.Model.new(cx)
+    let settings = tdj.ui.settings.Model.new(cx)
+    Model { cx: move cx, covers_dir: covers_dir.clone(), home, history, games, game, programs, settings }
+}
+
+pub fn draw(app: App<Model>, mut v: ui.View<Msg>) {
+    let k = app.kit
+    let m = app.model
+    let cx = app.model.cx
+    tdj.ui.kit.window_root(mut v, k, { mut v => draw_above(m, k, mut v) }) { mut v =>
+        tdj.ui.kit.tab_bar(mut v, k, m.screen.tab(), { tab => Msg.Open(.Tab(tab)) }) { mut v => draw_news(m, k, mut v) }
+        tdj.ui.kit.strip(mut v, k, cx.texts.strip(cx.now, cx.today())) { mut v => draw_signals(m, k, mut v) }
+        v.key(.Char { ch: 'f' }, ui.Mods { cmd: true }, .Find)
+        v.col(SCREEN[2], ui.Box.fill()) { mut v =>
+            match m.screen {
+                .Tab(.Home) => tdj.ui.home.draw(m.home, cx, k, mut v)
+                .Tab(.History) => tdj.ui.history.draw(m.history, cx, k, mut v)
+                .Tab(.Games) => tdj.ui.games.draw(m.games, cx, k, mut v)
+                .Tab(.Settings) => tdj.ui.settings.draw(m.settings, cx, k, mut v)
+                .Game { .. } => tdj.ui.game.draw(m.game, cx, k, mut v)
+                .Unrecognized => tdj.ui.programs.draw_unrecognized(m.programs, cx, k, mut v)
+                .Dismissed => tdj.ui.programs.draw_dismissed(m.programs, cx, k, mut v)
+            }
+        }
+    }
+}
+
+/// Les menus et la boîte de dialogue ouverts.
+fn draw_above(m: Model, k: tdj.ui.kit.Kit, mut v: ui.View<Msg>) {
+    match m.screen {
+        .Game { .. } => tdj.ui.game.draw_above(m.game, m.cx, k, mut v)
+        .Tab(.Settings) => tdj.ui.settings.draw_above(m.settings, m.cx, k, mut v)
+        .Tab(.Home | .History | .Games) | .Unrecognized | .Dismissed => ()
+    }
+}
+
+/// À gauche de l'icône des Réglages : les programmes qui attendent (FR-009), et la nouvelle
+/// version (FR-038), un bouton une fois téléchargée.
+fn draw_news(m: Model, k: tdj.ui.kit.Kit, mut v: ui.View<Msg>) {
+    let t = m.cx.texts
+    let waiting = m.cx.now.unrecognized()
+    if waiting > 0 {
+        tdj.ui.kit.text_link(mut v, k, "unrecognized", t.unrecognized_programs(waiting.to_u64()), .Open(.Unrecognized))
+    }
+    let .Some(live) = m.cx.live() else { return }
+    if live.update is .Some(update) {
+        if update.ready {
+            // Une demande partie, il reste là et garde le focus : `UpdateInstall` ne demande qu'une fois.
+            tdj.ui.kit.button(mut v, k, "install", .{ label: t.update_install(update.version) }, .InstallUpdate)
+        } else {
+            tdj.ui.kit.small(mut v, "update", t.signal_update(update.version), k.colors.text_secondary)
+        }
+    }
+}
+
+/// Ce que le bandeau ajoute au repos : la mesure moins fine (FR-056), puis le lien du démarrage
+/// automatique coupé (FR-016).
+fn draw_signals(m: Model, k: tdj.ui.kit.Kit, mut v: ui.View<Msg>) {
+    let t = m.cx.texts
+    let .Some(live) = m.cx.live() else { return }
+    if live.precision == .Degraded { tdj.ui.kit.signal(mut v, k, "degraded", t.signal_degraded(), t.signal_degraded_tip()) }
+    if live.autostart == .DisabledByUser && !m.settings_seen {
+        tdj.ui.kit.text_link(mut v, k, "autostart", t.signal_autostart(), .Open(.Tab(.Settings)))
+    }
+}
+
+pub fn update(mut app: App<Model>, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
+    app.model.cx.tick()
+    app.handle(move msg, mut cmds)
+}
+
+/// Traite un message, à l'heure du contexte.
+fn App.handle(mut app: App<Model>, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Kit(event) => if event is .Message(told) { app.follow_message(told, mut cmds) } else {
+            let before = app.kit.focused()
+            app.kit.on(move event, mut cmds)
+            tdj.ui.game.focus_moved(mut app.model.game, before, mut app.model.cx, app.kit, mut cmds)
+            tdj.ui.programs.focus_moved(app.model.programs, before, app.kit, mut cmds)
+        }
+        .Open(screen) => app.open(screen, mut cmds)
+        .Tick => {
+            app.model.cx.wake_at_ms = .None
+            app.refresh()
+        }
+        .Feed(event) => {
+            app.model.cx.receive(move event)
+            app.refresh()
+        }
+        .Answered(read) => app.answered(move read, mut cmds)
+        .Reported(report) => app.reported(move report, mut cmds)
+        .InstallUpdate => if app.model.install.ask() is .Some(order) { app.model.cx.order(order.clone()) }
+        .Find => if app.model.screen == .Tab(.Games) { tdj.ui.games.focus_search(mut app.model.games, mut cmds) }
+        .Home(sent) => tdj.ui.home.update(mut app.model.home, move sent, mut app.model.cx, mut app.kit, mut cmds)
+        .History(sent) => tdj.ui.history.update(mut app.model.history, move sent, mut app.model.cx, mut app.kit, mut cmds)
+        .Games(sent) => tdj.ui.games.update(mut app.model.games, move sent, mut app.model.cx, mut app.kit, mut cmds)
+        .Game(sent) => tdj.ui.game.update(mut app.model.game, move sent, mut app.model.cx, mut app.kit, mut cmds)
+        .Programs(sent) => tdj.ui.programs.update(mut app.model.programs, move sent, mut app.model.cx, mut app.kit, mut cmds)
+        .Settings(sent) => tdj.ui.settings.update(mut app.model.settings, move sent, mut app.model.cx, mut app.kit, mut cmds)
+    }
+    app.model.plan_tick(mut cmds)
+}
+
+/// Demande tout ce que les écrans montrent. À appeler une fois au démarrage : l'accueil se lit
+/// sans attendre l'agent.
+pub fn App.refresh(mut app: App<Model>) {
+    let version = app.model.cx.version()
+    app.model.cx.ask(app.model.covers.ask(.Covers, version))
+    tdj.ui.home.refresh(mut app.model.home, mut app.model.cx, mut app.kit)
+    tdj.ui.history.refresh(mut app.model.history, mut app.model.cx, mut app.kit)
+    tdj.ui.games.refresh(mut app.model.games, mut app.model.cx, mut app.kit)
+    tdj.ui.game.refresh(mut app.model.game, mut app.model.cx, mut app.kit)
+    tdj.ui.programs.refresh(mut app.model.programs, mut app.model.cx, mut app.kit)
+    tdj.ui.settings.refresh(mut app.model.settings, mut app.model.cx, mut app.kit)
+}
+
+/// Un onglet, un lien, ou le lien de retour d'un écran.
+fn App.open(mut app: App<Model>, screen: tdj.ui.logic.Screen, mut cmds: ui.Cmds<Msg>) {
+    if screen == .Tab(.Settings) { app.model.settings_seen = true }
+    let from = app.model.screen
+    if screen == from { return }
+    app.model.screen = screen
+    match from {
+        .Game { .. } => tdj.ui.game.leave(mut app.model.game)
+        .Unrecognized | .Dismissed => tdj.ui.programs.leave(mut app.model.programs)
+        .Tab(.Games) => tdj.ui.games.leave(mut app.model.games)
+        .Tab(.Home | .History | .Settings) => ()
+    }
+    let focus = match screen {
+        .Tab(.Home) => tdj.ui.home.enter(mut app.model.home, from, mut app.model.cx, mut app.kit, mut cmds)
+        .Tab(.History) => tdj.ui.history.enter(mut app.model.history, from, mut app.model.cx, mut app.kit, mut cmds)
+        .Tab(.Games) => tdj.ui.games.enter(mut app.model.games, from, mut app.model.cx, mut app.kit, mut cmds)
+        .Tab(.Settings) => tdj.ui.settings.enter(mut app.model.settings, from, mut app.model.cx, mut app.kit, mut cmds)
+        .Game { game, back } => tdj.ui.game.enter(mut app.model.game, game, back, mut app.model.cx, mut app.kit, mut cmds)
+        .Unrecognized | .Dismissed => tdj.ui.programs.enter(mut app.model.programs, screen, mut app.model.cx, mut app.kit, mut cmds)
+    }
+    // Le focus de la fiche ne reste pas sur ce qui n'est plus dessiné.
+    let fallback: Option<ui.Id> = match (from, screen) {
+        (.Game { .. }, .Tab(tab)) => .Some(tab_id(tab))
+        _ => .None
+    }
+    if focus is .Some(id) { cmds.focus(id) } else if fallback is .Some(id) { cmds.focus(id) }
+}
+
+/// L'onglet dans la barre, ou l'icône des Réglages.
+fn tab_id(tab: tdj.ui.logic.Tab) -> ui.Id {
+    match tab {
+        .Home | .History | .Games => tdj.ui.kit.id_of(["root", "window", "tabs", "page", "nav", "$tab"])
+        .Settings => tdj.ui.kit.id_of(["root", "window", "tabs", "page", "settings"])
+    }
+}
+
+fn App.answered(mut app: App<Model>, move read: tdj.ui.logic.Reread, mut cmds: ui.Cmds<Msg>) {
+    match read.ask.query {
+        .Week { .. } => tdj.ui.home.answered(mut app.model.home, move read, mut app.model.cx, mut app.kit, mut cmds)
+        .History { .. } => tdj.ui.history.answered(mut app.model.history, move read, mut app.model.cx, mut app.kit, mut cmds)
+        .Library => {
+            tdj.ui.game.answered(mut app.model.game, read.clone(), mut app.model.cx, mut app.kit, mut cmds)
+            tdj.ui.games.answered(mut app.model.games, move read, mut app.model.cx, mut app.kit, mut cmds)
+        }
+        .Game { .. } => tdj.ui.game.answered(mut app.model.game, move read, mut app.model.cx, mut app.kit, mut cmds)
+        .Unrecognized | .Dismissed => tdj.ui.programs.answered(mut app.model.programs, move read, mut app.model.cx, mut app.kit, mut cmds)
+        .Settings => tdj.ui.settings.answered(mut app.model.settings, move read, mut app.model.cx, mut app.kit, mut cmds)
+        .Covers => {
+            let _ = app.model.covers.receive(read.ask, read.answer)
+            if app.model.covers.answer() is .Some(.Covers { covers }) {
+                app.model.cx.covers = covers.clone()
+                app.kit.set_covers(app.model.covers_dir, covers)
+            }
+        }
+        // Lus dans leur commande.
+        .Program { .. } | .Export { .. } => ()
+    }
+}
+
+fn App.reported(mut app: App<Model>, move report: tdj.ui.logic.Report, mut cmds: ui.Cmds<Msg>) {
+    match report {
+        .UpdateAsked { is_done } => match app.model.install.answered(is_done, app.model.cx.texts) {
+            .Quit => cmds.quit()
+            .Stay(notice) => app.kit.notice(notice.clone())
+        }
+        .Decided(_) | .Restored(_) | .Undone(tdj.ui.logic.Undone { subject: .Programs, .. }) =>
+            tdj.ui.programs.reported(mut app.model.programs, move report, mut app.model.cx, mut app.kit, mut cmds)
+        .Corrected(_) | .Undone(_) =>
+            tdj.ui.game.reported(mut app.model.game, move report, mut app.model.cx, mut app.kit, mut cmds)
+        .InternetAccessSet(_) | .Wiped { .. } | .Exported(_) =>
+            tdj.ui.settings.reported(mut app.model.settings, move report, mut app.model.cx, mut app.kit, mut cmds)
+    }
+}
+
+/// Chaque message flottant revient à l'écran de son sujet.
+fn App.follow_message(mut app: App<Model>, event: tdj.ui.logic.MessageEvent, mut cmds: ui.Cmds<Msg>) {
+    match event.subject() {
+        .Programs | .Dismissed => tdj.ui.programs.message(mut app.model.programs, event, mut app.model.cx, mut app.kit, mut cmds)
+        .Game => tdj.ui.game.message(mut app.model.game, event, mut app.model.cx, mut app.kit, mut cmds)
+        .InternetAccess | .Export | .Wipe | .Update => ()
+    }
+}
+
+/// Se réveille au plus tôt de ce qui change à l'écran sans que rien n'arrive.
+fn Model.plan_tick(mut m: Model, mut cmds: ui.Cmds<Msg>) {
+    let wait_ms = m.cx.next_change_ms()
+    for due in [tdj.ui.game.next_expiry(m.game), tdj.ui.programs.next_expiry(m.programs)] {
+        if due is .Some(at) { wait_ms = std.num.min(wait_ms, std.num.max(at.ms - m.cx.at.ms, 0)) }
+    }
+    if m.cx.plan_wake(wait_ms) is .Some(ms) { cmds.after(std.time.millis(ms), .Tick) }
+}

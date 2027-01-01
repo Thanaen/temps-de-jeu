@@ -1,0 +1,55 @@
+/// Les fichiers d'une nouvelle version (FR-038, contracts/proxy.md, `/updates/`). Le
+/// relais renvoie vers GitHub, qui les publie et voit donc l'adresse IP, mais aucun
+/// jeu.
+namespace tdj.net
+
+/// La liste nomme les paquets de la dernière version et de la précédente.
+priv const FEED_LIMIT: u64 = 4 * 1024 * 1024
+/// Un paquet plus gros que ça n'est pas celui de l'app.
+priv const PACKAGE_LIMIT: u64 = 512 * 1024 * 1024
+
+/// Un fichier n'a pas de délai global, qu'une connexion lente dépasserait à chaque
+/// essai : seulement un délai par attente.
+pub const TRANSFER: http.ClientTimeout = http.ClientTimeout {
+    connect_ms: 60_000
+    headers_ms: 60_000
+    total_ms: 0
+    idle_ms: 60_000
+}
+
+priv fn fetch_feed(relay: str, channel: str) -> str needs { http.Client, Internet } fails { Error } {
+    provide { http.Client.Redirects(http.RedirectConfig {}) } {
+        let url = "${relay}updates/releases.$channel.json"
+        let answer = call(request(.Get, url, [], TRANSFER)?, FEED_LIMIT)?
+        if answer.status != 200 { fail .Status { code: answer.status } }
+        try { answer.text()? } catch { err => fail failure(err) }
+    }
+}
+
+priv fn fetch_package(relay: str, name: str, to: str)
+    needs { http.Client, Internet, std.sys.Fs } fails { Error } {
+    provide { http.Client.Redirects(http.RedirectConfig {}) } {
+        save(request(.Get, "${relay}updates/$name", [], TRANSFER)?, to, PACKAGE_LIMIT)?
+    }
+}
+
+/// Écrit la réponse dans le fichier `to` à mesure qu'elle arrive.
+pub fn save(asked: http.ClientRequest, to: str, limit: u64)
+    needs { http.Client, Internet, std.sys.Fs } fails { Error } {
+    if !Internet.allowed() { fail .Cut }
+    let opened = try { http.Client.open(asked)? } catch { err => fail failure(err) }
+    let (code, _, body) = http.OpenedResponse.into_parts(move opened)
+    defer http.Client.close_body_quiet(move body)
+    if code != 200 { fail .Status { code } }
+    let file = try { std.sys.Fs.open(to, .Truncate)? } catch { err => fail .Write { detail: std.text.show(err) } }
+    defer std.sys.Fs.close_quiet(move file)
+    let written: u64 = 0
+    while Internet.allowed() {
+        let chunk = try { http.Client.read_body(mut body, 64 * 1024)? } catch { err => fail failure(err) }
+        written += chunk.data.len()
+        if written > limit { fail .Body { detail: "plus de $limit octets" } }
+        try { std.sys.Fs.write_all(file, chunk.data.view_of())? } catch { err => fail .Write { detail: std.text.show(err) } }
+        if chunk.done { return }
+    }
+    fail .Cut
+}

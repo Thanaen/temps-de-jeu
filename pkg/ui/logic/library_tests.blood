@@ -1,0 +1,83 @@
+namespace tdj.ui.logic
+
+fn owned(id: i64, name: str, played: i64, last: Option<tdj.WallTime>) -> tdj.LibraryGame {
+    let game = library_game(name, [])
+    game.id = .{ id }
+    game.active_ms = minutes(played)
+    game.last_session = if last is .Some(wall) { .Some(.{ at: .{ ms: wall.seconds * 1000 }, wall }) } else { .None }
+    game
+}
+
+fn library() -> Library {
+    let library = Library.new()
+    library.receive([
+        owned(1, "Fable", 60, .Some(.of(day(2026, 12, 1), 0))), owned(2, "Écho", 60, .None),
+        owned(3, "Donjon", 90, .Some(.of(day(2026, 11, 1), 0))),
+    ])
+    library
+}
+
+fn rows(library: Library) -> Vec<str> {
+    let names: Vec<str> = []
+    for row in 0..library.len() {
+        if library.row(row) is .Some(game) { names.push(game.name.clone()) }
+    }
+    names
+}
+
+test "games are sorted by time then by name, or by last session" {
+    let library = library()
+    assert rows(library) == ["Donjon", "Écho", "Fable"]
+    library.sort(.LastSession)
+    assert rows(library) == ["Fable", "Donjon", "Écho"]
+    // Une nouvelle lecture garde l'ordre choisi.
+    library.receive([owned(3, "Donjon", 1, .Some(.of(day(2026, 11, 1), 0))), owned(1, "Fable", 1, .Some(.of(day(2026, 12, 1), 0)))])
+    assert rows(library) == ["Fable", "Donjon"]
+}
+
+test "the search keeps its filter when the library is read again" {
+    let library = library()
+    assert seen(FR.library_count(library)) == "3~jeux"
+    library.search("ech")
+    assert rows(library) == ["Écho"]
+    assert seen(FR.library_count(library)) == "1 sur 3~jeux"
+    library.receive([owned(2, "Écho", 60, .None), owned(4, "Échecs", 90, .None)])
+    assert rows(library) == ["Échecs", "Écho"]
+    library.search("zzz")
+    assert library.len() == 0
+    assert FR.library_no_match(library) == FR.games_no_match("zzz")
+}
+
+test "coming back from a sheet lands on its row or the one that took its place" {
+    let library = library()
+    assert library.row_back_from(.{ id: 2 }, .Some(1)) == .Some(1)
+    // Supprimés : le jeu du milieu, puis le dernier.
+    assert library.row_back_from(.{ id: 9 }, .Some(1)) == .Some(1)
+    assert library.row_back_from(.{ id: 9 }, .Some(3)) == .Some(2)
+    assert library.row_back_from(.{ id: 9 }, .None) == .Some(0)
+    assert Library.new().row_back_from(.{ id: 9 }, .Some(1)) == .None
+}
+
+test "the search field stays while it filters or has the focus" {
+    let library = library()
+    assert library.has_search(false)
+    library.receive([owned(1, "Fable", 60, .None)])
+    assert !library.has_search(false)
+    assert library.has_search(true)
+    library.search("x")
+    assert library.has_search(false)
+}
+
+test "a row tells the last session and the time before tracking" {
+    let today = day(2026, 12, 11)
+    let game = owned(1, "Astérie", 60, .None)
+    let row = FR.library_row(game, today)
+    assert row.last == FR.games_never()
+    assert row.before == .None
+    game.last_session = .Some(.{ at: .{ ms: 0 }, wall: .of(today, 0) })
+    game.before_tracking_ms = minutes(118 * 60 + 20)
+    let before = FR.library_row(game, today)
+    assert before.last == FR.day_from(today, today)
+    assert before.before == .Some(FR.games_before("118\u{a0}h"))
+    assert seen(before.aria).contains("118~heures")
+}

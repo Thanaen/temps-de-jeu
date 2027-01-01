@@ -1,0 +1,105 @@
+namespace tdj.ui.logic
+
+const DARK: TintTheme = .{ background: [0x0D, 0x0F, 0x11], accent: [0xFF, 0x7A, 0x1A], others: [0x66, 0x71, 0x7D] }
+const LIGHT: TintTheme = .{ background: [0xF5, 0xF6, 0xF7], accent: [0xC7, 0x4A, 0x07], others: [0x7F, 0x88, 0x92] }
+
+/// Une jaquette par teinte et chroma, des jeux 1, 2, 3…
+fn covers(tints: [(f64, f64)]) -> Vec<tdj.Cover> {
+    let list: Vec<tdj.Cover> = []
+    for i in 0..tints.len() {
+        let (hue, chroma) = tints[i]
+        list.push(.{ game: .{ id: i.to_i64() + 1 }, file: "$i.png", tint: .Some(.{ hue, chroma }) })
+    }
+    list
+}
+
+fn painted(ids: [i64], covers: [tdj.Cover], theme: TintTheme) -> Vec<[u8; 3]> {
+    let ranked = [tdj.GameId { id } for id in ids]
+    let tints = game_tints(ranked, covers, theme)
+    [tints.get(game) ?? [0, 0, 0] for game in ranked]
+}
+
+fn read(rgb: [u8; 3]) -> tdj.Oklch { tdj.Oklch.from_srgb(rgb) }
+
+fn near(a: f64, b: f64, gap: f64) -> bool { std.f64.abs(a - b) < gap }
+
+/// L'écart entre les deux couleurs les plus proches, pour tous et pour un deutéranope.
+fn closest(shown: [[u8; 3]]) -> (f64, f64) {
+    let seen = 1.0f64
+    let deutan = 1.0f64
+    for i in 0..shown.len() {
+        for j in i + 1..shown.len() {
+            seen = std.f64.min(seen, distance(shown[i], shown[j]))
+            deutan = std.f64.min(deutan, distance(deuteranopia(shown[i]), deuteranopia(shown[j])))
+        }
+    }
+    (seen, deutan)
+}
+
+test "cover tints share the theme lightness" {
+    // Une jaquette bleue vive et une verte terne.
+    let covers = covers([(250.0, 0.25), (140.0, 0.075)])
+    for (theme, lightness) in [(DARK, 0.72f64), (LIGHT, 0.59f64)] {
+        let shown = painted([1, 2], covers, theme)
+        let blue = read(shown[0])
+        let green = read(shown[1])
+        assert near(blue.l, lightness, 0.01) && near(blue.c, 0.11, 0.01) && turn(blue.h, 250.0) < 3.0
+        assert near(green.l, lightness, 0.01) && near(green.c, 0.075, 0.01) && turn(green.h, 140.0) < 5.0
+    }
+}
+
+test "a cover close to the accent turns brown" {
+    let rust = read(painted([1], covers([(read(DARK.accent).h + 10.0, 0.2)]), DARK)[0])
+    assert rust.c <= 0.071
+    assert near(rust.l, 0.68, 0.01)
+}
+
+test "games without a coloured cover get a stable fallback" {
+    let alone = painted([7], [], DARK)[0]
+    assert near(read(alone).h, FALLBACK_HUES[7 % 6], 1.0)
+    let two = painted([3, 7], [], DARK)
+    assert distance(two[0], two[1]) >= DISTINCT
+    assert two[1] == alone
+    for rgb in two { assert turn(read(rgb).h, read(DARK.accent).h) > 40.0 }
+}
+
+test "two games of the same colour stay apart" {
+    let shown = painted([1, 2], covers([(250.0, 0.12), (252.0, 0.12)]), DARK)
+    assert near(read(shown[0]).l, 0.72, 0.01)
+    assert near(read(shown[1]).l, 0.60, 0.01)
+    assert distance(shown[0], shown[1]) >= DISTINCT
+}
+
+test "a faint cover takes the fallback palette" {
+    let faint = [tdj.Cover { game: .{ id: 4 }, file: "4.png", tint: .Some(.{ hue: 99.0, chroma: 0.068 }) }]
+    assert painted([4], faint, DARK) == painted([4], [], DARK)
+}
+
+test "neighbouring hues stay apart on screen" {
+    // Jaune, kaki, vert.
+    let covers = covers([(88.0, 0.2), (99.0, 0.12), (141.0, 0.2), (110.0, 0.15), (75.0, 0.18)])
+    for theme in [DARK, LIGHT] { assert closest(painted([1, 2, 3, 4, 5], covers, theme)).0 >= DISTINCT }
+}
+
+test "colours stay apart for a deuteranope" {
+    // Un bleu-vert et un rose se confondent pour un deutéranope : le second change de clarté.
+    let shown = painted([1, 2], covers([(189.0, 0.08), (350.0, 0.11)]), DARK)
+    assert closest(shown).1 >= DISTINCT_DEUTAN
+    assert turn(read(shown[1]).h, 350.0) < 5.0
+}
+
+test "a demo week stays apart for everyone" {
+    let covers = covers([(189.0, 0.079), (35.0, 0.131), (269.0, 0.118), (0.0, 0.0), (141.0, 0.12), (88.0, 0.153)])
+    let (seen, deutan) = closest(painted([1, 2, 3, 4, 5, 6], covers, DARK))
+    assert seen >= DISTINCT
+    assert deutan >= DISTINCT_DEUTAN
+}
+
+test "no game looks like the grey of the others" {
+    for theme in [DARK, LIGHT] {
+        for step in 0..8u64 {
+            let rgb = painted([1], covers([(200.0 + 10.0 * step.to_f64(), 0.07)]), theme)[0]
+            assert distance(rgb, theme.others) >= DISTINCT
+        }
+    }
+}

@@ -1,0 +1,65 @@
+/// Lecture de la base SQLite d'un autre programme, qui peut tourner et y écrire.
+///
+/// Ouvrir la base sur place poserait des verrous et toucherait à son `-shm`. Elle n'est
+/// donc jamais ouverte : ses fichiers sont lus, et la requête tourne sur leur copie en
+/// mémoire. Rien n'est écrit, ni dans son dossier ni ailleurs.
+namespace tdj.launchers
+
+/// La base, son journal WAL et son journal d'annulation. Sans `-shm`, `bsqlite` relit
+/// lui-même l'index du WAL ; un journal d'annulation présent est une écriture en cours,
+/// qu'il défait.
+@derive(Eq)
+priv struct DatabaseFiles { main: Vec<u8>, wal: Option<Vec<u8>>, journal: Option<Vec<u8>> }
+
+priv const COPY_ATTEMPTS: u64 = 5
+priv const COPY_PAUSE_MS: i64 = 200
+
+fn query_copy(path: str, query: str) -> bsqlite.RowSet needs { std.sys.Clock, std.sys.Fs } fails { CatalogError } {
+    let files = steady_files(path)?
+    provide { std.sys.MemFs } {
+        query_files(files, query) catch {
+            std.sys.IoError { .. } => fail .Format { path: path.clone(), message: "copie impossible" }
+            e => fail .Format { path: path.clone(), message: "$e" }
+        }
+    }
+}
+
+/// Les fichiers de la base tels que deux lectures de suite les rendent : entre les deux,
+/// personne n'a écrit. Attend au plus une seconde que le programme finisse d'écrire.
+priv fn steady_files(path: str) -> DatabaseFiles needs { std.sys.Clock, std.sys.Fs } fails { CatalogError } {
+    let files = read_files(path)?
+    for _ in 0..COPY_ATTEMPTS {
+        let again = read_files(path)?
+        if again == files { return files }
+        files = again
+        std.time.sleep(std.time.millis(COPY_PAUSE_MS))
+    }
+    fail .Format { path: path.clone(), message: "base en cours d'écriture" }
+}
+
+priv fn read_files(path: str) -> DatabaseFiles needs { std.sys.Fs } fails { CatalogError } {
+    let main = std.sys.Fs.read(path) catch { e => fail .Io(e) }
+    DatabaseFiles { main, wal: read_file("$path-wal"), journal: read_file("$path-journal") }
+}
+
+priv fn query_files(files: DatabaseFiles, query: str) -> bsqlite.RowSet needs { std.sys.Fs } fails { bsqlite.Error, std.sys.IoError } {
+    std.sys.Fs.write("/copy.db", files.main)?
+    if files.wal is .Some(wal) { std.sys.Fs.write("/copy.db-wal", wal)? }
+    if files.journal is .Some(journal) { std.sys.Fs.write("/copy.db-journal", journal)? }
+    let db = bsqlite.Database.open("/copy.db")?
+    defer bsqlite.Database.close(move db)
+    db.query(query)?
+}
+
+/// Le texte d'une cellule ; rien si elle est nulle ou d'un autre type.
+fn text_cell(rows: bsqlite.RowSet, row: u64, column: u64) -> Option<str> {
+    if rows.cell(row, column) is .Some(.Text(bytes)) { (try std.text.from_utf8(bytes)).ok() } else { .None }
+}
+
+fn number_cell(rows: bsqlite.RowSet, row: u64, column: u64) -> Option<f64> {
+    match rows.cell(row, column) {
+        .Some(.Int(n)) => .Some(n.to_f64())
+        .Some(.Real(x)) => .Some(x)
+        _ => .None
+    }
+}

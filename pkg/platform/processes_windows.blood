@@ -1,0 +1,169 @@
+/// Les processus du compte sous Windows (research.md R4).
+///
+/// Chacun n'est ouvert qu'avec `PROCESS_QUERY_LIMITED_INFORMATION`, le droit d'un
+/// gestionnaire de tâches (FR-041) : chemin, heure de création et compte. Lire le chemin
+/// dans la mémoire du processus, comme le font d'autres outils, demande un droit qu'un
+/// anti-triche peut remarquer et qu'un jeu lancé en administrateur refuse.
+namespace tdj.platform
+
+const TH32CS_SNAPPROCESS: u32 = 0x2
+const QUERY_LIMITED_INFORMATION: u32 = 0x1000
+const TOKEN_QUERY: u32 = 0x8
+const TOKEN_USER_CLASS: u32 = 1
+/// La taille d'un `TOKEN_USER` avant le SID qui le suit.
+const TOKEN_USER_SIZE: u64 = 16
+
+/// À qui est un processus.
+enum Owner {
+    /// Notre compte, ou adopté (`adopted`) : définitif tant que le processus vit.
+    Ours(tdj.ProcessInfo)
+    /// Compte illisible : un jeu lancé en administrateur protège son jeton. Adopté dès
+    /// qu'on le relie à l'un des nôtres.
+    Hidden(tdj.ProcessInfo)
+    /// Un autre compte, ou un processus qu'on n'a pas le droit d'ouvrir.
+    NotOurs
+}
+
+struct KnownProcess {
+    parent: u32
+    name: [u16; 260]
+    owner: Owner
+    /// Le sondage qui l'a vu en dernier.
+    seen: u64
+}
+
+/// La liste vient du système à chaque sondage ; seul un processus nouveau (pid, parent
+/// et nom d'exécutable jamais vus ensemble) est ouvert.
+struct WindowsProcesses {
+    /// Le compte de l'agent, lu au premier sondage.
+    user: Vec<u8> = []
+    known: Map<u32, KnownProcess> = Map.new()
+    polls: u64 = 0
+}
+
+fn WindowsProcesses.snapshot(mut w: WindowsProcesses) -> Vec<tdj.ProcessInfo> needs { Win32 } {
+    if !(std.os.target() is .Windows) { return [] }
+    if w.user.is_empty() { w.user = own_user() ?? return [] }
+    // Une liste refusée n'est pas « tout s'est arrêté » : on garde ce qu'on connaissait.
+    if opened(Win32.process_list(TH32CS_SNAPPROCESS, 0)) is .Some(list) {
+        defer { let _ = Win32.close_handle(list) }
+        w.refresh(list)
+    }
+    let ours: Vec<tdj.ProcessInfo> = []
+    w.known.for_each { _, known => if known.owner is .Ours(info) { ours.push(info.clone()) } }
+    ours
+}
+
+fn WindowsProcesses.refresh(mut w: WindowsProcesses, list: u64) needs { Win32 } {
+    w.polls += 1
+    let entry = ProcessEntry {}
+    let more = Win32.first_process(list, mut entry)
+    if more == 0 { return }
+    while more != 0 {
+        w.see(entry)
+        more = Win32.next_process(list, mut entry)
+    }
+    w.known.retain { _, known => known.seen == w.polls }
+    w.adopt()
+}
+
+/// Reconnaît un processus déjà vu, ou l'ouvre.
+fn WindowsProcesses.see(mut w: WindowsProcesses, entry: ProcessEntry) needs { Win32 } {
+    if w.known.index_of_opt(entry.pid) is .Some(at) {
+        let known = w.known.values_view_mut()
+        if known[at].parent == entry.parent && same_name(known[at].name, entry.name) {
+            known[at].seen = w.polls
+            return
+        }
+    }
+    match owner_of(w.user, entry) {
+        .Some(owner) => w.known.insert(entry.pid, .{ parent: entry.parent, name: entry.name, owner, seen: w.polls })
+        .None => { let _ = w.known.remove(entry.pid) }
+    }
+}
+
+fn same_name(a: [u16], b: [u16]) -> bool {
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+        if a[i] == 0 { return true }
+    }
+    true
+}
+
+/// Ouvre un processus neuf. `None` pour un des nôtres dont le chemin n'est pas encore
+/// lisible, à rouvrir au prochain sondage.
+fn owner_of(user: [u8], entry: ProcessEntry) -> Option<Owner> needs { Win32 } {
+    let .Some(process) = opened(Win32.open_process(QUERY_LIMITED_INFORMATION, 0, entry.pid)) else { return .Some(.NotOurs) }
+    defer { let _ = Win32.close_handle(process) }
+    let hidden = match user_of(process) {
+        .Some(owner) => if std.slice.eq(owner, user) { false } else { return .Some(.NotOurs) }
+        .None => true
+    }
+    // Un processus protégé du système ne se rouvre pas à chaque sondage.
+    let .Some(exe_path) = image_path(process) else { return if hidden { .Some(.NotOurs) } else { .None } }
+    let info = tdj.ProcessInfo {
+        pid: entry.pid
+        parent_pid: if entry.parent == 0 { .None } else { .Some(entry.parent) }
+        exe_path
+        started_at: creation_time(process)
+        steam_app_id: .None
+        runs_under_wine: false
+    }
+    .Some(if hidden { .Hidden(info) } else { .Ours(info) })
+}
+
+fn WindowsProcesses.adopt(mut w: WindowsProcesses) {
+    let ours: Vec<Lineage> = []
+    let hidden: Vec<Lineage> = []
+    w.known.for_each { pid, known =>
+        match known.owner {
+            .Ours(info) => ours.push(.{ pid, parent: known.parent, started_at: info.started_at })
+            .Hidden(info) => hidden.push(.{ pid, parent: known.parent, started_at: info.started_at })
+            .NotOurs => ()
+        }
+    }
+    if hidden.is_empty() { return }
+    for pid in adopted(ours, hidden) {
+        let .Some(at) = w.known.index_of_opt(pid) else { continue }
+        let known = w.known.values_view_mut()
+        if known[at].owner is .Hidden(info) { known[at].owner = .Ours(info.clone()) }
+    }
+}
+
+/// Le SID du compte de l'agent.
+fn own_user() -> Option<Vec<u8>> needs { Win32 } { user_of(Win32.current_process()?.address) }
+
+/// Le SID du compte qui fait tourner un processus.
+fn user_of(process: u64) -> Option<Vec<u8>> needs { Win32 } {
+    let token: u64 = 0
+    if Win32.open_token(process, TOKEN_QUERY, mut token) == 0 { return .None }
+    defer { let _ = Win32.close_handle(token) }
+    // Assez grand pour tout SID (68 octets au plus).
+    let buffer: [u8; 128] = [0; 128]
+    let written: u32 = 0
+    if Win32.token_user(token, TOKEN_USER_CLASS, mut buffer, 128, mut written) == 0 { return .None }
+    // Le système écrit le SID juste après la structure qui le désigne.
+    let length = 8 + buffer[TOKEN_USER_SIZE + 1].to_u64() * 4
+    .Some(buffer[TOKEN_USER_SIZE..TOKEN_USER_SIZE + length].to_vec())
+}
+
+fn image_path(process: u64) -> Option<str> needs { Win32 } {
+    let path: Vec<u16> = Vec.filled(1_024, 0)
+    let length = path.len().to_u32()
+    if Win32.image_name(process, 0, mut path, mut length) == 0 {
+        // Un chemin long.
+        path = Vec.filled(32_768, 0)
+        length = path.len().to_u32()
+        if Win32.image_name(process, 0, mut path, mut length) == 0 { return .None }
+    }
+    if length == 0 { .None } else { .Some(narrow(path[..length.to_u64()])) }
+}
+
+fn creation_time(process: u64) -> Option<tdj.Timestamp> needs { Win32 } {
+    let created = FileTime {}
+    let exited = FileTime {}
+    let kernel = FileTime {}
+    let user = FileTime {}
+    if Win32.process_times(process, mut created, mut exited, mut kernel, mut user) == 0 { return .None }
+    created.timestamp()
+}

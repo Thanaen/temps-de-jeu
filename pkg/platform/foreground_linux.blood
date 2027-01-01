@@ -1,0 +1,65 @@
+/// Le premier plan sous Linux (research.md R5), lu du serveur X à chaque sondage.
+///
+/// Sous Wayland, ce serveur est XWayland : il ne connaît que ses propres fenêtres, et la
+/// mesure des autres programmes est dégradée (FR-056).
+namespace tdj.platform
+
+linear struct LinuxForeground { x11: X11Link = X11Link {} }
+
+fn LinuxForeground.new() -> LinuxForeground { .{} }
+
+fn close_linux_foreground(move state: Mutex<LinuxForeground>) needs { Link } {
+    let LinuxForeground { x11 } = Mutex.into_inner(move state)
+    x11.close()
+}
+
+fn LinuxForeground.active(mut f: LinuxForeground) -> Active needs { Native } {
+    match Session.current() {
+        .Unknown => return .Unknown
+        // Sans XWayland, aucune fenêtre X n'existe. S'y connecter le ferait démarrer
+        // (GNOME le lance à la demande) ; une fois ouverte, la connexion le garde en vie.
+        .Wayland => if f.x11.open is .None && !xwayland_runs() { return .Nothing }
+        .X11 => ()
+    }
+    f.x11.ask({ mut x11 => match x11.active() { .Unknown => .None, active => .Some(active) } }) ?? .Unknown
+}
+
+fn LinuxForeground.current(mut f: LinuxForeground) -> tdj.Front needs { Native } {
+    let active = f.active()
+    let wayland = Session.current() is .Wayland
+    match active {
+        .Window { pid, .. } => .Process(pid)
+        .Unknown => .Unknown
+        // XWayland ne connaît que ses fenêtres : quand aucune n'a le focus, une fenêtre
+        // Wayland native l'a, ou aucune (vérifié sous Mutter 46, research.md R5).
+        .Nothing if wayland => f.xwayland_clients()
+        // Propriété absente : Mutter tant qu'aucune fenêtre X n'a eu le focus, ou un
+        // gestionnaire qui ne la publie pas. Aucun client n'est alors sûr d'être en
+        // arrière-plan ; un jeu reste dégradé tant qu'il n'a pas été vu au premier plan.
+        .Unmanaged if wayland => .NativeWayland { xwayland_clients: [] }
+        .Nothing | .Unmanaged => .Other
+    }
+}
+
+fn LinuxForeground.xwayland_clients(mut f: LinuxForeground) -> tdj.Front needs { Native } {
+    if f.x11.open is .None { return .NativeWayland { xwayland_clients: [] } }
+    if f.x11.ask({ mut x11 => x11.client_pids(0) }) is .Some(xwayland_clients) { .NativeWayland { xwayland_clients } } else { .Unknown }
+}
+
+fn LinuxForeground.is_fullscreen(mut f: LinuxForeground, pid: u32) -> Option<bool> needs { Native } {
+    match f.active() {
+        .Window { id, pid: active } if active == pid => f.x11.ask({ mut x11 => x11.is_fullscreen(id) })
+        .Window { .. } | .Nothing | .Unmanaged => .Some(false)
+        .Unknown => .None
+    }
+}
+
+/// Un processus `Xwayland` de ce compte sert `DISPLAY`. Celui de gamescope en sert un autre.
+fn xwayland_runs() -> bool needs { Native } {
+    let .Some(display) = env_var("DISPLAY") else { return false }
+    let me = user_id()
+    for pid in listed_pids() ?? [] {
+        if owner_and_inode(pid) is .Some((owner, _)) && owner == me && xwayland_serves(command_line(pid), display) { return true }
+    }
+    false
+}

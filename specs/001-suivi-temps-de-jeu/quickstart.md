@@ -6,18 +6,18 @@ Ce guide dit comment construire l'app et comment prouver, scénario par scénari
 
 ## Prérequis
 
-- Rust stable (la version minimale est celle qu'exige la version épinglée de GPUI ; voir `rust-version` dans `Cargo.toml`).
-- Linux : les paquets de développement listés dans `.github/workflows/ci.yml` (xkbcommon, Wayland, Vulkan, fontconfig…).
-- macOS 13 ou plus ; Windows 10 ou plus. Aucun droit administrateur.
+- Blood 0.0.28 et ce qu'il demande sur chaque OS ([README](../../README.md#construire-et-lancer), [docs/blood.md](../../docs/blood.md#installer)).
+- Windows 10 ou plus, macOS 15 ou plus sur Apple Silicon, ou Linux. Lancer l'app ne demande aucun droit administrateur.
 
 ## Construire et vérifier
 
 ```sh
-cargo fmt --all --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
-cargo run -p temps-de-jeu            # interface (démarre l'agent s'il ne tourne pas)
-cargo run -p temps-de-jeu -- --agent # agent seul, au premier plan, journal sur la sortie d'erreur
+blood check
+blood lint
+blood test
+blood build temps_de_jeu.main -o target/temps-de-jeu
+target/temps-de-jeu          # interface (démarre l'agent s'il ne tourne pas)
+target/temps-de-jeu --agent  # agent seul, au premier plan, journal sur la sortie d'erreur
 ```
 
 Variables utiles pendant le développement : `TDJ_DATA_DIR=<dossier>` pour travailler sur une base jetable au lieu de la base de l'utilisateur, et `TDJ_IPC_ENDPOINT=<dossier>/temps-de-jeu.sock` (`\\.\pipe\<nom>` sous Windows) pour un agent et une fenêtre à part. Sans cette seconde variable, l'interface lancée rejoint l'agent de l'app installée et, si sa fenêtre est ouverte, la ramène au premier plan au lieu d'ouvrir la sienne (contracts/ipc.md, « Fenêtre principale »).
@@ -42,5 +42,5 @@ Les tests automatisés couvrent le cœur ; les scénarios marqués **machine** s
 | US 6 · import | catalogues sur `tests/fixtures/` | temps antérieur par jeu, à part, une seule fois (FR-032) |
 | US 7 · export et effacement | export relu et comparé à la base ; « Tout effacer » puis inspection du dossier de données | fichiers conformes à [contracts/export.md](contracts/export.md) ; il ne reste que les réglages (FR-026) |
 | Installation et mise à jour | **machine** : construire deux versions de suite ([contracts/packaging.md](contracts/packaging.md), « Essayer sans publier »), installer la première, laisser l'agent trouver la seconde | bouton « Installer la version X » ; rien ne s'installe pendant une session ; historique intact après mise à jour et désinstallation (FR-038) |
-| Sobriété | banc de `crates/agent/benches/` sur une heure simulée, puis **machine** sur une heure de jeu réelle | moins de 1 % d'un cœur et de 50 Mo résidents fenêtre fermée (SC-006) |
+| Sobriété | test de `pkg/agent/engine_tests.blood` sur une heure simulée, `scripts/bench-agent.sh` sous Linux, puis **machine** sur une heure de jeu réelle | moins de 1 % d'un cœur et de 50 Mo résidents fenêtre fermée (SC-006) |
 | Détection | panel de 50 jeux de l'issue #6 | au moins 95 % de jeux bien nommés (SC-001) |

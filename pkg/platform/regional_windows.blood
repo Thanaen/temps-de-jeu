@@ -1,0 +1,46 @@
+/// Les réglages régionaux sous Windows : langue d'affichage (FR-015), premier jour de la
+/// semaine (FR-054), cycle horaire et animations.
+namespace tdj.platform
+
+const MUI_LANGUAGE_NAME: u32 = 0x8
+const LOCALE_FIRST_DAY_NUMBER: u32 = 0x2000_100C
+const LOCALE_SHORT_TIME: u32 = 0x79
+const SPI_GETCLIENTAREAANIMATION: u32 = 0x1042
+
+fn windows_regional() -> tdj.RegionalSettings needs { Win32 } {
+    if !(std.os.target() is .Windows) { return .{} }
+    let animations: i32 = 1
+    let read = Win32.system_flag(SPI_GETCLIENTAREAANIMATION, 0, mut animations, 0)
+    let settings = tdj.RegionalSettings { first_weekday: first_day(), reduce_motion: read != 0 && animations == 0 }
+    if display_language() is .Some(language) { settings.language = language }
+    if locale_text(LOCALE_SHORT_TIME) is .Some(pattern) && tdj.HourCycle.of_pattern(pattern) is .Some(cycle) { settings.hour_cycle = cycle }
+    settings
+}
+
+/// La langue d'affichage de Windows, et non celle du format régional.
+fn display_language() -> Option<str> needs { Win32 } {
+    let names: [u16; 256] = [0; 256]
+    let count: u32 = 0
+    let size: u32 = 256
+    if Win32.ui_languages(MUI_LANGUAGE_NAME, mut count, mut names, mut size) == 0 { return .None }
+    first_language(names)
+}
+
+/// La première d'une liste de noms séparés par des zéros.
+fn first_language(names: [u16]) -> Option<str> {
+    let first = narrow(names)
+    if first.is_empty() { .None } else { .Some(first) }
+}
+
+/// Avec `LOCALE_RETURN_NUMBER`, le système écrit un nombre de 32 bits à la place du texte.
+fn first_day() -> std.time.Weekday needs { Win32 } {
+    let number: [u16; 2] = [0, 0]
+    let _ = Win32.locale_info(.None, LOCALE_FIRST_DAY_NUMBER, mut number, 2)
+    first_weekday(number[0].to_u32())
+}
+
+/// Un texte du format régional de l'utilisateur.
+fn locale_text(kind: u32) -> Option<str> needs { Win32 } {
+    let text: [u16; 80] = [0; 80]
+    if Win32.locale_info(.None, kind, mut text, 80) == 0 { .None } else { .Some(narrow(text)) }
+}

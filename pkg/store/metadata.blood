@@ -1,0 +1,160 @@
+/// Métadonnées des jeux (FR-034, FR-035, data-model.md `game_metadata`) : quel jeu demander
+/// à sa boutique, et ce qu'elle a rendu.
+namespace tdj.store
+
+/// Un échec est retenté au plus une fois par jour (FR-035).
+pub const RETRY_AFTER_MS: i64 = 24 * 60 * 60 * 1000
+
+/// Largeur, en pixels, à laquelle l'agent enregistre les jaquettes : deux fois la plus
+/// grande que l'interface affiche, pour les écrans à haute densité
+/// (docs/perf/jaquettes.md). Une jaquette n'est jamais redemandée : l'interface ne doit pas
+/// en afficher de plus grande.
+pub const COVER_SAVED_WIDTH: u32 = 192
+
+/// Ce qu'il faut demander pour un jeu.
+@derive(Eq, Show)
+pub struct MetadataRequest {
+    pub game: tdj.GameId
+    pub launcher: tdj.Launcher
+    pub external_id: str
+}
+
+/// Une jaquette enregistrée dans le dossier `covers`.
+@derive(Eq, Show)
+pub struct SavedCover {
+    pub file: str
+    /// Sa teinte (#115) ; `None` pour une jaquette neutre.
+    pub tint: Option<tdj.CoverTint>
+}
+
+/// Ce qu'une source a répondu sur un jeu qu'elle connaît : nom et jaquette peuvent manquer.
+/// Jamais redemandé (SC-008).
+@derive(Eq, Show)
+pub struct MetadataOutcome { pub official_name: Option<str>, pub cover: Option<SavedCover> }
+
+@derive(sql.Row)
+priv struct RequestRow { game: i64, launcher: str, external_id: str }
+
+/// Le prochain jeu à demander à l'un des `launchers` : ni fusionné ni en attente de
+/// suppression, jamais demandé, ou dont la dernière tentative a échoué il y a plus d'un
+/// jour. Le plus ancien d'abord ; pour un jeu connu de plusieurs, le premier de `launchers`
+/// qui n'a pas dit ignorer le jeu.
+pub fn next_metadata_request(launchers: [tdj.Launcher], now: tdj.Timestamp) -> Option<MetadataRequest> needs { sql.Db } fails { sql.Error } {
+    let names = std.json.encode([l.as_str() for l in launchers])
+    // Une tentative datée du futur : l'horloge a reculé depuis, on ne l'attend pas.
+    let found: Option<RequestRow> = sql"""
+        SELECT g.id AS game, s.launcher AS launcher, s.external_id AS external_id
+        FROM game g
+        JOIN game_source s ON s.game_id = g.id
+        JOIN json_each($names) wanted ON wanted.value = s.launcher
+        LEFT JOIN game_metadata md ON md.game_id = g.id
+        WHERE g.merged_into IS NULL AND g.purge_after IS NULL AND s.metadata_unknown = 0
+          AND (md.game_id IS NULL
+               OR (md.status = 'failed'
+                   AND (md.last_attempt_at <= ${now.ms - RETRY_AFTER_MS} OR md.last_attempt_at > ${now.ms})))
+        ORDER BY g.id, wanted.key
+        LIMIT 1
+    """.query_opt()?
+    let .Some(row) = found else { return .None }
+    let .Some(launcher) = tdj.Launcher.parse(row.launcher) else { fail .Decode }
+    .Some(.{ game: .{ id: row.game }, launcher, external_id: row.external_id })
+}
+
+/// À noter avant la requête, comme un échec : un agent arrêté pendant qu'elle part ne la
+/// refait pas avant un jour.
+pub fn note_metadata_attempt(game: tdj.GameId, now: tdj.Timestamp) needs { sql.Db } fails { sql.Error } {
+    let _ = sql.tx_write { tx =>
+        tx.exec(sql"""
+            INSERT INTO game_metadata (game_id, status, last_attempt_at) VALUES (${game.id}, 'failed', ${now.ms})
+            ON CONFLICT (game_id) DO UPDATE SET status = 'failed', last_attempt_at = excluded.last_attempt_at
+        """)?
+    }?
+}
+
+/// Range la réponse d'une source qui connaît le jeu. Rend `false` si le jeu a disparu
+/// entre-temps.
+pub fn set_metadata(game: tdj.GameId, outcome: MetadataOutcome, now: tdj.Timestamp) -> bool needs { sql.Db } fails { sql.Error } {
+    let file: Option<str> = .None
+    let tint = TintColumns { hue: .None, chroma: .None }
+    if outcome.cover is .Some(cover) {
+        file = .Some(cover.file.clone())
+        tint = .of(cover.tint)
+    }
+    let changed = sql.tx_write { tx =>
+        tx.exec(sql"""
+            INSERT INTO game_metadata (game_id, official_name, cover_file, cover_hue, cover_chroma, status, last_attempt_at)
+            SELECT id, ${outcome.official_name}, $file, ${tint.hue}, ${tint.chroma}, 'fetched', ${now.ms}
+            FROM game WHERE id = ${game.id}
+            ON CONFLICT (game_id) DO UPDATE
+                SET official_name = excluded.official_name, cover_file = excluded.cover_file,
+                    cover_hue = excluded.cover_hue, cover_chroma = excluded.cover_chroma,
+                    status = excluded.status, last_attempt_at = excluded.last_attempt_at
+        """)?
+    }?
+    changed > 0
+}
+
+/// La source de `request` ne connaît pas le jeu : elle n'est plus jamais demandée (SC-008).
+/// La tentative notée est retirée : le jeu est demandé aussitôt à sa source suivante, s'il
+/// en a une, ou plus tard à une source qui s'y rattache. Rend `false` si le jeu a disparu
+/// entre-temps.
+pub fn set_unknown(request: MetadataRequest) -> bool needs { sql.Db } fails { sql.Error } {
+    let marked = sql.tx_write { tx =>
+        let _ = tx.exec(sql"DELETE FROM game_metadata WHERE game_id = ${request.game.id} AND status = 'failed'")?
+        tx.exec(sql"""
+            UPDATE game_source SET metadata_unknown = 1
+            WHERE game_id = ${request.game.id} AND launcher = ${request.launcher.as_str()}
+              AND external_id = ${request.external_id}
+        """)?
+    }?
+    marked > 0
+}
+
+/// Les jaquettes enregistrées par une version d'avant #115, dont la teinte reste à lire,
+/// par nom de fichier.
+pub fn untinted_covers() -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    sql.column(sql"SELECT cover_file FROM game_metadata WHERE cover_file IS NOT NULL AND cover_chroma IS NULL ORDER BY game_id")?
+}
+
+/// Range la teinte de la jaquette `file`. Sans effet si la base ne la cite plus : le jeu a
+/// disparu ou changé de jaquette entre-temps.
+pub fn set_cover_tint(file: str, tint: Option<tdj.CoverTint>) needs { sql.Db } fails { sql.Error } {
+    let columns = TintColumns.of(tint)
+    let _ = sql.tx_write { tx =>
+        tx.exec(sql"UPDATE game_metadata SET cover_hue = ${columns.hue}, cover_chroma = ${columns.chroma} WHERE cover_file = $file")?
+    }?
+}
+
+/// `cover_hue` et `cover_chroma`. Les deux sont nulles tant que la teinte n'est pas lue ;
+/// une jaquette neutre a une chroma nulle et pas de teinte.
+@derive(Copy)
+priv struct TintColumns { hue: Option<f64>, chroma: Option<f64> }
+
+priv fn TintColumns.of(tint: Option<tdj.CoverTint>) -> TintColumns {
+    if tint is .Some(t) { .{ hue: .Some(t.hue), chroma: .Some(t.chroma) } } else { .{ hue: .None, chroma: .Some(0.0) } }
+}
+
+/// Les fichiers de jaquette que la base cite encore.
+pub fn cover_files() -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    sql.column(sql"SELECT cover_file FROM game_metadata WHERE cover_file IS NOT NULL")?
+}
+
+@derive(sql.Row)
+priv struct CoverRow { game: i64, file: str, hue: Option<f64>, chroma: Option<f64> }
+
+/// La jaquette de chaque jeu qui en a une, sous son identifiant et sous celui de chaque jeu
+/// fusionné dans le sien : un jeu fusionné montre la jaquette du jeu qui l'a absorbé.
+pub fn covers() -> Vec<tdj.Cover> needs { sql.Db } fails { sql.Error } {
+    let found: Vec<CoverRow> = rows(sql"""
+        SELECT g.id AS game, md.cover_file AS file, md.cover_hue AS hue, md.cover_chroma AS chroma
+        FROM game g JOIN game_metadata md ON md.game_id = COALESCE(g.merged_into, g.id)
+        WHERE md.cover_file IS NOT NULL
+    """)?
+    [
+        tdj.Cover {
+            game: .{ id: row.game }
+            file: row.file
+            tint: if row.hue is .Some(hue) && row.chroma is .Some(chroma) { .Some(.{ hue, chroma }) } else { .None }
+        } for row in move found
+    ]
+}

@@ -1,0 +1,270 @@
+/// « Programmes non reconnus » (FR-021) et « Programmes écartés » (FR-024).
+///
+/// Une décision s'applique tout de suite, sans fenêtre de confirmation : la ligne part au
+/// clic. La réponse arrivée, l'écran reprend ce que dit la base, et son message aussi : une
+/// demande qui n'a pas été écrite ramène sa ligne et le dit, et un message qui ne dit plus
+/// vrai se retire.
+namespace tdj.ui.logic
+
+/// Ce que l'utilisateur décide d'un programme non reconnu. Seul « Ce n'est pas un jeu » se
+/// défait (contracts/ipc.md : `mark_game` ne rend pas de jeton).
+@derive(Copy, Eq, Show)
+pub enum Decision { Game, NotGame }
+
+/// Les boutons d'une ligne, dans l'ordre.
+pub const DECISIONS: [Decision; 2] = [.Game, .NotGame]
+
+pub fn Texts.decision(t: Texts, decision: Decision) -> str {
+    match decision {
+        .Game => t.program_is_game()
+        .NotGame => t.program_not_game()
+    }
+}
+
+/// Le libellé lu : le bouton et le programme qu'il décide.
+pub fn Texts.decision_aria(t: Texts, decision: Decision, name: str) -> str {
+    match decision {
+        .Game => t.program_is_game_aria(name)
+        .NotGame => t.program_not_game_aria(name)
+    }
+}
+
+/// Sous le nom du programme : le temps observé, puis depuis quand et combien de fois.
+pub fn Texts.program_details(t: Texts, program: tdj.UnrecognizedProgram, today: tdj.Day) -> Vec<str> {
+    [t.program_observed(t.duration(program.observed_ms)), t.program_seen(program.sightings, program.first_seen, today)]
+}
+
+@derive(Eq, Show)
+pub struct Unrecognized {
+    reading: Reading
+    version: u64 = 0
+    rows: Rows<tdj.ProgramId>
+    speaker: Speaker
+}
+
+pub fn Unrecognized.new(texts: Texts) -> Unrecognized {
+    .{ reading: Reading.new(), rows: Rows.new(), speaker: Speaker.new(.Programs, texts) }
+}
+
+/// À appeler à l'ouverture et à chaque événement du flux, même l'écran caché : le message
+/// d'une décision lui survit.
+pub fn Unrecognized.ask(mut u: Unrecognized, version: u64) -> Option<Ask> {
+    u.version = version
+    u.reading.ask(.Unrecognized, version)
+}
+
+pub fn Unrecognized.receive(mut u: Unrecognized, move read: Reread) -> Vec<Notice> {
+    if u.reading.receive(read.ask, read.answer) { u.adopted() } else { [] }
+}
+
+/// Les lignes affichées, de la première vue à la dernière.
+pub fn Unrecognized.programs(u: Unrecognized) -> Vec<tdj.UnrecognizedProgram> {
+    if u.reading.answer() is .Some(.Unrecognized { programs }) {
+        [p.clone() for p in programs if u.rows.shows(p.id)]
+    } else {
+        []
+    }
+}
+
+fn Unrecognized.adopted(mut u: Unrecognized) -> Vec<Notice> {
+    if u.reading.answer() is .Some(.Unrecognized { programs }) { u.rows.set([p.id for p in programs]) }
+    u.speaker.refresh(u.rows)
+}
+
+/// La ligne part, et le focus va au même bouton de la suivante, ou de la précédente si
+/// c'était la dernière ; la liste vidée, au lien de retour. Un double clic ne décide qu'un
+/// programme.
+pub fn Unrecognized.decide(mut u: Unrecognized, program: tdj.ProgramId, decision: Decision) -> Reaction {
+    let .Some(found) = u.programs().find({ p => p.id == program }) else { return .{} }
+    let .Now { next } = u.rows.take(program) else { return .{} }
+    let named: Named<tdj.ProgramId> = .{ id: program, name: found.name.clone() }
+    .{
+        order: .Some(.Decide { program: named, decision, ask: u.page() })
+        focus: .Some(.{ spot: decision_or_back(next, decision) })
+    }
+}
+
+fn decision_or_back(row: Option<tdj.ProgramId>, decision: Decision) -> Spot {
+    if row is .Some(program) { .Decision { program, decision } } else { .Back }
+}
+
+fn Unrecognized.page(u: Unrecognized) -> Ask { .{ query: .Unrecognized, version: u.version } }
+
+@derive(Eq, Show)
+pub struct Decided {
+    pub program: Named<tdj.ProgramId>
+    pub decision: Decision
+    pub outcome: Option<tdj.Outcome>
+    pub page: Reread
+    /// Ce que la base retient de lui ; `None` si elle est illisible, ou s'il n'y est plus.
+    pub state: Option<tdj.ProgramState>
+}
+
+fn decide(move program: Named<tdj.ProgramId>, decision: Decision, ask: Ask) -> Decided needs { Agent } {
+    let outcome = Agent.send(match decision {
+        .Game => .MarkGame { request_id: 1, program_id: program.id, game_id: .None }
+        .NotGame => .MarkNotGame { request_id: 1, target: tdj.NotGameTarget.of(.Program(program.id)) }
+    })
+    let page = ask.reread()
+    let state: Option<tdj.ProgramState> =
+        if Agent.read(.Program { program: program.id }) is .Some(.Program { state }) { state } else { .None }
+    .{ program, decision, outcome, page, state }
+}
+
+/// `None` si la liste n'a pas pu être lue.
+fn lists_program(read: Option<tdj.Answer>, program: tdj.ProgramId) -> Option<bool> {
+    match read {
+        .Some(.Unrecognized { programs }) => .Some(programs.any { p => p.id == program })
+        .Some(.Dismissed { programs }) => .Some(programs.any { p => p.id == program })
+        _ => .None
+    }
+}
+
+pub fn Unrecognized.decided(mut u: Unrecognized, move d: Decided, now: tdj.Timestamp) -> Vec<Notice> {
+    let program = d.program.clone()
+    u.rows.answered(program.id)
+    let notices: Vec<Notice> = []
+    if d.page.answer is .Some(answer) {
+        u.reading.adopt(d.page.ask, answer.clone())
+        notices.append_move(u.adopted())
+    }
+    notices.append_move(match (lists_program(d.page.answer, program.id), d.state, d.outcome) {
+        // Toujours dans la liste : la décision n'a pas été écrite, quoi qu'ait répondu l'agent.
+        (.Some(true), _, _) => u.speaker.tell(.DecisionRefused(program))
+        // Sinon, la base dit ce qu'elle retient, même si ce n'est pas ce qui était demandé.
+        (_, .Some(.Game), _) => u.speaker.tell(.ProgramIsGame(program))
+        (_, _, .Some(.Done { undo: .Some(token) })) => {
+            let offer: Reversible = .{ change: .ProgramDismissed { program }, reverse: .Token(token.token.clone()), until: token.until }
+            u.speaker.offer(move offer, now, u.rows)
+        }
+        (_, .Some(.Dismissed), _) => u.speaker.tell(.Done(.ProgramDismissed { program }))
+        // La base illisible : la réponse seule dit un succès ou un refus.
+        (.None, .None, .Some(.Done { .. })) => u.speaker.tell(decided_text(program, d.decision))
+        (.None, .None, .Some(.Failed { .. })) => u.speaker.tell(.DecisionRefused(program))
+        _ => []
+    })
+    notices
+}
+
+fn decided_text(program: Named<tdj.ProgramId>, decision: Decision) -> Told {
+    match decision {
+        .Game => .ProgramIsGame(program.clone())
+        .NotGame => .Done(.ProgramDismissed { program: program.clone() })
+    }
+}
+
+pub fn Unrecognized.event(mut u: Unrecognized, event: MessageEvent, now: tdj.Timestamp) -> Reaction {
+    let (offers, notices) = u.speaker.event(event, u.rows)
+    if offers.is_empty() { return .{ notices } }
+    .{ notices, order: .Some(.Undo(.{ subject: .Programs, offers, at: now, page: .Some(u.page()) })) }
+}
+
+/// Quand rappeler `expire`.
+pub fn Unrecognized.next_expiry(u: Unrecognized) -> Option<tdj.Timestamp> { u.speaker.next_expiry() }
+
+pub fn Unrecognized.expire(mut u: Unrecognized, now: tdj.Timestamp) -> Vec<Notice> { u.speaker.expire(now, u.rows) }
+
+/// Les réponses de « Annuler » : le focus va à la première ligne rendue. L'écran caché, il
+/// reste où il est.
+pub fn Unrecognized.undone(mut u: Unrecognized, move undone: Undone) -> Reaction {
+    let notices: Vec<Notice> = []
+    if undone.page is .Some(page) && page.answer is .Some(answer) {
+        u.reading.adopt(page.ask, answer.clone())
+        notices.append_move(u.adopted())
+    }
+    if !undone.still.is_empty() { notices.append_move(u.speaker.tell(.NotUndone(undone.still.clone()))) }
+    let first = u.rows.visible().find({ row => undone.back.any { change => names_program(change, row) } })
+    let focus: Focus = if first is .Some(_) {
+        .{ spot: decision_or_back(first, .NotGame), moved: .IfLostOrInList }
+    } else {
+        .{ spot: .Back, moved: .IfLost }
+    }
+    .{ notices, focus: .Some(focus) }
+}
+
+fn names_program(change: Change, program: tdj.ProgramId) -> bool {
+    if change is .ProgramDismissed { program: named } { named.id == program } else { false }
+}
+
+/// Rien ne s'y défait : l'agent rend le programme aux non reconnus, où il paraîtra à son
+/// prochain lancement.
+@derive(Eq, Show)
+pub struct Dismissed {
+    reading: Reading
+    version: u64 = 0
+    rows: Rows<tdj.ProgramId>
+    speaker: Speaker
+}
+
+pub fn Dismissed.new(texts: Texts) -> Dismissed {
+    .{ reading: Reading.new(), rows: Rows.new(), speaker: Speaker.new(.Dismissed, texts) }
+}
+
+/// Voir `Unrecognized.ask`.
+pub fn Dismissed.ask(mut d: Dismissed, version: u64) -> Option<Ask> {
+    d.version = version
+    d.reading.ask(.Dismissed, version)
+}
+
+pub fn Dismissed.receive(mut d: Dismissed, move read: Reread) -> Vec<Notice> {
+    if d.reading.receive(read.ask, read.answer) { d.adopted() } else { [] }
+}
+
+/// Les lignes affichées, par nom.
+pub fn Dismissed.programs(d: Dismissed) -> Vec<tdj.DismissedProgram> {
+    if d.reading.answer() is .Some(.Dismissed { programs }) {
+        [p.clone() for p in programs if d.rows.shows(p.id)]
+    } else {
+        []
+    }
+}
+
+fn Dismissed.adopted(mut d: Dismissed) -> Vec<Notice> {
+    if d.reading.answer() is .Some(.Dismissed { programs }) { d.rows.set([p.id for p in programs]) }
+    d.speaker.refresh(d.rows)
+}
+
+/// « Proposer de nouveau ». Le focus suit la liste comme dans `Unrecognized.decide`.
+pub fn Dismissed.restore(mut d: Dismissed, program: tdj.ProgramId) -> Reaction {
+    let .Some(found) = d.programs().find({ p => p.id == program }) else { return .{} }
+    let .Now { next } = d.rows.take(program) else { return .{} }
+    let named: Named<tdj.ProgramId> = .{ id: program, name: found.name.clone() }
+    .{
+        order: .Some(.Restore { program: named, ask: .{ query: .Dismissed, version: d.version } })
+        focus: .Some(.{ spot: if next is .Some(row) { .Restore(row) } else { .Back } })
+    }
+}
+
+@derive(Eq, Show)
+pub struct RestoreAnswer {
+    pub program: Named<tdj.ProgramId>
+    pub is_done: bool
+    pub page: Reread
+}
+
+fn restore(move program: Named<tdj.ProgramId>, ask: Ask) -> RestoreAnswer needs { Agent } {
+    let is_done = Agent.send(.RestoreDismissed { request_id: 1, program_id: program.id }) is .Some(.Done { .. })
+    .{ program, is_done, page: ask.reread() }
+}
+
+pub fn Dismissed.restored(mut d: Dismissed, move r: RestoreAnswer) -> Vec<Notice> {
+    d.rows.answered(r.program.id)
+    let notices: Vec<Notice> = []
+    if r.page.answer is .Some(answer) {
+        d.reading.adopt(r.page.ask, answer.clone())
+        notices.append_move(d.adopted())
+    }
+    match lists_program(r.page.answer, r.program.id) {
+        .Some(true) => notices.append_move(d.speaker.tell(.RestoreRefused(r.program.clone())))
+        // Sorti de la liste, même sans réponse : seul « Proposer de nouveau » l'en retire.
+        .Some(false) => notices.append_move(d.speaker.tell(.Restored(r.program.clone())))
+        // La base illisible : la réponse seule dit un succès.
+        .None => if r.is_done { notices.append_move(d.speaker.tell(.Restored(r.program.clone()))) }
+    }
+    notices
+}
+
+pub fn Dismissed.event(mut d: Dismissed, event: MessageEvent) -> Vec<Notice> {
+    let (_, notices) = d.speaker.event(event, d.rows)
+    notices
+}

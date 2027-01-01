@@ -1,0 +1,9 @@
+namespace tdj.platform
+
+// Un autre programme peut refuser la fermeture de la session : Windows l'annonce par un zéro.
+test "only a confirmed end of the windows session stops the agent" {
+    assert ends_session(WM_ENDSESSION, 1)
+    assert !ends_session(WM_ENDSESSION, 0)
+    // `WM_QUERYENDSESSION`.
+    assert !ends_session(0x11, 1)
+}

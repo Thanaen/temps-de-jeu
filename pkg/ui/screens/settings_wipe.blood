@@ -1,0 +1,51 @@
+/// La fenêtre de confirmation de « Tout effacer… » (FR-026, design-system.md, « Fenêtre de
+/// confirmation »), la seule de l'app : l'effacement ne se défait pas.
+///
+/// Son voile couvre la fenêtre et prend ses entrées : Tab tourne entre les deux boutons, et
+/// Ctrl+Z et Ctrl+F n'atteignent rien derrière.
+namespace tdj.ui.settings
+
+const DIALOG: str = "wipe"
+const DIALOG_MAX_WIDTH: f32 = 420.0
+
+fn dialog_button(key: str) -> ui.Id { tdj.ui.kit.id_of(["root", DIALOG, "middle", "panel", "buttons"]).child(key) }
+
+pub fn draw_above(m: Model, cx: tdj.ui.Context, k: tdj.ui.kit.Kit, mut v: ui.View<tdj.ui.Msg>) {
+    if m.settings.wipe() != .Asking { return }
+    let t = cx.texts
+    let veil = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(veil_in_linear_light(k.colors.veil)), pad: ui.Insets.zero() })
+    v.stack(DIALOG, ui.Box { h: .Fill, style: veil }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Settings(.CancelWipe))
+        v.col("outside", ui.Box.fill()) { mut v =>
+            v.on_click(.Settings(.CancelWipe))
+            v.decorative()
+        }
+        tdj.ui.kit.pointer_only(mut v)
+        v.row("middle", ui.Box { h: .Fill, pad: ui.Insets.all(tdj.ui.theme.S6), align: .Center, justify: .Center }) { mut v =>
+            let pad = ui.Insets { top: tdj.ui.theme.S5 + 1.0, ..ui.Insets.all(tdj.ui.theme.S6 + 1.0) }
+            let panel = v.style(ui.Style { overlay: true, blocks_input: true, ..tdj.ui.kit.panel_style(k.colors, tdj.ui.theme.RADIUS_LG, pad) })
+            v.col("panel", ui.Box { max_w: DIALOG_MAX_WIDTH, gap: tdj.ui.theme.S5, style: panel }) { mut v =>
+                v.describe_dialog()
+                v.describe_label(t.wipe_title())
+                v.describe(0, "${t.wipe_what()} ${t.wipe_kept()} ${t.wipe_final()}")
+                v.col("words", ui.Box { gap: tdj.ui.theme.S2 }) { mut v =>
+                    let title = tdj.ui.kit.leaded(tdj.ui.kit.font(tdj.ui.theme.TYPE_LEAD, .Semibold), 1.3)
+                    let words = tdj.ui.kit.leaded(tdj.ui.kit.font(tdj.ui.theme.TYPE_SMALL), 1.5)
+                    let last = tdj.ui.kit.leaded(tdj.ui.kit.font(tdj.ui.theme.TYPE_SMALL, .Medium), 1.5)
+                    tdj.ui.kit.text(mut v, "title", t.wipe_title(), title, k.colors.text_primary)
+                    tdj.ui.kit.text(mut v, "what", t.wipe_what(), words, k.colors.text_secondary)
+                    tdj.ui.kit.text(mut v, "kept", t.wipe_kept(), words, k.colors.text_secondary)
+                    tdj.ui.kit.text(mut v, "final", t.wipe_final(), last, k.colors.text_primary)
+                }
+                v.row("buttons", ui.Box { gap: tdj.ui.theme.S2, justify: .End }) { mut v =>
+                    tdj.ui.kit.button(mut v, k, "cancel", .{ label: t.wipe_cancel() }, .Settings(.CancelWipe))
+                    tdj.ui.kit.button(mut v, k, "confirm", .{ label: t.wipe_confirm(), look: .Danger }, .Settings(.ConfirmWipe))
+                }
+            }
+        }
+    }
+}
+
+/// Le moteur mélange en lumière linéaire, où un voile de 40 % n'en assombrit que 20 : cette
+/// opacité rend celui de la maquette.
+fn veil_in_linear_light(veil: ui.Color) -> ui.Color { ui.Color { a: 1.0 - std.f32.pow(1.0 - veil.a, 2.2), ..veil } }

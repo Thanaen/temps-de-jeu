@@ -1,0 +1,428 @@
+/// L'agent des tests, avec sa base en mémoire, et la fenêtre qui lui parle : ce que
+/// l'interface fait d'un clic, d'une réponse et du temps qui passe, sans rien dessiner.
+namespace tdj.ui.logic
+
+const ASTERIE: tdj.GameId = .{ id: 1 }
+const ORBITE: tdj.GameId = .{ id: 2 }
+const COEUR: tdj.GameId = .{ id: 3 }
+
+const TERRA: tdj.ProgramId = .{ id: 1 }
+const BLENDER: tdj.ProgramId = .{ id: 2 }
+
+/// Ce que l'agent fait des commandes.
+@derive(Copy, Eq)
+enum Answering {
+    Apply
+    /// Il les écrit, mais sa réponse se perd.
+    ApplyUnanswered
+    /// Il les écrit, puis la base devient illisible.
+    ApplyThenUnreadable
+    Refuse
+    /// Il les refuse, et la base devient illisible.
+    RefuseThenUnreadable
+    /// Il ne répond pas, sans rien écrire.
+    Silent
+}
+
+@derive(Eq)
+struct FakeGame { id: tdj.GameId, name: str, into: Option<tdj.GameId> = .None, is_erased: bool = false }
+
+/// La plus récente a le plus grand numéro.
+@derive(Copy, Eq)
+struct FakeSession { id: tdj.SessionId, game: tdj.GameId, is_erased: bool = false, is_open: bool = false }
+
+@derive(Copy, Eq)
+enum Place {
+    Waiting
+    Game
+    /// Écarté ; dans la liste des écartés une fois `until` passé.
+    Away { until: tdj.Timestamp }
+    /// De nouveau proposé à son prochain lancement.
+    Restored
+}
+
+@derive(Eq)
+struct FakeProgram { id: tdj.ProgramId, name: str, place: Place = .Waiting }
+
+@derive(Copy, Eq)
+enum Erased { Session(tdj.SessionId), Game(tdj.GameId), Program(tdj.ProgramId) }
+
+struct Base {
+    games: Vec<FakeGame> = []
+    sessions: Vec<FakeSession> = []
+    programs: Vec<FakeProgram> = []
+    internet: bool = true
+    export: Vec<tdj.ExportFile> = []
+    is_readable: bool = true
+    now: tdj.Timestamp = .{ ms: 0 }
+    erased: Vec<(Erased, tdj.Timestamp)> = []
+    answering: Answering = .Apply
+    /// Par sorte de commande (`what`), à la place de `answering`.
+    by_kind: Vec<(str, Answering)> = []
+    asked: Vec<tdj.UiMessage> = []
+}
+
+/// Trois jeux ; Astérie a trois sessions : 11, 12 et 14.
+fn three_games() -> Base {
+    .{
+        games: [.{ id: ASTERIE, name: "Astérie" }, .{ id: ORBITE, name: "Orbite basse" }, .{ id: COEUR, name: "Cœur de pierre" }]
+        sessions: [
+            fake_session(10, COEUR), fake_session(11, ASTERIE), fake_session(12, ASTERIE), fake_session(13, ORBITE)
+            fake_session(14, ASTERIE)
+        ]
+    }
+}
+
+fn fake_session(id: i64, game: tdj.GameId) -> FakeSession { .{ id: .{ id }, game } }
+
+/// Deux programmes non reconnus.
+fn two_programs() -> Base {
+    .{ programs: [.{ id: TERRA, name: "TerraNova.x86_64" }, .{ id: BLENDER, name: "blender.exe" }] }
+}
+
+fn Base.shows(b: Base, id: tdj.GameId) -> bool { b.games.any { g => g.id == id && g.into is .None && !g.is_erased } }
+
+fn Base.detail(b: Base, id: tdj.GameId) -> Option<tdj.GameDetail> {
+    if !b.shows(id) { return .None }
+    let game = b.games.find({ g => g.id == id })?
+    let sessions: Vec<tdj.GameSession> = [s.read() for s in b.sessions if !s.is_erased && b.counts(s.game, id)]
+    sessions.sort_by_key { s => -s.id.id }
+    .Some(.{
+        id, name: game.name.clone(), launchers: [], active_ms: 0, launched_ms: 0, before_tracking: [], days: []
+        sessions, friends: [], absorbed: [.{ id: g.id, name: g.name.clone() } for g in b.games if g.into == .Some(id)]
+        has_programs: true, has_other_game: true
+    })
+}
+
+fn Base.counts(b: Base, origin: tdj.GameId, game: tdj.GameId) -> bool {
+    origin == game || b.games.any { g => g.id == origin && g.into == .Some(game) }
+}
+
+fn FakeSession.read(s: FakeSession) -> tdj.GameSession {
+    .{
+        id: s.id, started_at: .{ ms: s.id.id }, started: at(20, 0), ended: at(21, 0), active_ms: minutes(60)
+        launched_ms: minutes(60), is_open: s.is_open, friends: .None
+    }
+}
+
+fn Base.read(b: Base, query: tdj.Query) -> Option<tdj.Answer> {
+    if !b.is_readable { return .None }
+    match query {
+        .Game { game } => .Some(.Game { detail: b.detail(game) })
+        .Unrecognized => .Some(.Unrecognized { programs: [p.waiting() for p in b.programs if p.place == .Waiting] })
+        .Dismissed => .Some(.Dismissed { programs: b.away() })
+        .Settings => .Some(.Settings { settings: .{
+            internet_access: b.internet, dismissed: b.away().len().to_u32(), has_data: !b.games.is_empty()
+            has_export: !b.games.is_empty()
+        } })
+        .Export { .. } => .Some(.Export { files: b.export.clone() })
+        .Program { program } => .Some(.Program { state: b.state_of(program) })
+        .Week { .. } | .History { .. } | .Library | .Covers => .None
+    }
+}
+
+fn FakeProgram.waiting(p: FakeProgram) -> tdj.UnrecognizedProgram {
+    .{ id: p.id, name: p.name.clone(), observed_ms: minutes(95), sightings: 2, first_seen: day(2026, 12, 1) }
+}
+
+fn Base.state_of(b: Base, program: tdj.ProgramId) -> Option<tdj.ProgramState> {
+    .Some(match b.programs.find({ p => p.id == program })?.place {
+        .Waiting | .Restored => .Unrecognized
+        .Game => .Game
+        .Away { .. } => .Dismissed
+    })
+}
+
+/// Par nom, le délai d'annulation passé.
+fn Base.away(b: Base) -> Vec<tdj.DismissedProgram> {
+    let away: Vec<tdj.DismissedProgram> = [.{ id: p.id, name: p.name.clone() } for p in b.programs if p.place is .Away { until } && until <= b.now]
+    away.sort_by_key { p => tdj.sort_key(p.name) }
+    away
+}
+
+fn Base.handle(mut b: Base, message: tdj.UiMessage) -> Option<tdj.Outcome> {
+    b.asked.push(message.clone())
+    let how = b.answering
+    for (kind, answering) in b.by_kind { if kind == what(message) { how = answering } }
+    match how {
+        .Apply => .Some(b.write(message))
+        .ApplyUnanswered => {
+            let _ = b.write(message)
+            .None
+        }
+        .ApplyThenUnreadable => {
+            let outcome = b.write(message)
+            b.is_readable = false
+            .Some(outcome)
+        }
+        .Refuse => .Some(.Failed { code: .Internal })
+        .RefuseThenUnreadable => {
+            b.is_readable = false
+            .Some(.Failed { code: .Internal })
+        }
+        .Silent => .None
+    }
+}
+
+fn Base.write(mut b: Base, message: tdj.UiMessage) -> tdj.Outcome {
+    let is_done = match message {
+        .RenameGame { game_id, name, .. } => {
+            for i in 0..b.games.len() { if b.games[i].id == game_id { b.games[i].name = name.clone() } }
+            b.shows(game_id)
+        }
+        .MergeGames { source_id, target_id, .. } => {
+            let can = b.shows(source_id) && b.shows(target_id)
+            if can {
+                for i in 0..b.games.len() {
+                    if b.games[i].id == source_id || b.games[i].into == .Some(source_id) { b.games[i].into = .Some(target_id) }
+                }
+            }
+            can
+        }
+        .SplitGame { game_id, .. } => {
+            let can = b.games.any { g => g.id == game_id && !g.is_erased && g.into is .Some(_) }
+            if can { for i in 0..b.games.len() { if b.games[i].id == game_id { b.games[i].into = .None } } }
+            can
+        }
+        .DeleteSession { session_id, .. } => return b.erase(.Session(session_id))
+        .DeleteGame { game_id, .. } => return b.erase(.Game(game_id))
+        .MarkNotGame { target, .. } => match target.target() {
+            .Some(.Game(id)) => return b.erase(.Game(id))
+            .Some(.Program(id)) => return b.erase(.Program(id))
+            .None => false
+        }
+        .MarkGame { program_id, .. } => {
+            b.move_to(program_id, .Game)
+            true
+        }
+        .RestoreDismissed { program_id, .. } => {
+            b.move_to(program_id, .Restored)
+            true
+        }
+        .Undo { undo_token, .. } => b.undo(undo_token)
+        .SetSetting { key, value, .. } => {
+            if tdj.Setting.parse(key, value) is .Some(.InternetAccess(on)) { b.internet = on }
+            true
+        }
+        .WipeAll { .. } => {
+            b.games = []
+            b.sessions = []
+            b.programs = []
+            true
+        }
+        .InstallUpdate { .. } => true
+        .Hello { .. } | .Read { .. } | .RefreshMetadata { .. } | .Quit { .. } => false
+    }
+    if is_done { .Done { undo: .None } } else { .Failed { code: .Invalid } }
+}
+
+fn Base.erase(mut b: Base, target: Erased) -> tdj.Outcome {
+    let until = tdj.purge_deadline(b.now)
+    b.set_erased(target, true, until)
+    b.erased.push((target, until))
+    .Done { undo: .Some(.{ token: "u-${b.erased.len()}", until }) }
+}
+
+fn Base.set_erased(mut b: Base, target: Erased, is_erased: bool, until: tdj.Timestamp) {
+    match target {
+        .Session(id) => for i in 0..b.sessions.len() { if b.sessions[i].id == id { b.sessions[i].is_erased = is_erased } }
+        .Game(id) => for i in 0..b.games.len() {
+            if b.games[i].id == id || b.games[i].into == .Some(id) { b.games[i].is_erased = is_erased }
+        }
+        .Program(id) => b.move_to(id, if is_erased { .Away { until } } else { .Waiting })
+    }
+}
+
+/// Un jeton vaut jusqu'à son échéance.
+fn Base.undo(mut b: Base, token: str) -> bool {
+    for i in 0..b.erased.len() {
+        let (target, until) = b.erased[i]
+        if token == "u-${i + 1}" && b.now < until {
+            b.set_erased(target, false, until)
+            return true
+        }
+    }
+    false
+}
+
+fn Base.move_to(mut b: Base, program: tdj.ProgramId, place: Place) {
+    for i in 0..b.programs.len() { if b.programs[i].id == program { b.programs[i].place = place } }
+}
+
+/// Ce qu'un test dit à l'agent, et lui demande.
+service Script {
+    fn answer(how: Answering)
+    fn answer_to(kind: str, how: Answering)
+    fn asked() -> Vec<tdj.UiMessage>
+    /// Une écriture que l'interface n'a pas demandée, ou dont elle n'a rien su.
+    fn write(message: tdj.UiMessage)
+    fn set_now(now: tdj.Timestamp)
+}
+
+fn held_base(start: Base) -> Mutex<Base> { Mutex.new(start.clone()) }
+
+layer TestAgent(move start: Base): Agent, Script {
+    let base: Mutex<Base> = held_base(start)
+
+    fn read(query: tdj.Query) -> Option<tdj.Answer> { base.with { mut b => b.read(query) } }
+    fn send(message: tdj.UiMessage) -> Option<tdj.Outcome> { base.with { mut b => b.handle(message) } }
+
+    fn answer(how: Answering) { base.with { mut b => b.answering = how } }
+    fn answer_to(kind: str, how: Answering) { base.with { mut b => b.by_kind.push((kind.clone(), how)) } }
+    fn asked() -> Vec<tdj.UiMessage> { base.with { mut b => b.asked.clone() } }
+    fn write(message: tdj.UiMessage) { base.with { mut b => { let _ = b.write(message) } } }
+    fn set_now(now: tdj.Timestamp) { base.with { mut b => b.now = now } }
+}
+
+/// La fenêtre : ce que `tdj.ui` fait des réponses des écrans.
+struct Window {
+    screen: Screen = .Tab(.Games)
+    sheet: GameSheet
+    unrecognized: Unrecognized
+    dismissed: Dismissed
+    settings: Settings
+    area: MessageArea
+    now_ms: i64 = 0
+    version: u64 = 0
+    /// Le dernier focus demandé.
+    focus: Option<Focus> = .None
+    /// Les commandes attendent `answer_held` : un agent lent.
+    is_holding: bool = false
+    held: Vec<Order> = []
+}
+
+const EXIT_MS: i64 = 120
+
+fn Window.open(screen: Screen) -> Window needs { Agent } {
+    let w: Window = .{
+        sheet: GameSheet.new(FR), unrecognized: Unrecognized.new(FR), dismissed: Dismissed.new(FR), settings: Settings.new(FR)
+        area: MessageArea.new(EXIT_MS, true)
+    }
+    w.show(screen)
+    w
+}
+
+/// La fiche d'Astérie, ouverte depuis Jeux.
+fn asterie_sheet() -> Window needs { Agent } { Window.open(.Game { game: ASTERIE, back: .Games }) }
+
+fn Window.show(mut w: Window, screen: Screen) needs { Agent } {
+    w.screen = screen
+    if screen is .Game { game, back } { w.sheet.show(game, back) } else { w.sheet.close() }
+    w.refresh()
+}
+
+/// Comme à `data_changed`.
+fn Window.refresh(mut w: Window) needs { Agent } {
+    w.version += 1
+    if w.sheet.ask(w.version) is .Some(ask) {
+        let reaction = w.sheet.receive(ask.reread())
+        if reaction.open is .Some(screen) { w.show(screen) }
+    }
+    if w.unrecognized.ask(w.version) is .Some(ask) { w.notices(w.unrecognized.receive(ask.reread())) }
+    if w.dismissed.ask(w.version) is .Some(ask) { w.notices(w.dismissed.receive(ask.reread())) }
+    if w.settings.ask(w.version) is .Some(ask) { w.notices(w.settings.receive(ask.reread())) }
+}
+
+fn Window.now(w: Window) -> tdj.Timestamp { .{ ms: w.now_ms } }
+
+fn Window.react(mut w: Window, move reaction: Reaction) needs { Agent, std.sys.Fs, std.sys.Stdio } {
+    if reaction.focus is .Some(focus) { w.focus = .Some(focus) }
+    if reaction.open is .Some(screen) { w.show(screen) }
+    w.notices(reaction.notices.clone())
+    if reaction.order is .Some(order) { w.send(order.clone()) }
+}
+
+/// Aucun de ces messages n'a de bouton pressé : rien à défaire.
+fn Window.notices(mut w: Window, move notices: Vec<Notice>) {
+    for notice in move notices {
+        for event in w.area.notice(move notice, w.now_ms) { w.notices(w.told(event).notices.clone()) }
+    }
+}
+
+/// L'écran du sujet apprend que son message est parti.
+fn Window.told(mut w: Window, event: MessageEvent) -> Reaction {
+    match event.subject() {
+        .Game => w.sheet.event(event, w.now())
+        .Programs => w.unrecognized.event(event, w.now())
+        .Dismissed => .{ notices: w.dismissed.event(event) }
+        .InternetAccess | .Export | .Wipe | .Update => .{}
+    }
+}
+
+fn Window.send(mut w: Window, move order: Order) needs { Agent, std.sys.Fs, std.sys.Stdio } {
+    if w.is_holding {
+        w.held.push(order)
+    } else {
+        w.receive(order.run())
+    }
+}
+
+/// L'agent traite la plus ancienne des commandes qui attendent.
+fn Window.answer_held(mut w: Window) needs { Agent, std.sys.Fs, std.sys.Stdio } {
+    let order = w.held.remove(0) ?? return
+    w.receive(order.run())
+}
+
+fn Window.receive(mut w: Window, move report: Report) needs { Agent, std.sys.Fs, std.sys.Stdio } {
+    match move report {
+        .Corrected(c) => w.react(w.sheet.corrected(move c, w.now()))
+        .Decided(d) => w.notices(w.unrecognized.decided(move d, w.now()))
+        .Restored(r) => w.notices(w.dismissed.restored(move r))
+        .Undone(u) => if u.subject == .Game { w.react(w.sheet.undone(move u)) } else { w.react(w.unrecognized.undone(move u)) }
+        .InternetAccessSet(page) => w.notices(w.settings.internet_answered(move page))
+        .Wiped { is_done, page } => w.notices(w.settings.wiped(is_done, move page))
+        .Exported(exported) => w.notices(w.settings.exported(exported))
+        .UpdateAsked { .. } => ()
+    }
+}
+
+/// Fait passer le temps, d'une échéance à la suivante.
+fn Window.wait(mut w: Window, ms: i64) needs { Agent, Script, std.sys.Fs, std.sys.Stdio } {
+    let end_ms = w.now_ms + ms
+    loop {
+        let due_ms = end_ms
+        if w.area.next_change() is .Some(change_ms) { due_ms = std.num.min(due_ms, change_ms) }
+        if w.sheet.next_expiry() is .Some(until) { due_ms = std.num.min(due_ms, until.ms) }
+        if w.unrecognized.next_expiry() is .Some(until) { due_ms = std.num.min(due_ms, until.ms) }
+        w.now_ms = due_ms
+        Script.set_now(w.now())
+        for event in w.area.tick(due_ms) { w.react(w.told(event)) }
+        w.notices(w.sheet.expire(w.now()))
+        w.notices(w.unrecognized.expire(w.now()))
+        if due_ms == end_ms { return }
+    }
+}
+
+/// « Annuler » ou « Tout annuler », pressé.
+fn Window.undo(mut w: Window) needs { Agent, std.sys.Fs, std.sys.Stdio } {
+    for event in w.area.undo(w.now_ms) { w.react(w.told(event)) }
+}
+
+/// Ce qui est affiché, l'espace insécable visible.
+fn Window.message(w: Window) -> str { if w.area.message() is .Some(m) { seen(m.text) } else { "" } }
+
+fn Window.button(w: Window) -> str {
+    if w.area.message() is .Some(m) && m.undo is .Some(scope) { FR.undo_scope(scope) } else { "" }
+}
+
+/// Les messages affichés pendant `ms`, dans l'ordre.
+fn Window.told_during(mut w: Window, ms: i64) -> Vec<str> needs { Agent, Script, std.sys.Fs, std.sys.Stdio } {
+    let told: Vec<str> = []
+    let last = ""
+    for _ in 0..ms / 250 {
+        let message = w.message()
+        if !message.is_empty() && message != last { told.push(message.clone()) }
+        last = message
+        w.wait(250)
+    }
+    told
+}
+
+/// Les sessions dont la ligne se montre, la plus récente en premier.
+fn Window.session_rows(w: Window) -> Vec<i64> {
+    if w.sheet.detail() is .Some(detail) { [s.id.id for s in detail.sessions if !w.sheet.hides(s.id)] } else { [] }
+}
+
+fn Window.waiting(w: Window) -> Vec<str> { [p.name.clone() for p in w.unrecognized.programs()] }
+
+fn Window.away(w: Window) -> Vec<str> { [p.name.clone() for p in w.dismissed.programs()] }

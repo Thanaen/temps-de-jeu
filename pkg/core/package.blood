@@ -1,0 +1,12 @@
+/// Cœur de Temps de Jeu : le vocabulaire partagé, la détection, le suivi et le
+/// protocole. Il ne dépend ni de l'interface ni du système : il se teste sans
+/// fenêtre et tourne sans elle (constitution, contraintes techniques).
+Package {
+    name: "tdj"
+    caps: []
+    test_caps: [.Clock, .Env, .Fs]
+    test_deps: [
+        Dep { name: "image", source: .Blood }
+        Dep { name: "toml", source: .Blood }
+    ]
+}

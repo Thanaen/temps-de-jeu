@@ -3,8 +3,7 @@
 # docs/perf/ouverture.md. Linux, avec Xvfb, xdotool, xwd et python3.
 #
 # Usage : scripts/bench-ouverture.sh BINAIRE BASE|vide MODE [EXÉCUTIONS]
-#   BASE  : base copiée dans un dossier de données neuf à chaque exécution
-#           (par exemple celle que garde `TDJ_BENCH_KEEP=1` avec bench-stats),
+#   BASE  : base copiée dans un dossier de données neuf à chaque exécution,
 #           son historique décalé pour finir aujourd'hui ; « vide » laisse
 #           l'agent la créer.
 #   MODE  : chaud : l'agent tourne déjà, comme après l'ouverture de session ;

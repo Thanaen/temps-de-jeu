@@ -1,0 +1,56 @@
+/// Ce que l'agent demande à macOS autour de son icône de la barre des menus. Sans effet sur
+/// les autres systèmes.
+namespace tdj.platform
+
+/// `NSActivityUserInitiatedAllowingIdleSystemSleep` : l'ordinateur peut se mettre en veille.
+const ACTIVE: u64 = 0x00EF_FFFF
+/// `NSStatusWindowLevel` : le niveau de la fenêtre qui porte l'icône.
+const STATUS_LEVEL: i64 = 25
+/// `NSEventModifierFlagControl`.
+const CONTROL_KEY: u64 = 0x4_0000
+
+/// Garde l'app hors de l'App Nap jusqu'à la fin du processus : sans fenêtre visible, macOS
+/// retarderait ses minuteries, et un sondage en retard passerait pour une mise en veille.
+pub fn prevent_app_nap(reason: str) needs { Native } {
+    if !(std.os.target() is .MacOs) { return }
+    let pool = Mac.pool_push()
+    defer Mac.pool_pop(pool)
+    let _ = Mac.retain(Mac.begin_activity(Mac.this_process(Mac.process_info_class()), ACTIVE, mac_string(reason)))
+}
+
+/// L'icône de l'app dans le repère de son écran : le popover s'y ouvre. `None` hors du fil
+/// principal ou sans icône.
+pub fn mac_tray_anchor() -> Option<Anchor> needs { Native } {
+    if !(std.os.target() is .MacOs) || !Mac.is_main_thread(Mac.thread_class()) { return .None }
+    let pool = Mac.pool_push()
+    defer Mac.pool_pop(pool)
+    let windows = Mac.windows(Mac.shared_app(Mac.app_class()))
+    for i in 0..Mac.count(windows) {
+        let window = Mac.at(windows, i)
+        if Mac.window_level(window) == STATUS_LEVEL { return anchor_of_window(window) }
+    }
+    .None
+}
+
+fn anchor_of_window(window: Obj) -> Option<Anchor> needs { Mac } {
+    if !(std.os.target() is .MacOs) { return .None }
+    let screen = Mac.screen(window)?
+    let display = Mac.number(Mac.value(Mac.device(screen), mac_string("NSScreenNumber"))?)
+    .Some(.OnDisplay { display, icon: from_top_left(Mac.frame(window), Mac.frame(screen)) })
+}
+
+/// VoiceOver presse l'icône sans clic : seul le menu natif lui répond.
+pub fn mac_voice_over_enabled() -> bool needs { Native } {
+    if !(std.os.target() is .MacOs) { return false }
+    let pool = Mac.pool_push()
+    defer Mac.pool_pop(pool)
+    Mac.voice_over(Mac.workspace(Mac.workspace_class()))
+}
+
+/// La touche Contrôle est enfoncée : le clic est un clic secondaire.
+pub fn mac_control_pressed() -> bool needs { Native } {
+    if !(std.os.target() is .MacOs) { return false }
+    let pool = Mac.pool_push()
+    defer Mac.pool_pop(pool)
+    Mac.modifiers(Mac.event_class()) & CONTROL_KEY != 0
+}

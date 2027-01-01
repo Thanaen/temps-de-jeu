@@ -1,0 +1,137 @@
+/// Chemins d'exécutables tels que les voient le classement et l'identité des
+/// programmes, lus une seule fois et comparés de la même façon partout.
+namespace tdj
+
+@derive(Copy, Eq)
+priv enum PathRoot {
+    /// Lecteur Windows : `C:/…`.
+    Drive
+    /// Partage réseau Windows : `//serveur/partage/…`.
+    Share
+    Slash
+}
+
+/// Un chemin découpé. Les séparateurs `/` et `\` comptent tous deux, quel que soit
+/// l'OS : les chemins Windows d'un préfixe Wine arrivent aussi sous Linux. Le préfixe
+/// `\\?\` des chemins Windows longs est retiré ; un partage réseau
+/// (`\\serveur\partage`) se compare comme un chemin Windows.
+pub struct ExePath {
+    priv segments: Vec<view str>
+    priv root: PathRoot
+    /// Indice du paquet `.app` le plus extérieur, sous macOS.
+    priv bundle: Option<u64>
+    /// Windows et macOS ne distinguent pas la casse par défaut.
+    priv ignores_case: bool
+}
+
+pub fn ExePath.parse(path: str) -> ExePath {
+    let bytes: [u8] = path
+    let (from, share) = long_prefix(path)
+    let segments: Vec<view str> = []
+    let start = from
+    for i in from..bytes.len() {
+        if is_separator(bytes[i]) {
+            if i > start { segments.push(path[start..i]) }
+            start = i + 1
+        }
+    }
+    if start < bytes.len() { segments.push(path[start..]) }
+
+    let bundle = segments.find_index { part => part.len() > 4 && ends_with_ignore_case(part, ".app") }
+    let first: view str = if segments.is_empty() { "" } else { segments[0] }
+    let root: PathRoot = if first.len() == 2 && first.ends_with(":") {
+        .Drive
+    } else if share {
+        .Share
+    } else {
+        .Slash
+    }
+    let mac_home = first == "Applications" || first == "Users" || first == "Volumes"
+    let ignores_case = root != .Slash || bundle is .Some(_) || mac_home
+    ExePath { segments, root, bundle, ignores_case }
+}
+
+/// Où commencent les dossiers, et si le chemin est un partage réseau.
+priv fn long_prefix(path: str) -> (u64, bool) {
+    if path.starts_with(r"\\?\UNC\") || path.starts_with("//?/UNC/") {
+        (8, true)
+    } else if path.starts_with(r"\\?\") || path.starts_with("//?/") {
+        (4, false)
+    } else {
+        (0, path.starts_with(r"\\") || path.starts_with("//"))
+    }
+}
+
+priv fn is_separator(b: u8) -> bool { b == '/' || b == '\\' }
+
+pub fn ExePath.is_empty(p: ExePath) -> bool { p.segments.is_empty() }
+
+pub fn ExePath.parts(p: ExePath) -> [view str] { p.segments }
+
+/// Clé dans les listes embarquées : le paquet `.app` le plus extérieur sous macOS,
+/// sinon le nom de fichier.
+pub fn ExePath.key(p: ExePath) -> view str {
+    if p.bundle is .Some(i) { p.segments[i] } else { p.file_name() }
+}
+
+priv fn ExePath.file_name(p: ExePath) -> view str {
+    if p.segments.is_empty() { "" } else { p.segments[p.segments.len() - 1] }
+}
+
+/// Nom de fichier sans extension.
+pub fn ExePath.stem(p: ExePath) -> view str {
+    let file = p.file_name()
+    file[..file.rfind(".") ?? file.len()]
+}
+
+/// Forme stable du chemin, jusqu'au paquet `.app` sous macOS : séparateurs en `/`,
+/// minuscules quand le système ignore la casse.
+pub fn ExePath.identity(p: ExePath) -> str {
+    let end = if p.bundle is .Some(i) { i + 1 } else { p.segments.len() }
+    let joined = match p.root {
+        .Drive => ""
+        .Share => "//"
+        .Slash => "/"
+    }
+    for i in 0..end {
+        if i > 0 { joined.push("/") }
+        joined.push(p.segments[i])
+    }
+    if p.ignores_case { joined.lower() } else { joined }
+}
+
+/// `p` est-il dans le dossier `dir` ? Un dossier d'un seul morceau (racine d'un lecteur)
+/// ne contient rien : il désignerait tout le disque.
+pub fn ExePath.is_under(p: ExePath, dir: ExePath) -> bool {
+    dir.segments.len() >= 2 && p.segments.len() > dir.segments.len() && p.begins_with(dir)
+}
+
+pub fn ExePath.same_as(p: ExePath, other: ExePath) -> bool {
+    p.segments.len() == other.segments.len() && p.begins_with(other)
+}
+
+/// Demande que `head` n'ait pas plus de morceaux que `p`.
+priv fn ExePath.begins_with(p: ExePath, head: ExePath) -> bool {
+    let ignores_case = p.ignores_case || head.ignores_case
+    for i in 0..head.segments.len() {
+        let same = if ignores_case {
+            p.segments[i].eq_fold(head.segments[i])
+        } else {
+            p.segments[i] == head.segments[i]
+        }
+        if !same { return false }
+    }
+    true
+}
+
+/// `suffix` est en ASCII ; le reste de `s` peut être n'importe quoi.
+priv fn ends_with_ignore_case(s: str, suffix: str) -> bool {
+    let bytes: [u8] = s
+    let tail: [u8] = suffix
+    if bytes.len() < tail.len() { return false }
+    let from = bytes.len() - tail.len()
+    for i in 0..tail.len() {
+        if std.text.ascii_lower(bytes[from + i]) != std.text.ascii_lower(tail[i]) { return false }
+    }
+    true
+}

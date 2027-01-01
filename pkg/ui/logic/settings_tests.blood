@@ -1,0 +1,135 @@
+namespace tdj.ui.logic
+
+const STILL_OFF: str = "L’accès à Internet est resté coupé~: le changement n’a pas pu être enregistré."
+
+fn Window.toggle(mut w: Window, on: bool) needs { Agent, std.sys.Fs, std.sys.Stdio } {
+    w.react(w.settings.set_internet_access(on))
+}
+
+test "the settings show internet access as stored" {
+    let base = three_games()
+    base.internet = false
+    provide { TestAgent(base), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Tab(.Settings))
+        assert !w.settings.internet_access()
+        w.toggle(true)
+        assert w.settings.internet_access()
+        assert Script.asked() == [tdj.Setting.InternetAccess(true).message(1)]
+        // Écrit : rien à dire.
+        assert w.message() == ""
+    }
+}
+
+test "a toggle refused or unanswered comes back and says so" {
+    let ways: Vec<Answering> = [.Refuse, .Silent]
+    for how in ways {
+        let base = three_games()
+        base.internet = false
+        provide { TestAgent(base), std.sys.SystemFs, std.sys.SystemStdio } {
+            let w = Window.open(.Tab(.Settings))
+            Script.answer(how)
+            w.toggle(true)
+            assert !w.settings.internet_access()
+            assert w.message() == STILL_OFF
+            w.wait(8_000)
+            assert w.message() == ""
+        }
+    }
+}
+
+test "a late write by the agent reaches the toggle and withdraws the refusal" {
+    provide { TestAgent(three_games()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Tab(.Settings))
+        Script.answer(.Silent)
+        w.toggle(false)
+        assert w.settings.internet_access()
+        Script.write(tdj.Setting.InternetAccess(false).message(1))
+        w.refresh()
+        assert !w.settings.internet_access()
+        assert w.message() == ""
+    }
+}
+
+test "two quick toggles end on the last one" {
+    provide { TestAgent(three_games()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Tab(.Settings))
+        w.is_holding = true
+        w.toggle(false)
+        w.toggle(true)
+        // Une lecture entre les deux ne fait pas bouger la bascule.
+        w.answer_held()
+        w.refresh()
+        assert w.settings.internet_access()
+        w.answer_held()
+        assert w.settings.internet_access()
+        assert w.message() == ""
+    }
+}
+
+test "without data there is nothing to export or erase" {
+    provide { TestAgent(.{}), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Tab(.Settings))
+        assert !w.settings.can_export()
+        assert !w.settings.start_export(.Csv)
+        assert !w.settings.can_wipe()
+        w.settings.ask_wipe()
+        assert w.settings.wipe() == .Idle
+        assert w.settings.wipe_description() == [FR.settings_wipe_nothing()]
+    }
+}
+
+test "confirming erases everything and says so in place of any other message" {
+    provide { TestAgent(three_games()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = asterie_sheet()
+        w.delete_session(14)
+        assert w.button() == "Annuler"
+        w.show(.Tab(.Settings))
+        w.settings.ask_wipe()
+        assert w.settings.wipe() == .Asking
+        let .Some(order) = w.settings.confirm_wipe() else { assert false; return }
+        assert w.settings.wipe() == .Sending
+        assert w.settings.confirm_wipe() == .None
+        w.send(order)
+        assert Script.asked()[1] == .WipeAll { request_id: 1, confirmed: true }
+        assert w.message() == "Toutes les données ont été effacées."
+        assert w.button() == ""
+        // Plus rien à effacer, et rien ne se défait plus.
+        assert !w.settings.can_wipe()
+        assert w.sheet.next_expiry() == .None
+    }
+}
+
+test "cancelling erases nothing" {
+    provide { TestAgent(three_games()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Tab(.Settings))
+        w.settings.ask_wipe()
+        w.settings.cancel_wipe()
+        assert w.settings.confirm_wipe() == .None
+        w.settings.ask_wipe()
+        w.settings.enter()
+        assert w.settings.wipe() == .Idle
+        assert Script.asked() == []
+    }
+}
+
+test "a refused wipe says nothing was erased" {
+    provide { TestAgent(three_games()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Tab(.Settings))
+        Script.answer(.Refuse)
+        w.settings.ask_wipe()
+        let .Some(order) = w.settings.confirm_wipe() else { assert false; return }
+        w.send(order)
+        assert w.message() == "Rien n’a été effacé~: la demande n’a pas pu être enregistrée."
+        assert w.settings.can_wipe()
+    }
+}
+
+test "the update is asked once, and again after a refusal" {
+    let install: UpdateInstall = .Ready
+    assert install.ask() == .Some(.InstallUpdate)
+    assert install.ask() == .None
+    let .Stay(.Show(message)) = install.answered(false, FR) else { assert false; return }
+    assert message.text == "La mise à jour n’a pas pu s’installer. La version actuelle continue de fonctionner."
+    assert install.ask() == .Some(.InstallUpdate)
+    assert install.answered(true, FR) == .Quit
+}

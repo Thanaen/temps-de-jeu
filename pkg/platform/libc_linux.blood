@@ -1,0 +1,39 @@
+/// Les fonctions de la glibc qu'appelle l'app, et que la bibliothèque standard n'offre
+/// pas. Chacune n'est appelée que d'un fichier `*_linux.blood`.
+namespace tdj.platform
+
+@target(os: "linux")
+pub shareable extern service Linux {
+    // Processus (processes_linux.blood).
+    priv fn user_id() -> u32 = "geteuid"
+    priv fn lstat(@ptr path: [u8], mut into: std.sys.CStat) -> i32 = "lstat"
+    priv fn clock(clock: i32, mut into: std.os.Timespec) -> i32 = "clock_gettime"
+
+    // Réglages régionaux (regional_linux.blood). Selon l'élément demandé, `nl_langinfo_l`
+    // rend un texte, ou un nombre à la place du pointeur.
+    priv fn new_locale(mask: i32, name: std.ffi.CStr, base: u64) -> u64 = "newlocale"
+    priv fn free_locale(locale: u64) = "freelocale"
+    priv fn locale_text(item: i32, locale: u64) -> Option<std.ffi.CStr> = "nl_langinfo_l"
+    priv fn locale_number(item: i32, locale: u64) -> u64 = "nl_langinfo_l"
+
+    // Manettes (gamepads_linux.blood).
+    priv fn axis_info(device: i32, request: u64, ...mut into: AxisInfo) -> i32 = "ioctl"
+
+    // Attente du fil principal (bell_linux.blood).
+    priv fn event(count: u32, flags: i32) -> i32 fails { std.os.Errno } = "eventfd"
+    priv fn poll(@ptr mut fds: [std.os.PollFd], count: u64, ms: i32) -> i32 fails { std.os.Errno } = "poll"
+    priv fn read(fd: i32, mut buf: [u8]) -> i64 fails { std.os.Errno } = "read"
+    priv fn write(fd: i32, buf: [u8]) -> i64 fails { std.os.Errno } = "write"
+}
+
+/// `struct input_absinfo`.
+@derive(Copy)
+@repr(C)
+pub struct AxisInfo {
+    priv value: i32 = 0
+    priv minimum: i32 = 0
+    priv maximum: i32 = 0
+    priv fuzz: i32 = 0
+    priv flat: i32 = 0
+    priv resolution: i32 = 0
+}

@@ -1,0 +1,88 @@
+/// Le temps que les launchers connaissaient avant le suivi (FR-032) : importé une seule
+/// fois, écrit à part des sessions.
+namespace tdj.store
+
+/// Posée par l'import dans `app_state` : il n'a lieu qu'une fois, et pas après « Tout
+/// effacer ».
+priv const PRIOR_TIME_IMPORTED: str = "prior_time_imported_at"
+/// Les launchers dont le temps n'a pas pu être lu à l'import, séparés par des virgules :
+/// relus au démarrage suivant. Jamais posée avec la marque.
+priv const PRIOR_TIME_PENDING: str = "prior_time_pending"
+
+/// Le temps d'un jeu chez un launcher, et le nom que celui-ci lui donne.
+@derive(Eq, Show)
+pub struct NamedPlaytime { pub name: str, pub time: tdj.PriorPlaytime }
+
+/// Les launchers dont le temps reste à importer : tous avant le premier import, ceux qui y
+/// étaient illisibles ensuite ; `None` une fois l'import fait.
+pub fn prior_time_to_read() -> Option<Vec<tdj.Launcher>> needs { sql.Db } fails { sql.Error } {
+    if app_state(PRIOR_TIME_IMPORTED)? is .Some(_) { return .None }
+    let .Some(pending) = app_state(PRIOR_TIME_PENDING)? else { return .Some([l for l in tdj.LAUNCHERS]) }
+    // Un nom inconnu vient d'une version plus récente : celle-ci ne saurait pas le lire.
+    .Some([l for name in pending.split(",") if tdj.Launcher.parse(name) is .Some(l)])
+}
+
+/// Chaque titre rejoint son jeu, ou en crée un, et son temps s'écrit à part des sessions,
+/// en une transaction qui pose aussi la marque. `pending` liste les launchers qui n'ont pas
+/// pu être lus : l'import reste ouvert pour eux seuls. Déjà fait, il ne fait rien.
+///
+/// Le total d'un launcher compte aussi les heures que Temps de Jeu a déjà mesurées pour ce
+/// jeu par ce launcher (installation d'avant l'import, ou depuis qu'il est en attente) :
+/// elles en sont retirées. Quand ce launcher est le seul du jeu, il a aussi compté les
+/// sessions d'un programme qu'il ne déclarait pas : vu avant que le jeu soit reconnu,
+/// reconnu par le catalogue embarqué, ou tranché par l'utilisateur. Elles en sont retirées
+/// aussi.
+pub fn import_prior_time(times: [NamedPlaytime], pending: [tdj.Launcher], now: tdj.Timestamp) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write { tx => provide { sql.InTx(tx.id()) } {
+        if app_state(PRIOR_TIME_IMPORTED)? is .None {
+            let known = known_games()?
+            let totals: Map<(tdj.GameId, tdj.Launcher), i64> = Map.new()
+            for named in times {
+                let source = tdj.SourceKind.Launcher(named.time.launcher)
+                let title = tdj.Title { name: named.name.clone(), source, external_id: named.time.external_id.clone() }
+                add_time(mut totals, (join_known(title, mut known, now)?, named.time.launcher), named.time.total_ms)
+            }
+            for ((game, launcher), total_ms) in totals.into_entries() {
+                let unknown_ms = total_ms - measured_through(game, launcher)?
+                if unknown_ms > 0 {
+                    let _ = sql"""
+                        INSERT INTO prior_time (game_id, launcher, total_ms, imported_at)
+                        VALUES (${game.id}, ${launcher.as_str()}, $unknown_ms, ${now.ms})
+                    """.exec()?
+                }
+            }
+            if pending.is_empty() {
+                close_prior_time(now)?
+            } else {
+                put_app_state(PRIOR_TIME_PENDING, std.text.join([l.as_str() for l in pending], ","))?
+            }
+        }
+    } }?
+}
+
+/// Ce que Temps de Jeu a mesuré du jeu et que `launcher` a compté aussi.
+priv fn measured_through(game: tdj.GameId, launcher: tdj.Launcher) -> i64 needs { sql.Db } fails { sql.Error } {
+    let detections: Vec<str> = [tdj.Detection.Launcher(launcher).to_text()]
+    let sources = sql.column<str>(sql"SELECT launcher FROM game_source WHERE game_id = ${game.id}")?
+    let other_launcher = sources.any { name => tdj.Launcher.parse(name) is .Some(l) && l != launcher }
+    if !other_launcher {
+        for d in [tdj.Detection.Heuristic, .Catalog, .User] { detections.push(d.to_text()) }
+    }
+    sql"""
+        SELECT COALESCE(SUM(launched_ms), 0) FROM session
+        WHERE origin_game_id = ${game.id}
+          AND detection IN (SELECT value FROM json_each(${std.json.encode(detections)}))
+    """.scalar()?
+}
+
+/// Pose la marque de l'import, qui n'attend plus aucun launcher.
+priv fn close_prior_time(now: tdj.Timestamp) needs { sql.Db } fails { sql.Error } {
+    put_app_state(PRIOR_TIME_IMPORTED, "${now.ms}")?
+    let _ = sql"DELETE FROM app_state WHERE key = $PRIOR_TIME_PENDING".exec()?
+}
+
+/// Ferme un import resté en attente : « Tout effacer » ne laisse pas revenir le temps d'un
+/// launcher lu plus tard.
+priv fn abandon_prior_time(now: tdj.Timestamp) needs { sql.Db } fails { sql.Error } {
+    if app_state(PRIOR_TIME_PENDING)? is .Some(_) { close_prior_time(now)? }
+}

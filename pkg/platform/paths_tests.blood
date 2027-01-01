@@ -1,0 +1,34 @@
+namespace tdj.platform
+
+test "the data directory can be replaced" {
+    let replaced = std.sys.EnvMap.from([(DATA_DIR_ENV, "/essai"), ("LOCALAPPDATA", "/local"), ("HOME", "/home/a")])?
+    provide { std.sys.Env.Fixed(replaced) } {
+        assert data_dir()? == "/essai"
+        assert data_dir_overridden()
+        assert database_path()? == tdj.join_path("/essai", "temps-de-jeu.db")
+        assert covers_dir()? == tdj.join_path("/essai", "covers")
+    }
+}
+
+test "the data directory follows the system" {
+    let session = std.sys.EnvMap.from([(DATA_DIR_ENV, ""), ("LOCALAPPDATA", r"C:\Local"), ("HOME", "/home/a")])?
+    provide { std.sys.Env.Fixed(session) } {
+        assert !data_dir_overridden()
+        let expected = match std.os.target() {
+            .Windows => r"C:\Local\Temps de Jeu"
+            .MacOs => "/home/a/Library/Application Support/Temps de Jeu"
+            .Linux | .Wasm => "/home/a/.local/share/temps-de-jeu"
+        }
+        assert data_dir()? == expected
+    }
+    provide { std.sys.Env.Empty } { let missing: Option<str> = try data_dir(); assert missing == .None }
+}
+
+@target(os: "linux")
+test "a relative xdg data home is ignored" {
+    for (home, expected) in [("/xdg", "/xdg/temps-de-jeu"), ("xdg", "/home/a/.local/share/temps-de-jeu")] {
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("XDG_DATA_HOME", home.clone()), ("HOME", "/home/a")])?) } {
+            assert data_dir()? == expected
+        }
+    }
+}

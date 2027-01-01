@@ -1,0 +1,79 @@
+/// Règles des adaptateurs macOS sans appel système : elles se testent sur les trois OS.
+namespace tdj.platform
+
+/// Heure de la dernière action d'après les secondes d'inactivité que donne
+/// `CGEventSourceSecondsSinceLastEventType`. `None` pour une valeur absurde :
+/// négative, infinie, ou antérieure à 1970.
+pub fn last_input_at(now: tdj.Timestamp, idle_seconds: f64) -> Option<tdj.Timestamp> {
+    let idle_ms = idle_seconds * 1000.0
+    if !(idle_ms >= 0.0 && idle_ms <= now.ms.to_f64()) { return .None }
+    .Some(.{ ms: now.ms - idle_ms.to_i64() })
+}
+
+/// `NSCalendar.firstWeekday` : 1 pour dimanche … 7 pour samedi ; lundi à défaut (FR-054).
+pub fn mac_first_weekday(value: u64) -> std.time.Weekday {
+    match value {
+        1 => .Sun
+        3 => .Tue
+        4 => .Wed
+        5 => .Thu
+        6 => .Fri
+        7 => .Sat
+        _ => .Mon
+    }
+}
+
+/// Ce que l'app lit d'une `struct proc_bsdinfo` (`<sys/proc_info.h>`).
+@derive(Copy, Eq, Show)
+struct BsdInfo {
+    parent: Option<u32>
+    /// Le compte réel, pas celui d'un programme `setuid`.
+    user: u32
+    started_at: Option<tdj.Timestamp>
+}
+
+const BSD_INFO_SIZE: u64 = 136
+
+fn BsdInfo.decode(record: [u8]) -> BsdInfo {
+    let parent = std.bytes.load_u32_le(record, 16)
+    let started = std.bytes.load_u64_le(record, 120)
+    .{
+        parent: if parent == 0 { .None } else { .Some(parent) }
+        user: std.bytes.load_u32_le(record, 28)
+        started_at: if started == 0 || started > MAX_SECONDS { .None } else { .Some(.{ ms: started.to_i64() * 1_000 }) }
+    }
+}
+
+const MAX_SECONDS: u64 = 9_000_000_000_000_000
+
+/// Range une veille et un réveil vus par le même sondage, dont le système ne dit pas
+/// l'ordre : l'un ne va pas deux fois de suite sans l'autre.
+priv fn sleep_events(asleep: bool, slept: bool, woke: bool) -> Vec<tdj.PowerEvent> {
+    match (slept, woke) {
+        (false, false) => []
+        (true, false) => [.Suspending]
+        (false, true) => [.Resumed]
+        (true, true) => if asleep { [.Resumed, .Suspending] } else { [.Suspending, .Resumed] }
+    }
+}
+
+/// `SMAppServiceStatus`. Un `.plist` absent du paquet (3), une erreur de livraison, compte
+/// comme non inscrit : l'inscription la fait remonter.
+fn mac_autostart_of(status: i64) -> tdj.AutostartState {
+    match status {
+        1 => .Enabled
+        2 => .DisabledByUser
+        _ => .NotRegistered
+    }
+}
+
+/// `window` dans le repère de `screen`, depuis son coin haut gauche. AppKit compte les y
+/// vers le haut, depuis le bas de l'écran principal.
+fn from_top_left(window: MacRect, screen: MacRect) -> Rect {
+    .{
+        x: window.x - screen.x
+        y: screen.y + screen.height - (window.y + window.height)
+        width: window.width
+        height: window.height
+    }
+}

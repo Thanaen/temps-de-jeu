@@ -1,0 +1,31 @@
+/// Ce que les catalogues lisent du registre de Windows (research.md R7).
+namespace tdj.launchers
+
+@derive(Copy, Eq, Show)
+pub enum Hive { LocalMachine, CurrentUser }
+
+pub shareable service Registry {
+    /// Noms des sous-clés de `path` ; vide si la clé n'existe pas.
+    fn subkeys(hive: Hive, path: str) -> Vec<str>
+    /// Valeur texte `name` de `path`.
+    fn string(hive: Hive, path: str, name: str) -> Option<str>
+}
+
+/// Le registre de la machine, toujours vide hors de Windows.
+pub layer Registry.Live: Registry needs { RegistrySys } {
+    fn subkeys(hive: Hive, path: str) -> Vec<str> {
+        if std.os.target() is .Windows {
+            windows_subkeys(hive, path)
+        } else {
+            []
+        }
+    }
+
+    fn string(hive: Hive, path: str, name: str) -> Option<str> {
+        if std.os.target() is .Windows {
+            windows_string(hive, path, name)
+        } else {
+            .None
+        }
+    }
+}

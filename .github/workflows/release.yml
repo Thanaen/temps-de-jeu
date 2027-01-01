@@ -16,9 +16,14 @@ on:
       - scripts/release.sh
       - scripts/release-version.sh
       - scripts/release-notes.sh
-      - crates/notices/**
-      # La version de velopack, donc de vpk.
-      - Cargo.toml
+      - scripts/set-version.sh
+      - scripts/setup-*-linux.sh
+      - .github/actions/blood/**
+      - pkg/notices/**
+      - app/package.blood
+      - package.lock
+      # La version du compilateur.
+      - workspace.blood
 
 permissions:
   contents: read
@@ -114,7 +119,6 @@ jobs:
       run:
         shell: bash
     env:
-      CARGO_TERM_COLOR: always
       VERSION: ${{ needs.plan.outputs.version }}
     steps:
       # Sous Windows, Git écrirait des CRLF, que Bash ne lit pas.
@@ -133,25 +137,22 @@ jobs:
           SHA: ${{ needs.plan.outputs.sha }}
         run: git update-ref refs/remotes/origin/main "$SHA"
 
-      - name: Dépendances système (Linux)
+      # Avant l'action, qui ne connaît qu'Ubuntu 24.04.
+      - name: Dépendances de la version (Linux)
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
-            libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev \
-            libasound2-dev libssl-dev pkg-config libudev-dev squashfs-tools zstd
+        run: bash scripts/setup-release-linux.sh
 
-      - name: Rust
-        run: rustup toolchain install
+      - name: Blood
+        uses: ./.github/actions/blood
+        with:
+          cache: 'false'
 
-      # La version de la crate velopack, dont vient le programme de mise à jour.
+      # De vpk vient le programme qui installe les mises à jour. `tdj.update` parle
+      # le contrat de cette version : la changer demande de vérifier les deux.
       - name: vpk
         run: |
           set -euo pipefail
-          version=$(cargo metadata --locked --format-version 1 \
-            | jq -r '.packages[] | select(.name == "velopack") | .version' | tr -d '\r')
-          dotnet tool install --global vpk --version "$version"
+          dotnet tool install --global vpk --version 1.2.161
           echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
 
       # La première version d'un canal n'a pas de paquet différentiel.

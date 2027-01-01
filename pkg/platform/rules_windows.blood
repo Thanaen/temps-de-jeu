@@ -1,0 +1,111 @@
+/// Les règles des adaptateurs Windows sans appel système : testées sur les trois OS.
+namespace tdj.platform
+
+/// L'heure de la dernière action au clavier ou à la souris.
+///
+/// `GetLastInputInfo` donne le compteur `GetTickCount` (millisecondes depuis le
+/// démarrage, remis à zéro tous les 49,7 jours) au moment de l'action. L'heure murale
+/// qu'on en tire n'est calculée qu'une fois par action : la recalculer à chaque lecture
+/// la ferait trembler de quelques millisecondes.
+@derive(Copy)
+struct KeyboardInput { last: Option<(u32, tdj.Timestamp)> = .None }
+
+fn KeyboardInput.at(mut k: KeyboardInput, input_tick: u32, now_tick: u32, now: tdj.Timestamp) -> tdj.Timestamp {
+    if k.last is .Some((tick, at)) && tick == input_tick { return at }
+    let idle = now_tick.wrapping_sub(input_tick)
+    // Une action « dans le futur » (compteurs lus dans le désordre) donnerait 49 jours
+    // d'inactivité : c'est maintenant.
+    let at = tdj.Timestamp { ms: if idle <= 0x7FFF_FFFF { now.ms - idle.to_i64() } else { now.ms } }
+    k.last = .Some((input_tick, at))
+    at
+}
+
+/// Le numéro d'état de chaque manette XInput, `None` pour une place vide.
+@derive(Copy)
+struct Packets { slots: [Option<u32>; 4] = [.None, .None, .None, .None] }
+
+/// Une manette a servi entre deux lectures : son numéro d'état a changé, ou elle vient
+/// de se brancher. On ne regarde jamais quels boutons ont bougé (FR-042).
+fn gamepad_moved(before: Packets, now: Packets) -> bool {
+    for i in 0..4 {
+        if now.slots[i] is .Some(_) && now.slots[i] != before.slots[i] { return true }
+    }
+    false
+}
+
+/// La fenêtre couvre tout son écran (indice de plein écran, research.md R5). Une fenêtre
+/// agrandie déborde aussi de son écran : l'appelant l'écarte avant.
+fn ScreenRect.covers(window: ScreenRect, monitor: ScreenRect) -> bool {
+    window.left <= monitor.left && window.top <= monitor.top && window.right >= monitor.right && window.bottom >= monitor.bottom
+}
+
+/// Une valeur de `StartupApproved\Run` : le Gestionnaire des tâches écrit un premier
+/// octet impair pour une entrée désactivée, pair sinon. Sans valeur, elle est active.
+fn startup_approved(value: [u8]) -> bool { value.is_empty() || value[0] % 2 == 0 }
+
+/// La commande inscrite dans `Run`.
+fn run_command(exe: str, args: [str]) -> str {
+    let command = "\"$exe\""
+    for arg in args { command.push(" $arg") }
+    command
+}
+
+/// `LOCALE_IFIRSTDAYOFWEEK` : 0 pour lundi … 6 pour dimanche ; lundi à défaut (FR-054).
+fn first_weekday(value: u32) -> std.time.Weekday {
+    match value {
+        1 => .Tue
+        2 => .Wed
+        3 => .Thu
+        4 => .Fri
+        5 => .Sat
+        6 => .Sun
+        _ => .Mon
+    }
+}
+
+/// `None` pour zéro ou une date d'avant 1970.
+fn FileTime.timestamp(f: FileTime) -> Option<tdj.Timestamp> {
+    let ms = (f.ticks() / 10_000).to_i64() - 11_644_473_600_000
+    if ms > 0 { .Some(tdj.Timestamp { ms }) } else { .None }
+}
+
+/// L'écriture d'un identifiant de sécurité : `S-1-5-21-…`.
+fn sid_text(sid: [u8]) -> str {
+    let authority: u64 = 0
+    for byte in sid[2..8] { authority = (authority << 8) | byte.to_u64() }
+    let text = "S-${sid[0]}-$authority"
+    for i in 0..sid[1].to_u64() { text.push("-${std.bytes.load_u32_le(sid, 8 + i * 4)}") }
+    text
+}
+
+/// Un processus vu par sa filiation.
+@derive(Copy)
+struct Lineage { pid: u32, parent: u32, started_at: Option<tdj.Timestamp> }
+
+/// Parmi les processus au compte illisible (`hidden`), ceux qu'on adopte : leur parent
+/// est à nous (`ours`) ou adopté, et il a été créé avant eux. Un jeu lancé en
+/// administrateur depuis un launcher a pour parent ce launcher.
+///
+/// Windows réutilise vite les pid, et garde celui d'un parent mort : celui de `winlogon`
+/// est un `smss` disparu au démarrage, dont un de nos processus peut reprendre le pid. Un
+/// parent né après l'enfant n'est donc pas le sien, et une heure inconnue ne prouve rien.
+/// L'appelant garde l'adoption tant que le processus vit, même si son parent s'arrête.
+fn adopted(ours: [Lineage], hidden: [Lineage]) -> Vec<u32> {
+    let born: Map<u32, tdj.Timestamp> = Map.new()
+    for process in ours {
+        if process.started_at is .Some(at) { born.insert(process.pid, at) }
+    }
+    let adopted: Vec<u32> = []
+    loop {
+        let before = adopted.len()
+        for process in hidden {
+            let .Some(at) = process.started_at else { continue }
+            let .Some(parent_at) = born.lookup(process.parent) else { continue }
+            if parent_at <= at && !adopted.contains(process.pid) {
+                adopted.push(process.pid)
+                born.insert(process.pid, at)
+            }
+        }
+        if adopted.len() == before { return adopted }
+    }
+}

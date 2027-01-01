@@ -1,0 +1,412 @@
+namespace tdj.agent
+
+const COVERS: str = "/donnees/covers"
+const JPEG_START: [u8; 4] = b"\xff\xd8\xff\xe0"
+
+/// Une boutique simulée : `answer` décide, et chaque demande est notée.
+struct Asked { requests: Vec<(tdj.Launcher, str)> = [] }
+
+bundle Keeping = { sql.Db, tdj.World, std.sys.Clock, std.sys.Fs, Journal }
+
+/// Sonde jusqu'à ce que plus rien ne parte ; rend ce que dit le dernier sondage qui a rangé une
+/// réponse.
+fn Covers.settle(mut c: Covers, now: tdj.Timestamp, mut asked: Asked, answer: tdj.store.MetadataRequest -> CoverAnswer) -> bool needs { Keeping } fails { sql.Error } {
+    let online = tdj.store.internet_access()?
+    let step = c.poll(now, online)
+    let changed = step.changed
+    while step.ask is .Some(question) {
+        asked.requests.push((question.request.launcher, question.request.external_id.clone()))
+        c.arrived(question.number, answer(question.request))
+        tdj.World.advance(PACE_MS)
+        step = c.poll(now, online)
+        changed = step.changed
+    }
+    changed
+}
+
+fn named(name: str) -> CoverAnswer { .Found { official_name: .Some(name.clone()), picture: .None } }
+
+/// Une réponse avec une jaquette.
+fn pictured(move name: Option<str>) -> CoverAnswer {
+    .Found { official_name: name, picture: .Some(.{ cover: .{ format: .Jpeg, bytes: JPEG_START.to_vec() } }) }
+}
+
+fn game(name: str, launcher: tdj.Launcher, id: str) -> tdj.GameId needs { sql.Db } fails { sql.Error } {
+    tdj.store.game_for_title(.{ name: name.clone(), source: .Launcher(launcher), external_id: id.clone() }, at(0))?
+}
+
+fn at(ms: i64) -> tdj.Timestamp { .{ ms } }
+
+fn cover_names() -> Vec<str> needs { std.sys.Fs } {
+    let names = [entry.name.clone() for entry in std.sys.Fs.list(COVERS) ?? []]
+    names.sort()
+    names
+}
+
+fn shown_name(game: tdj.GameId) -> Option<str> needs { sql.Db } fails { sql.Error } { tdj.store.shown_game(game)?.map { move g => g.name } }
+
+const DAY: i64 = tdj.store.RETRY_AFTER_MS
+
+test "a steam game gets its name and cover once" {
+    provide { Fakes, tdj.store.Ready } {
+        let hades = game("hades.exe", .Steam, "1145360")?
+        let asked = Asked {}
+        let covers = Covers.open(COVERS)
+        assert covers.settle(at(1_000), mut asked, { _ => pictured(.Some("Hades")) })?
+        assert shown_name(hades)? == .Some("Hades")
+        assert cover_names() == ["${hades.id}-1000.jpg"]
+        assert std.sys.Fs.read("$COVERS/${hades.id}-1000.jpg")? == JPEG_START
+        // SC-008 : jamais redemandé, même après un redémarrage, des jours plus tard.
+        let restarted = Covers.open(COVERS)
+        assert !restarted.settle(at(30 * DAY), mut asked, { _ => pictured(.Some("Hades")) })?
+        assert asked.requests == [(.Steam, "1145360")]
+        assert cover_names() == ["${hades.id}-1000.jpg"]
+    }
+}
+
+test "nothing leaves when internet access is off and turning it on asks at the next poll" {
+    provide { Fakes, tdj.store.Ready } {
+        let _ = game("Hades", .Steam, "1145360")?
+        tdj.store.set_internet_access(false)?
+        let asked = Asked {}
+        let covers = Covers.open(COVERS)
+        for minute in 0..30i64 { let _ = covers.settle(at(minute * 60_000), mut asked, { _ => pictured(.None) })? }
+        assert asked.requests.is_empty()
+        tdj.store.set_internet_access(true)?
+        assert covers.settle(at(30 * 60_000), mut asked, { _ => pictured(.None) })?
+        assert asked.requests.len() == 1
+    }
+}
+
+test "a failure is retried the next day only" {
+    provide { Fakes, tdj.store.Ready } {
+        let hades = game("hades.exe", .Steam, "1145360")?
+        let asked = Asked {}
+        let covers = Covers.open(COVERS)
+        for hour in 0..24i64 { assert !covers.settle(at(hour * 3_600_000), mut asked, { _ => .Failed { why: "délai dépassé" } })? }
+        assert asked.requests.len() == 1
+        let _ = covers.settle(at(DAY + 3_600_000), mut asked, { _ => .Failed { why: "délai dépassé" } })?
+        assert asked.requests.len() == 2
+        assert shown_name(hades)? == .Some("hades.exe")
+        assert cover_names().is_empty()
+        assert Said.said()[0] == "jaquette : délai dépassé"
+    }
+}
+
+test "a game the shop does not know is never asked again" {
+    provide { Fakes, tdj.store.Ready } {
+        let _ = game("Brume", .Gog, "42")?
+        let asked = Asked {}
+        let covers = Covers.open(COVERS)
+        assert !covers.settle(at(0), mut asked, { _ => .Unknown })?
+        assert !covers.settle(at(10 * DAY), mut asked, { _ => .Unknown })?
+        assert asked.requests == [(.Gog, "42")]
+    }
+}
+
+test "games are asked one after the other" {
+    provide { Fakes, tdj.store.Ready } {
+        let a = game("a", .Steam, "1")?
+        let b = game("b", .Gog, "2")?
+        let covers = Covers.open(COVERS)
+        let first = covers.poll(at(0), true).ask ?? fail NoQuestion {}
+        // Tant que la première réponse n'est pas là, rien d'autre ne part.
+        for second in 0..20i64 {
+            tdj.World.advance(1_000)
+            assert covers.poll(at(second * 1_000), true) == .{}
+        }
+        covers.arrived(first.number, named("Nom"))
+        let step = covers.poll(at(30_000), true)
+        assert step.changed
+        let second = step.ask ?? fail NoQuestion {}
+        assert second.request.game == b
+        covers.arrived(second.number, named("Nom"))
+        assert covers.poll(at(30_000), true) == .{ changed: true }
+        assert (shown_name(a)?, shown_name(b)?) == (.Some("Nom"), .Some("Nom"))
+        assert cover_names().is_empty()
+    }
+}
+
+@derive(Copy, Show)
+struct NoQuestion {}
+
+test "covers of deleted games are removed" {
+    provide { Fakes, tdj.store.Ready } {
+        let hades = game("Hades", .Steam, "1")?
+        let celeste = game("Celeste", .Steam, "2")?
+        let asked = Asked {}
+        let covers = Covers.open(COVERS)
+        let _ = covers.settle(at(0), mut asked, { _ => pictured(.None) })?
+        assert cover_names() == ["${hades.id}-0.jpg", "${celeste.id}-0.jpg"]
+        // Le reste d'une écriture interrompue part ; une écriture en cours reste.
+        put("$COVERS/9.jpg.part", "coupe")?
+        aged("$COVERS/9.jpg.part", 2 * WRITING_MS)?
+        put("$COVERS/8.jpg.part", "en cours")?
+        aged("$COVERS/8.jpg.part", 0)?
+        run_sql("DELETE FROM game WHERE id = ${hades.id}")?
+        let _ = Covers.open(COVERS)
+        assert cover_names() == ["${celeste.id}-0.jpg", "8.jpg.part"]
+    }
+}
+
+/// Date le fichier d'il y a `ms`.
+fn aged(path: str, ms: i64) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Fs.set_times(path, .Omit, .At { value: .{ ns: (tdj.now().ms - ms) * 1_000_000 } })?
+}
+
+test "a game deleted during the request leaves no file" {
+    provide { Fakes, tdj.store.Ready } {
+        let hades = game("Hades", .Steam, "1")?
+        let covers = Covers.open(COVERS)
+        let question = covers.poll(at(0), true).ask ?? fail NoQuestion {}
+        run_sql("DELETE FROM game WHERE id = ${hades.id}")?
+        covers.arrived(question.number, pictured(.Some("Hades")))
+        assert covers.poll(at(0), true) == .{}
+        assert cover_names().is_empty()
+    }
+}
+
+// « Tout effacer » (FR-026) : les jaquettes partent, et la réponse attendue pour un jeu effacé
+// ne va pas au jeu qui reprend son identifiant.
+test "a wipe removes every cover and drops the answer under way" {
+    provide { Fakes, tdj.store.Ready } {
+        let hades = game("Hades", .Steam, "1")?
+        let covers = Covers.open(COVERS)
+        let question = covers.poll(at(0), true).ask ?? fail NoQuestion {}
+        put("$COVERS/${hades.id}-0.jpg")?
+
+        tdj.store.wipe_all(at(0))?
+        covers.wiped()
+        assert cover_names().is_empty()
+
+        let brume = game("Brume", .Steam, "3")?
+        assert brume == hades
+        covers.arrived(question.number, pictured(.Some("Nom 1")))
+        tdj.World.advance(PACE_MS)
+        let asked = Asked {}
+        assert covers.settle(at(0), mut asked, { request => pictured(.Some("Nom ${request.external_id}")) })?
+        assert shown_name(brume)? == .Some("Nom 3")
+        assert cover_names() == ["${brume.id}-0.jpg"]
+    }
+}
+
+// La jaquette vient du cache du launcher sur la machine ; accès coupé, rien n'est pris non plus.
+test "lutris and heroic games are asked too but not with access off" {
+    provide { Fakes, tdj.store.Ready } {
+        let brume = game("Brume", .Heroic, "Brume")?
+        tdj.store.set_internet_access(false)?
+        let asked = Asked {}
+        let covers = Covers.open(COVERS)
+        let _ = covers.settle(at(0), mut asked, { _ => pictured(.None) })?
+        assert asked.requests.is_empty()
+        tdj.store.set_internet_access(true)?
+        assert covers.settle(at(1_000), mut asked, { _ => pictured(.None) })?
+        assert asked.requests == [(.Heroic, "Brume")]
+        assert cover_names() == ["${brume.id}-1000.jpg"]
+    }
+}
+
+// Le relais ne connaît pas ce jeu GOG installé par Heroic : il prend la jaquette que Heroic a en
+// cache, sans attendre, et le relais n'est jamais redemandé.
+test "a game its shop does not know takes the heroic cover" {
+    provide { Fakes, tdj.store.Ready } {
+        let brume = game("Brume", .Gog, "1207")?
+        assert game("Brume", .Heroic, "1207")? == brume
+        let asked = Asked {}
+        let covers = Covers.open(COVERS)
+        assert covers.settle(at(1_000), mut asked, { request => if request.launcher == .Heroic { pictured(.None) } else { .Unknown } })?
+        assert cover_names() == ["${brume.id}-1000.jpg"]
+        assert shown_name(brume)? == .Some("Brume")
+        let restarted = Covers.open(COVERS)
+        assert !restarted.settle(at(30 * DAY), mut asked, { _ => .Unknown })?
+        assert asked.requests == [(.Gog, "1207"), (.Heroic, "1207")]
+    }
+}
+
+/// Aucune requête ne doit partir : les jaquettes locales passent par les fichiers.
+layer NoRelay: tdj.net.Relay {
+    fn game(_shop: tdj.net.Shop, _id: str) -> tdj.net.Game fails { tdj.net.Error } { .Unknown }
+    fn latest_release(_etag: Option<str>) -> tdj.net.Release fails { tdj.net.Error } { .NoRelease }
+    fn feed(_channel: str) -> str fails { tdj.net.Error } { "" }
+    fn download(_name: str, _to: str) fails { tdj.net.Error } {}
+}
+
+test "the local cover is read from the launcher cache" {
+    provide { Fakes, NoRelay } {
+        let whole = JPEG_START.to_vec()
+        whole.push_bytes(b"\xff\xd9")
+        let files: [(str, Vec<u8>, i64); 5] = [
+            ("brume", whole.clone(), 2 * SETTLING_MS)
+            ("lourd", Vec.filled(LOCAL_LIMIT + 1, 0xff), 2 * SETTLING_MS)
+            ("coupe", JPEG_START.to_vec(), 2 * SETTLING_MS)
+            ("frais", whole.clone(), 0)
+            ("autre", b"GIF89a".to_vec(), 2 * SETTLING_MS)
+        ]
+        std.sys.Fs.make_dir_all("/lutris")?
+        for (id, bytes, age) in files {
+            std.sys.Fs.write("/lutris/$id.jpg", bytes.clone())?
+            aged("/lutris/$id.jpg", age)?
+            Shop.keep_cover(id, "/lutris/$id.jpg")
+        }
+        Shop.keep_cover("perdu", "/lutris/perdu.jpg")
+        let ask = [
+            ("brume", CoverAnswer.Found { official_name: .None, picture: .Some(.{ cover: .{ format: .Jpeg, bytes: whole.clone() } }) })
+            ("lourd", .Failed { why: "lutris « lourd » : jaquette trop lourde" })
+            ("coupe", .Failed { why: "lutris « coupe » : jaquette incomplète" })
+            ("frais", .Failed { why: "lutris « frais » : jaquette en cours de téléchargement" })
+            ("autre", .Failed { why: "lutris « autre » : format inconnu" })
+            ("absent", .Failed { why: "lutris « absent » : pas de jaquette en cache" })
+        ]
+        for (id, expected) in ask {
+            let request = tdj.store.MetadataRequest { game: .{ id: 1 }, launcher: .Lutris, external_id: id.clone() }
+            assert fetch_cover(request, cached_path(request)) == expected
+        }
+        assert fetch_cover(.{ game: .{ id: 1 }, launcher: .Lutris, external_id: "perdu" }, .Some("/lutris/perdu.jpg")) is .Failed(_)
+    }
+}
+
+fn tint_of(game: tdj.GameId) -> (Option<f64>, Option<f64>) needs { sql.Db } fails { sql.Error } {
+    let row: Tint = sql"SELECT cover_hue AS hue, cover_chroma AS chroma FROM game_metadata WHERE game_id = ${game.id}".query_one()?
+    (row.hue, row.chroma)
+}
+
+@derive(Copy, sql.Row)
+struct Tint { hue: Option<f64>, chroma: Option<f64> }
+
+fn between(value: Option<f64>, low: f64, high: f64) -> bool { if value is .Some(v) { v >= low && v < high } else { false } }
+
+// Bleu (OKLCH H ≈ 265°, C ≈ 0,14).
+test "a new cover is saved at the size it is shown and comes with its tint" {
+    provide { Fakes, tdj.store.Ready } {
+        let brume = game("Brume", .Steam, "10")?
+        let cover = jpeg(plain(600, 900, [40, 70, 160]))?
+        let asked = Asked {}
+        let covers = Covers.open(COVERS)
+        assert covers.settle(at(DAY), mut asked, { _ => .Found { official_name: .None, picture: .Some(fit_cover(cover.clone())) } })?
+        assert cover_names() == ["${brume.id}-$DAY.jpg"]
+        assert size(std.sys.Fs.read("$COVERS/${brume.id}-$DAY.jpg")?)? == (tdj.store.COVER_SAVED_WIDTH, 288)
+        let (hue, chroma) = tint_of(brume)?
+        assert between(hue, 255.0, 275.0)
+        assert between(chroma, 0.1, 1.0)
+    }
+}
+
+// Une jaquette illisible est neutre, et n'est pas relue au démarrage suivant.
+test "covers saved by an older version are shrunk and tinted once" {
+    provide { Fakes, tdj.store.Ready } {
+        let red = game("Brume", .Steam, "10")?
+        let broken = game("Trap", .Steam, "11")?
+        let web = game("Toile", .Steam, "12")?
+        std.sys.Fs.make_dir_all(COVERS)?
+        for (game, bytes) in [
+            (red, jpeg(plain(600, 900, [200, 40, 40]))?.bytes), (broken, JPEG_START.to_vec()), (web, webp(photo(400, 600))?.bytes)
+        ] {
+            std.sys.Fs.write("$COVERS/${game.id}-5.jpg", bytes)?
+            run_sql("INSERT INTO game_metadata (game_id, cover_file, status, last_attempt_at) VALUES (${game.id}, '${game.id}-5.jpg', 'fetched', 5)")?
+        }
+        let covers = Covers.open(COVERS)
+        assert keep_tints(catch_up(covers.old()))
+        assert tdj.store.untinted_covers()?.is_empty()
+        let (hue, chroma) = tint_of(red)?
+        assert between(hue, 15.0, 40.0)
+        assert between(chroma, 0.15, 1.0)
+        assert tint_of(broken)? == (.None, .Some(0.0))
+        let shrunk = std.sys.Fs.read("$COVERS/${red.id}-5.jpg")?
+        assert size(shrunk)? == (tdj.store.COVER_SAVED_WIDTH, 288)
+        // Sous le même nom : le format se lit dans les octets.
+        let web = tdj.net.Cover.from_bytes(std.sys.Fs.read("$COVERS/${web.id}-5.jpg")?) ?? fail NoQuestion {}
+        assert web.format == .Jpeg
+        // Rien n'est refait au démarrage suivant.
+        assert !keep_tints(catch_up(covers.old()))
+        assert std.sys.Fs.read("$COVERS/${red.id}-5.jpg")? == shrunk
+    }
+}
+
+// Un seul sondage, puis les réveils : toute la bibliothèque arrive, un jeu à la fois, et plus
+// rien ne réveille l'agent ensuite.
+test "a whole library follows from one poll at its pace" {
+    provide { Fakes, tdj.store.Ready } {
+        for id in 1..=30i64 { let _ = game("jeu $id", .Steam, "$id")? }
+        let covers = Covers.open(COVERS)
+        let ask = covers.poll(at(0), true).ask
+        assert covers.due() is .None
+        let served: i64 = 0
+        while ask.take() is .Some(question) {
+            served += 1
+            covers.arrived(question.number, named("Nom"))
+            let due = covers.due() ?? fail NoQuestion {}
+            assert due == served * PACE_MS
+            tdj.World.advance(due - tdj.mono_ms())
+            let step = covers.woken(at(0), true)
+            assert step.changed
+            ask = step.ask
+        }
+        assert served == 30
+        assert covers.due() is .None
+    }
+}
+
+test "a poll between two games neither shortens the pace nor breaks the chain" {
+    provide { Fakes, tdj.store.Ready } {
+        let _ = game("a", .Steam, "1")?
+        let _ = game("b", .Steam, "2")?
+        let covers = Covers.open(COVERS)
+        let first = covers.poll(at(0), true).ask ?? fail NoQuestion {}
+        covers.arrived(first.number, named("Nom"))
+        tdj.World.advance(300)
+        assert covers.poll(at(0), true) == .{ changed: true }
+        assert covers.poll(at(0), true) == .{}
+        assert covers.due() == .Some(PACE_MS)
+        tdj.World.advance(700)
+        assert covers.woken(at(0), true).ask is .Some(_)
+    }
+}
+
+// Un relais en panne n'use pas d'un coup l'essai du jour de tous les jeux. Une jaquette absente
+// du cache d'un launcher n'a rien demandé au réseau.
+test "only a failure of the relay waits for the next poll" {
+    for launcher in [tdj.Launcher.Steam, .Lutris, .Heroic] {
+        provide { Fakes, tdj.store.Ready } {
+            let _ = game("a", launcher, "1")?
+            let _ = game("b", launcher, "2")?
+            let covers = Covers.open(COVERS)
+            let question = covers.poll(at(0), true).ask ?? fail NoQuestion {}
+            covers.arrived(question.number, .Failed { why: "HTTP 503" })
+            assert (covers.due() is .None) == (launcher == .Steam)
+            tdj.World.advance(10_000)
+            assert covers.poll(at(10_000), true).ask is .Some(_)
+        }
+    }
+}
+
+test "a new game is asked without waiting for the idle delay" {
+    provide { Fakes, tdj.store.Ready } {
+        let asked = Asked {}
+        let covers = Covers.open(COVERS)
+        let _ = covers.settle(at(0), mut asked, { _ => pictured(.None) })?
+        let _ = game("hades.exe", .Steam, "1145360")?
+        // Sans écriture annoncée, la base n'est pas relue.
+        let _ = covers.settle(at(10_000), mut asked, { _ => pictured(.None) })?
+        assert asked.requests.is_empty()
+        covers.look_again()
+        assert covers.settle(at(20_000), mut asked, { _ => pictured(.None) })?
+        assert asked.requests.len() == 1
+    }
+}
+
+test "a wake does nothing in a session or offline" {
+    provide { Fakes, tdj.store.Ready } {
+        let _ = game("a", .Steam, "1")?
+        let _ = game("b", .Steam, "2")?
+        let covers = Covers.open(COVERS)
+        let question = covers.poll(at(0), true).ask ?? fail NoQuestion {}
+        covers.arrived(question.number, pictured(.None))
+        tdj.World.advance(PACE_MS)
+        assert covers.woken(at(0), false) == .{}
+        assert cover_names().is_empty()
+        // Le réveil est servi : il ne se répète pas.
+        assert covers.due() is .None
+        // La partie finie et l'accès ouvert, la réponse sert.
+        assert covers.poll(at(0), true).changed
+    }
+}

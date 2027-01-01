@@ -1,0 +1,86 @@
+/// Ce que tous les écrans lisent, et ce qu'ils demandent à l'agent.
+namespace tdj.ui
+
+/// L'heure n'y avance pas toute seule : la coquille l'y remet avant chaque message, et se
+/// réveille quand l'écran doit changer.
+pub struct Context {
+    pub texts: tdj.ui.logic.Texts
+    pub first_weekday: std.time.Weekday
+    /// L'état en direct, à `at_ms`.
+    pub now: tdj.ui.logic.FeedNow = .Waiting
+    /// L'heure locale de l'interface.
+    pub wall: tdj.WallTime
+    pub at: tdj.Timestamp
+    /// L'horloge monotone.
+    pub at_ms: i64
+    /// Les jaquettes lues, avec leur teinte.
+    pub covers: Vec<tdj.Cover> = []
+    feed: tdj.ui.logic.Feed = tdj.ui.logic.Feed.new()
+    /// À envoyer à l'agent après ce message.
+    asks: Vec<tdj.ui.logic.Ask> = []
+    orders: Vec<tdj.ui.logic.Order> = []
+    /// Le prochain réveil déjà demandé, à l'horloge monotone.
+    wake_at_ms: Option<i64> = .None
+}
+
+pub fn Context.new(texts: tdj.ui.logic.Texts, first_weekday: std.time.Weekday) -> Context needs { std.sys.Clock } {
+    let at = tdj.now()
+    Context { texts, first_weekday, wall: tdj.ui.logic.local_time(at), at, at_ms: tdj.mono_ms() }
+}
+
+pub fn Context.today(cx: Context) -> tdj.Day { cx.wall.day() }
+
+pub fn Context.live(cx: Context) -> Option<tdj.ui.logic.LiveNow> { cx.now.live() }
+
+/// À passer à `Reading.ask` et aux `ask` des écrans.
+pub fn Context.version(cx: Context) -> u64 { cx.feed.data_version }
+
+/// Envoie la demande que rend `Reading.ask`, s'il y en a une. Sa réponse revient à `answered`.
+pub fn Context.ask(mut cx: Context, ask: Option<tdj.ui.logic.Ask>) {
+    if ask is .Some(wanted) { cx.asks.push(wanted) }
+}
+
+/// Envoie une commande. Sa réponse revient à `reported`.
+pub fn Context.order(mut cx: Context, move order: tdj.ui.logic.Order) { cx.orders.push(move order) }
+
+/// Fait ce que demande un écran de `tdj.ui.logic`. Le focus reste à placer : l'écran sait où
+/// est chaque élément.
+pub fn Context.react(
+    mut cx: Context, move reaction: tdj.ui.logic.Reaction, mut k: tdj.ui.kit.Kit, mut cmds: ui.Cmds<Msg>,
+) -> Option<tdj.ui.logic.Focus> {
+    for notice in reaction.notices { k.notice(notice.clone()) }
+    if reaction.order is .Some(order) { cx.order(order.clone()) }
+    if reaction.open is .Some(screen) { cmds.send(.Open(screen)) }
+    reaction.focus
+}
+
+fn Context.receive(mut cx: Context, move event: tdj.ui.logic.FeedEvent) {
+    cx.feed.receive(move event, cx.at_ms)
+    cx.now = cx.feed.now(cx.at_ms)
+}
+
+/// Dans combien de temps ce qu'il dit change sans que rien n'arrive : une minute commence, ou
+/// une durée en cours en gagne une.
+fn Context.next_change_ms(cx: Context) -> i64 {
+    let minute_ms = MINUTE_MS - cx.at.ms % MINUTE_MS
+    if cx.feed.next_change(cx.at_ms) is .Some(ms) { std.num.min(minute_ms, ms) } else { minute_ms }
+}
+
+const MINUTE_MS: i64 = 60_000
+
+/// Un seul réveil d'avance : le temps à attendre pour être réveillé d'ici `wait_ms`, ou rien si
+/// un réveil plus proche est déjà demandé.
+fn Context.plan_wake(mut cx: Context, wait_ms: i64) -> Option<i64> {
+    let at_ms = cx.at_ms + wait_ms
+    if cx.wake_at_ms is .Some(planned) && planned <= at_ms { return .None }
+    cx.wake_at_ms = .Some(at_ms)
+    .Some(wait_ms)
+}
+
+/// Remet le contexte à l'heure.
+fn Context.tick(mut cx: Context) needs { std.sys.Clock } {
+    cx.at = tdj.now()
+    cx.at_ms = tdj.mono_ms()
+    cx.wall = tdj.ui.logic.local_time(cx.at)
+    cx.now = cx.feed.now(cx.at_ms)
+}

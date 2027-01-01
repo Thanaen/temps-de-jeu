@@ -1,0 +1,218 @@
+/// Les Réglages (FR-022, FR-026, FR-031, FR-033) : un titre, puis un réglage par ligne, sa
+/// description à gauche et son contrôle à droite.
+///
+/// Ce que deviennent les demandes est dans `tdj.ui.logic.Settings` ; ce que l'écran demande à
+/// la machine (sélecteur, presse-papiers) attend dans `chores`, que `Desk` fait.
+namespace tdj.ui.settings
+
+pub struct Model {
+    settings: tdj.ui.logic.Settings
+    /// Le champ « Envoyer un retour », dans le build perso installé seulement.
+    feedback: Option<Feedback> = .None
+    chores: Vec<Chore> = []
+}
+
+pub enum Msg {
+    SetInternet(bool)
+    Export(tdj.ExportFormat)
+    /// Le sélecteur de dossier s'est fermé.
+    Picked(tdj.ui.logic.Picked)
+    AskWipe
+    CancelWipe
+    ConfirmWipe
+    Feedback(FeedbackMsg)
+}
+
+pub fn Model.new(cx: tdj.ui.Context) -> Model { Model { settings: tdj.ui.logic.Settings.new(cx.texts) } }
+
+/// Montre « Envoyer un retour » : `Feedback.available()` a répondu oui.
+pub fn Model.offer_feedback(mut m: Model) { m.feedback = .Some(Feedback.new()) }
+
+pub fn enter(mut m: Model, from: tdj.ui.logic.Screen, mut cx: tdj.ui.Context, mut k: tdj.ui.kit.Kit, mut cmds: ui.Cmds<tdj.ui.Msg>) -> Option<ui.Id> {
+    m.settings.enter()
+    k.scroll_to(tdj.ui.kit.area_id(tdj.ui.screen_id([]), AREA), 0.0)
+    refresh(mut m, mut cx, mut k)
+    if from != .Dismissed { return .None }
+    .Some(if m.settings.dismissed() > 0 { control_id("dismissed", "open") } else { title_id() })
+}
+
+pub fn refresh(mut m: Model, mut cx: tdj.ui.Context, mut k: tdj.ui.kit.Kit) { cx.ask(m.settings.ask(cx.version())) }
+
+pub fn answered(mut m: Model, move read: tdj.ui.logic.Reread, mut cx: tdj.ui.Context, mut k: tdj.ui.kit.Kit, mut cmds: ui.Cmds<tdj.ui.Msg>) {
+    let notices = m.settings.receive(move read)
+    m.tell(move notices, mut k, mut cmds)
+}
+
+pub fn reported(mut m: Model, move report: tdj.ui.logic.Report, mut cx: tdj.ui.Context, mut k: tdj.ui.kit.Kit, mut cmds: ui.Cmds<tdj.ui.Msg>) {
+    let notices = match move report {
+        .InternetAccessSet(page) => m.settings.internet_answered(move page)
+        .Wiped { is_done, page } => m.settings.wiped(is_done, move page)
+        .Exported(exported) => m.settings.exported(exported)
+        _ => return
+    }
+    m.tell(move notices, mut k, mut cmds)
+}
+
+fn Model.tell(m: Model, move notices: Vec<tdj.ui.logic.Notice>, mut k: tdj.ui.kit.Kit, mut cmds: ui.Cmds<tdj.ui.Msg>) {
+    for notice in move notices { k.notice(notice) }
+    // Le dernier programme écarté est revenu : son lien s'en va avec le focus.
+    if m.settings.dismissed() == 0 && k.focused() == control_id("dismissed", "open") { cmds.focus(title_id()) }
+}
+
+pub fn update(mut m: Model, move msg: Msg, mut cx: tdj.ui.Context, mut k: tdj.ui.kit.Kit, mut cmds: ui.Cmds<tdj.ui.Msg>) {
+    match move msg {
+        .SetInternet(on) => { let _ = cx.react(m.settings.set_internet_access(on), mut k, mut cmds) }
+        .Export(format) => if m.settings.start_export(format) {
+            m.chores.push(.PickFolder { accept: cx.texts.settings_export_pick() })
+        }
+        .Picked(picked) => { let _ = cx.react(m.settings.picked(move picked), mut k, mut cmds) }
+        .AskWipe => {
+            m.settings.ask_wipe()
+            cmds.focus(dialog_button("cancel"))
+        }
+        .CancelWipe => {
+            m.settings.cancel_wipe()
+            cmds.focus(control_id("wipe", "open"))
+        }
+        .ConfirmWipe => {
+            if m.settings.confirm_wipe() is .Some(order) { cx.order(order.clone()) }
+            cmds.focus(title_id())
+        }
+        .Feedback(change) => {
+            let .Some(field) = m.feedback.clone() else { return }
+            field.update(move change, k.cursor(), mut m.chores, mut cmds)
+            m.feedback = .Some(move field)
+        }
+    }
+}
+
+const AREA: str = "settings"
+
+fn column_id() -> ui.Id {
+    tdj.ui.kit.area_id(tdj.ui.screen_id([]), AREA).child("center").child("page").child("column")
+}
+
+/// Le titre prend le focus quand ce qui l'avait est parti.
+fn title_id() -> ui.Id { column_id().child("title") }
+
+fn control_id(item: str, control: str) -> ui.Id {
+    column_id().child("items").child(item).child("control").child("over").child(control)
+}
+
+const COLUMN_MAX_WIDTH: f32 = 756.0
+const DESCRIPTION_MAX_WIDTH: f32 = 560.0
+/// Le contrôle remonte au milieu de la ligne du titre.
+const CONTROL_LIFT: f32 = 5.0
+/// La cible de la bascule dépasse sa piste : c'est la piste qui s'aligne à droite.
+const TOGGLE_WIDTH: f32 = 42.0
+
+pub fn draw(m: Model, cx: tdj.ui.Context, k: tdj.ui.kit.Kit, mut v: ui.View<tdj.ui.Msg>) {
+    let t = cx.texts
+    tdj.ui.kit.scroll_area(mut v, k, AREA, .Plain) { mut v =>
+        tdj.ui.kit.page_column(mut v, tdj.ui.theme.S6, tdj.ui.theme.SIZE_PAGE_MARGIN, 0.0) { mut v =>
+            v.col("column", ui.Box { max_w: COLUMN_MAX_WIDTH, gap: tdj.ui.theme.S4 }) { mut v =>
+                draw_title(mut v, k)
+                v.col("items", ui.Box {}) { mut v =>
+                    draw_internet(m, k, mut v)
+                    draw_export(m, k, mut v)
+                    draw_dismissed(m, k, mut v)
+                    draw_wipe(m, k, mut v)
+                    tdj.ui.kit.hairline(mut v, "end", k.colors.border_subtle)
+                }
+                if m.feedback is .Some(field) { field.draw(k, mut v) }
+                v.row("footer", ui.Box { gap: 6.0 }) { mut v =>
+                    let small = tdj.ui.kit.font(tdj.ui.theme.TYPE_CAPTION)
+                    tdj.ui.kit.text(mut v, "version", t.app_version(), small, k.colors.text_tertiary)
+                    tdj.ui.kit.text(mut v, "dot", "·", small, k.colors.text_tertiary)
+                    v.decorative()
+                    tdj.ui.kit.text(mut v, "privacy", t.ready_privacy(), small, k.colors.text_tertiary)
+                }
+            }
+        }
+    }
+}
+
+/// Hors de l'ordre de tabulation, et sans anneau.
+fn draw_title(mut v: ui.View<tdj.ui.Msg>, k: tdj.ui.kit.Kit) {
+    v.row("title", ui.Box { min_h: tdj.ui.theme.SIZE_CONTROL_HEIGHT, align: .Center }) { mut v =>
+        let id = v.scope_id()
+        v.on_click(.Kit(.Focus(id)))
+        tdj.ui.kit.pointer_only(mut v)
+        tdj.ui.kit.page_title(mut v, k, "words", k.texts.tab_settings())
+        tdj.ui.kit.without_ring(mut v, id)
+    }
+}
+
+fn draw_internet(m: Model, k: tdj.ui.kit.Kit, mut v: ui.View<tdj.ui.Msg>) {
+    let t = k.texts
+    let words: Vec<str> = [t.settings_internet_use(), t.settings_internet_privacy()]
+    let on = m.settings.internet_access()
+    draw_item(mut v, k, "internet", t.settings_internet(), words, .Fixed(TOGGLE_WIDTH)) { mut v =>
+        let toggle = tdj.ui.kit.Toggle { label: t.settings_internet(), description: "${words[0]} ${words[1]}", on }
+        tdj.ui.kit.toggle(mut v, k, "toggle", toggle, .Settings(.SetInternet(!on)))
+    }
+}
+
+const FORMATS: [tdj.ExportFormat; 2] = [.Csv, .Json]
+
+fn draw_export(m: Model, k: tdj.ui.kit.Kit, mut v: ui.View<tdj.ui.Msg>) {
+    let t = k.texts
+    draw_item(mut v, k, "export", t.settings_export(), [m.settings.export_description()], .Hug) { mut v =>
+        for format in FORMATS {
+            let (label, aria) = match format {
+                .Csv => ("CSV", t.settings_export_csv_aria())
+                .Json => ("JSON", t.settings_export_json_aria())
+            }
+            let press: tdj.ui.kit.Press = if m.settings.exporting() == .Some(format) {
+                .Open
+            } else if m.settings.can_export() {
+                .Ready
+            } else {
+                .Disabled
+            }
+            tdj.ui.kit.button(mut v, k, label, .{ label: label.clone(), aria, icon: .Some(.Download), press }, .Settings(.Export(format)))
+        }
+    }
+}
+
+fn draw_dismissed(m: Model, k: tdj.ui.kit.Kit, mut v: ui.View<tdj.ui.Msg>) {
+    let t = k.texts
+    let count = m.settings.dismissed()
+    let label = t.dismissed_count(count)
+    draw_item(mut v, k, "dismissed", t.dismissed_title(), [t.settings_dismissed()], .Hug) { mut v =>
+        if count == 0 {
+            tdj.ui.kit.small(mut v, "none", label, k.colors.text_secondary)
+        } else {
+            tdj.ui.kit.text_link(mut v, k, "open", label, .Open(.Dismissed))
+            v.describe_label(t.settings_dismissed_aria(label))
+        }
+    }
+}
+
+fn draw_wipe(m: Model, k: tdj.ui.kit.Kit, mut v: ui.View<tdj.ui.Msg>) {
+    let t = k.texts
+    draw_item(mut v, k, "wipe", t.settings_wipe(), m.settings.wipe_description(), .Hug) { mut v =>
+        let press: tdj.ui.kit.Press = if m.settings.can_wipe() || m.settings.wipe() == .Asking { .Ready } else { .Disabled }
+        tdj.ui.kit.button(mut v, k, "open", .{ label: t.settings_wipe_button(), look: .Danger, press }, .Settings(.AskWipe))
+    }
+}
+
+@inline
+fn draw_item(
+    mut v: ui.View<tdj.ui.Msg>, k: tdj.ui.kit.Kit, key: str, title: str, description: Vec<str>, width: ui.Sizing, control: |mut ui.View<tdj.ui.Msg>| -> (),
+) {
+    tdj.ui.kit.hairline(mut v, "above-$key", k.colors.border_subtle)
+    v.row(key, ui.Box { gap: tdj.ui.theme.S6, pad: ui.Insets.xy(0.0, tdj.ui.theme.S4) }) { mut v =>
+        v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+            tdj.ui.kit.text(mut v, "title", title, tdj.ui.kit.font(tdj.ui.theme.TYPE_BODY, .Medium), k.colors.text_primary)
+            v.col("description", ui.Box { max_w: DESCRIPTION_MAX_WIDTH, gap: tdj.ui.theme.S2 }) { mut v =>
+                let words = tdj.ui.kit.leaded(tdj.ui.kit.font(tdj.ui.theme.TYPE_SMALL), 1.45)
+                for i in 0..description.len() { tdj.ui.kit.text(mut v, "text-$i", description[i], words, k.colors.text_secondary) }
+            }
+        }
+        // Trop court pour le contrôle, calé en bas : il dépasse par le haut.
+        v.col("control", ui.Box { w: width, h: .Fixed(tdj.ui.theme.SIZE_CONTROL_HEIGHT - CONTROL_LIFT), justify: .End }) { mut v =>
+            v.row("over", ui.Box { w: .Hug, h: .Fixed(tdj.ui.theme.SIZE_CONTROL_HEIGHT), gap: tdj.ui.theme.S2, align: .Center }) { mut v => control(mut v) }
+        }
+    }
+}

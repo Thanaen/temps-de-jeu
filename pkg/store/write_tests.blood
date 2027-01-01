@@ -1,0 +1,194 @@
+namespace tdj.store
+
+/// Des mesures complètes, en minutes ; la fin, depuis l'époque.
+priv fn progress(ended: i64, active: i64, launched: i64) -> SessionProgress {
+    .{ ended_at: .{ ms: ended * MINUTE }, active_ms: active * MINUTE, launched_ms: launched * MINUTE, precision: .Full }
+}
+
+priv fn found(name: str, source: tdj.SourceKind, external_id: str) -> tdj.GameId needs { sql.Db } fails { sql.Error } {
+    game_for_title(titled(name, source, external_id), .{ ms: 0 })?
+}
+
+/// « Fin, temps actif, temps lancé » d'une session, en minutes.
+priv fn measured(session: tdj.SessionId) -> str needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT (ended_at / 60000) || ', ' || (active_ms / 60000) || ', ' || (launched_ms / 60000) FROM session WHERE id = ${session.id}
+    """.scalar()?
+}
+
+priv fn origin(session: tdj.SessionId) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT origin_game_id FROM session WHERE id = ${session.id}".scalar()?
+}
+
+test "a title seen by two sources is one game" {
+    provide { Fresh, Ready } {
+        let steam = found("ELDEN RING™", .Launcher(.Steam), "1245620")?
+        // Même source et même identifiant : le même jeu, quel que soit le nom.
+        assert found("Autre nom", .Launcher(.Steam), "1245620")? == steam
+        // Une autre source, même nom : rattaché, et le lien est écrit.
+        assert found("Elden Ring", .Catalog, "elden-ring")? == steam
+        assert count("game_source WHERE game_id = ${steam.id}")? == 2
+        // Le lien tient : l'identifiant suffit désormais.
+        assert found("Renommé", .Catalog, "elden-ring")? == steam
+        // Un autre titre est un autre jeu.
+        assert found("Hades", .Launcher(.Steam), "1145360")? != steam
+    }
+}
+
+test "a game being deleted or merged is not joined by name" {
+    provide { Fresh, Ready } {
+        let gone = found("Hades", .Launcher(.Steam), "1")?
+        let merged = found("Celeste", .Launcher(.Steam), "2")?
+        merge_into(merged, gone)?
+        erase_game(gone)?
+        assert found("Hades", .Catalog, "hades")? != gone
+        assert found("Celeste", .Catalog, "celeste")? != merged
+    }
+}
+
+test "promotion turns an unrecognized program into a game" {
+    provide { Fresh, Ready } {
+        let game = catalog_game("Hades")?
+        let id = find_or_create_program("/jeux/hades.exe", "hades", .None)?.id
+        let session = start(id, 1_000)?
+        close_session(session, progress(2, 1, 2))?
+        assert origin(session)? == .None
+
+        assert promote_to_game(id, game)?
+        assert program("/jeux/hades.exe")? == .Some(.{ id, state: .Game, game: .Some(game), decided_by_user: false })
+        assert origin(session)? == .Some(game.id)
+        // Déjà un jeu : plus rien à promouvoir.
+        assert !promote_to_game(id, game)?
+    }
+}
+
+test "excluded unrecognized programs are forgotten with their sessions" {
+    provide { Fresh, Ready } {
+        let game = catalog_game("Hades")?
+        let programs: Vec<(str, Option<tdj.GameId>, i64)> = [
+            ("c:/windows/lockapp.exe", .None, 2), ("c:/jeux/trap.exe", .None, 1), ("c:/windows/played.exe", .Some(game), 1),
+            // Non reconnu mais tranché par l'utilisateur : jamais touché.
+            ("c:/windows/decided.exe", .None, 0),
+        ]
+        for (identity, owner, sessions) in programs {
+            let program = find_or_create_program(identity, identity, owner)?.id
+            for i in 0..sessions { let _ = start(program, i)? }
+        }
+        let _ = sql"UPDATE program SET decided_by_user = 1 WHERE identity = 'c:/windows/decided.exe'".exec()?
+
+        assert forget_excluded({ identity => identity.starts_with("c:/windows/") })? == 1
+        assert sql.column<str>(sql"SELECT identity FROM program ORDER BY identity")? == [
+            "c:/jeux/trap.exe", "c:/windows/decided.exe", "c:/windows/played.exe",
+        ]
+        assert count("session")? == 2
+        // Une seconde fois, rien de plus.
+        assert forget_excluded({ identity => identity.starts_with("c:/windows/") })? == 0
+    }
+}
+
+test "promotion never touches a user decision or a dismissed program" {
+    provide { Fresh, Ready } {
+        let game = catalog_game("Hades")?
+        // Le dernier : « pas encore », choisi par l'utilisateur.
+        for (identity, state, by_user) in [("/a", "dismissed", true), ("/b", "dismissed", false), ("/c", "unrecognized", true)] {
+            let id = find_or_create_program(identity, identity, .None)?.id
+            let _ = sql"UPDATE program SET state = $state, decided_by_user = $by_user WHERE id = ${id.id}".exec()?
+            assert !promote_to_game(id, game)?
+            assert program_state(id)?.map({ move s => s.as_str() }) == .Some(state.clone())
+        }
+        assert count("program WHERE game_id IS NOT NULL")? == 0
+    }
+}
+
+test "known games carry all their sources" {
+    provide { Fresh, Ready } {
+        let hades = found("Hades", .Launcher(.Steam), "1")?
+        let _ = found("Hades", .Catalog, "hades")?
+        let _ = sql"INSERT INTO game (detected_name, created_at) VALUES ('Sans source', 2)".exec()?
+        let games = known_games()?
+        assert [(g.name.clone(), g.sources.len()) for g in games] == [("Hades", 2), ("Sans source", 0)]
+        assert games[0].id == hades
+    }
+}
+
+test "known program is returned unchanged" {
+    provide { Fresh, Ready } {
+        let game = catalog_game("osu!")?
+        let first = find_or_create_program("c:/osu!/osu!.exe", "osu!.exe", .None)?
+        assert first.state == .Unrecognized
+        // Une détection plus tardive ne réécrit pas l'état connu.
+        assert find_or_create_program("c:/osu!/osu!.exe", "osu!.exe", .Some(game))? == first
+        let as_game = find_or_create_program("steam:1145360", "Hades.exe", .Some(game))?
+        assert (as_game.state, as_game.game) == (.Game, .Some(game))
+    }
+}
+
+test "session lifecycle" {
+    provide { Fresh, Ready } {
+        let game = catalog_game("Hades")?
+        let id = start(find_or_create_program("steam:1145360", "Hades.exe", .Some(game))?.id, 1_000)?
+        checkpoint_session(id, progress(2, 1, 1))?
+        assert count("session WHERE is_open = 1")? == 1
+        close_session(id, progress(5, 3, 4))?
+        assert measured(id)? == "5, 3, 4"
+        assert origin(id)? == .Some(game.id)
+        assert count("session WHERE is_open = 1")? == 0
+        // Une session close ne bouge plus.
+        assert (try { checkpoint_session(id, progress(9, 0, 0))?; false } catch { SessionNotOpen { session } => session == id, _ => ? })
+    }
+}
+
+/// Une session compte en entier le jour local où elle commence (FR-054).
+test "a session belongs to the local day of its start" {
+    provide { Fresh, Ready } {
+        let program = find_or_create_program("/opt/x/x.bin", "x.bin", .None)?.id
+        let starts: Vec<(i64, str)> = [(0, "2026-12-04"), (60, "2026-12-05"), (-300, "2026-12-04")]
+        for (utc_offset_min, day) in starts {
+            let id = open_session(.{
+                program
+                started_at: .{ ms: SATURDAY - 30 * MINUTE }
+                utc_offset_min
+                detection: .Heuristic
+                precision: .Degraded
+            })?
+            let stored: str = sql"""
+                SELECT local_date || ' ' || utc_offset_min || ' ' || detection || ' ' || precision FROM session WHERE id = ${id.id}
+            """.scalar()?
+            assert stored == "$day $utc_offset_min heuristic degraded"
+        }
+    }
+}
+
+test "wall clock stepping back keeps measured durations" {
+    provide { Fresh, Ready } {
+        let id = start(find_or_create_program("/opt/x/x.bin", "x.bin", .None)?.id, HOUR)?
+        // L'horloge murale a reculé d'une heure ; les durées, monotones, non.
+        checkpoint_session(id, progress(1, 2, 3))?
+        assert measured(id)? == "60, 2, 3"
+    }
+}
+
+test "unrecognized session has no origin game" {
+    provide { Fresh, Ready } {
+        assert origin(start(find_or_create_program("/opt/x/x.bin", "x.bin", .None)?.id, 0)?)? == .None
+    }
+}
+
+test "session for unknown program is refused" {
+    provide { Fresh, Ready } {
+        assert (try { let _ = start(.{ id: 42 }, 0)?; false } catch { UnknownProgram { program } => program.id == 42, _ => ? })
+    }
+}
+
+test "open sessions are closed at their last checkpoint" {
+    provide { Fresh, Ready } {
+        let program = find_or_create_program("/opt/x/x.bin", "x.bin", .None)?.id
+        let open = start(program, 0)?
+        checkpoint_session(open, progress(1, 1, 1))?
+        let closed = start(program, 2 * MINUTE)?
+        close_session(closed, progress(4, 1, 2))?
+        close_open_sessions()?
+        assert count("session WHERE is_open = 1")? == 0
+        assert (measured(open)?, measured(closed)?) == ("1, 1, 1", "4, 1, 2")
+    }
+}

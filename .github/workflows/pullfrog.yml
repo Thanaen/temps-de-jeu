@@ -16,16 +16,31 @@ permissions:
 
 jobs:
   pullfrog:
-    runs-on: ubuntu-latest
+    # ubuntu-latest passe à l'image 26.04, où les paquets de développement que
+    # `ui` demande sont introuvables (ci.yml).
+    runs-on: ubuntu-24.04
     permissions:
       id-token: write
       contents: read
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: false
+      # L'agent peut alors lancer `blood check`, `blood test`, `blood build` et
+      # l'app (AGENTS.md). Son shell ne garde que PATH, HOME et quelques noms
+      # fixes : rien de ce que pose l'action ne dépend d'une autre variable.
+      - name: Blood
+        uses: ./.github/actions/blood
+        with:
+          cache: 'false'
+      # Une commande de l'agent s'arrête à 120 s : ce premier passage est déjà fait.
+      # Un code en erreur n'empêche pas l'agent de travailler, c'est peut-être son sujet.
+      - name: blood check
+        continue-on-error: true
+        timeout-minutes: 5
+        run: blood check
       - name: Run agent
         uses: pullfrog/pullfrog@v0
         with:

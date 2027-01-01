@@ -1,0 +1,211 @@
+/// Catalogue Steam (research.md R7) : Windows, macOS et Linux, Proton compris (FR-002,
+/// FR-057).
+///
+/// - Bibliothèques : `steamapps/libraryfolders.vdf` à la racine de Steam (ancien
+///   emplacement : `config/libraryfolders.vdf`).
+/// - Jeux installés : `appmanifest_<appid>.acf` de chaque bibliothèque, jeu dans
+///   `steamapps/common/<installdir>`.
+/// - Temps déjà joué : `userdata/<compte>/config/localconfig.vdf` du compte utilisé en
+///   dernier (`config/loginusers.vdf`), en minutes.
+namespace tdj.launchers
+
+/// Steam, lu depuis une ou plusieurs racines d'installation.
+struct Steam { roots: Vec<str> }
+
+fn Steam.system() -> Steam needs { std.sys.Env, Registry } {
+    let roots: Vec<str> = []
+    match std.os.target() {
+        .Windows => {
+            if registered_steam_root() is .Some(root) { roots.push(root) }
+            roots.push(r"C:\Program Files (x86)\Steam")
+            roots.push(r"C:\Program Files\Steam")
+        }
+        .MacOs => if data_dir() is .Some(data) { roots.push(tdj.join_path(data, "Steam")) }
+        .Linux | .Wasm => {
+            if data_dir() is .Some(data) { roots.push(tdj.join_path(data, "Steam")) }
+            if std.sys.home_dir() is .Some(home) {
+                roots.push(tdj.join_path(home, ".steam/steam"))
+                roots.push(tdj.join_path(home, ".var/app/com.valvesoftware.Steam/.local/share/Steam"))
+                roots.push(tdj.join_path(home, "snap/steam/common/.local/share/Steam"))
+            }
+        }
+    }
+    Steam { roots }
+}
+
+/// Le dossier choisi à l'installation de Steam sous Windows, que Steam écrit en
+/// minuscules avec des `/`.
+fn registered_steam_root() -> Option<str> needs { Registry } {
+    installer_path(Registry.string(.CurrentUser, r"Software\Valve\Steam", "SteamPath")?)
+}
+
+/// Un même jeu vu deux fois (deux racines qui sont la même installation,
+/// `~/.steam/steam` lien vers `~/.local/share/Steam`) n'est rendu qu'une fois, avec le
+/// premier chemin trouvé.
+fn Steam.installed_games(steam: Steam) -> Vec<tdj.InstalledGame> needs { std.sys.Fs } fails { CatalogError } {
+    let libraries: Vec<str> = []
+    for root in steam.existing_roots() { libraries.append_move(libraries_of(root)) }
+    if libraries.is_empty() { fail .NotInstalled }
+    let games: Vec<tdj.InstalledGame> = []
+    let ids: Set<str> = []
+    for library in libraries {
+        let steamapps = tdj.join_path(library, "steamapps")
+        // Un disque débranché n'a pas de manifeste ; un manifeste illisible ne cache pas
+        // les autres jeux.
+        for name in names_in(steamapps, { name => name.starts_with("appmanifest_") && name.ends_with(".acf") }) {
+            let state = read_vdf(tdj.join_path(steamapps, name)) ?? []
+            if steam_game(steamapps, state) is .Some(game) && ids.insert(game.external_id.clone()) {
+                games.push(game)
+            }
+        }
+    }
+    games
+}
+
+/// Temps du compte utilisé en dernier, sur la première racine qui en a un. Steam y
+/// compte aussi des applis qui ne sont pas des jeux (Wallpaper Engine, SteamVR) :
+/// l'import ne garde que les jeux connus.
+fn Steam.prior_playtime(steam: Steam) -> Vec<tdj.PriorPlaytime> needs { std.sys.Fs } fails { CatalogError } {
+    let error: CatalogError = .NotInstalled
+    for root in steam.existing_roots() {
+        match move try steam_playtime(root) {
+            .Ok(times) => return times
+            .Err(e) => { error = e }
+        }
+    }
+    fail error
+}
+
+priv fn Steam.existing_roots(steam: Steam) -> Vec<str> needs { std.sys.Fs } {
+    [root.clone() for root in steam.roots if is_dir(tdj.join_path(root, "steamapps"))]
+}
+
+/// Bibliothèques d'une racine : celles de `libraryfolders.vdf` d'abord, avec les chemins
+/// que Steam y écrit (réels, pas des liens), puis la racine elle-même, qui reste lue si
+/// le fichier est absent ou abîmé.
+priv fn libraries_of(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let folders = read_vdf(tdj.join_path(root, "steamapps/libraryfolders.vdf"))
+        ?? read_vdf(tdj.join_path(root, "config/libraryfolders.vdf"))
+        ?? []
+    let libraries = library_paths(folders)
+    libraries.push(root.clone())
+    libraries
+}
+
+/// Bibliothèques déclarées dans `libraryfolders.vdf`.
+fn library_paths(folders: [VdfEntry]) -> Vec<str> {
+    let paths: Vec<str> = []
+    for folder in folders {
+        if parsed_u64(folder.key) is .None { continue }
+        match folder.value {
+            .Object(fields) => if vdf_text(fields, "path") is .Some(path) { paths.push(path.to_owned()) }
+            // Ancien format : "1" "D:\\SteamLibrary".
+            .Text(path) => paths.push(path.clone())
+        }
+    }
+    paths
+}
+
+/// Le jeu d'un `appmanifest_<appid>.acf`, s'il est entièrement installé (bit 4 de
+/// `StateFlags`) et n'est pas un outil de Steam.
+fn steam_game(steamapps: str, state: [VdfEntry]) -> Option<tdj.InstalledGame> {
+    let app_id = parsed_u32(vdf_text(state, "appid")?)?
+    let name = vdf_text(state, "name")?
+    let install_dir = vdf_text(state, "installdir")?.to_owned()
+    let flags = parsed_u32(vdf_text(state, "StateFlags")?)?
+    if flags & 4 == 0 || is_tool_id(app_id) || is_tool_name(name) { return .None }
+    .Some(tdj.InstalledGame {
+        launcher: .Steam
+        external_id: "$app_id"
+        name: name.to_owned()
+        install_dirs: [tdj.join_path(tdj.join_path(steamapps, "common"), install_dir)]
+        executables: []
+    })
+}
+
+priv fn parsed_u32(text: str) -> Option<u32> { try std.num.parse_u32(text) }
+
+priv fn parsed_u64(text: str) -> Option<u64> { try std.num.parse_u64(text) }
+
+/// Applications de Steam qui ne sont pas des jeux : outils qui font tourner les jeux
+/// (contracts/platform.md, catalogues de launchers), et logiciels courants qui
+/// compteraient des milliers d'heures à l'import.
+priv fn is_tool_id(app_id: u32) -> bool {
+    match app_id {
+        228_980 // Steamworks Common Redistributables
+            | 1_070_560 // Steam Linux Runtime 1.0 (scout)
+            | 1_391_110 // Steam Linux Runtime 2.0 (soldier)
+            | 1_628_350 // Steam Linux Runtime 3.0 (sniper)
+            | 1_493_710 // Proton Experimental
+            | 250_820 // SteamVR
+            | 431_960 // Wallpaper Engine
+            => true
+        _ => false
+    }
+}
+
+priv const TOOL_NAMES: [str; 8] = [
+    "Proton Experimental",
+    "Proton Hotfix",
+    "Proton Next",
+    "Proton EasyAntiCheat",
+    "Proton BattlEye",
+    "Proton Voice Files",
+    "Steam Linux Runtime",
+    "Steamworks ",
+]
+
+/// Les versions de Proton et du runtime changent d'identifiant ; leur nom garde le même
+/// début. « Proton » seul ne suffit pas : des jeux commencent ainsi (Proton Pulse).
+priv fn is_tool_name(name: str) -> bool {
+    for tool in TOOL_NAMES {
+        if name.starts_with(tool) { return true }
+    }
+    let version = name.strip_prefix("Proton ") ?? ""
+    !version.is_empty() && std.text.is_ascii_digit(version.byte(0))
+}
+
+priv fn steam_playtime(root: str) -> Vec<tdj.PriorPlaytime> needs { std.sys.Fs } fails { CatalogError } {
+    let users = tdj.join_path(root, "config/loginusers.vdf")
+    let .Some(account) = most_recent_account(read_vdf(users)?) else {
+        fail .Format { path: users, message: "aucun compte" }
+    }
+    let config = tdj.join_path(root, "userdata/$account/config/localconfig.vdf")
+    playtimes(read_vdf_at(config, ["Software", "Valve", "Steam", "apps"])? ?? [])
+}
+
+priv const STEAM_ID64_BASE: u64 = 76_561_197_960_265_728
+
+/// Compte utilisé en dernier (`MostRecent`, sinon le plus récent `Timestamp`), en
+/// identifiant de compte court : le nom de son dossier dans `userdata`.
+fn most_recent_account(users: [VdfEntry]) -> Option<u64> {
+    let best: Option<(bool, u64, u64)> = .None
+    for user in users {
+        let .Object(fields) = user.value else { continue }
+        let id = parsed_u64(user.key) ?? 0
+        if id < STEAM_ID64_BASE { continue }
+        let recent = vdf_text(fields, "MostRecent") is .Some("1")
+        let stamp = parsed_u64(vdf_text(fields, "Timestamp") ?? "") ?? 0
+        let newer = if best is .Some((r, s, _)) { (recent && !r) || (recent == r && stamp >= s) } else { true }
+        if newer { best = .Some((recent, stamp, id - STEAM_ID64_BASE)) }
+    }
+    if best is .Some((_, _, account)) { .Some(account) } else { .None }
+}
+
+/// Temps par appli de `Software/Valve/Steam/apps` (`Playtime`, en minutes), sans les
+/// outils ni les temps nuls.
+fn playtimes(apps: [VdfEntry]) -> Vec<tdj.PriorPlaytime> {
+    let times: Vec<tdj.PriorPlaytime> = []
+    for app in apps {
+        let .Object(fields) = app.value else { continue }
+        let .Some(app_id) = parsed_u32(app.key) else { continue }
+        let minutes = parsed_u64(vdf_text(fields, "Playtime") ?? "") ?? 0
+        if minutes == 0 || is_tool_id(app_id) { continue }
+        times.push(tdj.PriorPlaytime {
+            launcher: .Steam
+            external_id: "$app_id"
+            total_ms: std.num.min(minutes, std.i64.MAX.to_u64() / 60_000).to_i64() * 60_000
+        })
+    }
+    times
+}

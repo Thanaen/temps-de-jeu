@@ -1,0 +1,85 @@
+/// Les écrans de premier niveau, et où le focus va après une action.
+namespace tdj.ui.logic
+
+/// Trois onglets, plus les Réglages qui ont leur icône.
+@derive(Copy, Eq, Show)
+pub enum Tab {
+    Home
+    History
+    Games
+    Settings
+}
+
+/// La barre d'onglets, dans l'ordre.
+pub const NAV: [Tab; 3] = [.Home, .History, .Games]
+
+/// Le nom de l'écran, aussi son libellé dans la barre.
+pub fn Texts.tab(t: Texts, tab: Tab) -> str {
+    match tab {
+        .Home => t.tab_home()
+        .History => t.tab_history()
+        .Games => t.tab_games()
+        .Settings => t.tab_settings()
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Screen {
+    Tab(Tab)
+    /// Atteint par un lien, sous l'onglet Jeux.
+    Unrecognized
+    /// De même sous Réglages.
+    Dismissed
+    /// Sous l'onglet d'où la fiche a été ouverte, où son lien de retour ramène.
+    Game { game: tdj.GameId, back: Tab }
+}
+
+/// L'onglet marqué actif dans la barre.
+pub fn Screen.tab(s: Screen) -> Tab {
+    match s {
+        .Tab(tab) => tab
+        .Unrecognized => .Games
+        .Dismissed => .Settings
+        .Game { back, .. } => back
+    }
+}
+
+/// Ce qui prend le focus.
+@derive(Copy, Eq, Show)
+pub enum Spot {
+    /// Le lien de retour de l'écran.
+    Back
+    /// Le « … » de l'en-tête de la fiche.
+    GameMenu
+    /// Le « … » d'une session de la fiche.
+    Session(tdj.SessionId)
+    /// Le bouton de cette décision, sur la ligne d'un programme non reconnu.
+    Decision { program: tdj.ProgramId, decision: Decision }
+    /// « Proposer de nouveau », sur la ligne d'un programme écarté.
+    Restore(tdj.ProgramId)
+}
+
+/// Quand le focus se déplace : une réponse arrivée tard ne le prend pas à ce que
+/// l'utilisateur fait depuis.
+@derive(Copy, Eq, Show)
+pub enum Moved {
+    Always
+    /// Seulement s'il n'est plus sur rien, ou resté sur le bouton d'un message parti.
+    IfLost
+    /// De même, ou s'il est dans la liste de l'écran, où un retrait l'a amené.
+    IfLostOrInList
+}
+
+@derive(Copy, Eq, Show)
+pub struct Focus { pub spot: Spot, pub moved: Moved = .Always }
+
+/// Ce qu'un écran demande après un clic, une réponse ou un message parti.
+@derive(Eq, Show)
+pub struct Reaction {
+    /// À passer à la zone de message, dans l'ordre.
+    pub notices: Vec<Notice> = []
+    /// À envoyer à l'agent.
+    pub order: Option<Order> = .None
+    pub open: Option<Screen> = .None
+    pub focus: Option<Focus> = .None
+}

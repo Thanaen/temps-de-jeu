@@ -1,0 +1,49 @@
+/// Où poser le popover, et sa taille (planche « Zone de notification ») : près de l'icône,
+/// sur l'écran qui la porte. En pixels logiques.
+namespace tdj.ui.logic
+
+pub const POPOVER_WIDTH: f64 = 312.0
+
+/// Entre le popover et l'icône, et entre le popover et le bord utile de l'écran.
+const POPOVER_GAP: f64 = 8.0
+
+@derive(Copy, Eq, Show)
+pub struct Placement {
+    /// Coin haut gauche de la fenêtre.
+    pub x: f64
+    pub y: f64
+    /// Au-dessus de l'icône (barre des tâches en bas) : le popover grandit vers le haut.
+    pub is_above: bool
+}
+
+/// Un popover près de `icon`, dans `visible` (la zone utile de l'écran, sans barre des
+/// tâches ni barre des menus). Centré au-dessus de l'icône quand elle est dans la moitié
+/// basse de l'écran, dessous sinon. Il ne sort jamais de `visible`, quitte à ne plus être
+/// centré.
+pub fn Placement.near(icon: tdj.platform.Rect, height: f64, visible: tdj.platform.Rect) -> Placement {
+    let is_above = icon.y + icon.height / 2.0 > visible.y + visible.height / 2.0
+    let y = if is_above { icon.y - POPOVER_GAP - height } else { icon.y + icon.height + POPOVER_GAP }
+    .{
+        x: kept(icon.x + (icon.width - POPOVER_WIDTH) / 2.0, visible.x, visible.width - POPOVER_WIDTH)
+        y: kept(y, visible.y, visible.height - height)
+        is_above
+    }
+}
+
+/// `value` ramené dans la place qui reste ; le bord haut ou gauche l'emporte quand l'écran
+/// est plus petit que le popover.
+fn kept(value: f64, start: f64, room: f64) -> f64 {
+    let low = start + POPOVER_GAP
+    let high = start + room - POPOVER_GAP
+    if value < low || high < low { low } else if value > high { high } else { value }
+}
+
+/// Sans icône connue, le coin où vit la zone de notification : en haut à droite sous macOS
+/// (barre des menus), en bas à droite ailleurs.
+pub fn tray_corner(visible: tdj.platform.Rect, os: std.os.Os) -> tdj.platform.Rect {
+    let y = match os {
+        .MacOs => visible.y
+        .Windows | .Linux | .Wasm => visible.y + visible.height
+    }
+    .{ x: visible.x + visible.width, y, width: 0.0, height: 0.0 }
+}

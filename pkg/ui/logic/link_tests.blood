@@ -1,0 +1,459 @@
+/// L'agent de ces tests est un fil qui tient un vrai socket, à une adresse que rien d'autre
+/// n'utilise.
+namespace tdj.ui.logic
+
+fn scratch_endpoint(dir: str, name: str) -> tdj.platform.Endpoint needs { std.sys.Process } {
+    if std.os.target() is .Windows { return .{ name: "\\\\.\\pipe\\tdj-ui-test-${std.sys.Process.pid()}-$name" } }
+    .{ name: "$dir/run/$name.sock" }
+}
+
+/// Ce que l'agent fait d'une connexion : il se présente, dit `says`, lit une ligne si
+/// `reply` n'est pas vide, puis s'en va.
+struct Play {
+    protocol: u32 = tdj.PROTOCOL_VERSION
+    says: Vec<str> = []
+    reply: Option<tdj.AgentMessage> = .None
+    /// Avant de répondre.
+    wait_ms: i64 = 0
+}
+
+fn hello_line(protocol: u32) -> str { tdj.encode(tdj.AgentMessage.Hello { protocol, app_version: "agent" }) }
+
+fn live_line(today_active_ms: i64) -> str {
+    let live = agent_live(false)
+    live.today_active_ms = today_active_ms
+    tdj.encode(tdj.AgentMessage.Live { live })
+}
+
+/// Ce que l'agent a lu, `hello` compris.
+fn Play.on(p: Play, mut c: tdj.platform.Connection) -> Vec<str> needs { tdj.platform.Link } {
+    let heard: Vec<str> = []
+    let .Got(hello) = c.read_line(5_000) else { return heard }
+    heard.push(hello)
+    let _ = try c.send(hello_line(p.protocol))
+    for line in p.says { let _ = try c.send(line) }
+    if p.reply is .Some(reply) && c.read_line(5_000) is .Got(command) {
+        heard.push(command)
+        std.sys.Clock.sleep(std.time.millis(p.wait_ms))
+        let _ = try c.send(tdj.encode(reply))
+    }
+    heard
+}
+
+/// Un agent, le temps d'une connexion : son socket est ouvert au retour. Son fil rend ce
+/// qu'il a lu, rien si personne n'est venu.
+fn agent_on(
+    e: tdj.platform.Endpoint, move play: Play,
+) -> Option<std.sys.Thread<Vec<str>>> needs { std.sys.Threads, tdj.platform.Link } {
+    let server = open_server(e) ?? return .None
+    match std.sys.Thread.spawn((server, play), { move work =>
+        let (held, script) = move work
+        serve_once(move held, script)
+    }) {
+        .Ok(thread) => .Some(move thread)
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, error: _ } = move refused
+            let (held, _) = move arg
+            held.close()
+            .None
+        }
+    }
+}
+
+/// Comme un vrai agent : il ouvre son socket un peu après son lancement.
+fn agent_soon_on(
+    e: tdj.platform.Endpoint, late_ms: i64,
+) -> Option<std.sys.Thread<Vec<str>>> needs { std.sys.Threads, tdj.platform.Link } {
+    match std.sys.Thread.spawn((e.clone(), late_ms), { move work =>
+        let (endpoint, wait_ms) = move work
+        std.sys.Clock.sleep(std.time.millis(wait_ms))
+        serve_once(open_server(endpoint) ?? return [], .{})
+    }) {
+        .Ok(thread) => .Some(move thread)
+        .Err(_) => .None
+    }
+}
+
+fn open_server(e: tdj.platform.Endpoint) -> Option<tdj.platform.Server> needs { tdj.platform.Link } {
+    let bound = provide { std.sys.Unix.Live } { try tdj.platform.Server.bind(e) }
+    match move bound {
+        .Ok(server) => .Some(move server)
+        .Err(_) => .None
+    }
+}
+
+fn serve_once(move server: tdj.platform.Server, play: Play) -> Vec<str> needs { tdj.platform.Link } {
+    defer server.close()
+    let connection = (server.accept(10_000) catch { std.sys.IoError { .. } => .None }) ?? return []
+    defer connection.close()
+    play.on(mut connection)
+}
+
+/// Attend la fin du fil ; `None` s'il n'a pas pu partir.
+fn finish<T: std.Portable>(move thread: Option<std.sys.Thread<T>>) -> Option<T> {
+    match move thread {
+        .Some(started) => .Some(std.sys.Thread.join(move started))
+        .None => .None
+    }
+}
+
+fn not_launched() -> std.Result<(), std.sys.IoError> { .Err(.{ kind: .Denied, path: "agent" }) }
+
+/// `connect_or_launch`, la connexion fermée aussitôt : l'erreur, s'il y en a une.
+fn link_failure(
+    e: tdj.platform.Endpoint, launch: || -> std.Result<(), std.sys.IoError>, wait_ms: i64 = LAUNCH_WAIT_MS,
+) -> Option<LinkError> needs { tdj.platform.Link } {
+    match try connect_or_launch(e, launch, wait_ms) {
+        .Ok(connection) => {
+            connection.close()
+            .None
+        }
+        .Err(error) => .Some(error)
+    }
+}
+
+test "a running agent is not launched again" {
+    provide { tdj.platform.Native, std.sys.SystemStdio, std.sys.Threads.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let endpoint = scratch_endpoint(dir.path(), "running")
+        let agent = agent_on(endpoint, .{})
+        let failure = link_failure(endpoint, { => not_launched() })
+        let _ = finish(move agent)
+        assert failure is .None
+    }
+}
+
+test "an absent agent is launched then reached" {
+    provide { tdj.platform.Native, std.sys.SystemStdio, std.sys.Threads.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let endpoint = scratch_endpoint(dir.path(), "absent")
+        let agent = agent_soon_on(endpoint, 200)
+        let failure = link_failure(endpoint, { => .Ok(()) })
+        let heard = finish(move agent) ?? []
+        assert failure is .None
+        assert heard == [std.text.trim(tdj.encode(tdj.UiMessage.Hello { protocol: tdj.PROTOCOL_VERSION, app_version: tdj.VERSION }))]
+    }
+}
+
+test "a silent launch gives up after the wait" {
+    provide { tdj.platform.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let started_ms = tdj.mono_ms()
+        let failure = link_failure(scratch_endpoint(dir.path(), "silent"), { => .Ok(()) }, 300)
+        assert failure is .Some(.Unreachable(_))
+        assert tdj.mono_ms() - started_ms >= 300
+    }
+}
+
+test "a failed launch is reported" {
+    provide { tdj.platform.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        assert link_failure(scratch_endpoint(dir.path(), "unlaunchable"), { => not_launched() }) is .Some(.Launch(_))
+    }
+}
+
+test "another protocol is refused" {
+    provide { tdj.platform.Native, std.sys.SystemStdio, std.sys.Threads.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let endpoint = scratch_endpoint(dir.path(), "mismatch")
+        let agent = agent_on(endpoint, .{ protocol: tdj.PROTOCOL_VERSION + 1 })
+        let failure = link_failure(endpoint, { => not_launched() })
+        let _ = finish(move agent)
+        assert failure == .Some(.ProtocolMismatch { protocol: tdj.PROTOCOL_VERSION + 1, app_version: "agent" })
+    }
+}
+
+fn done_reply() -> Option<tdj.AgentMessage> { .Some(.Result { result: tdj.CommandResult.of(1, .Done { undo: .None }) }) }
+
+test "quit waits for the answer of the agent" {
+    provide { tdj.platform.Native, std.sys.SystemStdio, std.sys.Threads.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let endpoint = scratch_endpoint(dir.path(), "quit")
+        // Même d'un autre protocole, l'agent accepte `quit`.
+        let agent = agent_on(endpoint, .{ protocol: 1, says: [live_line(0)], reply: done_reply(), wait_ms: 100 })
+        let started_ms = tdj.mono_ms()
+        let is_stopped = stop_agent(endpoint)
+        let waited_ms = tdj.mono_ms() - started_ms
+        let heard = finish(move agent) ?? []
+        assert is_stopped
+        assert waited_ms >= 100
+        assert heard.len() == 2
+        assert tdj.decode_ui(heard[1])? == .Quit { request_id: 1 }
+    }
+}
+
+test "quit without an agent is a failure" {
+    provide { tdj.platform.Native, std.sys.SystemStdio } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        assert !stop_agent(scratch_endpoint(dir.path(), "noquit"))
+    }
+}
+
+test "a command returns the outcome of the agent" {
+    provide { tdj.platform.Native, std.sys.SystemStdio, std.sys.Threads.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let endpoint = scratch_endpoint(dir.path(), "command")
+        let refusal: tdj.AgentMessage = .Result { result: tdj.CommandResult.of(1, .Failed { code: .Invalid }) }
+        // L'état en direct passe avant la réponse.
+        let agent = agent_on(endpoint, .{ says: [live_line(0)], reply: .Some(refusal) })
+        let message = tdj.Setting.InternetAccess(false).message(1)
+        let outcome = provide { Agent.Live(endpoint) } { Agent.send(message) }
+        let heard = finish(move agent) ?? []
+        assert outcome == .Some(.Failed { code: .Invalid })
+        assert tdj.decode_ui(heard[1])? == message
+    }
+}
+
+test "a read returns the answer of the agent" {
+    provide { tdj.platform.Native, std.sys.SystemStdio, std.sys.Threads.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let endpoint = scratch_endpoint(dir.path(), "read")
+        let answer: tdj.Answer = .Dismissed { programs: [.{ id: .{ id: 4 }, name: "obs64.exe" }] }
+        let agent = agent_on(endpoint, .{ reply: .Some(.Answer { request_id: 1, answer: answer.clone() }) })
+        let read = provide { Agent.Live(endpoint) } { Agent.read(.Dismissed) }
+        let heard = finish(move agent) ?? []
+        assert read == .Some(answer)
+        assert tdj.decode_ui(heard[1])? == .Read { request_id: 1, query: .Dismissed }
+    }
+}
+
+test "nothing is sent to an agent of another protocol" {
+    provide { tdj.platform.Native, std.sys.SystemStdio, std.sys.Threads.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let endpoint = scratch_endpoint(dir.path(), "other")
+        let agent = agent_on(endpoint, .{ protocol: tdj.PROTOCOL_VERSION + 1, reply: done_reply() })
+        let read = provide { Agent.Live(endpoint) } { Agent.read(.Library) }
+        let heard = finish(move agent) ?? []
+        assert read is .None
+        assert heard.len() == 1
+    }
+}
+
+const QUICK: Retry = .{ first_ms: 20, max_ms: 80 }
+
+/// Le fil de `follow` ; `launch` ne lance rien.
+fn follow_thread(
+    e: tdj.platform.Endpoint, move events: std.sync.Sink<FeedEvent>, move stop: Stop,
+) -> Option<std.sys.Thread<()>> needs { std.sys.Threads, tdj.platform.Link, std.sys.Stdio } {
+    match std.sys.Thread.spawn((e.clone(), events, stop), { move work =>
+        let (endpoint, posts, asked) = move work
+        defer posts.release()
+        defer asked.release()
+        follow(endpoint, { => .Ok(()) }, posts, { => () }, asked, QUICK)
+    }) {
+        .Ok(thread) => .Some(move thread)
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, error: _ } = move refused
+            let (_, posts, asked) = move arg
+            posts.release()
+            asked.release()
+            .None
+        }
+    }
+}
+
+/// Le prochain événement, dit en un mot ; `rien` au bout de 10 s.
+fn next_event(events: std.sync.Channel<FeedEvent>) -> str {
+    match events.recv_timeout(10_000_000_000) {
+        .Ok(.Live { live }) => "live ${live.today_active_ms}"
+        .Ok(.DataChanged) => "données"
+        .Ok(.Closed { loss: .AgentGone }) => "perdu"
+        .Ok(.Closed { loss: .ProtocolMismatch }) => "autre version"
+        .Err(_) => "rien"
+    }
+}
+
+test "a lost agent is reached again when it comes back" {
+    provide { tdj.platform.Native, std.sys.SystemStdio, std.sys.Threads.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let endpoint = scratch_endpoint(dir.path(), "comeback")
+        let events: std.sync.Channel<FeedEvent> = std.sync.Channel.unbounded()
+        defer events.release()
+        let stop = Stop.new()
+        defer stop.release()
+        let first = agent_on(endpoint, .{ says: [live_line(1_000)] })
+        let follower = follow_thread(endpoint, events.sink(), stop.share())
+        let told: Vec<str> = [next_event(events), next_event(events)]
+        let _ = finish(move first)
+        // Plusieurs tentatives échouent sans rien poster, puis l'agent revient.
+        let silent = events.recv_timeout(3 * 80_000_000) is .Err(_)
+        let second = agent_on(endpoint, .{ says: [live_line(2_000)] })
+        for _ in 0..3 { told.push(next_event(events)) }
+        let _ = finish(move second)
+        stop.now()
+        let _ = finish(move follower)
+        assert silent
+        assert told == ["live 1000", "perdu", "données", "live 2000", "perdu"]
+    }
+}
+
+test "an agent absent at launch is reached later" {
+    provide { tdj.platform.Native, std.sys.SystemStdio, std.sys.Threads.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let endpoint = scratch_endpoint(dir.path(), "late")
+        let events: std.sync.Channel<FeedEvent> = std.sync.Channel.unbounded()
+        defer events.release()
+        let stop = Stop.new()
+        defer stop.release()
+        let follower = follow_thread(endpoint, events.sink(), stop.share())
+        let told: Vec<str> = [next_event(events)]
+        let agent = agent_on(endpoint, .{ says: [live_line(3_000)] })
+        for _ in 0..2 { told.push(next_event(events)) }
+        let _ = finish(move agent)
+        stop.now()
+        let _ = finish(move follower)
+        assert told == ["perdu", "données", "live 3000"]
+    }
+}
+
+test "an agent of another protocol ends the link and says so" {
+    provide { tdj.platform.Native, std.sys.SystemStdio, std.sys.Threads.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let endpoint = scratch_endpoint(dir.path(), "older")
+        let events: std.sync.Channel<FeedEvent> = std.sync.Channel.unbounded()
+        defer events.release()
+        let stop = Stop.new()
+        defer stop.release()
+        let agent = agent_on(endpoint, .{ protocol: 1 })
+        let follower = follow_thread(endpoint, events.sink(), stop.share())
+        // Sans `stop.now` : le fil s'arrête seul.
+        let _ = finish(move follower)
+        let _ = finish(move agent)
+        assert next_event(events) == "autre version"
+        assert events.len() == 0
+    }
+}
+
+test "an unreadable message is skipped and the agent is still read" {
+    provide { tdj.platform.Native, std.sys.SystemStdio, std.sys.Threads.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let endpoint = scratch_endpoint(dir.path(), "garbled")
+        let events: std.sync.Channel<FeedEvent> = std.sync.Channel.unbounded()
+        defer events.release()
+        let stop = Stop.new()
+        defer stop.release()
+        let garbled = tdj.encode(tdj.UiMessage.MarkGame { request_id: 1, program_id: TERRA, game_id: .Some(ASTERIE) })
+        let changed = tdj.encode(tdj.AgentMessage.DataChanged)
+        let agent = agent_on(endpoint, .{ says: [garbled, live_line(1_000), changed] })
+        let follower = follow_thread(endpoint, events.sink(), stop.share())
+        let told: Vec<str> = [next_event(events) for _ in 0..3]
+        stop.now()
+        let _ = finish(move follower)
+        let _ = finish(move agent)
+        assert told == ["live 1000", "données", "perdu"]
+    }
+}
+
+/// Ce que fait la fenêtre ouverte d'une demande de se montrer.
+@derive(Copy, Eq)
+enum Holder { Answers, StaysSilent }
+
+/// Ce que fait une interface lancée ensuite.
+@derive(Copy, Eq)
+enum Caller {
+    Claims
+    /// Elle se connecte et ne demande rien.
+    HangsUp
+}
+
+fn window_thread(
+    move server: tdj.platform.Server, move asks: std.sync.Sink<()>, move stop: Stop, holder: Holder,
+) -> Option<std.sys.Thread<()>> needs { std.sys.Threads, tdj.platform.Link, std.sys.Stdio } {
+    match std.sys.Thread.spawn((server, asks, stop, holder), { move work =>
+        let (held, received, asked, manner) = move work
+        defer received.release()
+        defer asked.release()
+        let shown: std.sync.Channel<()> = std.sync.Channel.unbounded()
+        defer shown.release()
+        shown.with_receiver { done =>
+            serve_window(move held, received, done, { => if manner == .Answers { let _ = shown.send(()) } }, asked)
+        }
+    }) {
+        .Ok(thread) => .Some(move thread)
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, error: _ } = move refused
+            let (held, received, asked, _) = move arg
+            held.close()
+            received.release()
+            asked.release()
+            .None
+        }
+    }
+}
+
+/// La première interface ouvre la fenêtre, puis viennent `callers`. Rend, pour chacun, s'il
+/// s'arrête parce que la fenêtre s'est montrée, et combien de demandes elle a reçues.
+fn callers_after_a_window(
+    e: tdj.platform.Endpoint, callers: Vec<Caller>, holder: Holder,
+) -> (Vec<bool>, u64) needs { tdj.platform.Link, std.sys.Stdio, std.sys.Threads } {
+    let server = Claim.of(e).server() ?? return ([], 0)
+    let asks: std.sync.Channel<()> = std.sync.Channel.unbounded()
+    defer asks.release()
+    let stop = Stop.new()
+    defer stop.release()
+    let window = window_thread(move server, asks.sink(), stop.share(), holder)
+    let shown: Vec<bool> = []
+    for caller in callers {
+        match caller {
+            .Claims => shown.push(is_shown(Claim.of(e, 500)))
+            .HangsUp => {
+                if (try connect(e)) is .Ok(connection) { connection.close() }
+                shown.push(false)
+            }
+        }
+    }
+    stop.now()
+    let _ = finish(move window)
+    (shown, asks.len())
+}
+
+fn is_shown(move claim: Claim) -> bool needs { tdj.platform.Link } {
+    match move claim {
+        .Shown => true
+        .Open { server } => {
+            if move server is .Some(held) { held.close() }
+            false
+        }
+    }
+}
+
+test "a later claim shows the first window" {
+    provide { tdj.platform.Native, std.sys.SystemStdio, std.sys.Threads.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let endpoint = scratch_endpoint(dir.path(), "claim")
+        assert callers_after_a_window(endpoint, [.Claims, .Claims], .Answers) == ([true, true], 2)
+    }
+}
+
+test "a silent connection neither shows nor blocks" {
+    provide { tdj.platform.Native, std.sys.SystemStdio, std.sys.Threads.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let endpoint = scratch_endpoint(dir.path(), "mute")
+        assert callers_after_a_window(endpoint, [.HangsUp, .Claims], .Answers) == ([false, true], 1)
+    }
+}
+
+test "without an answer the later claim opens its own window" {
+    provide { tdj.platform.Native, std.sys.SystemStdio, std.sys.Threads.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let endpoint = scratch_endpoint(dir.path(), "unanswered")
+        assert callers_after_a_window(endpoint, [.Claims], .StaysSilent) == ([false], 1)
+    }
+}

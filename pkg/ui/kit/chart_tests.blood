@@ -1,0 +1,103 @@
+/// Le graphique qui se choisit, au pointeur et au clavier, et ses infobulles.
+namespace tdj.ui.kit.tests
+
+fn day(label: str, minutes: Option<i64>, selected: bool) -> tdj.ui.logic.ChartColumn {
+    .{ label: label.clone(), name: "jour $label", active_ms: minutes.map { move m => m * 60_000 }, current: false, selected, parts: [] }
+}
+
+fn draw_pick(s: Scenario, mut v: ui.View<Act>) {
+    let minutes: [Option<i64>; 4] = [.Some(30), .None, .Some(0), .Some(90)]
+    let columns = [day("j$i", minutes[i], i == s.chosen) for i in 0..4]
+    let c = tdj.ui.logic.Chart { title: "Semaine", unit: .Day, columns }
+    v.stack("root", ui.Box.fill()) { mut v =>
+        v.col("page", ui.Box { pad: ui.Insets.all(32.0) }) { mut v =>
+            tdj.ui.kit.chart(mut v, s.kit, "chart", c, 64.0, [Act.Chose(i) for i in 0..4])
+        }
+        tdj.ui.kit.overlays(mut v, s.kit)
+    }
+}
+
+fn draw_split(s: Scenario, mut v: ui.View<Act>) {
+    let parts: Vec<tdj.ui.logic.BarPart> = [
+        tdj.ui.logic.BarPart { fill: .Game { rgb: [200, 100, 50] }, name: "Astérie", active_ms: 3_600_000 },
+        tdj.ui.logic.BarPart { fill: .Others, name: "Orbite", active_ms: 1_800_000 },
+    ]
+    let columns: Vec<tdj.ui.logic.ChartColumn> = [tdj.ui.logic.ChartColumn { label: "ven.", name: "vendredi", active_ms: .Some(5_400_000), current: true, selected: false, parts }]
+    let c = tdj.ui.logic.Chart { title: "Semaine", unit: .Day, columns }
+    v.stack("root", ui.Box.fill()) { mut v =>
+        tdj.ui.kit.chart(mut v, s.kit, "chart", c, 64.0)
+        tdj.ui.kit.overlays(mut v, s.kit)
+    }
+}
+
+/// `~` tient lieu d'espace insécable.
+fn bound(text: str) -> str { std.text.replace(text, "~", tdj.NBSP) }
+
+test "a click on a measured column chooses it and an unmeasured one does nothing" {
+    let b = Bench.open(draw_pick)
+    b.click(["root", "page", "chart", "plot", "columns", "column-3"])
+    assert b.s.chosen == 3
+    b.click(["root", "page", "chart", "plot", "columns", "column-1"])
+    assert b.s.chosen == 3
+}
+
+test "arrows move between measured columns and take the focus along" {
+    let b = Bench.open(draw_pick)
+    b.key(.Tab)
+    assert b.focused(["root", "page", "chart", "plot", "columns", "column-0"])
+    b.key(.Right)
+    assert b.s.chosen == 2 && b.focused(["root", "page", "chart", "plot", "columns", "column-2"])
+    b.key(.Right)
+    b.key(.Right)
+    assert b.s.chosen == 3
+    b.key(.Left)
+    assert b.s.chosen == 2
+    // Un seul arrêt de tabulation.
+    b.key(.Tab)
+    assert !b.focused(["root", "page", "chart", "plot", "columns", "column-3"])
+}
+
+test "the tooltip of a split bar follows the part under the pointer" {
+    let b = Bench.open(draw_split)
+    b.hover(["root", "chart", "plot", "columns", "column-0", "bar", "shape", "part-0"])
+    b.wait(tdj.ui.theme.TOOLTIP_DELAY_MS.to_u64())
+    assert b.reads(bound("Astérie~: 1~h~00"))
+    b.hover(["root", "chart", "plot", "columns", "column-0", "bar", "shape", "part-1"])
+    assert b.reads(bound("Orbite~: 30~min"))
+    b.hover(["root", "chart", "plot", "columns", "column-0", "name"])
+    assert b.reads(bound("vendredi~: 1~h~30 (aujourd’hui), dont Astérie~: 1~h~00 et Orbite~: 30~min"))
+}
+
+fn bar_part(i: u64) -> [str; 8] { ["root", "chart", "plot", "columns", "column-0", "bar", "shape", "part-$i"] }
+
+/// Le haut de la barre, son milieu en largeur, et le bas de la valeur au-dessus d'elle.
+fn Bench.bar_top(b: Bench) -> (f32, f32) {
+    let (first, second) = (b.rect(bar_part(0)), b.rect(bar_part(1)))
+    (first.x + first.w / 2.0, std.num.min(first.y, second.y))
+}
+
+test "a bar part reached from above opens a single tooltip" {
+    let b = Bench.open(draw_split)
+    let (x, top) = b.bar_top()
+    b.input(.Move { x, y: top - 8.0 })
+    b.wait(200)
+    b.input(.Move { x, y: top + 4.0 })
+    b.wait(200)
+    let first = b.rect(["root", "tip", "panel"])
+    assert first.w > 0.0
+    b.wait(tdj.ui.theme.TOOLTIP_DELAY_MS.to_u64())
+    assert b.rect(["root", "tip", "panel"]) == first
+}
+
+test "leaving a bar part slowly gives the day back" {
+    let b = Bench.open(draw_split)
+    let (x, top) = b.bar_top()
+    b.input(.Move { x, y: top + 4.0 })
+    b.wait(tdj.ui.theme.TOOLTIP_DELAY_MS.to_u64())
+    let day = bound("vendredi~: 1~h~30 (aujourd’hui), dont Astérie~: 1~h~00 et Orbite~: 30~min")
+    assert !b.reads(day)
+    for up in [1.0f32, 2.0, 8.0] {
+        b.input(.Move { x, y: top - up })
+        assert b.reads(day)
+    }
+}

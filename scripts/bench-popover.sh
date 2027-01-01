@@ -34,7 +34,7 @@ from bench_commun import banc, ms  # noqa: E402
 
 BIN, BASE, MODE, OPENS, SERIES = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5])
 ARGS = [BIN, "--popover"] + (["--playing"] if MODE == "jeu" else [])
-SEUIL = 0.3  # SLOW, crates/agent/src/popover.rs
+SEUIL = 0.3  # SLOW_MS, pkg/agent/popover.blood
 LIMITE = 10  # secondes : un popover qui n'écrit jamais `shown` est arrêté
 
 

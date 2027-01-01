@@ -1,0 +1,168 @@
+/// Graphique en barres (design-system.md, section 4, « Barres » et « Barres par jeu »). Une
+/// valeur est écrite au-dessus de chaque barre ; un jour à venir n'a ni barre ni valeur
+/// (DESIGN.md, règle 14), une période à 0 min a un simple trait.
+///
+/// Ses barres se choisissent dans l'Historique : un seul arrêt de tabulation, sur la barre
+/// choisie, et les flèches gauche et droite passent à la voisine (règle 10).
+namespace tdj.ui.kit
+
+/// Au-dessus de la barre la plus haute, la place de sa valeur.
+const VALUE_ROOM: f32 = 24.0
+/// Le trait d'accent sous la barre d'aujourd'hui, quand les jeux ont pris sa couleur.
+const TODAY_MARK: f32 = 3.0
+const TODAY_MARK_GAP: f32 = 2.0
+const PART_HOVERED: f32 = 0.7
+
+/// `picks` : ce qu'envoie le choix de chaque colonne ; vide, le graphique se lit seulement.
+pub fn chart<Msg: std.Clone>(mut v: ui.View<Msg>, k: Kit, key: str, c: tdj.ui.logic.Chart, bar_max_width: f32, picks: Vec<Msg> = []) {
+    let is_rounded = c.is_rounded()
+    let gap = if c.unit is .Month { tdj.ui.theme.S1 } else { tdj.ui.theme.S2 }
+    v.col(key, ui.Box {}) { mut v =>
+        // La ligne « en heures » prend la place de la marge : rien ne descend quand une
+        // colonne atteint 100 h (règle 1).
+        v.col("caption", ui.Box { h: .Fixed(tdj.ui.theme.S6) }) { mut v =>
+            if is_rounded { text(mut v, "unit", k.texts.chart_caption(c.unit), font(tdj.ui.theme.TYPE_CAPTION), k.colors.text_tertiary) }
+        }
+        v.stack("plot", ui.Box {}) { mut v =>
+            if picks.is_empty() { v.describe_image(k.texts.chart_description(c)) } else { v.describe_label(k.texts.chart_description(c)) }
+            v.col("axis", ui.Box { pad: ui.Insets { left: 0.0, top: tdj.ui.theme.SIZE_CHART_HEIGHT + VALUE_ROOM, right: 0.0, bottom: 0.0 } }) { mut v =>
+                hairline(mut v, "line", k.colors.border_strong)
+            }
+            v.row("columns", ui.Box { gap }) { mut v =>
+                for i in 0..c.columns.len() { chart_column(mut v, k, c, i, bar_max_width, picks) }
+            }
+        }
+    }
+}
+
+fn chart_column<Msg: std.Clone>(mut v: ui.View<Msg>, k: Kit, c: tdj.ui.logic.Chart, i: u64, bar_max_width: f32, picks: Vec<Msg>) {
+    let column = c.columns[i]
+    let can_pick = !picks.is_empty() && column.active_ms is .Some(_)
+    let radii = ui.CornerRadii { tl: tdj.ui.theme.RADIUS_SM, tr: tdj.ui.theme.RADIUS_SM, br: 0.0, bl: 0.0 }
+    let style = v.style(ui.Style {
+        radii: .Some(radii)
+        hover_bg: if can_pick { .Some(k.colors.bg_hover) } else { .None }
+        transition: .Snap
+    })
+    v.col("column-$i", ui.Box { align: .Center, style }) { mut v =>
+        let id = v.scope_id()
+        if can_pick {
+            v.on_click(picks[i].clone())
+            v.describe_label(k.texts.column_text(column, c.unit, .Spoken) ?? "")
+            v.describe(if column.selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        }
+        v.col("bar", ui.Box { h: .Fixed(tdj.ui.theme.SIZE_CHART_HEIGHT + VALUE_ROOM), justify: .End, align: .Center, gap: tdj.ui.theme.S1 }) { mut v =>
+            if column.active_ms is .Some(active_ms) {
+                column_value(mut v, k, c, column, active_ms)
+                let height = tdj.ui.logic.bar_height(active_ms, c.scale_ms(), tdj.ui.theme.SIZE_CHART_HEIGHT.to_i64())
+                v.col("shape", ui.Box { max_w: bar_max_width }) { mut v =>
+                    if column.parts.is_empty() { whole_bar(mut v, k, column, height.to_f32()) } else { split_bar(mut v, k, column, height) }
+                }
+            }
+        }
+        hairline(mut v, "axis", k.colors.border_strong)
+        under_axis(mut v, k, column, id, bar_max_width)
+    }
+    if column.active_ms is .Some(_) {
+        // Du côté du milieu du graphique, pour ne pas en sortir.
+        let place: TipPlace = if !column.parts.is_empty() && 2 * i + 1 > c.columns.len() { .End } else { .Start }
+        tip(mut v, k.texts.column_text(column, c.unit, .Written) ?? "", place)
+    }
+    if can_pick {
+        if column.selected {
+            if c.neighbour(.Back) is .Some(at) { v.on_key(.Left, ui.Mods {}, picks[at].clone()) }
+            if c.neighbour(.Forward) is .Some(at) { v.on_key(.Right, ui.Mods {}, picks[at].clone()) }
+        }
+        note(mut v, if column.selected { .GroupActive } else { .GroupOther })
+    }
+}
+
+fn column_value<Msg>(mut v: ui.View<Msg>, k: Kit, c: tdj.ui.logic.Chart, column: tdj.ui.logic.ChartColumn, active_ms: i64) {
+    let is_strong = column.current || column.selected
+    let look: DurationLook = .Caption {
+        ink: if is_strong { k.colors.text_primary } else { k.colors.text_secondary }
+        weight: if is_strong { .Semibold } else { .Regular }
+    }
+    let form: tdj.ui.logic.DurationForm = if c.is_rounded() { .RoundedHours } else { .Compact }
+    v.row("value-room", ui.Box { w: .Hug, h: .Fixed(16.0) }) { mut v =>
+        duration_as(mut v, k, "value", k.texts.duration_pieces(active_ms, form), k.texts.duration_spoken(active_ms), look)
+        v.decorative()
+    }
+}
+
+/// Le trait d'aujourd'hui, puis le nom de la colonne, qui porte l'anneau de focus.
+fn under_axis<Msg>(mut v: ui.View<Msg>, k: Kit, column: tdj.ui.logic.ChartColumn, focus_for: ui.Id, bar_max_width: f32) {
+    let is_strong = column.current || column.selected
+    let is_marked = column.current && !column.parts.is_empty()
+    let mark = if is_marked { TODAY_MARK } else { 0.0 }
+    v.spacer("mark-gap", .Fixed(0.0), .Fixed(if is_marked { TODAY_MARK_GAP } else { tdj.ui.theme.S1 }))
+    if is_marked {
+        v.col("mark", ui.Box { max_w: bar_max_width }) { mut v =>
+            v.rect("line", ui.Box { h: .Fixed(TODAY_MARK), style: v.style(ui.Style { bg: .Some(k.colors.accent) }) })
+            v.decorative()
+        }
+    }
+    // Le nom reste à la même hauteur, avec ou sans trait.
+    let top = 2.0 + tdj.ui.theme.S1 - mark - if is_marked { TODAY_MARK_GAP } else { tdj.ui.theme.S1 }
+    let box = v.style(ui.Style { focus_for, radius: tdj.ui.theme.RADIUS_SM, pad: ui.Insets { left: 4.0, top, right: 4.0, bottom: 2.0 } })
+    let look = font(tdj.ui.theme.TYPE_CAPTION, if is_strong { .Semibold } else { .Regular })
+    // Un nom plus large que sa colonne déborde des deux côtés, sans passer à la ligne.
+    let width = v.measure_text(column.label, look).ceil() + 8.0
+    v.row("name", ui.Box { w: .Fixed(width), style: box }) { mut v =>
+        text(mut v, "label", column.label, look, if is_strong { k.colors.text_primary } else { k.colors.text_tertiary })
+        v.decorative()
+    }
+}
+
+/// Une barre d'un tenant. Celle du jour affiché a 2 px de `text_primary` puis 1 px de fond
+/// autour d'elle, comme une case du calendrier.
+fn whole_bar<Msg>(mut v: ui.View<Msg>, k: Kit, column: tdj.ui.logic.ChartColumn, height: f32) {
+    let is_zero = height == 0.0
+    let fill = if column.current { k.colors.accent } else if is_zero { k.colors.data_bar_muted } else { k.colors.data_bar }
+    let corner = if is_zero && !column.selected { 0.0 } else { tdj.ui.theme.RADIUS_SM }
+    let bar = v.style(ui.Style { bg: .Some(fill), radii: .Some(top_corners(corner)) })
+    let shown = if is_zero { 2.0 } else { height }
+    if column.selected {
+        let ring = v.style(ui.Style { bg: .Some(k.colors.text_primary), radii: .Some(top_corners(corner + 3.0)), pad: .{ left: 2.0, top: 2.0, right: 2.0, bottom: 0.0 } })
+        v.col("ring", ui.Box { style: ring }) { mut v =>
+            let gap = v.style(ui.Style {
+                bg: .Some(k.colors.bg_app), hover_bg: .Some(k.colors.bg_hover), inherit_hover: true, transition: .Snap
+                radii: .Some(top_corners(corner + 1.0)), pad: .{ left: 1.0, top: 1.0, right: 1.0, bottom: 0.0 }
+            })
+            v.col("gap", ui.Box { style: gap }) { mut v =>
+                v.rect("fill", ui.Box { h: .Fixed(shown), style: bar })
+                v.decorative()
+            }
+        }
+    } else {
+        v.rect("fill", ui.Box { h: .Fixed(shown), style: bar })
+        v.decorative()
+    }
+}
+
+/// Un morceau par jeu, du plus joué de la semaine en bas. L'écart au-dessus d'un morceau, sauf
+/// du dernier, fait partie de sa zone : rien d'autre ne se pointe entre deux morceaux.
+fn split_bar<Msg>(mut v: ui.View<Msg>, k: Kit, column: tdj.ui.logic.ChartColumn, height: i64) {
+    let pieces = k.texts.bar_pieces(column.parts, height)
+    for above in 0..pieces.len() {
+        let i = pieces.len() - 1 - above
+        let gap = if above == 0 { 0.0 } else { tdj.ui.logic.PART_GAP.to_f32() }
+        let tall = pieces[i].height.to_f32()
+        v.col("part-$i", ui.Box { h: .Fixed(tall + gap), pad: ui.Insets { left: 0.0, top: gap, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let bg = match pieces[i].fill {
+                .Game { rgb } => ui.Color.from_rgb((rgb[0].to_u32() << 16) | (rgb[1].to_u32() << 8) | rgb[2].to_u32(), 1.0)
+                .Others => k.colors.data_bar
+            }
+            let corner = if above == 0 { tdj.ui.theme.RADIUS_SM } else { 0.0 }
+            let part = v.style(ui.Style {
+                bg: .Some(bg), hover_bg: .Some(ui.Color.over_srgb(k.colors.bg_app, bg, PART_HOVERED)), inherit_hover: true, transition: .Snap
+                radii: .Some(top_corners(corner))
+            })
+            v.rect("fill", ui.Box { h: .Fixed(tall), style: part })
+            v.decorative()
+        }
+        if pieces[i].tip is .Some(words) { note(mut v, .TipPart, words) }
+    }
+}
+
+fn top_corners(radius: f32) -> ui.CornerRadii { ui.CornerRadii { tl: radius, tr: radius, br: 0.0, bl: 0.0 } }

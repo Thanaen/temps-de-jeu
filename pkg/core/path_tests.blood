@@ -1,0 +1,48 @@
+namespace tdj
+
+test "a macOS path is known by its outermost bundle" {
+    let mac = ExePath.parse(
+        "/Applications/Google Chrome.app/Contents/Frameworks/Helper.app/Contents/MacOS/Helper",
+    )
+    assert mac.key() == "Google Chrome.app"
+    assert mac.identity() == "/applications/google chrome.app"
+    assert ExePath.parse("/opt/é.app/x").key() == "é.app"
+}
+
+test "a Windows path ignores case, separators and the long prefix" {
+    let win = ExePath.parse(r"\\?\C:\Games\Hades\x64\Hades.exe")
+    assert win.key() == "Hades.exe"
+    assert win.stem() == "Hades"
+    assert win.identity() == "c:/games/hades/x64/hades.exe"
+    assert win.is_under(ExePath.parse("c:/games/HADES"))
+    assert !win.is_under(ExePath.parse("C:/Games/Hade"))
+    assert !win.is_under(ExePath.parse("C:/"))
+    assert win.same_as(ExePath.parse("c:/GAMES/hades/x64/hades.EXE"))
+}
+
+test "a Linux path keeps its case" {
+    let linux = ExePath.parse("/home/a/Games/WoW/Wow.exe")
+    assert linux.identity() == "/home/a/Games/WoW/Wow.exe"
+    assert !linux.is_under(ExePath.parse("/home/a/Games/wow"))
+    assert linux.is_under(ExePath.parse("/home/a/Games/WoW/"))
+    assert !linux.same_as(ExePath.parse("/home/a/Games/WoW/wow.exe"))
+}
+
+test "letters outside ASCII neither trap nor split two paths by case" {
+    let accented = ExePath.parse("C:/Users/François/Jeux/Pokémon/ゲーム.exe")
+    assert accented.key() == "ゲーム.exe"
+    assert accented.is_under(ExePath.parse("c:/users/FRANÇOIS/jeux"))
+    assert accented.identity() == "c:/users/françois/jeux/pokémon/ゲーム.exe"
+}
+
+test "a network share compares like a Windows path" {
+    let share = ExePath.parse(r"\\Serveur\Jeux\Hades\Hades.exe")
+    assert share.identity() == "//serveur/jeux/hades/hades.exe"
+    assert share.is_under(ExePath.parse(r"\\?\UNC\serveur\jeux\hades"))
+}
+
+test "an empty path has no key" {
+    let empty = ExePath.parse("")
+    assert empty.is_empty()
+    assert empty.key() == "" && empty.stem() == ""
+}

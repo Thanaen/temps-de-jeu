@@ -1,0 +1,156 @@
+/// Le dessin de l'Historique.
+namespace tdj.ui.history
+
+/// Les colonnes se partagent la page comme sur l'accueil.
+const LEFT_MIN: f32 = 360.0
+const RIGHT_MIN: f32 = 320.0
+/// Une ligne de session et le filet qui la sépare de la suivante.
+const ROW_HEIGHT: f32 = tdj.ui.theme.SIZE_ROW_SESSION_HISTORY + 1.0
+/// Le fond du survol dépasse du texte, qui reste aligné sur la page.
+const ROW_BLEED: f32 = tdj.ui.theme.S3
+const COVER_WIDTH: f32 = 40.0
+/// La barre de la colonne de gauche est au milieu de la gouttière.
+const LEFT_BAR: f32 = (tdj.ui.theme.SIZE_COLUMN_GUTTER + tdj.ui.theme.SIZE_SCROLLBAR_HIT) / 2.0
+
+pub fn draw(m: Model, cx: tdj.ui.Context, k: tdj.ui.kit.Kit, mut v: ui.View<tdj.ui.Msg>) {
+    let history = m.history.drawn()
+    let view = history.compose(cx.live())
+    let margin = tdj.ui.theme.SIZE_PAGE_MARGIN
+    let gutter = tdj.ui.theme.SIZE_COLUMN_GUTTER
+    let width = tdj.ui.kit.page_width(mut v)
+    let left = LEFT_MIN + std.f32.round((width - gutter - LEFT_MIN - RIGHT_MIN) * 1.2 / 2.2)
+    v.row(COLUMNS[0], ui.Box { h: .Fill, justify: .Center }) { mut v =>
+        let pad = ui.Insets { left: 0.0, top: tdj.ui.theme.S6, right: 0.0, bottom: 0.0 }
+        v.col(COLUMNS[1], ui.Box { w: .Fixed(width + 2.0 * margin), h: .Fill, pad, gap: tdj.ui.theme.S6 }) { mut v =>
+            header(mut v, k, m.history, history.view, k.texts.history_title(view))
+            let pad = ui.Insets { left: margin - ROW_BLEED, top: 0.0, right: 0.0, bottom: 0.0 }
+            v.row(COLUMNS[2], ui.Box { h: .Fill, pad }) { mut v =>
+                v.stack("left", ui.Box { w: .Fixed(ROW_BLEED + left + LEFT_BAR), h: .Fill }) { mut v =>
+                    tdj.ui.kit.scroll_area(mut v, k, "scroll", .Plain) { mut v =>
+                        let pad = ui.Insets { left: ROW_BLEED, top: 0.0, right: LEFT_BAR, bottom: tdj.ui.theme.S4 }
+                        v.col("period", ui.Box { pad, gap: tdj.ui.theme.S5 }) { mut v => period(mut v, k, view, cx.now, history.blanks()) }
+                    }
+                    if k.offset(left_area()) > 0.0 {
+                        v.col("edge", ui.Box { w: .Fixed(ROW_BLEED + left), pad: ui.Insets { left: ROW_BLEED, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                            tdj.ui.kit.hairline(mut v, "line", k.colors.border_subtle)
+                        }
+                    }
+                }
+                let pad = ui.Insets { left: gutter - LEFT_BAR - ROW_BLEED, top: 0.0, right: 0.0, bottom: 0.0 }
+                v.col("right", ui.Box { h: .Fill, pad }) { mut v =>
+                    if history.view is .Year { year_games(mut v, k, history, view, width - left - gutter) } else { day_sessions(mut v, k, view, cx.now) }
+                }
+            }
+        }
+    }
+}
+
+/// `next` donne les flèches qui restent ; `shown`, la vue dessinée.
+fn header(mut v: ui.View<tdj.ui.Msg>, k: tdj.ui.kit.Kit, next: tdj.ui.logic.History, shown: tdj.PeriodKind, title: str) {
+    let t = k.texts
+    let pad = ui.Insets.xy(tdj.ui.theme.SIZE_PAGE_MARGIN, 0.0)
+    v.row("header", ui.Box { min_h: tdj.ui.theme.SIZE_CONTROL_HEIGHT, pad, gap: tdj.ui.theme.S4, align: .Center }) { mut v =>
+        v.row("period", ui.Box { gap: tdj.ui.theme.S2, align: .Center }) { mut v =>
+            let arrows: [(tdj.ui.kit.Icon, tdj.ui.logic.Step); 2] = [(.ChevronLeft, .Back), (.ChevronRight, .Forward)]
+            for (icon, step) in arrows {
+                let press: tdj.ui.kit.Press = if next.neighbour(step) is .Some(_) { .Ready } else { .Disabled }
+                tdj.ui.kit.icon_button(mut v, k, arrow_key(step), .{ icon, label: t.history_step(shown, step), press }, .History(.Step(step)))
+            }
+            v.spacer("space", .Fixed(0.0), .Fixed(0.0))
+            tdj.ui.kit.page_title(mut v, k, "title", title)
+        }
+        let kinds = tdj.ui.logic.HISTORY_VIEWS
+        let segments = [tdj.ui.kit.Segment { label: t.history_view(kind), msg: tdj.ui.Msg.History(.Show(kind)) } for kind in kinds]
+        tdj.ui.kit.segmented(mut v, k, "view", t.history_period_label(), segments, kinds.find_index({ kind => kind == shown }) ?? 0)
+    }
+}
+
+/// Le temps de la période, puis ses jours ou ses mois.
+fn period(mut v: ui.View<tdj.ui.Msg>, k: tdj.ui.kit.Kit, view: tdj.ui.logic.HistoryView, now: tdj.ui.logic.FeedNow, blanks: i64) {
+    let t = k.texts
+    v.col("total", ui.Box { gap: tdj.ui.theme.S3 }) { mut v =>
+        tdj.ui.kit.label(mut v, k, "label", t.history_total())
+        tdj.ui.kit.known_time(mut v, k, "time", .of(view.total_ms, now), .Display)
+        tdj.ui.kit.gap_line(mut v, k, "compare", view.compare)
+    }
+    let bar = tdj.ui.theme.SIZE_CHART_BAR_MAX_WIDTH_HISTORY
+    match view.period.kind {
+        .Month => {
+            tdj.ui.kit.calendar(mut v, k, "calendar", view, blanks, { day => .History(.Pick(day)) }) { days => .History(.Beside(days)) }
+            tdj.ui.kit.calendar_scale(mut v, k, "scale")
+        }
+        .Week => tdj.ui.kit.chart(mut v, k, "week", t.history_chart(view), bar, [tdj.ui.Msg.History(.Pick(slot.day)) for slot in view.slots])
+        .Year => {
+            tdj.ui.kit.chart(mut v, k, "year", t.history_chart(view), bar)
+            if t.history_since(view) is .Some(words) { tdj.ui.kit.small(mut v, "since", words, k.colors.text_secondary) }
+        }
+    }
+}
+
+/// Le jour choisi et ses sessions, dans l'ordre où elles ont commencé.
+fn day_sessions(mut v: ui.View<tdj.ui.Msg>, k: tdj.ui.kit.Kit, view: tdj.ui.logic.HistoryView, now: tdj.ui.logic.FeedNow) {
+    let t = k.texts
+    v.col("head", list_head(tdj.ui.theme.S3)) { mut v =>
+        tdj.ui.kit.label(mut v, k, "day", tdj.ui.logic.capitalized(t.date_long(view.selected)))
+        tdj.ui.kit.known_time(mut v, k, "time", .of(view.selected_ms, now), .Display)
+        if t.history_empty(view) is .Some(words) { tdj.ui.kit.notice(mut v, "empty", words, k.colors.text_secondary) }
+    }
+    if view.rows.is_empty() { return }
+    fixed_edge(mut v, k)
+    tdj.ui.kit.scroll_list(mut v, k, "list", t.game_sessions(), view.rows.len(), ROW_HEIGHT, tdj.ui.theme.SIZE_PAGE_MARGIN) { mut v, i =>
+        session_row(mut v, k, view.rows[i], i, i + 1 == view.rows.len())
+    }
+}
+
+/// Les jeux de l'année : les cinq premiers, ou tous.
+fn year_games(mut v: ui.View<tdj.ui.Msg>, k: tdj.ui.kit.Kit, history: tdj.ui.logic.History, view: tdj.ui.logic.HistoryView, width: f32) {
+    let t = k.texts
+    v.col("head", list_head(tdj.ui.theme.S3)) { mut v =>
+        tdj.ui.kit.label(mut v, k, "top", t.home_top())
+        if t.history_empty(view) is .Some(words) { tdj.ui.kit.notice(mut v, "empty", words, k.colors.text_secondary) }
+    }
+    if view.games.is_empty() { return }
+    fixed_edge(mut v, k)
+    tdj.ui.kit.scroll_area(mut v, k, "list", .Plain) { mut v =>
+        let margin = tdj.ui.theme.SIZE_PAGE_MARGIN
+        v.col("games", ui.Box { pad: ui.Insets { left: ROW_BLEED, top: 0.0, right: margin, bottom: margin }, gap: tdj.ui.theme.S1 }) { mut v =>
+            tdj.ui.kit.rank_list(mut v, k, "rank", t.home_top(), view.games[0..view.shown_games(history.listing)], Map.new(), width)
+            if t.history_expander(view, history.listing) is .Some(words) {
+                tdj.ui.kit.expander(mut v, k, "expander", words, history.listing == .All, .History(.Toggle))
+            }
+        }
+    }
+}
+
+/// Ce qui reste au-dessus de la liste quand elle défile.
+fn list_head(bottom: f32) -> ui.Box {
+    ui.Box { pad: ui.Insets { left: ROW_BLEED, top: 0.0, right: tdj.ui.theme.SIZE_PAGE_MARGIN, bottom }, gap: tdj.ui.theme.S3 }
+}
+
+fn fixed_edge(mut v: ui.View<tdj.ui.Msg>, k: tdj.ui.kit.Kit) {
+    v.col("edge", ui.Box { pad: ui.Insets { left: ROW_BLEED, top: 0.0, right: tdj.ui.theme.SIZE_PAGE_MARGIN, bottom: 0.0 } }) { mut v =>
+        tdj.ui.kit.hairline(mut v, "line", k.colors.border_subtle)
+    }
+}
+
+fn session_row(mut v: ui.View<tdj.ui.Msg>, k: tdj.ui.kit.Kit, row: tdj.ui.logic.SessionRow, i: u64, is_last: bool) {
+    let s = row.session
+    let pad = ui.Insets { left: 0.0, top: 0.0, right: tdj.ui.theme.SIZE_PAGE_MARGIN - ROW_BLEED, bottom: 0.0 }
+    v.col("session-$i", ui.Box { h: .Fixed(ROW_HEIGHT), pad }) { mut v =>
+        let open = v.style(ui.Style { radius: tdj.ui.theme.RADIUS_MD, hover_bg: .Some(k.colors.bg_hover), transition: .Snap })
+        let box = ui.Box { h: .Fixed(tdj.ui.theme.SIZE_ROW_SESSION_HISTORY), pad: ui.Insets.xy(ROW_BLEED, 0.0), gap: tdj.ui.theme.S4, align: .Center, style: open }
+        v.row("open", box) { mut v =>
+            v.on_click(.History(.Open { session: s.id, game: s.game }))
+            v.describe_label(k.texts.history_row_spoken(row))
+            tdj.ui.kit.cover(mut v, k, "cover", s.game, s.name, COVER_WIDTH)
+            v.col("words", ui.Box { gap: tdj.ui.theme.S1 }) { mut v =>
+                tdj.ui.kit.name(mut v, "name", s.name, tdj.ui.kit.font(tdj.ui.theme.TYPE_LEAD, .Medium), k.colors.text_primary)
+                tdj.ui.kit.session_hours(mut v, k, "hours", k.texts.history_hours(row), row.ongoing, s.friends.clone())
+            }
+            tdj.ui.kit.duration(mut v, k, "time", s.active_ms, .Lead(.Regular))
+        }
+        if !is_last {
+            v.col("line", ui.Box { pad: ui.Insets.xy(ROW_BLEED, 0.0) }) { mut v => tdj.ui.kit.hairline(mut v, "line", k.colors.border_subtle) }
+        }
+    }
+}

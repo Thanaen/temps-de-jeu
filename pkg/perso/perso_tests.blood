@@ -1,0 +1,399 @@
+namespace tdj.perso
+
+/// Le dossier du build perso simulé.
+priv const DIR: str = "/donnees/perso"
+priv const BUILD: u64 = 3
+priv const HOUR_MS: i64 = 60 * 60 * 1000
+
+priv fn home() -> Home { .{ dir: DIR, build: BUILD, repo: "moi/prive", token: "jeton" } }
+
+/// Le dépôt privé simulé : ce qu'il publie, ce qu'il a reçu.
+priv struct Shelf {
+    latest: Option<u64> = .None
+    /// Les numéros de version que l'agent a téléchargés.
+    downloads: Vec<u64> = []
+    /// Les téléchargements du paquet de polices.
+    fonts: u64 = 0
+    /// Les demandes de dernière version.
+    asked: u64 = 0
+    issues: Vec<(str, str)> = []
+    /// Le message de chaque commit, puis les chemins de ses fichiers.
+    commits: Vec<str> = []
+    /// Le dernier `base.sqlite3` reçu.
+    database: Vec<u8> = []
+    refuses: bool = false
+    refuses_issues: bool = false
+}
+
+priv service Remote {
+    fn publish(number: u64)
+    fn refuse(yes: bool)
+    fn refuse_issues(yes: bool)
+    fn asked() -> u64
+    fn downloads() -> Vec<u64>
+    fn font_downloads() -> u64
+    fn issues() -> Vec<(str, str)>
+    fn commits() -> Vec<str>
+    fn database() -> Vec<u8>
+}
+
+priv fn program(number: u64) -> Vec<u8> { std.bytes.of_str("build $number") }
+
+priv fn published(number: u64) -> tdj.perso_net.Asset { .{ url: "$number", sha256: std.crypto.sha256(program(number)) } }
+
+/// Le paquet de polices publié.
+priv fn package() -> Vec<u8> {
+    let archive = zip.Archive.new()
+    for (name, text) in [("Azeret.ttf", "chiffres"), ("Instrument.ttf", "texte"), ("sous/dossier.ttf", "non")] {
+        archive.put(name, std.bytes.of_str(text), .Deflated) ?? ()
+    }
+    archive.to_bytes()
+}
+
+priv layer Remote.Fake: Remote, tdj.perso_net.Repository {
+    let shelf: std.sync.Mutex<Shelf> = std.sync.Mutex.new(Shelf {})
+
+    fn publish(number: u64) { shelf.with { mut s => s.latest = .Some(number) } }
+    fn refuse(yes: bool) { shelf.with { mut s => s.refuses = yes } }
+    fn refuse_issues(yes: bool) { shelf.with { mut s => s.refuses_issues = yes } }
+    fn asked() -> u64 { shelf.with { mut s => s.asked } }
+    fn downloads() -> Vec<u64> { shelf.with { mut s => s.downloads.clone() } }
+    fn font_downloads() -> u64 { shelf.with { mut s => s.fonts } }
+    fn issues() -> Vec<(str, str)> { shelf.with { mut s => s.issues.clone() } }
+    fn commits() -> Vec<str> { shelf.with { mut s => s.commits.clone() } }
+    fn database() -> Vec<u8> { shelf.with { mut s => s.database.clone() } }
+
+    fn latest(_program: str, _fonts: str) -> Option<tdj.perso_net.Build> fails { tdj.net.Error } {
+        let latest = shelf.with { mut s =>
+            s.asked += 1
+            s.latest
+        }
+        let .Some(number) = latest else { return .None }
+        .Some(.{ number, program: published(number), fonts: .None })
+    }
+    fn download(asset: tdj.perso_net.Asset) -> Vec<u8> fails { tdj.net.Error } {
+        if asset.url == FONTS_ASSET {
+            shelf.with { mut s => s.fonts += 1 }
+            return package()
+        }
+        let number = std.num.parse_u64(asset.url) ?? fail .Status { code: 404 }
+        shelf.with { mut s => s.downloads.push(number) }
+        program(number)
+    }
+    fn open_issue(title: str, body: str) fails { tdj.net.Error } {
+        if shelf.with({ mut s => s.refuses || s.refuses_issues }) { fail .Status { code: 401 } }
+        shelf.with { mut s => s.issues.push((title.clone(), body.clone())) }
+    }
+    fn commit_files(_branch: str, message: str, files: Vec<tdj.perso_net.File>) fails { tdj.net.Error } {
+        if shelf.with({ mut s => s.refuses }) { fail .Status { code: 401 } }
+        shelf.with { mut s =>
+            let line = message.clone()
+            for file in files {
+                line.push(" ${file.path}")
+                if file.path == "donnees/base.sqlite3" { s.database = file.bytes.clone() }
+            }
+            s.commits.push(line)
+        }
+    }
+    fn raw_link(branch: str, path: str) -> str { "https://prive/$branch/$path" }
+}
+
+priv layer Quiet: tdj.agent.Journal { fn report(_text: str) {} }
+
+/// Le monde de ces tests, sauf « Accès à Internet ».
+priv layer Fakes = { tdj.World.Test, std.sys.MemFs, Remote.Fake, Quiet, std.sys.Process.Test }
+
+/// Un sondage en ligne, et le travail qu'il annonce, fait aussitôt.
+priv fn look() -> Option<tdj.agent.ExtraWork> needs { tdj.agent.Extras } {
+    let work = tdj.agent.Extras.due(true)
+    match work {
+        .Some(.Plain) => tdj.agent.Extras.work(.None)
+        .Some(.WithDatabase) => tdj.agent.Extras.work(.Some(std.bytes.of_str("SQLite format 3")))
+        .None => ()
+    }
+    work
+}
+
+priv fn versions() -> Vec<str> needs { std.sys.Fs } {
+    [entry.name.clone() for entry in std.sys.Fs.list("$DIR/versions") catch { std.sys.IoError { .. } => [] }]
+}
+
+priv fn journal() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { std.sys.Fs.read_text("$DIR/agent.log")? }
+
+test "a newer build is staged" {
+    provide { Fakes, tdj.net.Internet.Fixed(true), Extras(.Some(home()), false) } {
+        Remote.publish(5)
+        let _ = look()
+        assert Remote.downloads() == [5]
+        assert versions() == ["5-${asset()}"]
+        assert std.sys.Fs.read("$DIR/versions/5-${asset()}")? == program(5)
+    }
+}
+
+test "a build that is not newer stays where it is" {
+    provide { Fakes, tdj.net.Internet.Fixed(true), Extras(.Some(home()), false) } {
+        Remote.publish(BUILD)
+        let _ = look()
+        assert Remote.asked() == 1
+        assert Remote.downloads() == []
+    }
+}
+
+test "nothing leaves and nothing is asked while internet access is off" {
+    provide { Fakes, tdj.net.Internet.Fixed(false), Extras(.Some(home()), false) } {
+        Remote.publish(5)
+        assert tdj.agent.Extras.due(false) is .None
+        // Coupé après l'annonce : le travail s'arrête avant ses requêtes d'envoi.
+        tdj.store.deposit_feedback(DIR, "premier", [], .{ ms: 1 })?
+        let _ = look()
+        assert Remote.issues() == [] && Remote.commits() == []
+        assert tdj.store.waiting_feedback(DIR).len() == 1
+    }
+}
+
+test "without the build installed there is no work" {
+    provide { Fakes, tdj.net.Internet.Fixed(true), Extras(.None, true) } {
+        assert look() is .None
+        assert !tdj.agent.Extras.restart(true)
+        assert tdj.agent.Extras.bind_patience_ms() == 30_000
+        tdj.agent.Extras.started()
+        assert std.sys.Fs.exists(DIR)? == false
+    }
+}
+
+test "the search runs once an hour" {
+    provide { Fakes, tdj.net.Internet.Fixed(true), Extras(.Some(home()), false) } {
+        let _ = look()
+        tdj.World.advance(59 * 60 * 1000)
+        let _ = look()
+        assert Remote.asked() == 1
+        tdj.World.advance(60 * 1000)
+        let _ = look()
+        assert Remote.asked() == 2
+    }
+}
+
+/// Pendant une longue session, une version plus récente remplace celle qui attendait, dont le
+/// fichier part.
+test "a newer build replaces the one waiting" {
+    provide { Fakes, tdj.net.Internet.Fixed(true), Extras(.Some(home()), false) } {
+        Remote.publish(5)
+        let _ = look()
+        tdj.World.advance(HOUR_MS)
+        let _ = look()
+        assert Remote.downloads() == [5]
+        Remote.publish(6)
+        tdj.World.advance(HOUR_MS)
+        let _ = look()
+        assert Remote.downloads() == [5, 6]
+        assert versions() == ["6-${asset()}"]
+    }
+}
+
+test "no restart while a session is open" {
+    provide { Fakes, tdj.net.Internet.Fixed(true), Extras(.Some(home()), false) } {
+        Remote.publish(5)
+        let _ = look()
+        assert !tdj.agent.Extras.restart(false) && !tdj.agent.Extras.restart(false)
+        assert versions() == ["5-${asset()}"]
+        assert journal()?.split("attend la fin de la session de jeu").len() == 2
+    }
+}
+
+test "leftover downloads are cleared at start but not the previous executable" {
+    provide { Fakes, tdj.net.Internet.Fixed(true), Extras(.Some(home()), false) } {
+        std.sys.Fs.make_dir_all("$DIR/versions")?
+        std.sys.write_text("$DIR/versions/9-${asset()}", "vieux")?
+        std.sys.write_text("$DIR/versions/$PREVIOUS", "copie")?
+        tdj.agent.Extras.started()
+        assert versions() == [PREVIOUS]
+    }
+}
+
+test "a staged file changed on disk is not installed" {
+    provide { Fakes } {
+        std.sys.write_text("/app", "en marche")?
+        std.sys.write_text("/5-app", "autre chose")?
+        let staged = Staged { number: 5, path: "/5-app", program: published(5) }
+        let changed = false
+        replace("/app", staged, "/precedent") catch {
+            Changed {} => changed = true
+            e => fail e
+        }
+        assert changed
+        assert std.sys.Fs.read_text("/app")? == "en marche"
+    }
+}
+
+test "the staged build takes the place of the executable and keeps a copy of it" {
+    provide { Fakes } {
+        std.sys.write_text("/app", "en marche")?
+        std.sys.Fs.write("/5-app", program(5))?
+        let staged = Staged { number: 5, path: "/5-app", program: published(5) }
+        replace("/app", staged, "/versions/precedent")?
+        assert std.sys.Fs.read("/app")? == program(5)
+        assert std.sys.Fs.read_text("/versions/precedent")? == "en marche"
+        clear_replaced("/app")
+        assert !std.sys.Fs.exists("/app.5$ASIDE")?
+        assert std.sys.Fs.exists("/app")?
+    }
+}
+
+// Le build Rust ne pose que l'exécutable : l'app Blood qu'il lance n'a pas encore ses polices.
+test "missing or changed fonts are installed beside the executable" {
+    provide { Fakes } {
+        let fonts = tdj.perso_net.Asset { url: FONTS_ASSET, sha256: std.crypto.sha256(package()) }
+        let dir = fonts_dir("/app/temps-de-jeu")
+        std.sys.Fs.make_dir_all(DIR)?
+        install_fonts(home(), fonts, dir)?
+        assert std.sys.Fs.read("/app/fonts/Azeret.ttf")? == b"chiffres"
+        assert !std.sys.Fs.exists("/app/fonts/sous")?
+        // Une police abîmée revient, sans nouveau téléchargement.
+        std.sys.write_text("/app/fonts/Instrument.ttf", "abîmée")?
+        install_fonts(home(), fonts, dir)?
+        assert std.sys.Fs.read("/app/fonts/Instrument.ttf")? == b"texte"
+        assert Remote.font_downloads() == 1
+        // Un nouveau paquet remplace celui gardé.
+        std.sys.write_text("$DIR/$FONTS_ASSET", "paquet d'avant")?
+        install_fonts(home(), fonts, dir)?
+        assert Remote.font_downloads() == 2
+    }
+}
+
+test "the data of the day leave once a day with a copy of the base" {
+    provide { Fakes, tdj.net.Internet.Fixed(true) } {
+        provide { Extras(.Some(home()), false) } {
+            tdj.agent.Extras.started()
+            assert look() == .Some(.WithDatabase)
+            assert Remote.database() == std.bytes.of_str("SQLite format 3")
+            assert Remote.commits() == ["Données du 2025-12-06 donnees/base.sqlite3 donnees/infos.json donnees/agent.log"]
+            // Une heure plus tard : rien à envoyer.
+            tdj.World.advance(HOUR_MS)
+            let _ = look()
+            assert Remote.commits().len() == 1
+        }
+        // Un agent relancé le lendemain s'en souvient, et renvoie.
+        provide { Extras(.Some(home()), false) } {
+            tdj.agent.Extras.started()
+            tdj.World.advance(11 * HOUR_MS)
+            let _ = look()
+            assert Remote.commits().len() == 1
+            tdj.World.advance(12 * HOUR_MS)
+            let _ = look()
+            assert Remote.commits().len() == 2
+        }
+    }
+}
+
+/// Envoyées par une horloge en avance d'un an, corrigée depuis : les données repartent, puis
+/// une fois par jour.
+test "a sending dated in the future does not hold the next ones" {
+    provide { Fakes, tdj.net.Internet.Fixed(true), Extras(.Some(home()), false) } {
+        std.sys.Fs.make_dir_all(DIR)?
+        std.sys.write_text("$DIR/donnees-envoyees-le", "${tdj.now().ms + 365 * 24 * HOUR_MS}")?
+        tdj.agent.Extras.started()
+        assert look() == .Some(.WithDatabase)
+        tdj.World.advance(12 * HOUR_MS)
+        let _ = look()
+        assert Remote.commits().len() == 1
+    }
+}
+
+test "feedback leaves and is removed once sent" {
+    provide { Fakes, tdj.net.Internet.Fixed(true), Extras(.Some(home()), false) } {
+        tdj.store.deposit_feedback(DIR, "deuxième", [], .{ ms: 2 })?
+        tdj.store.deposit_feedback(DIR, "premier", [], .{ ms: 1 })?
+        let _ = look()
+        assert Remote.issues() == [
+            ("premier", "premier\n\n---\nBuild perso 3"),
+            ("deuxième", "deuxième\n\n---\nBuild perso 3"),
+        ]
+        assert tdj.store.waiting_feedback(DIR).is_empty()
+    }
+}
+
+test "images leave once before the issue that shows them" {
+    provide { Fakes, tdj.net.Internet.Fixed(true), Extras(.Some(home()), false), Mailbox(.Some(DIR)) } {
+        tdj.platform.Feedback.deposit("cassé", [.{ format: .Png, bytes: [1, 2] }, .{ format: .Jpeg, bytes: [3] }])?
+        let name = tdj.store.waiting_feedback(DIR)[0].name.clone()
+        Remote.refuse_issues(true)
+        let _ = look()
+        assert Remote.commits()[0] == "Captures du retour $name retours/$name/01.png retours/$name/02.jpg"
+        Remote.refuse_issues(false)
+        tdj.World.advance(15 * 60 * 1000)
+        let _ = look()
+        let captures: Vec<str> = [line.clone() for line in Remote.commits() if line.starts_with("Captures")]
+        assert captures.len() == 1
+        assert Remote.issues()[0].1.starts_with(
+            "cassé\n\n![Capture 1](https://prive/main/retours/$name/01.png)\n![Capture 2](https://prive/main/retours/$name/02.jpg)\n\n---\n",
+        )
+    }
+}
+
+test "a failure keeps the feedback and waits before retrying" {
+    provide { Fakes, tdj.net.Internet.Fixed(true), Extras(.Some(home()), false) } {
+        tdj.store.deposit_feedback(DIR, "premier", [], .{ ms: 1 })?
+        Remote.refuse(true)
+        let _ = look()
+        assert tdj.store.waiting_feedback(DIR).len() == 1
+        Remote.refuse(false)
+        tdj.World.advance(60 * 1000)
+        assert look() is .None
+        tdj.World.advance(14 * 60 * 1000)
+        assert look() is .Some(_)
+        assert Remote.issues().len() == 1
+    }
+}
+
+test "a base that could not be copied waits before retrying" {
+    provide { Fakes, tdj.net.Internet.Fixed(true), Extras(.Some(home()), false) } {
+        assert tdj.agent.Extras.due(true) == .Some(.WithDatabase)
+        tdj.agent.Extras.work(.None)
+        tdj.World.advance(60 * 1000)
+        assert look() is .None
+        assert Remote.commits() == []
+    }
+}
+
+test "one job at a time" {
+    provide { Fakes, tdj.net.Internet.Fixed(true), Extras(.Some(home()), false) } {
+        assert tdj.agent.Extras.due(true) is .Some(_)
+        tdj.World.advance(HOUR_MS)
+        assert tdj.agent.Extras.due(true) is .None
+        tdj.agent.Extras.work(.None)
+        tdj.World.advance(HOUR_MS)
+        assert tdj.agent.Extras.due(true) is .Some(_)
+    }
+}
+
+test "an issue title is the first line shortened" {
+    assert title("\n  Le graphe saute  \nDétails") == "Le graphe saute"
+    assert title("") == "Retour"
+    assert title("é".repeat(100)) == "${"é".repeat(72)}…"
+    assert title("a".repeat(72)) == "a".repeat(72)
+}
+
+test "the configuration comes from the file beside the folder, and its errors do not tell the token" {
+    provide { Fakes } {
+        std.sys.Fs.make_dir_all(DIR)?
+        let file = "/donnees/${tdj.store.PERSO_CONFIG_FILE}"
+        std.sys.write_text(file, "repo = \"moi/prive\"\ntoken = \"jeton\"\n")?
+        let .Some(home) = Home.load(DIR, 7) else { fail NotFound {} }
+        assert home.repo == "moi/prive" && home.token == "jeton" && home.build == 7
+        std.sys.write_text(file, "token = \"jeton\"\n")?
+        assert Home.load(DIR, 7) is .None
+        std.sys.write_text(file, "token = jeton-secret")?
+        assert Home.load(DIR, 7) is .None
+    }
+}
+
+test "the log starts over past its limit" {
+    provide { tdj.World.Test, std.sys.MemFs, std.sys.Stdio.Capture, Log(.Some(DIR)) } {
+        tdj.agent.Journal.report("un")
+        assert journal()?.ends_with(" un\n")
+        std.sys.write_text("$DIR/agent.log", "x".repeat(1024 * 1024 + 1))?
+        tdj.agent.Journal.report("deux")
+        assert journal()?.ends_with(" deux\n") && journal()?.len() < 100
+        assert std.sys.Fs.exists("$DIR/agent.log.1")?
+    }
+}

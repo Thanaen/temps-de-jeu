@@ -1,0 +1,73 @@
+/// Les programmes non reconnus (FR-021) : ce que l'agent a vu tourner sans savoir si c'est
+/// un jeu, et qui attend la décision de l'utilisateur. Puis les programmes écartés
+/// (FR-024), dont seul le nom est gardé.
+namespace tdj.store
+
+/// Les programmes non reconnus qui attendent une décision : ceux vus tourner, par une
+/// session qui n'est pas en cours d'effacement. Un programme écarté puis proposé de
+/// nouveau (FR-024) n'y revient qu'à son prochain lancement. La liste et le compte de
+/// l'état en direct partent de là : ils s'accordent toujours.
+priv fn proposed() -> sql.Query {
+    sql.frag(r"program p JOIN session s ON s.program_id = p.id AND s.purge_after IS NULL
+        WHERE p.state = 'unrecognized' AND p.purge_after IS NULL")
+}
+
+/// Les programmes écartés que « Proposer de nouveau » peut rendre : pendant le délai
+/// d'annulation, c'est l'annulation qui sert. La purge les ajoute à l'échéance.
+priv fn dismissed() -> sql.Query { sql.frag("program WHERE state = 'dismissed' AND purge_after IS NULL") }
+
+@derive(sql.Row)
+priv struct ObservedRow { id: i64, name: str, observed_ms: i64, sightings: u32, first_seen: str }
+
+/// Les programmes qui attendent une décision, du premier vu au dernier : une ligne ne
+/// change pas de place pendant que son temps avance.
+pub fn unrecognized_programs() -> Vec<tdj.UnrecognizedProgram> needs { sql.Db } fails { sql.Error } {
+    let found: Vec<ObservedRow> = rows(sql"""
+        SELECT p.id AS id, p.display_name AS name, SUM(s.active_ms) AS observed_ms,
+               COUNT(s.id) AS sightings, MIN(s.local_date) AS first_seen
+        FROM ${proposed()} GROUP BY p.id ORDER BY first_seen, id
+    """)?
+    let out: Vec<tdj.UnrecognizedProgram> = []
+    for row in move found {
+        let first_seen = parse_day(row.first_seen)?
+        out.push(.{ id: .{ id: row.id }, name: row.name, observed_ms: row.observed_ms, sightings: row.sightings, first_seen })
+    }
+    out
+}
+
+/// Le nombre de programmes qui attendent une décision, pour l'état en direct.
+pub fn unrecognized_pending() -> u32 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(DISTINCT p.id) FROM ${proposed()}".scalar()?
+}
+
+@derive(sql.Row)
+priv struct NamedRow { id: i64, name: str }
+
+/// Les programmes écartés, par nom : une ligne ne change pas de place quand une autre part.
+pub fn dismissed_programs() -> Vec<tdj.DismissedProgram> needs { sql.Db } fails { sql.Error } {
+    let found: Vec<NamedRow> = rows(sql"SELECT id, display_name AS name FROM ${dismissed()}")?
+    found.sort_by_key { p => (tdj.sort_key(p.name), p.id) }
+    [tdj.DismissedProgram { id: .{ id: p.id }, name: p.name } for p in move found]
+}
+
+/// Ce que l'écran Réglages lit.
+pub fn settings_state() -> tdj.SettingsState needs { sql.Db } fails { sql.Error } {
+    .{
+        internet_access: internet_access()?
+        dismissed: sql"SELECT COUNT(*) FROM ${dismissed()}".scalar()?
+        has_data: has_data()?
+        has_export: has_export()?
+    }
+}
+
+/// Ce que la base retient d'un programme ; `None` s'il n'y est plus.
+pub fn program_state(program: tdj.ProgramId) -> Option<tdj.ProgramState> needs { sql.Db } fails { sql.Error } {
+    let state: Option<str> = sql"SELECT state FROM program WHERE id = ${program.id}".scalar_opt()?
+    if state is .Some(text) { .Some(parse_state(text)?) } else { .None }
+}
+
+/// Le schéma n'admet que les états que `tdj` connaît.
+priv fn parse_state(text: str) -> tdj.ProgramState fails { sql.Error } {
+    let .Some(state) = tdj.ProgramState.parse(text) else { fail .Decode }
+    state
+}

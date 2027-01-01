@@ -1,0 +1,275 @@
+/// Export de l'historique en CSV et en JSON (FR-031, contracts/export.md).
+///
+/// Il reprend ce que les écrans comptent : les sessions comptées (`counted`), chacune sous le
+/// jeu qui l'affiche (le jeu où le sien a été fusionné, sinon le sien), et les temps d'avant
+/// le suivi des mêmes jeux. Rien de ce qui attend d'être effacé, ni les sessions des
+/// programmes non reconnus. Aucune ligne ne cite un jeu absent de `games`.
+namespace tdj.store
+
+/// Augmente à chaque changement incompatible.
+priv const JSON_VERSION: u32 = 1
+
+/// `temps-de-jeu.json`, d'où les fichiers CSV viennent aussi.
+@derive(Eq, Show, std.Json)
+priv struct Export {
+    format: str
+    version: u32
+    exported_at: str
+    /// Les jeux visibles, par identifiant croissant.
+    games: Vec<ExportedGame>
+    /// De la plus ancienne à la plus récente.
+    sessions: Vec<ExportedSession>
+    /// Par jeu puis par launcher.
+    prior_time: Vec<ExportedPriorTime>
+}
+
+@derive(Eq, Show, std.Json)
+priv struct ExportedGame {
+    id: tdj.GameId
+    name: str
+    /// Celles du jeu et des jeux fusionnés dans le sien.
+    sources: Vec<ExportedSource>
+}
+
+@derive(Eq, Ord, Show, std.Json)
+priv struct ExportedSource { launcher: str, external_id: str }
+
+@derive(Eq, Show, std.Json)
+priv struct ExportedSession {
+    game_id: tdj.GameId
+    start: str
+    end: str
+    local_date: str
+    active_seconds: i64
+    launched_seconds: i64
+    detection: str
+    precision: str
+    /// Du plus présent au moins présent.
+    friends: Vec<ExportedFriend>
+}
+
+@derive(Eq, Show, std.Json)
+priv struct ExportedFriend {
+    launcher: str
+    external_id: str
+    name: str
+    together_seconds: i64
+    possible_seconds: i64
+}
+
+@derive(Eq, Show, std.Json)
+priv struct ExportedPriorTime { game_id: tdj.GameId, launcher: str, total_seconds: i64, imported_at: str }
+
+/// Les fichiers de l'export, à `now` : ses instants sans session prennent le fuseau du
+/// système.
+pub fn export(format: tdj.ExportFormat, now: tdj.Timestamp) -> Vec<tdj.ExportFile> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let export = Export.load(now)?
+    match format {
+        .Json => [.{ name: "temps-de-jeu.json", text: "${std.json.encode_pretty(export)}\n" }]
+        .Csv => {
+            let files = [
+                tdj.ExportFile { name: "temps-de-jeu-sessions.csv", text: export.sessions_csv() }
+                tdj.ExportFile { name: "temps-de-jeu-temps-anterieur.csv", text: export.prior_time_csv() }
+            ]
+            if export.sessions.any({ s => !s.friends.is_empty() }) {
+                files.push(.{ name: "temps-de-jeu-amis.csv", text: export.friends_csv() })
+            }
+            files
+        }
+    }
+}
+
+/// Il y a quelque chose à exporter : au moins un jeu visible. Les sessions et les temps
+/// d'avant le suivi appartiennent toujours à un jeu.
+priv fn has_export() -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT EXISTS (SELECT 1 FROM game g WHERE merged_into IS NULL AND NOT ${awaits_erasure()})".scalar()?
+}
+
+@derive(sql.Row)
+priv struct SourceRow { game: i64, launcher: str, external_id: str }
+
+@derive(sql.Row)
+priv struct StoredSession {
+    id: i64
+    origin: i64
+    started_at: i64
+    ended_at: i64
+    utc_offset_min: i64
+    local_date: str
+    active_ms: i64
+    launched_ms: i64
+    detection: str
+    precision: str
+}
+
+@derive(sql.Row)
+priv struct StoredFriend {
+    session: i64
+    launcher: str
+    external_id: str
+    name: str
+    together_ms: i64
+    possible_ms: i64
+}
+
+@derive(sql.Row)
+priv struct StoredPriorTime { game: i64, launcher: str, total_ms: i64, imported_at: i64 }
+
+priv fn Export.load(now: tdj.Timestamp) -> Export needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let games = Games.load()?
+    let ids = sql.column<i64>(sql"SELECT id FROM game g WHERE merged_into IS NULL AND NOT ${awaits_erasure()} ORDER BY id")?
+    let visible: Set<i64> = Set.new()
+    for id in ids { visible.insert(id) }
+
+    let sources: Map<i64, Vec<ExportedSource>> = Map.new()
+    let found: Vec<SourceRow> = rows(sql"""
+        SELECT COALESCE(g.merged_into, g.id) AS game, s.launcher AS launcher, s.external_id AS external_id
+        FROM game_source s JOIN game g ON g.id = s.game_id
+        WHERE NOT ${awaits_erasure()}
+        ORDER BY s.launcher, s.external_id
+    """)?
+    for row in move found { sources.push_entry(row.game, .{ launcher: row.launcher, external_id: row.external_id }) }
+    let exported: Vec<ExportedGame> = []
+    for id in ids { exported.push(.{ id: .{ id }, name: games.name(.{ id })?, sources: sources.take_or_default(id) }) }
+
+    let friends: Map<i64, Vec<ExportedFriend>> = Map.new()
+    let seen: Vec<StoredFriend> = rows(sql"""
+        SELECT sf.session_id AS session, f.launcher AS launcher, f.external_id AS external_id, f.name AS name,
+               sf.together_ms AS together_ms, sf.possible_ms AS possible_ms
+        FROM session_friend sf JOIN friend f ON f.id = sf.friend_id
+        ORDER BY sf.together_ms DESC, sf.possible_ms DESC, f.name, f.id
+    """)?
+    for row in move seen {
+        friends.push_entry(row.session, .{
+            launcher: row.launcher
+            external_id: row.external_id
+            name: row.name
+            together_seconds: seconds(row.together_ms)
+            possible_seconds: seconds(row.possible_ms)
+        })
+    }
+
+    let stored: Vec<StoredSession> = rows(sql"""
+        SELECT id, origin_game_id AS origin, started_at, ended_at, utc_offset_min, local_date,
+               active_ms, launched_ms, detection, precision
+        FROM session WHERE ${counted()} ORDER BY started_at, id
+    """)?
+    let sessions: Vec<ExportedSession> = []
+    for s in move stored {
+        let game_id = games.target(s.origin)?
+        if !visible.contains(game_id.id) { continue }
+        sessions.push(.{
+            game_id
+            start: iso(.{ ms: s.started_at }, s.utc_offset_min)
+            end: iso(.{ ms: s.ended_at }, s.utc_offset_min)
+            local_date: s.local_date
+            active_seconds: seconds(s.active_ms)
+            launched_seconds: seconds(s.launched_ms)
+            detection: s.detection
+            precision: s.precision
+            friends: friends.take_or_default(s.id)
+        })
+    }
+
+    // Deux jeux fusionnés importés du même launcher n'en font qu'un, additionné, comme dans
+    // Jeux.
+    let imported: Vec<StoredPriorTime> = rows(sql"""
+        SELECT COALESCE(g.merged_into, g.id) AS game, p.launcher AS launcher,
+               SUM(p.total_ms) AS total_ms, MAX(p.imported_at) AS imported_at
+        FROM prior_time p JOIN game g ON g.id = p.game_id
+        WHERE g.purge_after IS NULL
+        GROUP BY COALESCE(g.merged_into, g.id), p.launcher
+        ORDER BY 1, 2
+    """)?
+    let prior_time = [
+        ExportedPriorTime {
+            game_id: .{ id: p.game }
+            launcher: p.launcher
+            total_seconds: seconds(p.total_ms)
+            imported_at: local_iso(.{ ms: p.imported_at })
+        } for p in move imported if visible.contains(p.game)
+    ]
+    .{
+        format: "temps-de-jeu-export"
+        version: JSON_VERSION
+        exported_at: local_iso(now)
+        games: exported
+        sessions
+        prior_time
+    }
+}
+
+/// Les trois tableaux CSV : UTF-8 avec BOM, pour qu'un tableur les ouvre bien, virgules, fins
+/// de ligne CRLF (RFC 4180).
+priv fn Export.sessions_csv(export: Export) -> str {
+    let names = export.names()
+    let csv = "\u{FEFF}game,start,end,local_date,active_seconds,launched_seconds,detection,precision\r\n"
+    for s in export.sessions {
+        let name = names.get_cloned(s.game_id) ?? ""
+        csv.push("$name,${s.start},${s.end},${s.local_date},${s.active_seconds},${s.launched_seconds},${s.detection},${s.precision}\r\n")
+    }
+    csv
+}
+
+priv fn Export.prior_time_csv(export: Export) -> str {
+    let names = export.names()
+    let csv = "\u{FEFF}game,launcher,total_seconds,imported_at\r\n"
+    for p in export.prior_time {
+        let name = names.get_cloned(p.game_id) ?? ""
+        csv.push("$name,${p.launcher},${p.total_seconds},${p.imported_at}\r\n")
+    }
+    csv
+}
+
+/// Une ligne par ami et par session.
+priv fn Export.friends_csv(export: Export) -> str {
+    let names = export.names()
+    let csv = "\u{FEFF}game,start,friend,launcher,external_id,together_seconds,possible_seconds\r\n"
+    for s in export.sessions {
+        let name = names.get_cloned(s.game_id) ?? ""
+        for f in s.friends {
+            csv.push("$name,${s.start},${csv_field(f.name)},${f.launcher},${csv_field(f.external_id)},${f.together_seconds},${f.possible_seconds}\r\n")
+        }
+    }
+    csv
+}
+
+/// Le nom de chaque jeu, prêt pour une cellule.
+priv fn Export.names(export: Export) -> Map<tdj.GameId, str> {
+    let names: Map<tdj.GameId, str> = Map.new()
+    for game in export.games { names.insert(game.id, csv_field(game.name)) }
+    names
+}
+
+/// Un texte qu'un tableur lirait comme une formule (`=`, `+`, `-`, `@` en tête) prend une
+/// apostrophe devant : un nom de jeu peut venir d'un exécutable ou d'une boutique. Les
+/// guillemets protègent virgules, guillemets et retours à la ligne, et le point-virgule,
+/// séparateur d'un tableur en français : `x;=1` n'y devient pas deux cellules dont une
+/// formule.
+priv fn csv_field(field: str) -> str {
+    let guarded = if ["=", "+", "-", "@", "\t", "\r"].any({ c => field.starts_with(c) }) { "'$field" } else { field.clone() }
+    if [",", ";", "\"", "\r", "\n"].any({ c => guarded.contains(c) }) {
+        "\"${guarded.replace("\"", "\"\"")}\""
+    } else {
+        guarded
+    }
+}
+
+/// Des millisecondes en secondes entières, arrondies vers le bas.
+priv fn seconds(ms: i64) -> i64 { std.num.max(ms, 0) / 1000 }
+
+/// ISO 8601 à la seconde, avec le décalage.
+priv fn iso(at: tdj.Timestamp, utc_offset_min: i64) -> str {
+    let civil = std.time.format_civil(std.time.at_offset(.{ ns: at.ms * 1_000_000 }, utc_offset_min * 60), "%FT%T")
+    let sign = if utc_offset_min < 0 { "-" } else { "+" }
+    let offset = utc_offset_min.abs()
+    "$civil$sign${two_digits(offset / 60)}:${two_digits(offset % 60)}"
+}
+
+priv fn two_digits(n: i64) -> str {
+    let out = ""
+    std.text.push_u64_pad_start(mut out, n.to_u64(), 2, std.text.Char('0'))
+    out
+}
+
+priv fn local_iso(at: tdj.Timestamp) -> str needs { std.sys.Clock } { iso(at, tdj.utc_offset_min(at)) }

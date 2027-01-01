@@ -1,0 +1,140 @@
+/// Ce que l'app demande à macOS. Chaque fonction n'est appelée que d'un fichier
+/// `*_macos.blood`, entre `pool_push` et `pool_pop` dès qu'elle rend un objet Cocoa : les
+/// objets temporaires du système sont ainsi rendus à chaque appel, quel que soit le fil.
+namespace tdj.platform
+
+/// Un objet Cocoa, une classe, un sélecteur ou un bassin d'objets temporaires.
+@derive(Copy, Eq)
+@repr(transparent) pub struct Obj { priv raw: u64 }
+
+@derive(Copy)
+@repr(C) pub struct MacRect { x: f64, y: f64, width: f64, height: f64 }
+
+@target(os: "macos")
+pub shareable extern service Mac {
+    priv fn pool_push() -> Obj = "objc_autoreleasePoolPush"
+    priv fn pool_pop(pool: Obj) = "objc_autoreleasePoolPop"
+    priv fn retain(o: Obj) -> Obj = "objc_retain"
+    priv fn release(o: Obj) = "objc_release"
+    priv fn selector(name: std.ffi.CStr) -> Obj = "sel_registerName"
+    @objc("new") priv fn new(c: Obj) -> Obj
+    @objc_class("NSString") priv fn string_class() -> Obj
+    @objc("stringWithUTF8String:") priv fn string(c: Obj, text: std.ffi.CStr) -> Obj
+    @objc("UTF8String") priv fn utf8(s: Obj) -> Option<std.ffi.CStr>
+    @objc("count") priv fn count(array: Obj) -> u64
+    @objc("objectAtIndex:") priv fn at(array: Obj, i: u64) -> Obj
+
+    // Processus (processes_macos.blood).
+    priv fn user_id() -> u32 = "getuid"
+    priv fn list_pids(@ptr mut pids: [i32], bytes: i32) -> i32 = "proc_listallpids"
+    priv fn process_info(pid: i32, flavor: i32, arg: u64, mut into: [u8]) -> i32 = "proc_pidinfo"
+    priv fn process_path(pid: i32, mut into: [u8]) -> i32 = "proc_pidpath"
+
+    // Premier plan, veille et accessibilité (foreground_macos.blood, power_macos.blood…).
+    @objc_class("NSWorkspace") priv fn workspace_class() -> Obj
+    @objc("sharedWorkspace") priv fn workspace(c: Obj) -> Obj
+    @objc("frontmostApplication") priv fn front_app(workspace: Obj) -> Option<Obj>
+    @objc("processIdentifier") priv fn app_pid(app: Obj) -> i32
+    @objc("accessibilityDisplayShouldReduceMotion") priv fn reduce_motion(workspace: Obj) -> bool
+    @objc("isVoiceOverEnabled") priv fn voice_over(workspace: Obj) -> bool
+    @objc("notificationCenter") priv fn notices(workspace: Obj) -> Obj
+    @objc("addObserver:selector:name:object:")
+    priv fn observe(center: Obj, observer: Obj, selector: Obj, name: Obj, from: Option<Obj>)
+    @objc("removeObserver:") priv fn unobserve(center: Obj, observer: Obj)
+    @objc_class("NSOperation") priv fn operation_class() -> Obj
+    @objc("isCancelled") priv fn is_cancelled(operation: Obj) -> bool
+
+    // Activité (activity_macos.blood, gamepads_macos.blood).
+    priv fn idle_seconds(state: i32, kind: u32) -> f64 = "CGEventSourceSecondsSinceLastEventType"
+    @objc_class("GCController") priv fn controller_class() -> Obj
+    @objc("controllers") priv fn controllers(c: Obj) -> Obj
+    @objc("setShouldMonitorBackgroundEvents:") priv fn listen_in_background(c: Obj, on: bool)
+    @objc("physicalInputProfile") priv fn inputs(controller: Obj) -> Obj
+    @objc("lastEventTimestamp") priv fn last_event(inputs: Obj) -> f64
+
+    // Démarrage à l'ouverture de session (autostart_macos.blood).
+    @objc_class("SMAppService") priv fn service_class() -> Obj
+    @objc("agentServiceWithPlistName:") priv fn agent_service(c: Obj, plist: Obj) -> Obj
+    @objc("status") priv fn service_status(service: Obj) -> i64
+    @objc("registerAndReturnError:") priv fn register_service(service: Obj, mut error: Option<Obj>) -> bool
+    @objc("code") priv fn error_code(error: Obj) -> i64
+
+    // Réglages régionaux (regional_macos.blood).
+    @objc_class("NSLocale") priv fn locale_class() -> Obj
+    @objc("preferredLanguages") priv fn languages(c: Obj) -> Obj
+    @objc("currentLocale") priv fn locale(c: Obj) -> Obj
+    @objc_class("NSCalendar") priv fn calendar_class() -> Obj
+    @objc("currentCalendar") priv fn calendar(c: Obj) -> Obj
+    @objc("firstWeekday") priv fn first_weekday(calendar: Obj) -> u64
+    @objc_class("NSDateFormatter") priv fn date_format_class() -> Obj
+    @objc("dateFormatFromTemplate:options:locale:")
+    priv fn date_format(c: Obj, template: Obj, options: u64, locale: Obj) -> Option<Obj>
+
+    // App Nap et barre des menus (tray_macos.blood).
+    @objc_class("NSProcessInfo") priv fn process_info_class() -> Obj
+    @objc("processInfo") priv fn this_process(c: Obj) -> Obj
+    @objc("beginActivityWithOptions:reason:") priv fn begin_activity(process: Obj, options: u64, reason: Obj) -> Obj
+    @objc_class("NSThread") priv fn thread_class() -> Obj
+    @objc("isMainThread") priv fn is_main_thread(c: Obj) -> bool
+    @objc_class("NSApplication") priv fn app_class() -> Obj
+    @objc("sharedApplication") priv fn shared_app(c: Obj) -> Obj
+    @objc("windows") priv fn windows(app: Obj) -> Obj
+    @objc("level") priv fn window_level(window: Obj) -> i64
+    @objc("screen") priv fn screen(window: Obj) -> Option<Obj>
+    @objc("frame") priv fn frame(of: Obj) -> MacRect
+    @objc("deviceDescription") priv fn device(screen: Obj) -> Obj
+    @objc("objectForKey:") priv fn value(of: Obj, key: Obj) -> Option<Obj>
+    @objc("unsignedIntValue") priv fn number(value: Obj) -> u32
+    @objc_class("NSEvent") priv fn event_class() -> Obj
+    @objc("modifierFlags") priv fn modifiers(c: Obj) -> u64
+
+    // Attente du fil principal (bell_macos.blood).
+    @objc("finishLaunching") priv fn finish_launching(app: Obj)
+    @objc("sendEvent:") priv fn send_event(app: Obj, event: Obj)
+    @objc("postEvent:atStart:") priv fn post_event(app: Obj, event: Obj, first: bool)
+    @objc("nextEventMatchingMask:untilDate:inMode:dequeue:")
+    priv fn next_event(app: Obj, mask: u64, until: Obj, mode: Obj, dequeue: bool) -> Option<Obj>
+    @objc_class("NSDate") priv fn date_class() -> Obj
+    @objc("dateWithTimeIntervalSinceNow:") priv fn after(c: Obj, seconds: f64) -> Obj
+    @objc("otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:")
+    priv fn new_event(c: Obj, kind: u64, move at: MacPoint, flags: u64, time: f64, window: i64, context: Option<Obj>, subtype: i16, a: i64, b: i64) -> Obj
+
+    // Fin de session et réouverture (system_asks_macos.blood).
+    @objc_class("NSObject") priv fn object_class() -> Obj
+    @objc("setDelegate:") priv fn set_delegate(app: Obj, delegate: Obj)
+    priv fn new_class(parent: Obj, name: std.ffi.CStr, extra: u64) -> Option<Obj> = "objc_allocateClassPair"
+    priv fn add_field(c: Obj, name: std.ffi.CStr, size: u64, log_alignment: u8, kind: std.ffi.CStr) -> bool = "class_addIvar"
+    priv fn add_method(c: Obj, selector: Obj, body: u64, kind: std.ffi.CStr) -> bool = "class_addMethod"
+    priv fn register_class(c: Obj) = "objc_registerClassPair"
+    priv fn class_of(o: Obj) -> Obj = "object_getClass"
+    priv fn field(c: Obj, name: std.ffi.CStr) -> Option<Obj> = "class_getInstanceVariable"
+    priv fn set_field(o: Obj, field: Obj, value: u64) = "object_setIvar"
+    priv fn field_value(o: Obj, field: Obj) -> u64 = "object_getIvar"
+    priv fn write(fd: i32, @ptr bytes: [u8], size: u64) -> i64 = "write"
+    priv fn micro_sleep(us: u32) -> i32 = "usleep"
+    @c_symbol("tdj_on_terminate")
+    priv fn on_terminate() -> std.ffi.CFn<fn(Obj, Obj, Obj) -> u64>
+    @c_symbol("tdj_on_reopen")
+    priv fn on_reopen() -> std.ffi.CFn<fn(Obj, Obj, Obj, bool) -> bool>
+
+    // Sélecteur de fichiers (picker_macos.blood).
+    @objc_class("NSOpenPanel") priv fn panel_class() -> Obj
+    @objc("openPanel") priv fn open_panel(c: Obj) -> Obj
+    @objc("setCanChooseDirectories:") priv fn choose_folders(panel: Obj, on: bool)
+    @objc("setCanChooseFiles:") priv fn choose_files(panel: Obj, on: bool)
+    @objc("setAllowsMultipleSelection:") priv fn choose_many(panel: Obj, on: bool)
+    @objc("setCanCreateDirectories:") priv fn create_folders(panel: Obj, on: bool)
+    @objc("setPrompt:") priv fn set_accept(panel: Obj, text: Obj)
+    @objc("runModal") priv fn run_panel(panel: Obj) -> i64
+    @objc("URLs") priv fn chosen_urls(panel: Obj) -> Obj
+    @objc("path") priv fn url_path(url: Obj) -> Option<Obj>
+}
+
+/// Un `NSString`, valable jusqu'à la fin du bassin.
+fn mac_string(text: str) -> Obj needs { Mac } {
+    provide { std.mem.Arena } {
+        Mac.string(Mac.string_class(), std.ffi.CStr.from_str(text) catch { std.Malformed { .. } => std.ffi.cstr_static("") })
+    }
+}
+
+fn mac_text(string: Obj) -> Option<str> needs { Mac } { try Mac.utf8(string)?.to_str() }

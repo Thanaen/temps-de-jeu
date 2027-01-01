@@ -1,0 +1,153 @@
+namespace tdj.agent
+
+/// Plus lent que le seuil.
+const LATE_MS: i64 = 450
+
+/// Le popover `id` à l'écran à `at`, `after_ms` après son lancement.
+fn shown(id: u64, after_ms: i64, at: i64) -> PopoverReport { .Shown { id, after_ms, at } }
+
+test "a double click does not close what it opened" {
+    let popovers = Popovers {}
+    assert popovers.click(0) == .Open { id: 0 }
+    assert popovers.click(200) == .Nothing
+    assert popovers.click(2000) == .Close
+}
+
+/// Sous Windows, chaque relâcher d'un double-clic arrive en clic.
+test "a double click does not reopen what it closed" {
+    let popovers = Popovers {}
+    assert popovers.click(0) == .Open { id: 0 }
+    assert popovers.click(2000) == .Close
+    assert popovers.click(2150) == .Nothing
+    assert popovers.click(2300) == .Nothing
+    assert popovers.click(4000) == .Open { id: 1 }
+}
+
+test "the click that took the focus away does not reopen" {
+    let popovers = Popovers {}
+    assert popovers.click(0) == .Open { id: 0 }
+    assert popovers.report(shown(0, 150, 150)) is .None
+    assert popovers.report(.Exited { id: 0, at: 3000, shown: true }) is .None
+    assert popovers.click(3100) == .Nothing
+    assert popovers.click(6000) == .Open { id: 1 }
+}
+
+test "a late report of an old popover does not close the new one" {
+    let popovers = Popovers {}
+    let _ = popovers.click(0)
+    let _ = popovers.click(1000)
+    assert popovers.click(2000) == .Open { id: 1 }
+    let _ = popovers.report(.Exited { id: 0, at: 2100, shown: true })
+    assert popovers.click(4000) == .Close
+}
+
+test "two slow openings in a row hand over to the native menu" {
+    let popovers = Popovers {}
+    assert popovers.report(shown(0, LATE_MS, 0)) == .Some(.Late { after_ms: LATE_MS })
+    assert !popovers.native(0)
+    let _ = popovers.report(shown(1, LATE_MS, 0))
+    assert popovers.native(0)
+}
+
+test "a quick opening resets the count" {
+    let popovers = Popovers {}
+    let _ = popovers.report(shown(0, LATE_MS, 0))
+    assert popovers.report(shown(1, 120, 0)) is .None
+    let _ = popovers.report(shown(2, LATE_MS, 0))
+    assert !popovers.native(0)
+}
+
+test "popovers that never show count as slow" {
+    let popovers = Popovers {}
+    assert popovers.report(.Exited { id: 0, at: 0, shown: false }) == .Some(.NeverShown)
+    assert !popovers.native(0)
+    let _ = popovers.report(.Exited { id: 1, at: 0, shown: false })
+    assert popovers.native(0)
+}
+
+test "the popover gets another chance an hour after the last slow opening" {
+    let popovers = Popovers {}
+    let _ = popovers.report(shown(0, LATE_MS, 0))
+    let _ = popovers.report(shown(1, LATE_MS, 0))
+    assert popovers.native(RETRY_AFTER_MS - 1000)
+    let retry = RETRY_AFTER_MS
+    assert !popovers.native(retry)
+    // Encore lent : une heure de plus avec le menu natif.
+    let _ = popovers.report(shown(2, LATE_MS, retry))
+    assert popovers.native(retry + RETRY_AFTER_MS - 1000)
+    assert !popovers.native(retry + RETRY_AFTER_MS)
+    // Rapide cette fois : le popover reste.
+    let _ = popovers.report(shown(3, 120, retry + RETRY_AFTER_MS))
+    assert !popovers.native(retry + RETRY_AFTER_MS)
+}
+
+/// L'heure part de la dernière ouverture lente, pas de la fermeture du popover qui l'a été.
+test "closing a slow popover does not restart the hour" {
+    let popovers = Popovers {}
+    let _ = popovers.report(shown(0, LATE_MS, 0))
+    let _ = popovers.report(shown(1, LATE_MS, 0))
+    let _ = popovers.report(.Exited { id: 1, at: 30 * 60_000, shown: true })
+    assert !popovers.native(RETRY_AFTER_MS)
+}
+
+/// Une app introuvable ne laisse pas le clic principal sans effet : le menu natif le prend
+/// d'emblée, et ne le rend pas au bout d'une heure.
+test "an app that cannot be found leaves the click to the native menu" {
+    provide { Real } {
+        let mailbox: std.sync.Channel<Message> = std.sync.Channel.unbounded()
+        defer mailbox.release()
+        let launcher = PopoverLauncher { exe: .None, outbox: mailbox.sink() }
+        defer launcher.finish()
+        assert launcher.native()
+    }
+}
+
+/// Le prochain rapport d'un popover lancé, dans les 5 secondes.
+fn next_report(mailbox: std.sync.Channel<Message>) -> PopoverReport fails { Silence } {
+    if mailbox.recv_timeout(5_000_000_000) is .Ok(.Popover(report)) { report } else { fail Silence {} }
+}
+
+/// Un faux popover : note ses arguments, écrit `line`, puis attend la fermeture de son entrée.
+fn fake_popover(dir: str, line: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let exe = "$dir/popover"
+    let script = "#!/bin/sh\necho \"$$@\" >> '$dir/args'\necho $line\ncat > /dev/null\n"
+    std.sys.Fs.write(exe, std.bytes.of_str(script))?
+    let _ = std.sys.Process.run(.{ args: ["+x", exe.clone()], ..std.sys.command("chmod") })?
+    exe
+}
+
+test "a launched popover reports and closes with its input" {
+    if std.os.target() is .Windows { return }
+    provide { Real } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let mailbox: std.sync.Channel<Message> = std.sync.Channel.unbounded()
+        defer mailbox.release()
+        let launcher = PopoverLauncher { exe: .Some(fake_popover(dir.path(), tdj.platform.SHOWN)?), outbox: mailbox.sink() }
+        defer launcher.finish()
+        launcher.click(.{ anchor: .Some(.Desktop(.{ x: 1500.0, y: 1044.0, width: 24.0, height: 24.0 })) })
+        assert next_report(mailbox)? is .Shown { id: 0, .. }
+        let written = std.sys.Fs.read_text(dir.join("args")?)?
+        assert written.trim() == "--popover --anchor 1500.0,1044.0,24.0,24.0"
+        launcher.close()
+        assert next_report(mailbox)? is .Exited { id: 0, shown: true, .. }
+    }
+}
+
+test "a popover that never says shown counts as failed" {
+    if std.os.target() is .Windows { return }
+    provide { Real } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let mailbox: std.sync.Channel<Message> = std.sync.Channel.unbounded()
+        defer mailbox.release()
+        let launcher = PopoverLauncher { exe: .Some(fake_popover(dir.path(), "autre-chose")?), outbox: mailbox.sink() }
+        defer launcher.finish()
+        launcher.click(.{})
+        launcher.close()
+        let report = next_report(mailbox)?
+        assert report is .Exited { shown: false, .. }
+        launcher.report(report)
+        assert !launcher.native()
+    }
+}

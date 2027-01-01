@@ -1,0 +1,558 @@
+/// La coquille et ses écrans, pilotés comme par un joueur.
+namespace tdj.ui.tests
+
+fn saturday_evening() -> tdj.WallTime { .of(day("2026-12-05"), 21 * 3600 + 36 * 60) }
+
+/// L'app un samedi soir, sans aucun jeu.
+fn nothing_played() -> Base { Base { now: saturday_evening() } }
+
+fn three_games() -> Base {
+    Base {
+        now: saturday_evening()
+        games: [(1, "Astérie"), (2, "Cœur de pierre"), (3, "Orbite basse")]
+        played: [on("2026-11-20", "10:00", 1, 180), on("2026-12-04", "10:00", 2, 120), on("2026-12-05", "10:00", 3, 60)]
+    }
+}
+
+fn games_tab(move base: Base) -> Bench needs { std.sys.Clock, tdj.World } {
+    let b = Bench.open(move base)
+    b.click(tab(.Games))
+    b
+}
+
+fn screen(b: Bench) -> tdj.ui.logic.Screen { b.app.model.screen }
+
+const UNRECOGNIZED: [str; 5] = ["root", "window", "tabs", "page", "unrecognized"]
+const INSTALL: [str; 5] = ["root", "window", "tabs", "page", "install"]
+const AUTOSTART: [str; 6] = ["root", "window", "strip", "live", "page", "autostart"]
+
+fn tools(path: [str]) -> ui.Id {
+    let id = at(["header", "page", "title", "tools"])
+    for key in path { id = id.child(key) }
+    id
+}
+
+fn field() -> ui.Id { tools(["search", "field"]) }
+fn sort(segment: u64) -> ui.Id { tools(["sort", "order", "segment-$segment"]) }
+fn row(game: i64) -> ui.Id { games_list().child("game-$game").child("page").child("open") }
+fn games_list() -> ui.Id { tdj.ui.kit.area_id(at([]), "list") }
+fn session_row(i: u64) -> ui.Id { tdj.ui.kit.area_id(at(["center", "page", "columns", "right"]), "list").child("session-$i").child("open") }
+fn typed(b: Bench) -> str { b.app.model.games.search.typed() }
+
+fn live(waiting: u32, autostart: tdj.AutostartState) -> tdj.Live {
+    tdj.Live { unrecognized_pending: waiting, autostart, ..nothing_played().live() }
+}
+
+test "the app opens on the home tab" {
+    provide { tdj.World.Test } {
+        let b = Bench.open(three_games())
+        assert screen(b) == .Tab(.Home)
+        assert b.reads("Aujourd’hui")
+    }
+}
+
+test "tab works from the first frame without a click" {
+    provide { tdj.World.Test } {
+        let b = Bench.open(nothing_played())
+        assert !b.is_focused(tab(.Home))
+        b.key(.Tab)
+        assert b.is_focused(tab(.Home))
+        b.key(.Tab)
+        assert b.is_focused(tab(.History))
+        b.shift_tab()
+        b.shift_tab()
+        // Avant le premier onglet, le focus revient à la fin.
+        assert b.is_focused(tab(.Settings))
+    }
+}
+
+test "enter and space open the focused tab" {
+    provide { tdj.World.Test } {
+        let b = Bench.open(nothing_played())
+        assert b.tab_to(tab(.History))
+        b.key(.Enter)
+        assert screen(b) == .Tab(.History)
+        b.key(.Tab)
+        b.key(.Space)
+        assert screen(b) == .Tab(.Games)
+        b.key(.Tab)
+        b.key(.Enter)
+        assert screen(b) == .Tab(.Settings)
+        b.shift_tab()
+        b.shift_tab()
+        b.key(.Enter)
+        assert screen(b) == .Tab(.History)
+    }
+}
+
+test "a new tab opens scrolled to the top" {
+    provide { tdj.World.Test } {
+        let b = Bench.open(three_games(), 820.0, 400.0)
+        let area = tdj.ui.kit.area_id(at(["center", "page", "columns", "left"]), "scroll")
+        b.click(tab(.History))
+        b.wheel(area, 120.0)
+        assert b.scroll_of(area) == 120.0
+        b.click(tab(.Home))
+        b.click(tab(.History))
+        assert b.scroll_of(area) == 0.0
+    }
+}
+
+test "the unrecognized link opens its screen from the keyboard" {
+    provide { tdj.World.Test } {
+        let b = Bench.open(three_games())
+        b.live(live(0, .Enabled))
+        assert !b.shows(tdj.ui.kit.id_of(UNRECOGNIZED))
+        b.live(live(2, .Enabled))
+        // Les onglets d'abord, puis le lien, avant l'icône des Réglages.
+        assert b.tab_to(tab(.Games))
+        b.key(.Tab)
+        assert b.is_focused(tdj.ui.kit.id_of(UNRECOGNIZED))
+        b.key(.Enter)
+        assert screen(b) == .Unrecognized && screen(b).tab() == .Games
+        b.click(tab(.Home))
+        assert screen(b) == .Tab(.Home)
+    }
+}
+
+test "the first launch line opens the unrecognized screen" {
+    provide { tdj.World.Test } {
+        let b = Bench.open(nothing_played())
+        b.live(live(1, .Enabled))
+        let area = tdj.ui.kit.area_id(at([]), "scroll")
+        assert b.tab_to(area.child("center").child("page").child("week").child("ready").child("steps").child("waiting"))
+        b.key(.Enter)
+        assert screen(b) == .Unrecognized
+    }
+}
+
+test "the autostart link goes once the settings were seen" {
+    provide { tdj.World.Test } {
+        let b = Bench.open(nothing_played())
+        b.live(live(0, .DisabledByUser))
+        let link = tdj.ui.kit.id_of(AUTOSTART)
+        assert b.tab_to(link)
+        b.key(.Enter)
+        assert screen(b) == .Tab(.Settings)
+        b.click(tab(.Home))
+        assert !b.shows(link)
+    }
+}
+
+test "the home reads the base again on data changed only" {
+    provide { tdj.World.Test } {
+        let b = Bench.open(nothing_played())
+        b.live(live(0, .Enabled))
+        b.base = three_games()
+        b.live(live(0, .Enabled))
+        assert b.games().is_empty()
+        b.data_changed()
+        assert b.games() == ["Orbite basse", "Cœur de pierre", "Orbite basse"]
+    }
+}
+
+test "the home turns to the new day at midnight, without any agent message" {
+    provide { tdj.World.Test } {
+        let b = Bench.open(Base { now: .of(day("2026-12-05"), 24 * 3600 - 10), ..three_games() })
+        b.act(.Feed(.Closed { loss: .AgentGone }))
+        assert b.says("Aujourd’hui 1 h 00")
+        b.base.is_silent = true
+        b.wait(11_000)
+        assert b.app.model.cx.today() == day("2026-12-06")
+        assert b.says("Aujourd’hui non disponible")
+        assert b.says("Cette semaine 3 h 00")
+        assert b.games() == ["Cœur de pierre", "Orbite basse"]
+    }
+}
+
+test "an idle home turns to the new week" {
+    provide { tdj.World.Test } {
+        let b = Bench.open(Base { now: .of(day("2026-12-06"), 24 * 3600 - 10), ..three_games() })
+        b.live(live(0, .Enabled))
+        assert b.games().len() == 2
+        b.wait(11_000)
+        assert b.games().is_empty()
+        assert b.says("Cette semaine 0 min")
+    }
+}
+
+test "losing the agent reads the base again and keeps the last known programs" {
+    provide { tdj.World.Test } {
+        let b = Bench.open(nothing_played())
+        b.live(live(3, .Enabled))
+        b.base = three_games()
+        b.act(.Feed(.Closed { loss: .AgentGone }))
+        assert b.reads("Orbite basse")
+        assert b.app.model.cx.now.unrecognized() == 3
+    }
+}
+
+test "the session in progress moves by itself between two agent messages" {
+    provide { tdj.World.Test } {
+        let base = three_games()
+        base.played[2].is_open = true
+        let b = Bench.open(move base)
+        let playing = b.base.live()
+        // Il manque trois secondes à la minute suivante.
+        playing.today_active_ms += 57_000
+        playing.current = playing.current.map { move session => tdj.CurrentSession { active_ms: session.active_ms + 57_000, ..session } }
+        b.live(playing)
+        assert b.says("Aujourd’hui 1 h 00")
+        b.wait(4000)
+        assert b.says("Aujourd’hui 1 h 01")
+    }
+}
+
+test "the window wakes for a shown minute only during a session" {
+    provide { tdj.World.Test } {
+        let base = three_games()
+        base.played[2].is_open = true
+        let b = Bench.open(move base)
+        assert b.app.model.cx.next_change_ms() == 60_000
+        let playing = b.base.live()
+        playing.today_active_ms += 57_000
+        b.live(playing)
+        assert b.app.model.cx.next_change_ms() == 3_000
+        b.live(tdj.Live { current: .None, ..playing })
+        assert b.app.model.cx.next_change_ms() == 60_000
+    }
+}
+
+test "a session in progress keeps the screen alive without a database" {
+    provide { tdj.World.Test } {
+        let base = three_games()
+        base.played[2].is_open = true
+        base.is_silent = true
+        let b = Bench.open(move base)
+        b.live(b.base.live())
+        assert screen(b) == .Tab(.Home)
+        assert b.says("Aujourd’hui 1 h 00")
+    }
+}
+
+test "a protocol mismatch says so in the strip" {
+    provide { tdj.World.Test } {
+        let b = Bench.open(three_games())
+        b.act(.Feed(.Closed { loss: .ProtocolMismatch }))
+        assert b.reads(b.app.model.cx.texts.live_mismatch_detail())
+        assert b.reads("Orbite basse")
+    }
+}
+
+test "the games tab lists every game and sorts it both ways" {
+    provide { tdj.World.Test } {
+        let b = games_tab(three_games())
+        assert b.games() == ["Astérie", "Cœur de pierre", "Orbite basse"]
+        // Un seul arrêt de tabulation, sur le segment actif ; les flèches choisissent.
+        assert b.tab_to(sort(0))
+        b.key(.Right)
+        assert b.games() == ["Orbite basse", "Cœur de pierre", "Astérie"]
+        assert b.is_focused(sort(1))
+        b.key(.Right)
+        assert b.is_focused(sort(1))
+        b.shift_tab()
+        assert b.is_focused(field())
+        b.key(.Tab)
+        assert b.is_focused(sort(1))
+        b.key(.Left)
+        assert b.games() == ["Astérie", "Cœur de pierre", "Orbite basse"]
+        assert b.is_focused(sort(0))
+    }
+}
+
+test "the library is read when the tab shows, not before" {
+    provide { tdj.World.Test } {
+        let b = Bench.open(three_games())
+        assert !b.asked.any({ query => query is .Library })
+        b.click(tab(.Games))
+        assert b.asked.any({ query => query is .Library })
+        b.click(tab(.Home))
+        b.asked.clear()
+        b.data_changed()
+        assert !b.asked.any({ query => query is .Library })
+    }
+}
+
+fn forty_games() -> Base {
+    Base {
+        now: saturday_evening()
+        games: [(n + 1, "Jeu ${n + 10}") for n in 0..40i64]
+        played: [on("2026-12-05", "10:00", n + 1, n + 1) for n in 0..40i64]
+    }
+}
+
+test "the games list opens scrolled to the top" {
+    provide { tdj.World.Test } {
+        let b = games_tab(forty_games())
+        b.wheel(games_list(), 1200.0)
+        assert b.scroll_of(games_list()) == 1200.0
+        b.click(tab(.Home))
+        b.click(tab(.Games))
+        assert b.scroll_of(games_list()) == 0.0
+    }
+}
+
+test "the games search filters as you type and empties with escape" {
+    provide { tdj.World.Test } {
+        let b = games_tab(three_games())
+        assert b.reads("3\u{a0}jeux")
+        b.with_ctrl(.Char { ch: 'f' })
+        assert b.is_focused(field())
+        b.type("coeur")
+        assert b.games() == ["Cœur de pierre"]
+        assert b.reads("1 sur 3\u{a0}jeux")
+        b.key(.Escape)
+        assert typed(b) == "" && b.is_focused(field())
+        assert b.games().len() == 3 && b.reads("3\u{a0}jeux")
+        // Le tri reste appliqué aux jeux gardés.
+        b.type("E")
+        assert b.games() == ["Astérie", "Cœur de pierre", "Orbite basse"]
+    }
+}
+
+test "show all games empties the search and returns to the field" {
+    provide { tdj.World.Test } {
+        let b = games_tab(three_games())
+        b.with_ctrl(.Char { ch: 'f' })
+        b.type("donjon")
+        assert b.games().is_empty() && b.reads("0 sur 3\u{a0}jeux")
+        assert b.tab_to(at(["header", "page", "table", "no-match", "show-all"]))
+        b.key(.Enter)
+        assert typed(b) == "" && b.is_focused(field())
+        assert b.games().len() == 3
+    }
+}
+
+test "changing tab clears the games search" {
+    provide { tdj.World.Test } {
+        let b = games_tab(three_games())
+        b.with_ctrl(.Char { ch: 'f' })
+        b.type("orb")
+        assert b.games() == ["Orbite basse"]
+        b.click(tab(.Home))
+        b.click(tab(.Games))
+        assert typed(b) == "" && b.games().len() == 3
+    }
+}
+
+test "ctrl f does nothing outside the games tab, or with a single game" {
+    provide { tdj.World.Test } {
+        let b = games_tab(three_games())
+        b.click(tab(.Home))
+        b.with_ctrl(.Char { ch: 'f' })
+        assert !b.is_focused(field())
+        b.base = Base { now: saturday_evening(), games: [(1, "Astérie")], played: [on("2026-11-20", "10:00", 1, 60)] }
+        b.data_changed()
+        b.click(tab(.Games))
+        b.with_ctrl(.Char { ch: 'f' })
+        assert !b.shows(field()) && !b.is_focused(field())
+    }
+}
+
+test "enter on a game opens its sheet under the games tab, and back returns to its row" {
+    provide { tdj.World.Test } {
+        let b = games_tab(three_games())
+        assert b.tab_to(row(2))
+        b.key(.Enter)
+        assert screen(b) == .Game { game: .{ id: 2 }, back: .Games }
+        assert screen(b).tab() == .Games
+        assert b.reads("Cœur de pierre")
+        // Le focus passe au lien « Jeux ».
+        b.key(.Enter)
+        assert screen(b) == .Tab(.Games)
+        assert b.is_focused(row(2))
+    }
+}
+
+test "back from a sheet, the list read again still shows and focuses its game" {
+    provide { tdj.World.Test } {
+        let b = games_tab(forty_games())
+        assert b.tab_to(row(40))
+        b.key(.Enter)
+        // Pendant la fiche, le jeu passe du haut au bas de la liste.
+        b.base.played[39].minutes = 0
+        b.data_changed()
+        b.key(.Enter)
+        assert screen(b) == .Tab(.Games) && b.is_focused(row(40))
+        let (list, focused) = (b.rect(games_list()), b.rect(row(40)))
+        assert focused.y >= list.y && focused.y + focused.h <= list.y + list.h
+        // Une relecture plus tard ne ramène pas la liste.
+        b.wheel(games_list(), -400.0)
+        let scrolled = b.scroll_of(games_list())
+        b.data_changed()
+        assert b.scroll_of(games_list()) == scrolled
+    }
+}
+
+test "a sheet opened from history returns to history" {
+    provide { tdj.World.Test } {
+        let b = Bench.open(three_games())
+        b.click(tab(.History))
+        b.click(session_row(0))
+        assert screen(b) == .Game { game: .{ id: 3 }, back: .History }
+        assert screen(b).tab() == .History
+        assert b.reads("Orbite basse")
+        b.key(.Enter)
+        assert screen(b) == .Tab(.History)
+        assert b.is_focused(session_row(0))
+    }
+}
+
+test "leaving a history sheet by another tab enters that tab" {
+    provide { tdj.World.Test } {
+        let b = games_tab(three_games())
+        b.with_ctrl(.Char { ch: 'f' })
+        b.type("orb")
+        b.click(tab(.History))
+        b.click(session_row(0))
+        b.click(tab(.Games))
+        assert typed(b) == ""
+        // Puis l'Historique, depuis la barre : aucune session ne prend le focus.
+        b.click(tab(.History))
+        assert b.shows(session_row(0)) && !b.is_focused(session_row(0))
+    }
+}
+
+test "the games search survives a round trip to a sheet" {
+    provide { tdj.World.Test } {
+        let b = games_tab(three_games())
+        b.with_ctrl(.Char { ch: 'f' })
+        b.type("orb")
+        assert b.tab_to(row(3))
+        b.key(.Enter)
+        assert screen(b) is .Game { .. }
+        b.click(tab(.Games))
+        assert typed(b) == "orb" && b.games() == ["Orbite basse"]
+        b.click(tab(.Home))
+        b.click(tab(.Games))
+        assert typed(b) == ""
+    }
+}
+
+test "a game deleted while its sheet is shown returns to the games tab" {
+    provide { tdj.World.Test } {
+        let b = games_tab(three_games())
+        assert b.tab_to(row(3))
+        b.key(.Enter)
+        b.base.games.truncate(2)
+        b.base.played.truncate(2)
+        b.data_changed()
+        assert screen(b) == .Tab(.Games)
+        assert b.games() == ["Astérie", "Cœur de pierre"]
+        assert b.is_focused(row(2))
+    }
+}
+
+test "arrows move between game rows" {
+    provide { tdj.World.Test } {
+        let b = games_tab(three_games())
+        assert b.tab_to(row(1))
+        b.key(.Down)
+        assert b.is_focused(row(2))
+        b.key(.Up)
+        b.key(.Up)
+        assert b.is_focused(row(1))
+        b.key(.Enter)
+        assert screen(b) == .Game { game: .{ id: 1 }, back: .Games }
+    }
+}
+
+test "arrows bring a row out of sight into view" {
+    provide { tdj.World.Test } {
+        let b = games_tab(forty_games())
+        assert b.tab_to(row(40))
+        for _ in 0..20u64 { b.key(.Down) }
+        assert b.is_focused(row(20))
+        let (list, focused) = (b.rect(games_list()), b.rect(row(20)))
+        assert focused.y >= list.y && focused.y + focused.h <= list.y + list.h
+    }
+}
+
+test "the search field leads to the list from the keyboard" {
+    provide { tdj.World.Test } {
+        let b = games_tab(three_games())
+        // Bas : de la saisie à la première ligne gardée.
+        b.with_ctrl(.Char { ch: 'f' })
+        b.type("er")
+        assert b.games() == ["Astérie", "Cœur de pierre"]
+        b.key(.Down)
+        assert b.is_focused(row(1)) && typed(b) == "er"
+        // Le premier Échap vide le champ, le second rend le focus à la liste.
+        b.with_ctrl(.Char { ch: 'f' })
+        b.key(.Escape)
+        assert typed(b) == "" && b.is_focused(field())
+        b.key(.Escape)
+        assert b.is_focused(row(1))
+        // Entrée : la fiche du premier résultat, et le retour sur sa ligne.
+        b.with_ctrl(.Char { ch: 'f' })
+        b.type("coeur")
+        b.with_ctrl(.Enter)
+        assert screen(b) == .Tab(.Games)
+        b.key(.Enter)
+        assert screen(b) == .Game { game: .{ id: 2 }, back: .Games }
+        b.click(tab(.Games))
+        assert b.is_focused(row(2))
+    }
+}
+
+test "the search keys do nothing without a result" {
+    provide { tdj.World.Test } {
+        let b = games_tab(three_games())
+        b.with_ctrl(.Char { ch: 'f' })
+        b.type("donjon")
+        b.key(.Down)
+        b.key(.Enter)
+        assert screen(b) == .Tab(.Games)
+        assert b.is_focused(field()) && typed(b) == "donjon"
+    }
+}
+
+test "the game rows follow the covers" {
+    provide { tdj.World.Test } {
+        let b = games_tab(three_games())
+        assert b.app.model.cx.covers.is_empty()
+        b.base.covers.push(.{ game: .{ id: 1 }, file: "1.jpg", tint: .None })
+        b.data_changed()
+        assert b.app.model.cx.covers.len() == 1
+    }
+}
+
+fn with_update(is_ready: bool) -> tdj.Live { tdj.Live { update_available: .Some("0.2.0"), update_ready: is_ready, ..live(0, .Enabled) } }
+
+/// L'agent répond à la demande d'installer.
+fn install_answered(mut b: Bench, is_done: bool) needs { std.sys.Clock } { b.act(.Reported(.UpdateAsked { is_done })) }
+
+test "a version not downloaded cannot be installed" {
+    provide { tdj.World.Test } {
+        let b = Bench.open(three_games())
+        b.live(with_update(false))
+        assert b.reads(b.app.model.cx.texts.signal_update("0.2.0"))
+        assert !b.shows(tdj.ui.kit.id_of(INSTALL))
+    }
+}
+
+test "the install button asks the agent once" {
+    provide { tdj.World.Test } {
+        let b = Bench.open(three_games())
+        b.live(with_update(true))
+        assert b.tab_to(tdj.ui.kit.id_of(INSTALL))
+        b.key(.Enter)
+        b.key(.Enter)
+        assert b.orders.len() == 1 && b.orders[0] is .InstallUpdate
+        install_answered(mut b, true)
+        assert !b.says("n’a pas pu s’installer")
+    }
+}
+
+test "a refused update is told and can be retried" {
+    provide { tdj.World.Test } {
+        let b = Bench.open(three_games())
+        b.live(with_update(true))
+        assert b.tab_to(tdj.ui.kit.id_of(INSTALL))
+        b.key(.Enter)
+        install_answered(mut b, false)
+        assert b.reads("La mise à jour n’a pas pu s’installer. La version actuelle continue de fonctionner.")
+        b.key(.Enter)
+        assert b.orders.len() == 2
+    }
+}

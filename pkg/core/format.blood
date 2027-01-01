@@ -1,0 +1,156 @@
+/// Durées découpées et nombres écrits selon `DESIGN.md`.
+///
+/// Le cœur ne connaît que les deux langues de l'app (FR-015). Il découpe une durée comme
+/// elle s'affiche et écrit les nombres à milliers, dont les espaces insécables sont de la
+/// donnée. Les mots vivent dans les catalogues de textes de l'interface.
+namespace tdj
+
+/// Espace insécable : entre un nombre et son unité, et entre les groupes de milliers en
+/// français (aucune des deux fontes n'a l'espace fine U+202F).
+pub const NBSP: str = "\u{00A0}"
+
+priv const MINUTE_MS: i64 = 60_000
+
+/// Langue de l'app (FR-015).
+@derive(Copy, Eq, Show)
+pub enum Lang { Fr, En }
+
+/// Français si le code BCP 47 de l'OS commence par `fr` (`fr`, `fr-CA`, `fr_BE.UTF-8`),
+/// anglais pour tout le reste.
+pub fn Lang.from_tag(tag: str) -> Lang {
+    let french = tag.lower().starts_with("fr")
+    if french && (tag.len() == 2 || ends_primary_tag(tag.byte(2))) { .Fr } else { .En }
+}
+
+priv fn ends_primary_tag(b: u8) -> bool { b == '-' || b == '_' || b == '.' }
+
+/// Une durée découpée comme elle s'affiche. Jamais de secondes : les minutes sont
+/// tronquées, et une durée non nulle sous la minute reste distincte de zéro (FR-006,
+/// « 0 min » veut dire zéro).
+@derive(Copy, Eq, Show)
+pub enum DurationParts {
+    Zero
+    UnderMinute
+    Minutes(i64)
+    HoursMinutes { hours: i64, minutes: i64 }
+}
+
+pub fn DurationParts.of(ms: i64) -> DurationParts {
+    let total = ms / MINUTE_MS
+    if ms == 0 {
+        .Zero
+    } else if total == 0 {
+        .UnderMinute
+    } else if total < 60 {
+        .Minutes(total)
+    } else {
+        .HoursMinutes { hours: total / 60, minutes: total % 60 }
+    }
+}
+
+/// Ce qu'il faut ajouter à une durée pour qu'elle s'affiche autrement : une milliseconde à
+/// zéro (« moins de 1 min » remplace « 0 min »), sinon le reste jusqu'à la minute suivante.
+pub fn DurationParts.until_change(ms: i64) -> i64 {
+    if ms == 0 { 1 } else { MINUTE_MS - ms % MINUTE_MS }
+}
+
+/// Nombre entier avec ses séparateurs de milliers : « 12 345 » (espaces insécables) en
+/// français, « 12,345 » en anglais.
+pub fn number(value: i64, lang: Lang) -> str {
+    if value < 1000 { return "$value" }
+    let separator = match lang { .Fr => NBSP, .En => "," }
+    let out = number(value / 1000, lang)
+    out.push(separator)
+    out.push_pad_start("${value % 1000}", 3, std.text.Char('0'))
+    out
+}
+
+/// Durée écrite, comme l'écran l'affiche : « 2 h 05 », « 41 min », « moins de 1 min »,
+/// « 0 min ». `less_than` (« moins de ») est le seul mot : il vient du catalogue de textes,
+/// et une durée n'a pas d'autre texte.
+pub fn duration_text(ms: i64, lang: Lang, less_than: str) -> str {
+    match DurationParts.of(ms) {
+        .Zero => "0${NBSP}min"
+        .UnderMinute => "$less_than 1${NBSP}min"
+        .Minutes(minutes) => "$minutes${NBSP}min"
+        .HoursMinutes { hours, minutes } => {
+            let out = "${number(hours, lang)}${NBSP}h${NBSP}"
+            out.push_pad_start("$minutes", 2, std.text.Char('0'))
+            out
+        }
+    }
+}
+
+/// Clé de comparaison d'un nom : en minuscules, sans accents latins, les ligatures
+/// dépliées (« Œuvre » et « oeuvre » se valent). Elle sert à la recherche. Les écritures
+/// non latines passent telles quelles, en minuscules.
+pub fn search_key(name: str) -> str {
+    let key = std.text.with_capacity(name.len())
+    for c in name.chars() { push_folded(mut key, std.text.lower_char(c)) }
+    key
+}
+
+/// Clé de tri d'un nom, pour une liste rangée par nom : `search_key`, et ses nombres dans
+/// l'ordre des nombres (« outil-9.exe » avant « outil-10.exe »).
+///
+/// Chaque nombre s'y écrit `0`, puis le caractère de rang son nombre de chiffres, puis ses
+/// chiffres sans les zéros de tête : les clés se comparent comme de simples textes.
+pub fn sort_key(name: str) -> str {
+    let key = search_key(name)
+    let out = std.text.with_capacity(key.len() + 8)
+    let i: u64 = 0
+    while i < key.len() {
+        let start = i
+        let digits = is_digit(key.byte(i))
+        while i < key.len() && is_digit(key.byte(i)) == digits { i += 1 }
+        if digits {
+            while start < i && key.byte(start) == '0' { start += 1 }
+            out.push("0")
+            out.push_scalar((i - start).to_u32())
+        }
+        out.push(key[start..i])
+    }
+    out
+}
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+priv fn push_folded(mut out: str, c: std.text.Char) {
+    let folded = match c {
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => "a"
+        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => "c"
+        'ď' | 'đ' => "d"
+        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => "e"
+        'ĝ' | 'ğ' | 'ġ' | 'ģ' => "g"
+        'ĥ' | 'ħ' => "h"
+        'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => "i"
+        'ĵ' => "j"
+        'ķ' => "k"
+        'ĺ' | 'ļ' | 'ľ' | 'ŀ' | 'ł' => "l"
+        'ñ' | 'ń' | 'ņ' | 'ň' => "n"
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => "o"
+        'ŕ' | 'ŗ' | 'ř' => "r"
+        'ś' | 'ŝ' | 'ş' | 'š' | 'ș' => "s"
+        'ţ' | 'ť' | 'ŧ' | 'ț' => "t"
+        'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => "u"
+        'ŵ' => "w"
+        'ý' | 'ÿ' | 'ŷ' => "y"
+        'ź' | 'ż' | 'ž' => "z"
+        'æ' => "ae"
+        'œ' => "oe"
+        'ß' => "ss"
+        'þ' => "th"
+        'ð' => "d"
+        'ﬀ' => "ff"
+        'ﬁ' => "fi"
+        'ﬂ' => "fl"
+        'ﬃ' => "ffi"
+        'ﬄ' => "ffl"
+        'ﬅ' | 'ﬆ' => "st"
+        _ => {
+            out.push_char(c)
+            return
+        }
+    }
+    out.push(folded)
+}

@@ -1,0 +1,95 @@
+/// Le popover, du clic sur l'icône à sa fermeture.
+namespace tdj.ui
+
+/// Lancé par l'agent, qui tient son entrée ouverte tant qu'il veut le popover : elle se ferme,
+/// il se ferme. Il se ferme aussi quand il perd le focus, à Échap et après une action. Il ne
+/// relance pas l'agent : s'il ne répond pas, c'est qu'il s'est arrêté entre-temps.
+pub fn run_popover(args: tdj.platform.PopoverArgs) -> u8 needs {
+    std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Threads, tdj.Regional, tdj.platform.Link, ui.WindowHost, Wakeup,
+} {
+    let agent = tdj.platform.Endpoint.agent() catch { NotFound {} => return no_data_dir() }
+    let settings = tdj.Regional.current()
+    let texts = tdj.ui.logic.Texts.of(settings)
+    let theme: ui.tokens.Theme = .Dark
+    let covers = covers_folder()
+    let app = App<tdj.ui.popover.Model> {
+        kit: tdj.ui.kit.Kit.new(tdj.ui.theme.Colors.of(theme), texts)
+        model: tdj.ui.popover.Model.new(Context.new(texts, settings.first_weekday), covers)
+    }
+    let height = if args.playing { tdj.ui.popover.HEIGHT_PLAYING } else { tdj.ui.popover.HEIGHT_RESTING }
+    let w = AppWindow.popover<tdj.ui.popover.Msg>(texts.app_name(), args.anchor, height, theme, settings.reduce_motion)
+    let _ = w.turn(mut app, tdj.ui.popover.draw, { mut app, move msg, mut cmds => tdj.ui.popover.update(mut app, move msg, mut cmds) })
+    let backend = Backend.start(agent, .None, w.waker())
+    let unwanted: std.sync.Channel<()> = std.sync.Channel.unbounded()
+    let watch = watch_input(unwanted.sink(), w.waker())
+    w.send(mut app, .Tick, { mut app, move msg, mut cmds => tdj.ui.popover.update(mut app, move msg, mut cmds) })
+    let is_shown = false
+    while w.turn(mut app, tdj.ui.popover.draw, { mut app, move msg, mut cmds => tdj.ui.popover.update(mut app, move msg, mut cmds) }) {
+        if unwanted.try_recv() is .Ok(_) { break }
+        if !is_shown && w.placement() is .Some(_) {
+            is_shown = true
+            if (try std.sys.Stdio.write_out("${tdj.platform.SHOWN}\n")) is .Err(error) { std.sys.Stdio.eprintln("temps-de-jeu : agent pas prévenu : $error") }
+        }
+        while backend.next() is .Some(news) {
+            if tdj.ui.popover.Msg.of(news) is .Some(msg) {
+                w.send(mut app, move msg, { mut app, move msg, mut cmds => tdj.ui.popover.update(mut app, move msg, mut cmds) })
+            }
+        }
+        w.grow_popover(app.model.height())
+        backend.post(mut app.model.cx)
+    }
+    w.close()
+    match app.model.errand {
+        .Nothing => ()
+        .OpenApp => match try tdj.platform.open_app() {
+            .Ok(_) => ()
+            .Err(error) => std.sys.Stdio.eprintln("temps-de-jeu : ouverture de l'app : $error")
+        }
+        .StopTracking => { let _ = tdj.ui.logic.stop_agent(agent) }
+    }
+    backend.finish()
+    unwanted.release()
+    end_watch(move watch)
+    0
+}
+
+fn tdj.ui.popover.Msg.of(move news: News) -> Option<tdj.ui.popover.Msg> {
+    match move news {
+        .Feed(event) => .Some(.Feed(event))
+        .Answered(read) => .Some(.Answered(read))
+        .Reported(_) => .None
+    }
+}
+
+linear struct InputWatch { closed: std.sync.Sink<()>, waker: Waker }
+
+/// Attend la fin de l'entrée standard.
+fn watch_input(move closed: std.sync.Sink<()>, waker: Waker) -> Option<std.sys.Thread<()>> needs { std.sys.Stdio, std.sys.Threads, Wakeup } {
+    match std.sys.Thread.spawn(InputWatch { closed: move closed, waker }, { move watch => watch.run() }) {
+        .Ok(thread) => .Some(move thread)
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, error: _ } = move refused
+            let InputWatch { closed: unused, waker: _ } = move arg
+            unused.release()
+            .None
+        }
+    }
+}
+
+fn InputWatch.run(move watch: InputWatch) needs { std.sys.Stdio, Wakeup } {
+    let InputWatch { closed, waker } = move watch
+    // L'agent n'écrit rien : la lecture ne rend la main qu'à la fermeture.
+    if (try std.sys.Stdio.read_all_bytes(INPUT_CAP)) is .Err(error) { std.sys.Stdio.eprintln("temps-de-jeu : entrée illisible : $error") }
+    let _ = closed.send(())
+    waker.wake()
+    closed.release()
+}
+
+const INPUT_CAP: u64 = 4096
+
+/// L'agent ne ferme l'entrée qu'une fois le popover parti : le fil qui l'attend encore ne se
+/// joint pas, il part avec le processus.
+fn end_watch(move watch: Option<std.sys.Thread<()>>) needs { std.os.Libc } {
+    if watch is .Some(thread) && !thread.is_finished() { std.os.exit(0) }
+    for_end(move watch)
+}

@@ -1,0 +1,133 @@
+namespace tdj.platform
+
+/// Steam (1) → reaper (2, AppId 1245620) → proton (3) → jeu (4), et une boucle (8, 9).
+fn lineage_of(pid: u32) -> Option<(Option<u32>, Option<u32>)> {
+    match pid {
+        1 => .Some((.Some(0), .None))
+        2 => .Some((.Some(1), .Some(1_245_620)))
+        3 => .Some((.Some(2), .None))
+        4 => .Some((.Some(3), .None))
+        8 => .Some((.Some(9), .None))
+        9 => .Some((.Some(8), .None))
+        _ => .None
+    }
+}
+
+test "steam app id of the nearest reaper" {
+    for (parent, app_id) in [(Option.Some(3u32), Option.Some(1_245_620u32)), (.Some(1), .None), (.Some(9), .None), (.None, .None)] {
+        assert steam_ancestor(parent, { pid => lineage_of(pid) }) == app_id
+    }
+}
+
+test "creation is the boot plus the ticks" {
+    assert started_at(.{ ms: 1_700_000_000_250 }, 12_345) == .{ ms: 1_700_000_123_700 }
+}
+
+/// Un shell nommé comme le programme voulu, qui attend tant que le test garde son entrée
+/// ouverte. `read` est une commande interne : pas d'autre processus.
+fn wait_as(program: str, args: [str], env: Option<Vec<str>> = .None) -> std.sys.IoChild needs { Native } fails { std.sys.IoError } {
+    std.sys.spawn_io(std.sys.Command { args: args.to_vec(), env: env.clone(), ..std.sys.command(program) }, std.sys.SpawnOptions.piped())?
+}
+
+fn copy_of_shell(path: str) needs { Native } fails { std.sys.IoError } {
+    let shell = std.sys.Fs.read("/bin/sh")?
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o755)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, shell)?
+}
+
+/// Le processus qui remplit `wanted`, dès qu'il apparaît.
+fn find_process(mut l: LinuxProcesses, wanted: |tdj.ProcessInfo| -> bool) -> tdj.ProcessInfo needs { Native } fails { NotFound } {
+    // Le temps de son `exec`, après lequel l'exécutable n'est pas relu.
+    for _ in 0..100 {
+        std.sys.Clock.sleep(std.time.millis(50))
+        for process in l.snapshot() { if wanted(process) { return process.clone() } }
+    }
+    fail NotFound {}
+}
+
+/// Steam lance chaque jeu par `reaper SteamLaunch AppId=… -- jeu`.
+@target(os: "linux")
+test "a game launched by Steam carries its app id" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let game = "${dir.path()}/jeu"
+        copy_of_shell("${dir.path()}/reaper")?
+        copy_of_shell(game)?
+        let steam = wait_as("${dir.path()}/reaper", ["-c", "$game -c 'read x'; true", "SteamLaunch", "AppId=1245620", "--"])?
+        defer steam.abort()
+        let processes = LinuxProcesses {}
+        let found = find_process(mut processes, { process => process.exe_path == game })?
+        assert found.steam_app_id == .Some(1_245_620)
+        assert !found.runs_under_wine
+    }
+}
+
+/// Le chargeur de Wine pour exécutable, le chemin Windows du jeu dans sa ligne de commande.
+@target(os: "linux")
+test "a wine process is its windows program" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let loader = "${dir.path()}/wine64-preloader"
+        let game = "${dir.path()}/Jeu.exe"
+        copy_of_shell(loader)?
+        std.sys.Fs.write_atomic(game, [])?
+        let windows = "Z:$game".replace("/", "\\")
+        // Seul un shell sait donner un autre nom que le sien au programme qu'il lance.
+        let wine = wait_as("bash", ["-c", "exec -a \"$$1\" \"$$2\" -c 'read x'", "bash", windows, loader], .Some(["WINEPREFIX=${dir.path()}/pfx", "PATH=/usr/bin:/bin"]))?
+        defer wine.abort()
+        let processes = LinuxProcesses {}
+        let found = find_process(mut processes, { process => process.runs_under_wine && process.exe_path == game })?
+        assert found.steam_app_id is .None
+        // Le programme trouvé ne se cherche plus : la ligne de commande n'est pas relue.
+        std.sys.Fs.remove(game)?
+        assert processes.snapshot().any({ process => process.exe_path == game })
+    }
+}
+
+@target(os: "linux")
+test "a process is listed as first read until it leaves" {
+    provide { Native } {
+        let sleeper = wait_as("/bin/sh", ["-c", "read x"])?
+        errdefer sleeper.abort()
+        let pid = sleeper.pid()
+        let processes = LinuxProcesses {}
+        let first = find_process(mut processes, { process => process.pid == pid })?
+        assert first.parent_pid == .Some(std.sys.Process.pid())
+        let read = tdj.now().ms
+        assert soon({ => tdj.now().ms > read + 30 })
+        assert processes.snapshot().find({ process => process.pid == pid }) == .Some(first)
+        sleeper.abort()
+        assert !processes.snapshot().any({ process => process.pid == pid })
+    }
+}
+
+@target(os: "linux")
+test "creation matches the wall clock to the tick" {
+    provide { Native } {
+        let before = tdj.now().ms
+        let sleeper = wait_as("/bin/sh", ["-c", "read x"])?
+        defer sleeper.abort()
+        let after = tdj.now().ms
+        let pid = sleeper.pid()
+        let processes = LinuxProcesses {}
+        let created = find_process(mut processes, { process => process.pid == pid })?.started_at ?? fail NotFound {}
+        // En avance d'au plus un tic (10 ms, tronqué) et une milliseconde de troncature du
+        // démarrage ; en retard d'au plus une milliseconde, les deux horloges n'étant pas
+        // lues au même instant. Le reste est de la marge.
+        assert created.ms >= before - 20 && created.ms <= after + 5
+    }
+}
+
+@target(os: "linux")
+test "the agent is not a wine process" {
+    provide { Native } {
+        let processes = LinuxProcesses {}
+        let me = processes.snapshot().find({ process => process.pid == std.sys.Process.pid() }) ?? fail NotFound {}
+        assert !me.runs_under_wine
+        assert me.steam_app_id is .None
+        assert me.exe_path == std.sys.Process.self_path()?
+    }
+}

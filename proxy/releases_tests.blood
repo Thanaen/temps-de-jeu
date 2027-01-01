@@ -1,0 +1,70 @@
+/// La dernière version et les fichiers des mises à jour.
+namespace tdj.relay
+
+priv const LATEST: str = "https://github.com/Thanaen/temps-de-jeu/releases/latest"
+
+test "the latest release is the tag GitHub redirects to" {
+    provide { http.Client.Stub(internet()), Relay } {
+        on_redirect(LATEST, "https://github.com/Thanaen/temps-de-jeu/releases/tag/v1.2.0")?
+        let answer = get("/v1/release/latest")
+        assert verdict(answer) == (200, CACHE_RELEASE)
+        assert answer.body_text()? == r#"{"tag":"v1.2.0"}"#
+        let etag = (answer.header("ETag") ?? "").to_owned()
+        let again = http.call_exchange(from_app(.Get, "/v1/release/latest").header("If-None-Match", etag))
+        assert verdict(again) == (304, CACHE_RELEASE)
+        assert again.header("ETag") == .Some(etag)
+        assert again.body.is_empty()
+        for request in http.ClientStubCtrl.requests() { assert !request.headers.contains("If-None-Match") }
+    }
+}
+
+test "no release yet" {
+    provide { http.Client.Stub(internet()), Relay } {
+        on_redirect(LATEST, "/Thanaen/temps-de-jeu/releases")?
+        assert get("/v1/release/latest").body_text()? == r#"{"tag":null}"#
+    }
+}
+
+test "a redirection to anything but a release is a failure" {
+    for location in [
+        "https://github.com/login", "https://github.com/someone/else/releases/tag/v9", "/Thanaen/temps-de-jeu/releases/tag/",
+        "/Thanaen/temps-de-jeu/releases/tag/v1%2F2", "/Thanaen/temps-de-jeu/releases/tag/v1?expanded=true",
+        "https://example.org/Thanaen/temps-de-jeu/releases/tag/v9",
+    ] {
+        provide { http.Client.Stub(internet()), Relay } {
+            on_redirect(LATEST, location)?
+            assert verdict(get("/v1/release/latest")) == (502, "no-store")
+            assert asked() == [LATEST]
+        }
+    }
+}
+
+test "a page in place of the redirection is a failure" {
+    provide { http.Client.Stub(internet()), Relay } {
+        on(LATEST, "<html>")
+        assert verdict(get("/v1/release/latest")) == (502, "no-store")
+    }
+    provide { http.Client.Stub(internet()), Relay } { assert verdict(get("/v1/release/latest")) == (502, "no-store") }
+}
+
+test "update files redirect to their release" {
+    provide { http.Client.Stub(internet()), Relay } {
+        for (file, target) in [
+            ("releases.win.json", "latest/download"), ("releases.linux.json", "latest/download")
+            ("releases.linux-arm64.json", "latest/download"), ("Thanaen.TempsDeJeu-0.1.184-full.nupkg", "download/v0.1.184")
+            ("Thanaen.TempsDeJeu-0.1.184-linux-delta.nupkg", "download/v0.1.184")
+            ("Thanaen.TempsDeJeu-0.1.9-linux-arm64-full.nupkg", "download/v0.1.9")
+        ] {
+            let answer = get("/updates/$file")
+            assert verdict(answer) == (302, "no-store")
+            assert (answer.header("Location") ?? "") == "https://github.com/Thanaen/temps-de-jeu/releases/$target/$file"
+        }
+        for file in [
+            "", "releases.osx.json", "assets.win.json", "Thanaen.TempsDeJeu-0.1-full.nupkg", "Autre-0.1.184-full.nupkg"
+            "Thanaen.TempsDeJeu-0.1.184-full.nupkg.exe", "Thanaen.TempsDeJeu-0.1.x-full.nupkg", "Thanaen.TempsDeJeu-0..1-full.nupkg"
+        ] {
+            assert verdict(get("/updates/$file")) == (404, "no-store")
+        }
+        assert asked().is_empty()
+    }
+}

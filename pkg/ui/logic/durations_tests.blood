@@ -1,0 +1,38 @@
+namespace tdj.ui.logic
+
+/// Les morceaux d'une durée, séparés par une espace ; les groupes d'un nombre, par un point.
+fn drawn(t: Texts, ms: i64, form: DurationForm) -> str {
+    let written: Vec<str> = []
+    for piece in t.duration_pieces(ms, form) {
+        written.push(match piece { .Digits { groups } => std.text.join(groups, "."), .Word { text } => text.clone() })
+    }
+    std.text.join(written, " ")
+}
+
+test "a duration is drawn digits and words apart" {
+    assert drawn(FR, minutes(125), .Full) == "2 h 05"
+    assert drawn(FR, minutes(20_000 * 60), .Full) == "20.000 h 00"
+    assert drawn(EN, minutes(20_000 * 60), .Full) == "20,000 h 00"
+    assert drawn(FR, 1, .Full) == "moins de 1 min"
+    assert drawn(FR, 1, .Compact) == "< 1 min"
+    assert drawn(FR, 0, .Full) == "0 min"
+}
+
+test "the hours of a busy chart are rounded to the nearest" {
+    assert drawn(FR, 0, .RoundedHours) == "0"
+    assert drawn(FR, minutes(30) - 1, .RoundedHours) == "< 1"
+    assert drawn(FR, minutes(30), .RoundedHours) == "1"
+    assert drawn(FR, minutes(161 * 60 + 29), .RoundedHours) == "161"
+    assert drawn(FR, minutes(161 * 60 + 30), .RoundedHours) == "162"
+}
+
+test "time before tracking is written in whole hours" {
+    assert seen(FR.approximate(minutes(118 * 60 + 20))) == "118~h"
+    assert seen(FR.approximate(minutes(90))) == "2~h"
+    assert seen(FR.approximate(minutes(1_200 * 60))) == "1~200~h"
+    // Sous une heure, la durée entière : « 0 h » ne dirait rien.
+    assert seen(FR.approximate(minutes(41))) == "41~min"
+    assert drawn(FR, minutes(118 * 60 + 20), .Approximate) == "118 h"
+    assert drawn(FR, minutes(41), .Approximate) == "41 min"
+    assert seen(FR.approximate_spoken(minutes(118 * 60 + 20))) == "118~heures"
+}

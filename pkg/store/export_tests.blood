@@ -1,0 +1,205 @@
+namespace tdj.store
+
+/// Le 7 décembre 2026 à 9 h, en UTC.
+priv const EXPORTED: tdj.Timestamp = .{ ms: SATURDAY + 57 * HOUR }
+
+/// Les lignes du fichier d'indice `file` de l'export CSV, sans leur fin de ligne.
+priv fn csv_lines(file: u64) -> Vec<str> needs { sql.Db, std.sys.Clock } fails { sql.Error } { export(.Csv, EXPORTED)?[file].text.split("\r\n") }
+
+/// L'export JSON relu.
+priv fn exported() -> Export needs { sql.Db, std.sys.Clock } fails { sql.Error, std.json.Bad } { std.json.decode(export(.Json, EXPORTED)?[0].text)? }
+
+/// Les sessions exportées : « jeu jour secondes actives ».
+priv fn exported_sessions() -> Vec<str> needs { sql.Db, std.sys.Clock } fails { sql.Error, std.json.Bad } {
+    let export = exported()?
+    let names: Map<tdj.GameId, str> = Map.new()
+    for g in export.games { names.insert(g.id, g.name.clone()) }
+    ["${names.get_cloned(s.game_id) ?? "?"} ${s.local_date} ${s.active_seconds}" for s in export.sessions]
+}
+
+priv fn exported_games() -> Vec<str> needs { sql.Db, std.sys.Clock } fails { sql.Error, std.json.Bad } { [g.name.clone() for g in exported()?.games] }
+
+priv fn import_time(game: tdj.GameId, launcher: str, total_ms: i64, at_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO prior_time (game_id, launcher, total_ms, imported_at) VALUES (${game.id}, $launcher, $total_ms, $at_ms)".exec()?
+}
+
+test "every counted session is exported oldest first under its game" {
+    provide { Fresh, Ready } {
+        let _ = known_history()?
+        assert exported_sessions()? == [
+            "Astérie 2026-11-24 10800", "Astérie 2026-11-28 3600", "Astérie 2026-11-30 3600",
+            "Prototype Lumen 2026-12-03 1800", "Orbite basse 2026-12-04 3600", "Astérie 2026-12-04 7200",
+        ]
+        // Le même temps que l'onglet Jeux, jeu par jeu.
+        let export = exported()?
+        for game in library()? {
+            assert [s.active_seconds for s in export.sessions if s.game_id == game.id].fold(0, { sum, s => sum + s }) == game.active_ms / 1000
+        }
+    }
+}
+
+test "a merged game is exported under the game that absorbed it" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        merge_games(h.prototype, h.asterie)?
+        assert exported_games()? == ["Astérie", "Orbite basse"]
+        assert exported_sessions()?.contains("Astérie 2026-12-03 1800")
+        // Les identifiants du jeu absorbé restent, sous le jeu qui l'affiche.
+        assert exported()?.games[0].sources == [ExportedSource { launcher: "steam", external_id: "1" }, ExportedSource { launcher: "steam", external_id: "3" }]
+    }
+}
+
+test "what awaits erasure and unrecognized programs are not exported" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        let now = tdj.Timestamp { ms: SATURDAY }
+        let _ = delete_session(sheet(h.orbite)?.sessions[0].id, now)?
+        let _ = delete_game(h.prototype, now)?
+        let _ = past_session(find_or_create_program("inconnu", "inconnu", .None)?.id, SATURDAY - 2 * HOUR, 0, HOUR, HOUR)?
+        assert exported_games()? == ["Astérie", "Orbite basse"]
+        assert exported_sessions()? == [
+            "Astérie 2026-11-24 10800", "Astérie 2026-11-28 3600", "Astérie 2026-11-30 3600", "Astérie 2026-12-04 7200",
+        ]
+    }
+}
+
+test "prior time of merged games adds up per launcher" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        import_time(h.asterie, "steam", HOUR, SATURDAY)?
+        import_time(h.prototype, "steam", 30 * MINUTE, SATURDAY + HOUR)?
+        merge_games(h.prototype, h.asterie)?
+        // La date du dernier import.
+        assert csv_lines(1)?[1] == "Astérie,steam,5400,2026-12-05T01:00:00+00:00"
+        assert csv_lines(1)?.len() == 3
+    }
+}
+
+test "csv files open in a spreadsheet" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        // Un nom à protéger : virgule, guillemets, et une formule en tête.
+        rename_game(h.orbite, "=Orbite, \"basse\"")?
+        // Une session à l'heure de Paris (UTC+1).
+        let _ = sql"""
+            UPDATE session SET utc_offset_min = 60, launched_ms = 3601999, ended_at = started_at + 3601999
+            WHERE origin_game_id = ${h.orbite.id}
+        """.exec()?
+        import_time(h.asterie, "gog", 2 * HOUR, SATURDAY)?
+        assert [f.name.clone() for f in export(.Csv, EXPORTED)?] == ["temps-de-jeu-sessions.csv", "temps-de-jeu-temps-anterieur.csv"]
+        let lines = csv_lines(0)?
+        assert lines[0] == "\u{FEFF}game,start,end,local_date,active_seconds,launched_seconds,detection,precision"
+        assert lines[5] == "\"'=Orbite, \"\"basse\"\"\",2026-12-04T19:00:00+01:00,2026-12-04T20:00:01+01:00,2026-12-04,3600,3601,catalog,full"
+        // Six sessions, l'en-tête et la fin de ligne finale.
+        assert lines.len() == 8
+        assert lines[7] == ""
+        assert csv_lines(1)? == ["\u{FEFF}game,launcher,total_seconds,imported_at", "Astérie,gog,7200,2026-12-05T00:00:00+00:00", ""]
+    }
+}
+
+/// Le contrat, champ par champ (contracts/export.md).
+test "json reads back as the contract says" {
+    provide { Fresh, Ready } {
+        let asterie = game_for_title(steam_title("Astérie", "1"), .{ ms: 0 })?
+        play(asterie, -11 * 24 * HOUR + 22 * HOUR, 0, 3 * HOUR)?
+        import_time(asterie, "steam", 42 * HOUR, SATURDAY)?
+        let files = export(.Json, EXPORTED)?
+        assert (files.len(), files[0].name.clone()) == (1, "temps-de-jeu.json")
+        assert files[0].text == """
+        {
+          "format": "temps-de-jeu-export",
+          "version": 1,
+          "exported_at": "2026-12-07T09:00:00+00:00",
+          "games": [
+            {
+              "id": 1,
+              "name": "Astérie",
+              "sources": [
+                {
+                  "launcher": "steam",
+                  "external_id": "1"
+                }
+              ]
+            }
+          ],
+          "sessions": [
+            {
+              "game_id": 1,
+              "start": "2026-11-24T22:00:00+00:00",
+              "end": "2026-11-25T01:00:00+00:00",
+              "local_date": "2026-11-24",
+              "active_seconds": 10800,
+              "launched_seconds": 10800,
+              "detection": "catalog",
+              "precision": "full",
+              "friends": []
+            }
+          ],
+          "prior_time": [
+            {
+              "game_id": 1,
+              "launcher": "steam",
+              "total_seconds": 151200,
+              "imported_at": "2026-12-05T00:00:00+00:00"
+            }
+          ]
+        }
+
+        """
+    }
+}
+
+test "the export names the friends of each session" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        let session = sheet(h.asterie)?.sessions[0].id
+        add_friends(session, .{ app: 1, placed: true, friends: [.{ external_id: "9", name: "=Ada", tie: .Together }] }, MINUTE)?
+        assert export(.Csv, EXPORTED)?[2].name == "temps-de-jeu-amis.csv"
+        assert csv_lines(2)? == [
+            "\u{FEFF}game,start,friend,launcher,external_id,together_seconds,possible_seconds",
+            "Astérie,2026-12-04T20:00:00+00:00,'=Ada,steam,9,60,0", "",
+        ]
+        let friends: Vec<ExportedFriend> = []
+        for s in exported()?.sessions { friends.append_cloned(s.friends) }
+        assert friends == [ExportedFriend { launcher: "steam", external_id: "9", name: "=Ada", together_seconds: 60, possible_seconds: 0 }]
+    }
+}
+
+test "an empty database has nothing to export" {
+    provide { Fresh, Ready } {
+        assert !has_export()?
+        assert csv_lines(0)? == ["\u{FEFF}game,start,end,local_date,active_seconds,launched_seconds,detection,precision", ""]
+    }
+}
+
+test "there is something to export while a game is visible" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        assert has_export()?
+        for game in [h.asterie, h.orbite, h.prototype] { let _ = delete_game(game, .{ ms: SATURDAY })? }
+        assert !has_export()?
+        assert exported_games()?.is_empty()
+    }
+}
+
+/// Le jeu qui en a absorbé un autre attend d'être effacé (son programme vient d'être écarté) :
+/// les sessions du jeu absorbé, comptées sous lui, attendent avec lui. Aucune ligne de l'export
+/// ne cite un jeu absent.
+test "nothing is exported under a game that awaits erasure" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        import_time(h.prototype, "steam", HOUR, SATURDAY)?
+        merge_games(h.prototype, h.asterie)?
+        let _ = dismiss(.Program(find_or_create_program("exe-${h.asterie.id}", "exe", .None)?.id), .{ ms: SATURDAY })?
+        assert exported_games()? == ["Orbite basse"]
+        assert exported_sessions()? == ["Orbite basse 2026-12-04 3600"]
+        assert csv_lines(1)?.len() == 2
+    }
+}
+
+/// Un tableur en français coupe au point-virgule : un champ qui en contient un est entre
+/// guillemets, pour qu'aucune formule n'y commence une cellule.
+test "a semicolon stays inside its field" {
+    assert csv_field("x;=1+1") == "\"x;=1+1\""
+    assert csv_field("Astérie") == "Astérie"
+}

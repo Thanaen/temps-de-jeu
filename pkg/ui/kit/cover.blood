@@ -1,0 +1,150 @@
+/// Le visuel d'un jeu : sa jaquette, posée sur ses initiales dans un pavé 2:3. Sans jaquette
+/// (pas encore reçue, accès à Internet coupé, fichier illisible), les initiales restent. Il
+/// est décoratif : le nom du jeu, à côté, suffit à un lecteur d'écran.
+namespace tdj.ui.kit
+
+/// Les jaquettes de la fenêtre. Une image se charge la première fois qu'un écran la montre, à
+/// la taille où il la montre.
+struct Covers {
+    dir: str = ""
+    files: Map<tdj.GameId, str> = Map.new()
+    images: Map<CoverSize, Loaded> = Map.new()
+    /// Avance à chaque passage de `load_cover`.
+    turn: u64 = 0
+    /// L'échelle de l'écran pour laquelle les images sont faites.
+    scale: f32 = 1.0
+}
+
+/// Le moteur garde 1024 images et refuse les suivantes. Une fenêtre en montre quelques dizaines.
+const KEPT_COVERS: u64 = 256
+
+@derive(Eq, Hash)
+struct CoverSize { path: str, width: u32 }
+
+/// `image` : `None` si le fichier ne se lit pas. `shown` : le dernier passage où elle était à l'écran.
+@derive(Copy)
+struct Loaded { image: Option<ui.ImageId>, shown: u64 }
+
+/// Garde `image`, et rend celle à libérer pour rester sous la limite : la moins récemment montrée.
+fn Covers.keep(mut c: Covers, move size: CoverSize, image: Option<ui.ImageId>) -> Option<ui.ImageId> {
+    c.images.insert(size, Loaded { image, shown: c.turn })
+    if c.images.len() <= KEPT_COVERS { return .None }
+    let oldest = 0u64
+    let loaded = c.images.values_view()
+    for i in 0..loaded.len() { if loaded[i].shown < loaded[oldest].shown { oldest = i } }
+    let gone = c.images.keys_view()[oldest].clone()
+    c.images.remove(gone)?.image
+}
+
+/// Suit la liste de l'agent, dont les fichiers sont dans `dir`.
+pub fn Kit.set_covers(mut k: Kit, dir: str, covers: [tdj.Cover]) {
+    k.covers.dir = dir.clone()
+    k.covers.files.clear()
+    for cover in covers { k.covers.files.insert(cover.game, cover.file.clone()) }
+}
+
+/// Pavé de `width` px de large et de 1,5 fois plus de haut.
+pub fn cover<Msg>(mut v: ui.View<Msg>, k: Kit, key: str, game: tdj.GameId, name: str, width: f32) {
+    let height = std.f32.round(width * 1.5)
+    let tile = v.style(ui.Style {
+        radius: tdj.ui.theme.RADIUS_COVER
+        pad: ui.Insets.all(1.0)
+        border_w: 1.0
+        border: .Some(k.colors.border_subtle)
+        bg: .Some(k.colors.bg_raised)
+    })
+    v.stack(key, ui.Box { w: .Fixed(width), h: .Fixed(height), style: tile }) { mut v =>
+        v.row("middle", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => placeholder(mut v, k, name, width) }
+        let path: Option<str> = try k.covers.files.get(game)
+        if path is .Some(file) { cover_image(mut v, k, CoverSize { path: "${k.covers.dir}/$file", width: width.to_u32() }, height) }
+    }
+}
+
+/// Les initiales, ou une manette pour un nom sans lettre.
+fn placeholder<Msg>(mut v: ui.View<Msg>, k: Kit, name: str, width: f32) {
+    let letters = initials(name)
+    if letters.is_empty() {
+        icon(mut v, "icon", .Gamepad, std.num.max(std.f32.round(width * 0.45), 12.0), k.colors.text_secondary)
+    } else {
+        text(mut v, "initials", letters, font(std.num.max(std.f32.round(width * 0.34), 11.0), .Semibold), k.colors.text_secondary)
+        v.decorative()
+    }
+}
+
+/// La jaquette à l'intérieur du contour, qui reste autour d'elle ; un fondu quand elle arrive
+/// après le pavé, mouvement réduit compris.
+fn cover_image<Msg>(mut v: ui.View<Msg>, k: Kit, wanted: CoverSize, height: f32) {
+    note(mut v, .Cover, wanted.path, wanted.width.to_f32())
+    let loaded: Option<Loaded> = try k.covers.images.get(wanted)
+    if loaded is .Some(Loaded { image: .Some(image), .. }) {
+        let style = v.style(ui.Style {
+            radius: tdj.ui.theme.RADIUS_COVER - 1.0
+            fade_enter: true
+            transition: .Curve(motion.Spring { duration: tdj.ui.theme.BASE_MS.to_f32() / 1000.0, bounce: 0.0 })
+        })
+        v.image_styled("image", ui.Size { w: wanted.width.to_f32() - 2.0, h: height - 2.0 }, image, style)
+        v.decorative()
+    }
+}
+
+/// Charge une jaquette qui manque à l'écran ; vrai si l'image a changé.
+pub fn Kit.load_cover<Msg>(mut k: Kit, scene: ui.Scene<Msg>, mut sh: ui.Window, scale: f32) -> bool needs { ui.WindowHost, std.sys.Fs } {
+    if scale != k.covers.scale {
+        for loaded in k.covers.images.values() { if loaded.image is .Some(id) { sh.release_image(id) } }
+        k.covers.images.clear()
+        k.covers.scale = scale
+        return true
+    }
+    let .Some(wanted) = k.covers.missing(shown_covers(scene)) else { return false }
+    let read: Option<image.Image> = try read_cover(wanted, scale)
+    let image = read.map { move cover => sh.upload_image(cover.pixels, cover.w.to_u64(), cover.h.to_u64()) }
+    // Le moteur n'a pas pu la prendre : un prochain passage réessaie.
+    if image is .Some(id) && id.is_none() { return false }
+    if k.covers.keep(move wanted, image) is .Some(old) { sh.release_image(old) }
+    true
+}
+
+/// Les jaquettes que montre la dernière image de la fenêtre.
+fn shown_covers<Msg>(scene: ui.Scene<Msg>) -> Vec<CoverSize> {
+    let decl = scene.slab.v.decl
+    [CoverSize { path: mark_text(decl, mark), width: std.f32.from_bits(mark.aux0).to_u32() }
+        for mark in decl.marks if note_of(mark) is .Some(.Cover)]
+}
+
+/// Retient celles qui sont à l'écran, et rend la première à charger.
+fn Covers.missing(mut c: Covers, move shown: Vec<CoverSize>) -> Option<CoverSize> {
+    c.turn += 1
+    let first: Option<CoverSize> = .None
+    for size in move shown {
+        let loaded: Option<Loaded> = try c.images.get(size)
+        if loaded is .Some(l) { c.images.insert(size, Loaded { image: l.image, shown: c.turn }) } else if first is .None { first = .Some(size) }
+    }
+    first
+}
+
+/// La jaquette remplit le pavé : ce qui dépasse de ses proportions est coupé, au centre.
+fn read_cover(wanted: CoverSize, scale: f32) -> image.Image needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    let whole = image.decode(std.sys.Fs.read(wanted.path)?, image.Caps.default())?
+    let w = std.num.min(whole.w, whole.h * 2 / 3)
+    let h = std.num.min(whole.h, whole.w * 3 / 2)
+    let middle = image.crop(whole, image.Rect { x: (whole.w - w) / 2, y: (whole.h - h) / 2, w, h })?
+    let width = (wanted.width.to_f32() * scale).round().to_u32()
+    image.resize(middle, width, width * 3 / 2)?
+}
+
+/// Les initiales des deux premiers mots : « Rouille & Braise » donne « RB ».
+fn initials(name: str) -> str {
+    let letters = ""
+    let count = 0u64
+    let in_word = false
+    for c in name.chars() {
+        if std.text.is_whitespace(c) || c == '.' || c == '-' || c == '_' || c == ':' {
+            in_word = false
+        } else if !in_word && std.text.is_alphanumeric(c) && count < 2 {
+            in_word = true
+            count += 1
+            std.text.push_char(mut letters, std.text.upper_char(c))
+        }
+    }
+    letters
+}

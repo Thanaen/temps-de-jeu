@@ -1,0 +1,24 @@
+namespace tdj
+
+test "hour cycle of a time pattern" {
+    // macOS (`dateFormatFromTemplate("j")`) et Windows (`LOCALE_SSHORTTIME`).
+    assert HourCycle.of_pattern("HH:mm") == .Some(.H24)
+    assert HourCycle.of_pattern("h:mm a") == .Some(.H12)
+    assert HourCycle.of_pattern("h:mm tt") == .Some(.H12)
+    assert HourCycle.of_pattern("tt hh:mm") == .Some(.H12)
+    assert HourCycle.of_pattern("H 'h' mm") == .Some(.H24)
+    assert HourCycle.of_pattern("K:mm a") == .Some(.H12)
+    assert HourCycle.of_pattern("'h' mm") is .None
+    assert HourCycle.of_pattern("") is .None
+}
+
+test "a front that hides its owner answers nothing" {
+    assert Front.Process(2).holds([1, 2]) == .Some(true)
+    assert Front.Process(3).holds([1, 2]) == .Some(false)
+    assert Front.Other.holds([1]) == .Some(false)
+    assert Front.Unknown.holds([1]) is .None
+    let wayland = Front.NativeWayland { xwayland_clients: [1] }
+    assert wayland.holds([1, 2]) == .Some(false)
+    assert wayland.holds([2]) is .None
+    assert wayland.shows([1]) && !wayland.shows([2])
+}

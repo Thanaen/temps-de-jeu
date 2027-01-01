@@ -1,0 +1,158 @@
+/// Les programmes non reconnus et les programmes écartés (FR-021, FR-024). Dans les
+/// messages, `name` arrive coupé au milieu.
+namespace tdj.ui.logic
+
+pub fn Texts.unrecognized_title(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Programmes non reconnus"
+        .En => "Unrecognized programs"
+    }
+}
+
+pub fn Texts.unrecognized_intro(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Un programme non reconnu ne compte dans aucune statistique. «\u{a0}C’est un jeu\u{a0}» ajoute son temps observé aux statistiques. «\u{a0}Ce n’est pas un jeu\u{a0}» l’efface, et le programme n’est plus proposé."
+        .En => "An unrecognized program doesn’t count in any statistics. “It’s a game” adds its observed time to the statistics. “Not a game” erases that time, and the program is no longer suggested."
+    }
+}
+
+pub fn Texts.unrecognized_empty(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Aucun programme non reconnu pour l’instant."
+        .En => "No unrecognized programs for now."
+    }
+}
+
+pub fn Texts.program_observed(t: Texts, duration: str) -> str {
+    match t.lang {
+        .Fr => "Temps observé\u{a0}: $duration"
+        .En => "Observed time: $duration"
+    }
+}
+
+fn Texts.program_seen_on(t: Texts, n: u64, date: str) -> str {
+    match (t.lang, t.plural(n)) {
+        (.Fr, .One) => "vu une fois, le $date"
+        (.Fr, .Other) => "vu ${t.number(n)}\u{a0}fois depuis le $date"
+        (.En, .One) => "seen once, on $date"
+        (.En, .Other) => "seen ${t.number(n)}\u{a0}times since $date"
+    }
+}
+
+pub fn Texts.program_is_game(t: Texts) -> str { match t.lang { .Fr => "C’est un jeu", .En => "It’s a game" } }
+
+pub fn Texts.program_not_game(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Ce n’est pas un jeu"
+        .En => "Not a game"
+    }
+}
+
+pub fn Texts.program_is_game_aria(t: Texts, name: str) -> str {
+    match t.lang {
+        .Fr => "C’est un jeu\u{a0}: $name"
+        .En => "It’s a game: $name"
+    }
+}
+
+pub fn Texts.program_not_game_aria(t: Texts, name: str) -> str {
+    match t.lang {
+        .Fr => "Ce n’est pas un jeu\u{a0}: $name"
+        .En => "Not a game: $name"
+    }
+}
+
+pub fn Texts.program_dismissed(t: Texts, name: str) -> str {
+    match t.lang {
+        .Fr => "$name ne sera plus proposé. Temps observé effacé."
+        .En => "$name won’t be suggested again. Observed time erased."
+    }
+}
+
+pub fn Texts.programs_dismissed(t: Texts, n: u64) -> str {
+    match (t.lang, t.plural(n)) {
+        (.Fr, .One) => "${t.number(n)}\u{a0}programme ne sera plus proposé. Temps observé effacé."
+        (.Fr, .Other) => "${t.number(n)}\u{a0}programmes ne seront plus proposés. Temps observé effacé."
+        (.En, .One) => "${t.number(n)}\u{a0}program won’t be suggested again. Observed time erased."
+        (.En, .Other) => "${t.number(n)}\u{a0}programs won’t be suggested again. Observed time erased."
+    }
+}
+
+pub fn Texts.program_marked_game(t: Texts, name: str) -> str {
+    match t.lang {
+        .Fr => "$name est maintenant un jeu. Temps observé ajouté aux statistiques."
+        .En => "$name is now a game. Observed time added to the statistics."
+    }
+}
+
+pub fn Texts.program_refused(t: Texts, name: str) -> str {
+    match t.lang {
+        .Fr => "$name est resté dans la liste\u{a0}: la décision n’a pas pu être enregistrée."
+        .En => "$name is still in the list: the decision couldn’t be saved."
+    }
+}
+
+pub fn Texts.program_still_dismissed(t: Texts, name: str) -> str {
+    match t.lang {
+        .Fr => "$name est resté écarté\u{a0}: l’annulation n’a pas abouti."
+        .En => "$name is still dismissed: the undo didn’t go through."
+    }
+}
+
+pub fn Texts.programs_still_dismissed(t: Texts, n: u64) -> str {
+    match (t.lang, t.plural(n)) {
+        (.Fr, .One) => "${t.number(n)}\u{a0}programme est resté écarté\u{a0}: l’annulation n’a pas abouti."
+        (.Fr, .Other) => "${t.number(n)}\u{a0}programmes sont restés écartés\u{a0}: l’annulation n’a pas abouti."
+        (.En, .One) => "${t.number(n)}\u{a0}program is still dismissed: the undo didn’t go through."
+        (.En, .Other) => "${t.number(n)}\u{a0}programs are still dismissed: the undo didn’t go through."
+    }
+}
+
+pub fn Texts.dismissed_title(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Programmes écartés"
+        .En => "Dismissed programs"
+    }
+}
+
+pub fn Texts.dismissed_intro(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Ces programmes ne sont plus proposés et rien n’est mesuré à leur sujet. Seul leur nom est gardé. «\u{a0}Proposer de nouveau\u{a0}» les fait revenir dans les programmes non reconnus à leur prochain lancement."
+        .En => "These programs are no longer suggested and nothing is measured about them. Only their name is kept. “Suggest again” brings them back to the unrecognized programs the next time they run."
+    }
+}
+
+pub fn Texts.dismissed_empty(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Aucun programme écarté. Un programme marqué «\u{a0}Ce n’est pas un jeu\u{a0}» apparaîtra ici."
+        .En => "No dismissed programs. A program marked “Not a game” will appear here."
+    }
+}
+
+pub fn Texts.program_restore(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Proposer de nouveau"
+        .En => "Suggest again"
+    }
+}
+
+pub fn Texts.program_restore_aria(t: Texts, name: str) -> str {
+    match t.lang {
+        .Fr => "Proposer de nouveau\u{a0}: $name"
+        .En => "Suggest again: $name"
+    }
+}
+
+pub fn Texts.program_restored(t: Texts, name: str) -> str {
+    match t.lang {
+        .Fr => "$name sera de nouveau proposé à son prochain lancement."
+        .En => "$name will be suggested again the next time it runs."
+    }
+}
+
+pub fn Texts.program_restore_refused(t: Texts, name: str) -> str {
+    match t.lang {
+        .Fr => "$name est resté écarté\u{a0}: la demande n’a pas pu être enregistrée."
+        .En => "$name is still dismissed: the request couldn’t be saved."
+    }
+}

@@ -1,0 +1,42 @@
+/// Chaque `tdj.Query` reçoit la `tdj.Answer` de même nom.
+namespace tdj.store
+
+test "every query gets its own answer" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        let now = wall("2026-12-05", 10, 0)
+        assert read(.Week { week: this_week(), now })? == .Week { stats: week_stats(this_week(), now)? }
+        assert read(.History { period: this_week(), now, detail: .Games })? == .History { history: history_period(this_week(), now, .Games)? }
+        assert read(.Library)? == .Library { games: library()? }
+        assert read(.Game { game: h.asterie })? == .Game { detail: .Some(sheet(h.asterie)?) }
+        assert read(.Game { game: .{ id: 999 } })? == .Game { detail: .None }
+        assert read(.Unrecognized)? == .Unrecognized { programs: [] }
+        assert read(.Dismissed)? == .Dismissed { programs: [] }
+        assert read(.Program { program: .{ id: 1 } })? == .Program { state: .Some(.Game) }
+        assert read(.Program { program: .{ id: 999 } })? == .Program { state: .None }
+        assert read(.Covers)? == .Covers { covers: [] }
+        assert read(.Settings)? == .Settings { settings: .{ internet_access: true, dismissed: 0, has_data: true, has_export: true } }
+        assert read(.Export { format: .Json })? is .Export { files } && files.len() == 1
+    }
+}
+
+@derive(Eq, Show, sql.Row)
+priv struct Value { a: Option<str>, b: i64, c: Option<f64>, d: bool }
+
+/// Les valeurs passent telles quelles par le texte JSON de `rows`.
+test "rows keep every value exactly" {
+    provide { Fresh, Ready } {
+        let odd = "Cœur, \"l'autre\" \\ \n\t\u{1F3AE}],["
+        let biggest = 9_223_372_036_854_775_807
+        let found: Vec<Value> = rows(sql"""
+            SELECT $odd AS a, $biggest AS b, 0.1 AS c, 1 AS d UNION ALL SELECT NULL, -1, NULL, 0 UNION ALL SELECT '', 0, 29.0, 1
+        """)?
+        assert found == [
+            Value { a: .Some(odd.clone()), b: biggest, c: .Some(0.1), d: true }
+            Value { a: .None, b: -1, c: .None, d: false }
+            Value { a: .Some(""), b: 0, c: .Some(29.0), d: true }
+        ]
+        let none: Vec<Value> = rows(sql"SELECT NULL AS a, 0 AS b, NULL AS c, 0 AS d WHERE 0")?
+        assert none.is_empty()
+    }
+}

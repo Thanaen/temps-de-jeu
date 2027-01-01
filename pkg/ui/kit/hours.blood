@@ -1,0 +1,18 @@
+/// Les heures d'une session, et les amis qui y étaient (specs/002-amis-de-jeu) : une ligne de
+/// 13 px, les noms coupés par la fin.
+namespace tdj.ui.kit
+
+pub fn session_hours<Msg>(mut v: ui.View<Msg>, k: Kit, key: str, hours: str, is_ongoing: bool, friends: Option<tdj.SessionFriends>) {
+    let words = font(tdj.ui.theme.TYPE_SMALL, if is_ongoing { .Semibold } else { .Regular })
+    let ink = if is_ongoing { k.colors.accent_text } else { k.colors.text_secondary }
+    v.row(key, ui.Box { gap: 6.0 }) { mut v =>
+        text(mut v, "hours", hours, words, ink)
+        v.decorative()
+        if friends is .Some(named) {
+            small(mut v, "dot", "·", k.colors.text_secondary)
+            v.decorative()
+            let shown = k.texts.friends_on_the_line(named)
+            short_name(mut v, "friends", shown, k.texts.friends_named(named), font(tdj.ui.theme.TYPE_SMALL), k.colors.text_secondary)
+        }
+    }
+}

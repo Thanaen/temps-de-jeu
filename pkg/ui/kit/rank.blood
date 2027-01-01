@@ -1,0 +1,43 @@
+/// Les jeux les plus joués d'une période : jaquette, nom, durée, et une barre de part rapportée
+/// au premier.
+namespace tdj.ui.kit
+
+const RANK_COVER: f32 = 40.0
+const RANK_BAR: f32 = 4.0
+/// Entre un nom et sa durée : un nom long n'arrive jamais contre elle.
+const RANK_NAME_GAP: f32 = 48.0
+
+/// `tints` : la couleur de la barre de chaque jeu ; sans elle, celle des barres. `width` : la
+/// largeur de la liste.
+pub fn rank_list<Msg>(mut v: ui.View<Msg>, k: Kit, key: str, label: str, games: [tdj.GameTotal], tints: Map<tdj.GameId, [u8; 3]>, width: f32) {
+    let top_ms = if games.is_empty() { 0 } else { games[0].active_ms }
+    v.col(key, ui.Box {}) { mut v =>
+        v.describe_label(label)
+        for i in 0..games.len() {
+            let game = games[i]
+            if i > 0 { hairline(mut v, "line-$i", k.colors.border_subtle) }
+            v.row("game-$i", ui.Box { gap: tdj.ui.theme.S4, align: .Center, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
+                v.describe_label(k.texts.game_total_spoken(game))
+                cover(mut v, k, "cover", game.game, game.name, RANK_COVER)
+                v.col("detail", ui.Box { gap: tdj.ui.theme.S2 }) { mut v =>
+                    v.row("head", ui.Box { gap: RANK_NAME_GAP, align: .Center }) { mut v =>
+                        name(mut v, "name", game.name, font(tdj.ui.theme.TYPE_LEAD, .Medium), k.colors.text_primary)
+                        duration(mut v, k, "time", game.active_ms, .Lead(.Regular))
+                    }
+                    let rgb: Option<[u8; 3]> = try tints.get(game.game)
+                    let ink = if rgb is .Some(c) { ui.Color.srgb(c[0], c[1], c[2], 1.0) } else { k.colors.data_bar }
+                    let room = width - RANK_COVER - tdj.ui.theme.S4
+                    share_bar(mut v, k, std.num.max(room * tdj.ui.logic.share(game.active_ms, top_ms).to_f32(), 2.0), ink)
+                }
+            }
+        }
+    }
+}
+
+fn share_bar<Msg>(mut v: ui.View<Msg>, k: Kit, width: f32, ink: ui.Color) {
+    let track = v.style(ui.Style { bg: .Some(k.colors.data_track), radius: tdj.ui.theme.RADIUS_SM })
+    v.row("share", ui.Box { h: .Fixed(RANK_BAR), style: track }) { mut v =>
+        v.decorative()
+        v.rect("fill", ui.Box { w: .Fixed(width), h: .Fixed(RANK_BAR), style: v.style(ui.Style { bg: .Some(ink), radius: tdj.ui.theme.RADIUS_SM }) })
+    }
+}

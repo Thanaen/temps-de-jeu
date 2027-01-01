@@ -1,0 +1,55 @@
+/// Les versions publiées de l'app, chez GitHub.
+namespace tdj.relay
+
+priv const RELEASES: str = "https://github.com/Thanaen/temps-de-jeu/releases"
+
+@derive(std.Json)
+priv struct Latest { tag: Option<str> }
+
+/// La dernière version publiée, lue dans la redirection du lien « latest » de GitHub :
+/// `/releases/tag/<étiquette>`, ou `/releases` s'il n'y en a aucune.
+priv fn latest_release(known: Option<str>, seat_by: u64) -> http.Response needs { http.Client, Seats, std.sys.Clock } fails { Failure } {
+    let fetched = fetch(Ask { url: "$RELEASES/latest", accept: "text/html", limit: 0 }, seat_by)?
+    let .Moved(.Some(location)) = fetched else { fail .Unexpected }
+    let latest = Latest { tag: if location == RELEASES { .None } else { .Some(released_tag(location)?) } }
+    let etag = "\"${std.enc.hex_str(std.crypto.sha256(std.json.encode(latest))[0..8])}\""
+    let response = if (known ?? "").contains(etag) || known == .Some("*") {
+        http.Response.empty(304).with_header("Cache-Control", CACHE_RELEASE)
+    } else {
+        json(latest, CACHE_RELEASE)
+    }
+    response.with_header("ETag", etag)
+}
+
+priv fn released_tag(location: str) -> str fails { Failure } {
+    let tag = ""
+    try { std.url.decode_segment(location.strip_prefix("$RELEASES/tag/")?, mut tag)? } catch { _ => fail .Unexpected }
+    if tag.is_empty() || tag.contains("/") || tag.contains("?") { fail .Unexpected }
+    tag
+}
+
+/// L'app installée lit ici la liste des paquets de son canal, puis les paquets. Le relais la
+/// renvoie vers GitHub, qui publie ces fichiers : ils sont trop lourds pour passer par ici, et
+/// rien n'y parle d'un jeu. Jamais en cache : une version est lue dès qu'elle est publiée.
+priv fn update_file(file: str) -> http.Response {
+    match file {
+        // Une liste par canal : seule compte celle de la dernière version.
+        "releases.win.json" | "releases.linux.json" | "releases.linux-arm64.json" => redirect(302, "$RELEASES/latest/download/$file")
+        _ => if package_version(file) is .Some(version) { redirect(302, "$RELEASES/download/v$version/$file") } else { not_found() }
+    }
+}
+
+/// La version d'un paquet de Velopack, `Thanaen.TempsDeJeu-<x.y.z>[-<canal>]-<full|delta>.nupkg`,
+/// donc celle de son étiquette. Celui d'un canal Linux porte aussi le nom du canal.
+priv fn package_version(file: str) -> Option<str> {
+    let .Ok(rest) = try file.strip_prefix("Thanaen.TempsDeJeu-") else { return .None }
+    let .Ok(named) = try rest.split_once("-") else { return .None }
+    let known = match named.after {
+        "full.nupkg" | "delta.nupkg" | "linux-full.nupkg" | "linux-delta.nupkg" | "linux-arm64-full.nupkg" | "linux-arm64-delta.nupkg" => true
+        _ => false
+    }
+    let numbers = named.before.split(".")
+    if known && numbers.len() == 3 && numbers.all({ n => is_number(n) }) { .Some(named.before) } else { .None }
+}
+
+priv fn is_number(text: str) -> bool { !text.is_empty() && std.bytes.of_str(text).all { c => c >= '0' && c <= '9' } }

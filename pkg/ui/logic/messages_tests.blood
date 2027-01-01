@@ -1,0 +1,172 @@
+namespace tdj.ui.logic
+
+fn active_area() -> MessageArea { MessageArea.new(EXIT_MS, true) }
+
+/// Un message de l'accès à Internet, sans bouton.
+fn internet_says(move text: str) -> Notice { .Show(.{ subject: .InternetAccess, text }) }
+/// Des programmes, avec « Annuler ».
+fn programs_offer(move text: str) -> Notice { .Show(.{ subject: .Programs, text, undo: .Some(.One) }) }
+fn programs_say(move text: str) -> Notice { .Show(.{ subject: .Programs, text }) }
+
+fn MessageArea.text(a: MessageArea) -> str { if a.message() is .Some(m) { m.text.clone() } else { "" } }
+
+/// Rappelée à chaque échéance jusqu'à `now_ms`, comme le fait la fenêtre.
+fn MessageArea.run_to(mut a: MessageArea, now_ms: i64) -> Vec<MessageEvent> {
+    let events: Vec<MessageEvent> = []
+    loop {
+        let due_ms = a.next_change() ?? return events
+        if due_ms > now_ms { return events }
+        events.append_move(a.tick(due_ms))
+    }
+}
+
+test "the message leaves after eight seconds" {
+    let area = active_area()
+    let _ = area.notice(internet_says("Un"), 0)
+    assert area.run_to(7_999) == []
+    assert area.text() == "Un"
+    assert area.run_to(8_000) == [.Ended(.InternetAccess)]
+    assert area.text() == ""
+    // En sortie : encore dessiné, pour sa durée.
+    assert area.shown() is .Some(_)
+    let _ = area.run_to(8_120)
+    assert area.shown() is .None
+}
+
+test "a new message replaces the last and starts over" {
+    let area = active_area()
+    let _ = area.notice(internet_says("Un"), 0)
+    let _ = area.notice(internet_says("Deux"), 5_000)
+    let _ = area.run_to(10_000)
+    assert area.text() == "Deux"
+}
+
+test "the delay stops while the window is inactive" {
+    let area = active_area()
+    let _ = area.notice(internet_says("Un"), 0)
+    area.set_window_active(false, 5_000)
+    let _ = area.run_to(65_000)
+    assert area.text() == "Un"
+    area.set_window_active(true, 65_000)
+    // Il restait 3 s.
+    let _ = area.run_to(67_999)
+    assert area.text() == "Un"
+    let _ = area.run_to(68_000)
+    assert area.text() == ""
+}
+
+test "the delay stops under the pointer" {
+    let area = active_area()
+    let _ = area.notice(internet_says("Un"), 0)
+    area.set_hovered(true, 0)
+    assert area.next_change() == .None
+    area.set_hovered(false, 60_000)
+    assert area.next_change() == .Some(68_000)
+}
+
+test "a message withdrawn under the pointer does not hold the next" {
+    let area = active_area()
+    let _ = area.notice(internet_says("Un"), 0)
+    area.set_hovered(true, 0)
+    let _ = area.notice(.Withdraw(.InternetAccess), 0)
+    assert area.text() == ""
+    let _ = area.run_to(EXIT_MS)
+    let _ = area.notice(internet_says("Deux"), EXIT_MS)
+    assert area.next_change() == .Some(EXIT_MS + 8_000)
+}
+
+test "undo reports to the subject and the message leaves" {
+    let area = active_area()
+    // Sans bouton, rien à défaire.
+    let _ = area.notice(internet_says("Un"), 0)
+    assert area.undo(0) == []
+    assert area.text() == "Un"
+    assert area.notice(programs_offer("Deux"), 0) == [.Ended(.InternetAccess)]
+    assert area.undo(0) == [.Undo(.Programs)]
+    assert area.text() == ""
+    // Déjà parti : rien de plus.
+    assert area.undo(0) == []
+}
+
+test "a message of another subject waits for the undo message" {
+    let area = active_area()
+    let _ = area.notice(programs_offer("Un"), 0)
+    assert area.notice(internet_says("Deux"), 5_000) == []
+    assert area.text() == "Un"
+    let _ = area.undo(5_000)
+    let _ = area.run_to(5_120)
+    assert area.text() == "Deux"
+    // Son délai entier.
+    assert area.next_change() == .Some(13_120)
+}
+
+test "a waiting message can be withdrawn" {
+    let area = active_area()
+    let _ = area.notice(programs_offer("Un"), 0)
+    let _ = area.notice(internet_says("Deux"), 0)
+    let _ = area.notice(.Withdraw(.InternetAccess), 0)
+    let _ = area.run_to(8_120)
+    assert area.text() == ""
+}
+
+test "a message arriving during the exit waits its turn" {
+    let area = active_area()
+    let _ = area.notice(programs_offer("Un"), 0)
+    let _ = area.notice(internet_says("Deux"), 0)
+    let _ = area.undo(0)
+    let _ = area.notice(programs_say("Trois"), 0)
+    assert area.text() == ""
+    let _ = area.run_to(120)
+    assert area.text() == "Deux"
+    let _ = area.run_to(120 + 8_120)
+    assert area.text() == "Trois"
+}
+
+test "a shown message drops the older one of its subject waiting" {
+    let area = active_area()
+    let _ = area.notice(programs_offer("Un"), 0)
+    let _ = area.notice(internet_says("Deux"), 0)
+    let _ = area.undo(0)
+    let _ = area.notice(programs_say("Trois"), 0)
+    let _ = area.notice(programs_offer("Quatre"), 0)
+    assert area.text() == "Quatre"
+    let _ = area.undo(0)
+    let _ = area.run_to(120)
+    assert area.text() == "Deux"
+    let _ = area.run_to(120 + 8_120)
+    assert area.text() == ""
+}
+
+test "a message of the same subject starts over without ending" {
+    let area = active_area()
+    let _ = area.notice(programs_offer("Un"), 0)
+    assert area.notice(programs_offer("Deux"), 5_000) == []
+    assert area.run_to(10_000) == []
+    assert area.text() == "Deux"
+    // L'entrée ne se rejoue pas.
+    let .Some(shown) = area.shown() else { assert false; return }
+    assert shown.appeared_ms == 0
+    assert area.run_to(13_000) == [.Ended(.Programs)]
+}
+
+test "the delay stops while the button has focus" {
+    let area = active_area()
+    let _ = area.notice(programs_offer("Un"), 0)
+    area.set_focused(true, 1_000)
+    // Un nouveau message du même sujet garde le bouton, et le focus.
+    assert area.notice(programs_offer("Deux"), 60_000) == []
+    assert area.next_change() == .None
+    area.set_focused(false, 60_000)
+    assert area.next_change() == .Some(68_000)
+}
+
+test "a superseding message drops the undo and the waiting ones" {
+    let area = active_area()
+    let _ = area.notice(programs_offer("Un"), 0)
+    let _ = area.notice(internet_says("Deux"), 0)
+    assert area.notice(.Supersede { subject: .Wipe, text: "Effacé" }, 0) == [.Superseded(.Programs), .Superseded(.InternetAccess)]
+    let .Some(message) = area.message() else { assert false; return }
+    assert message == .{ subject: .Wipe, text: "Effacé" }
+    let _ = area.run_to(8_120)
+    assert area.text() == ""
+}

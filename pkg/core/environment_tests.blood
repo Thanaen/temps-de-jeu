@@ -1,0 +1,11 @@
+namespace tdj
+
+test "a thread reads the variables of the process that started it" {
+    let variables = std.sys.EnvMap.empty().set("HOME", "/maison/été")?
+    provide { Environment.Of(variables) } { provide { Inherited } {
+        assert std.sys.Env.var("HOME") == .Some("/maison/été")
+        assert std.sys.Env.var_bytes("HOME") is .Some(bytes) && bytes.into_str_lossy() == "/maison/été"
+        assert std.sys.Env.var("ABSENTE") is .None && std.sys.Env.var_bytes("ABSENTE") is .None
+        assert std.sys.Env.vars_bytes().len() == 1
+    } }
+}

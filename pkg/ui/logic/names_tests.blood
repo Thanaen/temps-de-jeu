@@ -1,0 +1,50 @@
+namespace tdj.ui.logic
+
+fn library_game(name: str, absorbed: [str]) -> tdj.LibraryGame {
+    .{
+        id: .{ id: 1 }, name: name.clone(), active_ms: 0, last_session: .None, before_tracking_ms: 0
+        absorbed: [tdj.AbsorbedGame { id: .{ id: 2 }, name: other.clone() } for other in absorbed]
+    }
+}
+
+test "search matches anywhere in the folded name" {
+    let game = library_game("Cœur de Pierre", [])
+    assert game_matches(game, tdj.search_key("de pi"))
+    assert game_matches(game, tdj.search_key("COEUR"))
+    assert !game_matches(game, tdj.search_key("donjon"))
+    assert game_matches(game, "")
+}
+
+test "search finds a game by the name of a game it absorbed" {
+    assert game_matches(library_game("Prototype Lumen", ["Lumen (démo)"]), tdj.search_key("demo"))
+}
+
+test "the echoed query is cut at 24 characters without a space before the ellipsis" {
+    let exact = std.text.repeat("a", 24)
+    assert search_echo(exact) == exact
+    assert search_echo(std.text.repeat("é", 25)) == "${std.text.repeat("é", 24)}…"
+    assert search_echo("abc abc abc abc abc abc abc") == "abc abc abc abc abc abc…"
+}
+
+test "a long executable name keeps its start and its end" {
+    assert middle_cut("TerraNova.x86_64") == "TerraNova.x86_64"
+    let exact = std.text.repeat("a", 44)
+    assert middle_cut(exact) == exact
+    let cut = middle_cut("Chroniques-d-Alderia-L-Heritage-des-Sept-Couronnes-Win64-Shipping.exe")
+    assert cut == "Chroniques-d-Alderia-L-Herita…4-Shipping.exe"
+}
+
+test "a long game name is cut at 32 characters in a message" {
+    let exact = std.text.repeat("a", 32)
+    assert message_cut(exact) == exact
+    assert message_cut("Chroniques d’Aldéria : L’Héritage des Sept Couronnes") == "Chroniques d’Aldéria : L’Hérita…"
+    // L'espace d'avant la coupure ne reste pas devant « … ».
+    let start = std.text.repeat("a", 30)
+    assert message_cut("$start bcd") == "$start…"
+}
+
+test "a sentence starts with a capital, accents included" {
+    assert capitalized("samedi 28") == "Samedi 28"
+    assert capitalized("état") == "État"
+    assert capitalized("") == ""
+}

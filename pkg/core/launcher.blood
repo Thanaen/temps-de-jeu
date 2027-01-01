@@ -1,0 +1,50 @@
+/// Frontière avec les catalogues de launchers (contracts/platform.md) : ce que
+/// `tdj.launchers` produit et que le classement lit.
+namespace tdj
+
+/// Un jeu installé, tel qu'un launcher le déclare (research.md R7).
+///
+/// Un catalogue ne déclare que des jeux : les outils que Steam installe comme des
+/// applications (Proton, Steam Linux Runtime, Steamworks Common Redistributables)
+/// n'en sont pas, et le catalogue les écarte.
+@derive(Eq, Show)
+pub struct InstalledGame {
+    pub launcher: Launcher
+    pub external_id: str
+    pub name: str
+    pub install_dirs: Vec<str>
+    /// Exécutables, quand le launcher les connaît.
+    pub executables: Vec<str>
+}
+
+/// Temps de jeu qu'un launcher connaît déjà, pour l'import unique du premier
+/// lancement (FR-032). Ici plutôt que dans `tdj.launchers` pour que le stockage qui
+/// l'importe n'en dépende pas.
+@derive(Eq, Show)
+pub struct PriorPlaytime {
+    pub launcher: Launcher
+    pub external_id: str
+    pub total_ms: i64
+}
+
+/// Identifiant Steam d'un processus d'après la ligne de commande de son parent sous
+/// Linux : `reaper SteamLaunch AppId=1245620 -- …` (FR-057).
+pub fn steam_app_id_from_cmdline(args: [str]) -> Option<u32> {
+    let launched = false
+    for arg in args {
+        if !launched {
+            launched = arg == "SteamLaunch"
+        } else if arg == "--" {
+            return .None
+        } else if arg.starts_with("AppId=") {
+            return steam_app_id(arg["AppId=".len()..arg.len()])
+        }
+    }
+    .None
+}
+
+/// Identifiant Steam lu dans la variable `SteamAppId` ou dans `AppId=…`.
+pub fn steam_app_id(text: view str) -> Option<u32> {
+    let id = std.num.parse_u32(text.trim()) ?? 0
+    if id == 0 { .None } else { .Some(id) }
+}

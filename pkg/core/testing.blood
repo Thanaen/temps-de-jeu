@@ -1,0 +1,220 @@
+/// Système simulé, pour les tests de tous les paquets (research.md R14).
+///
+/// `World.Test` fournit d'un coup l'horloge et les services de `platform.blood`, qui lisent
+/// le même état ; les réglages de l'OS ont leur propre couche, `Regional.Fixed`. On programme des événements à des instants donnés, puis on avance
+/// le temps :
+///
+/// ```blood
+/// provide { World.Test } {
+///     World.at(0, .Start(process(7, "C:/Jeux/Hades/Hades.exe")))
+///     World.at(60_000, .Stop(7))
+///     World.advance(30_000)
+///     assert Processes.snapshot().len() == 1
+/// }
+/// ```
+namespace tdj
+
+/// Départ du monde simulé : samedi 6 décembre 2025, 12:00 UTC.
+pub const WORLD_START: Timestamp = .{ ms: 1_765_022_400_000 }
+
+/// Ce qui peut arriver au système simulé.
+@derive(Eq, Show)
+pub enum WorldEvent {
+    /// Un processus apparaît (remplace celui qui aurait le même pid). Son heure de
+    /// création est l'instant de l'événement, sauf si elle est donnée.
+    Start(ProcessInfo)
+    /// Un processus se termine ; s'il avait le premier plan, plus rien ne l'a.
+    Stop(u32)
+    Front(Front)
+    /// La fenêtre d'un processus est en plein écran, ne l'est pas, ou on ne sait pas.
+    Fullscreen { pid: u32, value: Option<bool> }
+    /// Une action au clavier, à la souris ou à la manette, à cet instant.
+    Input
+    /// La mesure de l'activité devient impossible (FR-056).
+    InputUnavailable
+    /// Le système ne donne qu'une durée d'inactivité : l'heure de la dernière action,
+    /// recalculée à chaque lecture, tremble de quelques millisecondes
+    /// (`GetLastInputInfo`, `CGEventSource…`, XScreenSaver).
+    JitteryInput
+    Power(PowerEvent)
+    /// L'heure murale saute (changement manuel, synchronisation, réveil après une
+    /// veille) ; l'horloge monotone ne bouge pas.
+    WallJump { ms: i64 }
+    /// Le décalage local à partir de cet instant.
+    UtcOffset { minutes: i64 }
+    Autostart(AutostartState)
+}
+
+/// Commande du système simulé.
+pub service World {
+    /// Programme `event` à `after_ms` du début du scénario (temps monotone). Deux
+    /// événements au même instant s'appliquent dans l'ordre où ils ont été programmés.
+    fn at(after_ms: i64, move event: WorldEvent)
+    /// Avance le temps et applique, dans l'ordre, les événements programmés jusque-là.
+    /// Chacun voit l'heure de son propre instant.
+    fn advance(ms: i64)
+    /// Applique un événement tout de suite.
+    fn apply(move event: WorldEvent)
+    /// Les manettes sont-elles écoutées en ce moment ?
+    fn gamepads_enabled() -> bool
+}
+
+/// Processus d'un exécutable natif, sans parent connu.
+pub fn process(pid: u32, exe_path: str) -> ProcessInfo {
+    ProcessInfo {
+        pid
+        parent_pid: .None
+        exe_path: exe_path.clone()
+        started_at: .None
+        steam_app_id: .None
+        runs_under_wine: false
+    }
+}
+
+priv struct Scheduled { at_ms: i64, event: WorldEvent }
+
+priv struct WorldState {
+    wall_ms: i64
+    elapsed_ms: i64 = 0
+    /// Événements à venir, par instant puis par ordre de programmation.
+    scheduled: Vec<Scheduled> = []
+    processes: Vec<ProcessInfo> = []
+    front: Front = .Other
+    fullscreen: Map<u32, Option<bool>> = Map.new()
+    last_input: LastInput = .At(WORLD_START)
+    /// Nombre de lectures de l'activité, quand elle tremble.
+    jitter: Option<u64> = .None
+    power: Vec<PowerEvent> = []
+    gamepads_enabled: bool = false
+    /// Décalages locaux, chacun à partir de son instant.
+    utc_offsets: Vec<(Timestamp, i64)> = []
+    autostart: AutostartState = .Enabled
+}
+
+priv fn new_world() -> std.sync.Shared<std.sync.Mutex<WorldState>> {
+    std.sync.Shared.new_mutex(.{ wall_ms: WORLD_START.ms })
+}
+
+priv fn WorldState.move_to(mut w: WorldState, elapsed_ms: i64) {
+    w.wall_ms += elapsed_ms - w.elapsed_ms
+    w.elapsed_ms = elapsed_ms
+}
+
+priv fn WorldState.schedule(mut w: WorldState, at_ms: i64, move event: WorldEvent) {
+    let i = w.scheduled.view_of().partition_point { s => s.at_ms <= at_ms }
+    w.scheduled.insert(i, .{ at_ms, event }) ?? ()
+}
+
+priv fn WorldState.advance(mut w: WorldState, ms: i64) {
+    let target = w.elapsed_ms + ms
+    let due = w.scheduled.view_of().partition_point { s => s.at_ms <= target }
+    let later = w.scheduled.slice(due, w.scheduled.len())
+    w.scheduled.truncate(due)
+    for next in move std.mem.replace(mut w.scheduled, later) {
+        w.move_to(std.num.max(next.at_ms, w.elapsed_ms))
+        w.apply(next.event)
+    }
+    w.move_to(target)
+}
+
+priv fn WorldState.apply(mut w: WorldState, move event: WorldEvent) {
+    let now = Timestamp { ms: w.wall_ms }
+    match move event {
+        .Start(info) => {
+            w.processes.retain { p => p.pid != info.pid }
+            w.processes.push(.{ started_at: .Some(info.started_at ?? now), ..info })
+        }
+        .Stop(pid) => {
+            w.processes.retain { p => p.pid != pid }
+            let _ = w.fullscreen.remove(pid)
+            if w.front == .Process(pid) { w.front = .Other }
+        }
+        .Front(front) => { w.front = front }
+        .Fullscreen { pid, value } => w.fullscreen.insert(pid, value)
+        .Input => { w.last_input = .At(now) }
+        .InputUnavailable => { w.last_input = .Unavailable }
+        .JitteryInput => { w.jitter = .Some(0) }
+        .Power(change) => w.power.push(change)
+        .WallJump(ms) => { w.wall_ms += ms }
+        .UtcOffset(minutes) => w.utc_offsets.push((now, minutes))
+        .Autostart(state) => { w.autostart = state }
+    }
+}
+
+/// Une action qui tremble de −7, +8, −7, … ms autour de sa vraie heure.
+priv fn WorldState.read_input(mut w: WorldState) -> LastInput {
+    let .Some(reads) = w.jitter else { return w.last_input }
+    w.jitter = .Some(reads + 1)
+    match w.last_input {
+        .At(at) => .At(.{ ms: at.ms + if reads % 2 == 0 { -7 } else { 8 } })
+        .Unavailable => .Unavailable
+    }
+}
+
+priv fn WorldState.utc_offset(w: WorldState, at: Timestamp) -> i64 {
+    let offset: i64 = 0
+    for (from, minutes) in w.utc_offsets {
+        if from <= at { offset = minutes }
+    }
+    offset
+}
+
+/// Au départ : `WORLD_START` en UTC, aucun processus, rien au premier plan, aucune action
+/// depuis le départ, démarrage automatique enregistré.
+pub layer World.Test: World, std.sys.Clock, Processes, Foreground, Activity, Power, Autostart {
+    let world: std.sync.Shared<std.sync.Mutex<WorldState>> = new_world()
+
+    fn at(after_ms: i64, move event: WorldEvent) {
+        world.with_mutex { mut w => w.schedule(after_ms, event.clone()) }
+    }
+    fn advance(ms: i64) { world.with_mutex { mut w => w.advance(ms) } }
+    fn apply(move event: WorldEvent) { world.with_mutex { mut w => w.apply(event.clone()) } }
+    fn gamepads_enabled() -> bool { world.with_mutex { mut w => w.gamepads_enabled } }
+
+    fn now() -> u64 { world.with_mutex { mut w => w.elapsed_ms.to_u64() * 1_000_000 } }
+    fn wall() -> std.time.Timestamp { world.with_mutex { mut w => .{ ns: w.wall_ms * 1_000_000 } } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 {
+        world.with_mutex { mut w => w.utc_offset(.{ ms: t.ns.div_floor(1_000_000) }) * 60 }
+    }
+    fn sleep(d: std.time.Duration) { world.with_mutex { mut w => w.advance(d.ns / 1_000_000) } }
+
+    fn snapshot() -> Vec<ProcessInfo> { world.with_mutex { mut w => w.processes.clone() } }
+
+    fn current() -> Front { world.with_mutex { mut w => w.front.clone() } }
+    fn is_fullscreen(pid: u32) -> Option<bool> {
+        world.with_mutex { mut w => w.fullscreen.get_cloned(pid) ?? .Some(false) }
+    }
+
+    fn last_input() -> LastInput { world.with_mutex { mut w => w.read_input() } }
+    fn set_gamepads_enabled(enabled: bool) { world.with_mutex { mut w => w.gamepads_enabled = enabled } }
+
+    fn drain() -> Vec<PowerEvent> { world.with_mutex { mut w => std.mem.take(mut w.power) } }
+
+    /// Une désactivation par l'utilisateur ne se défait jamais (FR-016).
+    fn register() {
+        world.with_mutex { mut w => if w.autostart == .NotRegistered { w.autostart = .Enabled } }
+    }
+    fn state() -> AutostartState { world.with_mutex { mut w => w.autostart } }
+}
+
+/// Des réglages de l'OS qui ne changent pas.
+pub layer Regional.Fixed(settings: RegionalSettings): Regional {
+    fn current() -> RegionalSettings { settings.clone() }
+}
+
+/// Passe à `read` des versions abîmées de `bytes` : coupées à chaque longueur, puis un octet
+/// changé à chaque place. Un lecteur de fichier que l'app n'écrit pas peut tout refuser, jamais
+/// arrêter le processus. Un long fichier est abîmé tous les quelques octets.
+pub fn each_damage(bytes: [u8], read: |[u8]| -> ()) {
+    let step = bytes.len() / 1_500 + 1
+    for i in 0..bytes.len() / step { read(bytes[..i * step]) }
+    let damaged = bytes.to_vec()
+    for i in 0..bytes.len() / step {
+        let at = i * step
+        for byte in [0u8, 0xFF, 0x80, '\\', '"', '{', bytes[at] ^ 1] {
+            damaged[at] = byte
+            read(damaged)
+        }
+        damaged[at] = bytes[at]
+    }
+}

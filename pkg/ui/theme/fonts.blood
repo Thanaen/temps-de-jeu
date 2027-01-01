@@ -1,0 +1,42 @@
+/// Les polices de l'app, installées à chaque fenêtre. Un fichier absent laisse la
+/// police du système à sa place : l'app reste lisible.
+namespace tdj.ui.theme
+
+/// Une graisse par emplacement : le moteur ne choisit pas la graisse dans une famille.
+pub const FACE_TEXT: u8 = 16
+pub const FACE_TEXT_MEDIUM: u8 = 17
+pub const FACE_TEXT_SEMIBOLD: u8 = 18
+/// Azeret Mono : tous ses chiffres ont la même chasse, une colonne reste alignée.
+pub const FACE_NUMERIC: u8 = 19
+pub const FACE_NUMERIC_MEDIUM: u8 = 20
+pub const FACE_NUMERIC_SEMIBOLD: u8 = 21
+
+struct FontFile { face: u8, name: str, weight: u8 }
+
+const FONT_FILES: [FontFile; 6] = [
+    FontFile { face: FACE_TEXT, name: "InstrumentSans-Regular.ttf", weight: 0 }
+    FontFile { face: FACE_TEXT_MEDIUM, name: "InstrumentSans-Medium.ttf", weight: 1 }
+    FontFile { face: FACE_TEXT_SEMIBOLD, name: "InstrumentSans-SemiBold.ttf", weight: 2 }
+    FontFile { face: FACE_NUMERIC, name: "AzeretMono-Regular.ttf", weight: 0 }
+    FontFile { face: FACE_NUMERIC_MEDIUM, name: "AzeretMono-Medium.ttf", weight: 1 }
+    FontFile { face: FACE_NUMERIC_SEMIBOLD, name: "AzeretMono-SemiBold.ttf", weight: 2 }
+]
+
+/// Le dossier livré à côté de l'exécutable.
+const FONTS_DIR: str = "fonts"
+/// Le même dossier dans le dépôt, pour un exécutable lancé depuis sa racine.
+const SOURCE_FONTS_DIR: str = "pkg/ui/assets/fonts"
+
+/// À donner à `Runner.set_fonts` avant d'ouvrir une fenêtre.
+pub fn fonts() -> ui.app.FontSet needs { std.sys.Fs, std.sys.Process } {
+    let dir = fonts_dir()
+    let set = ui.app.FontSet.new()
+    for file in FONT_FILES { set.add(file.face, tdj.join_path(dir, file.name), file.weight) }
+    set
+}
+
+fn fonts_dir() -> str needs { std.sys.Fs, std.sys.Process } {
+    let program = std.sys.Process.self_path() catch { std.sys.IoError { .. } => return SOURCE_FONTS_DIR.clone() }
+    let beside = tdj.join_path(tdj.parent_path(program), FONTS_DIR)
+    if std.sys.Fs.exists(beside) ?? false { beside } else { SOURCE_FONTS_DIR.clone() }
+}

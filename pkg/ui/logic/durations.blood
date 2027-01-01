@@ -1,0 +1,81 @@
+/// Une durée découpée comme l'écran la dessine : des chiffres et des mots, chacun dans sa
+/// fonte (design-system.md, section 2). Elle ne s'arrondit pas (DESIGN.md, règle 12), sauf
+/// les heures d'un graphique de 100 h et plus et le temps compté par un launcher.
+namespace tdj.ui.logic
+
+@derive(Eq, Show)
+pub enum DurationPiece {
+    /// Des chiffres, groupés par milliers : en français, l'écart entre deux groupes est
+    /// un écart de mise en page, plus étroit que l'espace de la fonte des chiffres.
+    Digits { groups: Vec<str> }
+    Word { text: str }
+}
+
+@derive(Copy, Eq, Show)
+pub enum DurationForm {
+    /// « 2 h 05 », « moins de 1 min ».
+    Full
+    /// « < 1 min » faute de place : au-dessus d'une barre.
+    Compact
+    /// Des heures sans unité, dite une fois au-dessus du graphique : « 161 », « < 1 ».
+    RoundedHours
+    /// Compté par un autre que nous : entière sous une heure, puis « 118 h ».
+    Approximate
+}
+
+pub fn Texts.duration_pieces(t: Texts, ms: i64, form: DurationForm) -> Vec<DurationPiece> {
+    match form {
+        .Full => t.exact_pieces(ms, t.duration_less_than())
+        .Compact => t.exact_pieces(ms, t.chart_less_than())
+        .RoundedHours =>
+            if ms == 0 {
+                [t.digits(0)]
+            } else if ms < 30 * MINUTE_MS {
+                [word(t.chart_less_than()), t.digits(1)]
+            } else {
+                [t.digits(nearest_hour(ms))]
+            }
+        .Approximate =>
+            if ms < HOUR_MS { t.exact_pieces(ms, t.duration_less_than()) } else { [t.digits(nearest_hour(ms)), word("h")] }
+    }
+}
+
+/// Un nombre seul, dans la fonte des chiffres : « 12 048 ».
+pub fn Texts.digits(t: Texts, n: i64) -> DurationPiece {
+    let written = tdj.number(n, t.lang)
+    .Digits { groups: match t.lang { .Fr => written.split(tdj.NBSP), .En => [written] } }
+}
+
+/// Un temps compté par un launcher, écrit d'un bloc : « 118 h », « 41 min ».
+pub fn Texts.approximate(t: Texts, ms: i64) -> str {
+    if ms < HOUR_MS { t.duration(ms) } else { "${tdj.number(nearest_hour(ms), t.lang)}\u{a0}h" }
+}
+
+pub fn Texts.approximate_spoken(t: Texts, ms: i64) -> str {
+    if ms < HOUR_MS { t.duration_spoken(ms) } else { t.hours(nearest_hour(ms).to_u64()) }
+}
+
+const MINUTE_MS: i64 = 60_000
+const HOUR_MS: i64 = 3_600_000
+
+/// En minutes entières, comme elles s'affichent : 90 min donnent 2 h.
+fn nearest_hour(ms: i64) -> i64 { (ms / MINUTE_MS + 30) / 60 }
+
+fn Texts.exact_pieces(t: Texts, ms: i64, less_than: str) -> Vec<DurationPiece> {
+    match tdj.DurationParts.of(ms) {
+        .Zero => [t.digits(0), word("min")]
+        .UnderMinute => [word(less_than), t.digits(1), word("min")]
+        .Minutes(minutes) => [t.digits(minutes), word("min")]
+        .HoursMinutes { hours, minutes } =>
+            [t.digits(hours), word("h"), .Digits { groups: [two_digits(minutes)] }]
+    }
+}
+
+/// La somme de temps ou de longueurs.
+fn sum(values: [i64]) -> i64 {
+    let total = 0i64
+    for value in values { total += value }
+    total
+}
+
+fn word(text: str) -> DurationPiece { .Word { text: text.clone() } }

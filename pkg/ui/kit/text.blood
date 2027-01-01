@@ -1,0 +1,83 @@
+/// Le texte courant des écrans : un corps du thème, une graisse, une couleur.
+namespace tdj.ui.kit
+
+@derive(Copy, Eq)
+pub enum Weight { Regular, Medium, Semibold }
+
+/// Instrument Sans à l'interligne du thème.
+pub fn font(size: f32, weight: Weight = .Regular) -> ui.Font {
+    let face = match weight {
+        .Regular => tdj.ui.theme.FACE_TEXT
+        .Medium => tdj.ui.theme.FACE_TEXT_MEDIUM
+        .Semibold => tdj.ui.theme.FACE_TEXT_SEMIBOLD
+    }
+    leaded(ui.Font.sized(size, face), tdj.ui.theme.LINE_HEIGHT_TEXT)
+}
+
+/// Azeret Mono, à interligne 1 : ses chiffres ont tous la même chasse.
+pub fn numeric_font(size: f32, weight: Weight = .Regular) -> ui.Font {
+    let face = match weight {
+        .Regular => tdj.ui.theme.FACE_NUMERIC
+        .Medium => tdj.ui.theme.FACE_NUMERIC_MEDIUM
+        .Semibold => tdj.ui.theme.FACE_NUMERIC_SEMIBOLD
+    }
+    leaded(ui.Font.sized(size, face), 1.0)
+}
+
+/// `font` avec un interligne de `ratio` fois son corps, boîte de ligne entière comprise.
+pub fn leaded(font: ui.Font, ratio: f32) -> ui.Font {
+    ui.Font { line_height: font.size_pt * ratio, trim_line_height: false, ..font }
+}
+
+pub fn text<Msg>(mut v: ui.View<Msg>, key: str, text: str, font: ui.Font, color: ui.Color) {
+    v.text(key, text, v.style(ui.Style { font, color: .Some(color) }))
+}
+
+/// Une ligne de 13 px : une phrase d'aide, une légende, un détail.
+pub fn small<Msg>(mut v: ui.View<Msg>, key: str, words: str, color: ui.Color) {
+    text(mut v, key, words, font(tdj.ui.theme.TYPE_SMALL), color)
+}
+
+/// Le titre d'un écran, lu comme un titre.
+pub fn page_title<Msg>(mut v: ui.View<Msg>, k: Kit, key: str, words: str) {
+    text(mut v, key, words, leaded(font(tdj.ui.theme.TYPE_TITLE, .Semibold), 1.2), k.colors.text_primary)
+    v.describe_heading()
+}
+
+/// Une phrase qui tient lieu de liste : liste vide, recherche sans résultat.
+pub fn notice<Msg>(mut v: ui.View<Msg>, key: str, words: str, color: ui.Color) {
+    v.col("$key-notice", ui.Box { max_w: 640.0 }) { mut v =>
+        text(mut v, key, words, leaded(font(tdj.ui.theme.TYPE_BODY), 1.5), color)
+    }
+}
+
+/// « Steam · suivi depuis le 12 oct. 2026 » : le même écart autour de chaque point. Un
+/// lecteur d'écran lit les parties séparées par des virgules.
+pub fn dots<Msg>(mut v: ui.View<Msg>, k: Kit, key: str, parts: Vec<str>) {
+    v.row(key, ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
+        v.describe_label(std.text.join(parts, ", "))
+        for i in 0..parts.len() {
+            if i > 0 {
+                small(mut v, "dot-$i", "·", k.colors.text_secondary)
+                v.decorative()
+            }
+            small(mut v, "part-$i", parts[i], k.colors.text_secondary)
+            v.decorative()
+        }
+    }
+}
+
+/// Le nom d'un nombre ou d'une liste, au-dessus d'eux.
+pub fn label<Msg>(mut v: ui.View<Msg>, k: Kit, key: str, words: str) {
+    text(mut v, key, words, font(tdj.ui.theme.TYPE_BODY, .Medium), k.colors.text_secondary)
+}
+
+/// L'écart avec la période d'avant, en mots. Sa ligne garde sa place quand il n'y en a pas.
+pub fn gap_line<Msg>(mut v: ui.View<Msg>, k: Kit, key: str, gap: Option<tdj.Gap>) {
+    v.col("$key-room", ui.Box { min_h: 18.0 }) { mut v =>
+        if gap is .Some(by) {
+            small(mut v, key, k.texts.compare(by, .Written), k.colors.text_secondary)
+            v.describe_label(k.texts.compare(by, .Spoken))
+        }
+    }
+}

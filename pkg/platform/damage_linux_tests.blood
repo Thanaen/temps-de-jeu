@@ -1,0 +1,48 @@
+/// Des messages et des fichiers du bureau abîmés : la mesure se dégrade, l'agent continue.
+namespace tdj.platform
+
+test "damaged bus messages are refused or read" {
+    let message = BusMessage { kind: METHOD_RETURN, serial: 3, reply_to: 2, body: wayland_words([5, 1]).into_vec() }
+    message.fields.insert(SIGNATURE, "uu")
+    message.fields.insert(PATH, "/org/exemple")
+    assert BusMessage.decode(message.encode()) is .Some(_)
+    tdj.each_damage(message.encode(), { bytes =>
+        let _ = bus_length(bytes)
+        if BusMessage.decode(bytes) is .Some(read) {
+            let reader = BusReader { bytes: read.body }
+            let _ = (reader.number(), reader.text(), reader.signature(), reader.long())
+        }
+    })
+}
+
+test "damaged x11 messages are refused or read" {
+    let setup: Vec<u8> = Vec.filled(80, 1)
+    tdj.each_damage(setup, { bytes => let _ = (x11_setup_length(bytes), x11_root(bytes), x11_length(bytes)) })
+    let cookies = xauthority_of([("0", COOKIE_METHOD, "secret"), ("", COOKIE_METHOD, "clé")])
+    assert x11_cookies(cookies, 0).len() == 2
+    tdj.each_damage(cookies, { bytes => let _ = x11_cookies(bytes, 0) })
+}
+
+test "damaged wayland messages are refused or read" {
+    let arguments = wayland_words([1, 8])
+    arguments.push_str("wl_seat\0")
+    arguments.push_u32_le(7)
+    tdj.each_damage(wayland_request(WL_REGISTRY, 0, arguments), { bytes =>
+        let .Some(length) = wayland_length(bytes) else { return }
+        // Ce que `Wire.next` laisse passer.
+        if length == 0 || length > bytes.len() { return }
+        let message = bytes[..length]
+        let _ = (is_wayland_error(message), wayland_opcode(message), WaylandGlobal.decode(message))
+    })
+    assert wayland_length([1, 0, 0, 0, 0, 0, 4, 0]) == .Some(0)
+}
+
+test "strange proc and locale texts are read" {
+    let stat = "1234 (Jeu (été)) S 77 1 1 0 -1 4194304 1 0 0 0 1 1 0 0 20 0 1 0 5000 1 1"
+    assert parent_and_start(stat) == .Some((77, 5000))
+    tdj.each_damage(stat, { bytes => let _ = parent_and_start(bytes) })
+    tdj.each_damage(r"C:\Jeux\Hadès\Hades.exe -dx11", { bytes =>
+        let text = std.text.from_utf8_lossy(bytes)
+        let _ = (WineProgram.of([text.clone(), "wine"]), WinePath.of(text, "/prefixe"), hour_cycle_of_format(text), display_number(text))
+    })
+}

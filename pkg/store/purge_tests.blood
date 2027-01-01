@@ -1,0 +1,99 @@
+namespace tdj.store
+
+fn PurgeReport.is_empty(r: PurgeReport) -> bool {
+    r.sessions == 0 && r.games == 0 && r.deleted_identities.is_empty() && r.programs_reduced == 0
+}
+
+/// Un jeu du catalogue embarqué.
+fn catalog_game(name: str) -> tdj.GameId needs { sql.Db } fails { sql.Error } {
+    game_for_title(titled(name, .Catalog, name), .{ ms: 0 })?
+}
+
+/// Un programme et une session encore ouverte.
+priv fn running(identity: str, game: Option<tdj.GameId>) -> (tdj.ProgramId, tdj.SessionId) needs { sql.Db } fails { sql.Error, UnknownProgram } {
+    let program = find_or_create_program(identity, identity, game)?.id
+    (program, start(program, SATURDAY)?)
+}
+
+/// Une session ouverte par un programme du catalogue.
+fn start(program: tdj.ProgramId, at_ms: i64) -> tdj.SessionId needs { sql.Db } fails { sql.Error, UnknownProgram } {
+    open_session(.{ program, started_at: .{ ms: at_ms }, utc_offset_min: 0, detection: .Catalog, precision: .Full })?
+}
+
+test "nothing expires before the undo delay" {
+    provide { Fresh, Ready } {
+        let _ = running("hades.exe", .Some(catalog_game("hades")?))?
+        assert next_purge_at()? == .None
+        let deadline = tdj.purge_deadline(.{ ms: 1_000_000 })
+        let _ = sql"UPDATE session SET purge_after = ${deadline.ms}".exec()?
+        let _ = sql"UPDATE game SET purge_after = ${deadline.ms + 1}".exec()?
+        assert next_purge_at()? == .Some(deadline)
+
+        assert purge_expired(.{ ms: deadline.ms - 1 })?.is_empty()
+        assert count("session")? == 1
+
+        assert purge_expired(deadline)?.sessions == 1
+        assert next_purge_at()? == .Some(.{ ms: deadline.ms + 1 })
+        let _ = sql"UPDATE game SET purge_after = NULL".exec()?
+        assert next_purge_at()? == .None
+        // La suppression d'une session ne touche ni le jeu ni le programme.
+        assert (count("session")?, count("program")?, count("game")?) == (0, 1, 1)
+    }
+}
+
+test "deleted game takes everything with it" {
+    provide { Fresh, Ready } {
+        let game = catalog_game("hades")?
+        let merged = catalog_game("hades-epic")?
+        let (program, _) = running("hades.exe", .Some(game))?
+        let _ = start(program, SATURDAY)?
+        let _ = running("celeste.exe", .Some(catalog_game("celeste")?))?
+        merge_into(merged, game)?
+        let _ = sql"INSERT INTO prior_time (game_id, launcher, total_ms, imported_at) VALUES (${game.id}, 'steam', $HOUR, 0)".exec()?
+        let _ = set_metadata(game, .{ official_name: .Some("Hades"), cover: .None }, .{ ms: 0 })?
+        let _ = sql"UPDATE game SET purge_after = 10 WHERE id = ${game.id}".exec()?
+        let _ = sql"UPDATE program SET purge_after = 10 WHERE game_id = ${game.id}".exec()?
+        let _ = sql"UPDATE session SET purge_after = 10 WHERE program_id = ${program.id}".exec()?
+
+        assert purge_expired(.{ ms: 10 })? == .{ sessions: 2, games: 1, deleted_identities: ["hades.exe"], programs_reduced: 0 }
+        for table in ["game_source", "prior_time", "game_metadata"] {
+            assert count("$table WHERE game_id = ${game.id}")? == 0
+        }
+        assert count("session")? == 1
+        // Le jeu fusionné redevient indépendant.
+        assert count("game WHERE id = ${merged.id} AND merged_into IS NULL")? == 1
+    }
+}
+
+/// « Ce n'est pas un jeu » (FR-020) : programmes écartés, jeu supprimé.
+test "dismissed game leaves only program names" {
+    provide { Fresh, Ready } {
+        let (program, _) = running("discord.exe", .Some(catalog_game("discord")?))?
+        let _ = sql"UPDATE program SET state = 'dismissed', decided_by_user = 1, purge_after = 10 WHERE id = ${program.id}".exec()?
+        let _ = sql"UPDATE session SET purge_after = 10".exec()?
+        assert purge_expired(.{ ms: 10 })? == .{ sessions: 1, games: 1, deleted_identities: [], programs_reduced: 1 }
+        assert count("program WHERE state = 'dismissed' AND game_id IS NULL AND purge_after IS NULL")? == 1
+    }
+}
+
+test "game with a remaining program survives a dismissal" {
+    provide { Fresh, Ready } {
+        let game = catalog_game("hades")?
+        let dismissed = find_or_create_program("hades-launcher.exe", "hades-launcher.exe", .Some(game))?.id
+        let _ = find_or_create_program("hades.exe", "hades.exe", .Some(game))?
+        let _ = sql"UPDATE program SET state = 'dismissed', purge_after = 10 WHERE id = ${dismissed.id}".exec()?
+        let report = purge_expired(.{ ms: 10 })?
+        assert (report.games, report.programs_reduced) == (0, 1)
+        assert count("game")? == 1
+    }
+}
+
+test "agent start closes sessions and purges" {
+    provide { Fresh, Ready } {
+        let (program, _) = running("x.bin", .None)?
+        let doomed = start(program, SATURDAY)?
+        let _ = sql"UPDATE session SET purge_after = 10 WHERE id = ${doomed.id}".exec()?
+        assert on_agent_start(.{ ms: 20 })?.sessions == 1
+        assert (count("session")?, count("session WHERE is_open = 1")?) == (1, 0)
+    }
+}

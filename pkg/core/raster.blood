@@ -1,0 +1,73 @@
+/// Dessin pixel par pixel avec un anticrénelage par distance signée : des icônes sans image
+/// à livrer, à toutes les tailles.
+namespace tdj
+
+/// Un point, ou un vecteur, en pixels (y vers le bas).
+@derive(Copy, Eq, Show)
+pub struct Point { pub x: f32, pub y: f32 }
+
+priv fn Point.sub(p: Point, q: Point) -> Point { .{ x: p.x - q.x, y: p.y - q.y } }
+priv fn Point.dot(p: Point, q: Point) -> f32 { p.x * q.x + p.y * q.y }
+
+/// Part d'un pixel couverte par une forme, d'après la distance signée de son centre au
+/// bord : un demi-pixel d'anticrénelage de chaque côté.
+pub fn coverage(distance: f32) -> f32 { std.f32.clamp(0.5 - distance, 0.0, 1.0) }
+
+pub fn Point.distance(p: Point, q: Point) -> f32 {
+    let d = p.sub(q)
+    std.f32.sqrt(d.dot(d))
+}
+
+/// Distance du point au segment `a`–`b`.
+pub fn Point.segment_distance(p: Point, a: Point, b: Point) -> f32 {
+    let ab = b.sub(a)
+    let ap = p.sub(a)
+    let t = std.f32.clamp(ap.dot(ab) / ab.dot(ab), 0.0, 1.0)
+    ap.distance(.{ x: t * ab.x, y: t * ab.y })
+}
+
+/// Compose `color`, à l'opacité `alpha`, par-dessus `pixel` (couleurs RVBA non
+/// prémultipliées, de 0 à 1).
+pub fn over(mut pixel: [f32; 4], color: [u8; 4], alpha: f32) {
+    let a = alpha * color[3].to_f32() / 255.0
+    let out_a = a + pixel[3] * (1.0 - a)
+    if out_a <= 0.0 { return }
+    for c in 0..3 {
+        let src = color[c].to_f32() / 255.0
+        pixel[c] = (src * a + pixel[c] * pixel[3] * (1.0 - a)) / out_a
+    }
+    pixel[3] = out_a
+}
+
+/// Une image RVBA de `size` de côté, chaque pixel donné par `paint` au centre
+/// `(x + 0,5, y + 0,5)`.
+pub fn draw(size: u32, paint: Point -> [f32; 4]) -> Vec<u8> {
+    let pixels: Vec<u8> = Vec.with_capacity(size.to_u64() * size.to_u64() * 4)
+    for y in 0..size {
+        for x in 0..size {
+            let pixel = paint(.{ x: x.to_f32() + 0.5, y: y.to_f32() + 0.5 })
+            for c in 0..4 { pixels.push(std.f32.round(pixel[c] * 255.0).to_u8()) }
+        }
+    }
+    pixels
+}
+
+/// Couverture d'un disque.
+pub fn disc(p: Point, center: Point, radius: f32) -> f32 { coverage(p.distance(center) - radius) }
+
+/// Couverture d'un anneau : un cercle de rayon `radius` tracé d'un trait de largeur
+/// `stroke`, centré sur le cercle.
+pub fn ring(p: Point, center: Point, radius: f32, stroke: f32) -> f32 {
+    coverage(std.f32.abs(p.distance(center) - radius) - stroke / 2.0)
+}
+
+/// Couverture d'un trait de `a` à `b`, à bouts ronds.
+pub fn capsule(p: Point, a: Point, b: Point, width: f32) -> f32 {
+    coverage(p.segment_distance(a, b) - width / 2.0)
+}
+
+/// Le point à `length` de `center` vers deux heures, la direction de l'aiguille du cadran.
+pub fn toward_two_o_clock(center: Point, length: f32) -> Point {
+    let angle = std.f32.PI / 6.0
+    .{ x: center.x + length * std.f32.cos(angle), y: center.y - length * std.f32.sin(angle) }
+}

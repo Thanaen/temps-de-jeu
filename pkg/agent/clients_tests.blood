@@ -1,0 +1,222 @@
+namespace tdj.agent
+
+bundle Socket = { tdj.platform.Native, std.sys.Threads, Journal }
+
+layer Real = { tdj.platform.Native, std.sys.Threads.Live, Quiet }
+
+layer Quiet: Journal { fn report(_text: str) {} }
+
+/// Un agent à l'écoute, et la boîte où arrive ce que disent les interfaces.
+linear struct Listening { mailbox: std.sync.Channel<Message>, clients: Clients }
+
+/// Une adresse par test : une adresse déjà prise répond `AlreadyHeld`.
+fn Listening.start(dir: str, name: str) -> Listening needs { Socket } fails { std.sys.IoError, tdj.platform.BindError } {
+    let endpoint: tdj.platform.Endpoint = if std.os.target() is .Windows { .{ name: "\\\\.\\pipe\\tdj-agent-test-${std.sys.Process.pid()}-$name" } } else { .{ name: "$dir/$name.sock" } }
+    let mailbox: std.sync.Channel<Message> = std.sync.Channel.unbounded()
+    errdefer mailbox.release()
+    let server = tdj.platform.Server.bind(endpoint)?
+    let clients = Clients.start(endpoint, server, mailbox.sink())?
+    .{ mailbox, clients }
+}
+
+fn Listening.stop(move l: Listening) needs { Socket } {
+    let Listening { mailbox, clients } = move l
+    clients.finish()
+    mailbox.release()
+}
+
+/// Le message suivant, comme le suivi le prend.
+fn Listening.next(mut l: Listening) -> Message needs { Socket } fails { Silence } {
+    let deadline = tdj.mono_ms() + 5_000
+    while tdj.mono_ms() < deadline {
+        l.clients.welcome()
+        if l.mailbox.recv_timeout(100_000_000) is .Ok(message) && !(message is .Look) { return message }
+    }
+    fail Silence {}
+}
+
+@derive(Copy, Show)
+struct Silence {}
+
+/// Une interface connectée, une fois l'échange initial fini.
+fn Listening.connect(mut l: Listening) -> (tdj.platform.Connection, u64) needs { Socket } fails { std.sys.IoError, Silence } {
+    let window = tdj.platform.connect(l.clients.endpoint)?
+    errdefer window.close()
+    window.send(tdj.encode(tdj.UiMessage.Hello { protocol: tdj.PROTOCOL_VERSION, app_version: "ui" }))?
+    let client = loop {
+        match l.next()? {
+            .Greeted { client } => break client
+            // Celle d'avant est partie.
+            .Left { client } => l.clients.left(client)
+            _ => fail Silence {}
+        }
+    }
+    l.clients.greeted(client)
+    assert heard(mut window)? == .Hello { protocol: tdj.PROTOCOL_VERSION, app_version: tdj.VERSION }
+    (move window, client)
+}
+
+fn heard(mut window: tdj.platform.Connection) -> tdj.AgentMessage needs { Socket } fails { Silence } {
+    let .Got(line) = window.read_line(5_000) else { fail Silence {} }
+    (try tdj.decode_agent(line)).ok() ?? fail Silence {}
+}
+
+fn live_at(today_active_ms: i64, active_ms: Option<i64>) -> tdj.Live {
+    .{
+        now: at(1_000)
+        current: active_ms.map { move ms => tdj.CurrentSession { game_id: .{ id: 1 }, name: "Hades", session_started_at: at(0), active_ms: ms } }
+        today_active_ms, unrecognized_pending: 0, precision: .Full, autostart: .Enabled, update_available: .None
+    }
+}
+
+fn done(request_id: u64) -> tdj.AgentMessage { .Result { result: tdj.CommandResult.of(request_id, .Done { undo: .None }) } }
+
+test "live goes out on change not on the passing of time" {
+    provide { Real } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let agent = Listening.start(dir.path(), "live")?
+        defer agent.stop()
+        let (window, client) = agent.connect()?
+        defer window.close()
+
+        agent.clients.publish(live_at(0, .None), false)
+        // Même état plus tard : rien. Le temps ne change pas l'état.
+        agent.clients.publish(.{ now: at(6_000), ..live_at(0, .None) }, false)
+        // Une session s'ouvre : changement. Ses minutes qui avancent, non.
+        agent.clients.publish(live_at(0, .Some(0)), false)
+        agent.clients.publish(live_at(5_000, .Some(5_000)), false)
+        // Dix secondes après le dernier envoi, pendant une session : renvoyé.
+        agent.clients.sent = .Some(.{ live: live_at(5_000, .Some(5_000)), at_ms: tdj.mono_ms() - 10_000 })
+        agent.clients.publish(live_at(9_000, .Some(9_000)), true)
+        agent.clients.reply(client, done(9))
+
+        let expected: [tdj.AgentMessage; 5] = [
+            .Live { live: live_at(0, .None) }, .Live { live: live_at(0, .Some(0)) }, .Live { live: live_at(9_000, .Some(9_000)) }
+            .DataChanged, done(9)
+        ]
+        for message in expected { assert heard(mut window)? == message }
+    }
+}
+
+test "a new connection gets the latest live at once" {
+    provide { Real } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let agent = Listening.start(dir.path(), "latest")?
+        defer agent.stop()
+        assert !agent.clients.watched()
+        agent.clients.publish(live_at(42, .None), false)
+        let (window, _) = agent.connect()?
+        defer window.close()
+        assert agent.clients.watched()
+        assert heard(mut window)? == .Live { live: live_at(42, .None) }
+    }
+}
+
+test "a gone interface does not stop the others" {
+    provide { Real } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let agent = Listening.start(dir.path(), "gone")?
+        defer agent.stop()
+        let (gone, _) = agent.connect()?
+        gone.close()
+        let (window, _) = agent.connect()?
+        defer window.close()
+        for i in 0..5i64 { agent.clients.publish(live_at(i, .None), true) }
+        // Les cinq états, chacun suivi de son `data_changed`.
+        for i in 0..5i64 {
+            assert heard(mut window)? == .Live { live: live_at(i, .None) }
+            assert heard(mut window)? == .DataChanged
+        }
+    }
+}
+
+// Ses messages attendent qu'elle relise, et elle reste inscrite.
+test "a stalled interface catches up when it reads again" {
+    provide { Real } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let agent = Listening.start(dir.path(), "stalled")?
+        defer agent.stop()
+        let (window, _) = agent.connect()?
+        defer window.close()
+        for i in 0..300i64 { agent.clients.publish(live_at(i, .None), true) }
+        for i in 0..300i64 {
+            assert heard(mut window)? == .Live { live: live_at(i, .None) }
+            assert heard(mut window)? == .DataChanged
+        }
+    }
+}
+
+test "a flush lets the last reply out" {
+    provide { Real } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let agent = Listening.start(dir.path(), "flush")?
+        defer agent.stop()
+        let (window, client) = agent.connect()?
+        defer window.close()
+        window.send(tdj.encode(tdj.UiMessage.Quit { request_id: 7 }))?
+        let .Said { client: from, message } = agent.next()? else { fail Silence {} }
+        assert from == client
+        assert message == .Quit { request_id: 7 }
+        agent.clients.reply(client, done(7))
+        agent.clients.flush()
+        assert !agent.clients.watched()
+        assert heard(mut window)? == done(7)
+    }
+}
+
+// Une interface d'une autre version peut encore arrêter l'agent, et rien d'autre.
+test "only quit crosses protocol versions" {
+    provide { Real } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let agent = Listening.start(dir.path(), "versions")?
+        defer agent.stop()
+        for message in [tdj.UiMessage.Quit { request_id: 3 }, .WipeAll { request_id: 4, confirmed: true }] {
+            let window = tdj.platform.connect(agent.clients.endpoint)?
+            defer window.close()
+            window.send(tdj.encode(tdj.UiMessage.Hello { protocol: tdj.PROTOCOL_VERSION + 1, app_version: "ui" }))?
+            window.send(tdj.encode(message))?
+            assert agent.next()? is .Trouble(_)
+            if message is .Quit(_) {
+                assert agent.next()? is .Said { .. }
+            }
+            assert agent.next()? is .Left { .. }
+        }
+    }
+}
+
+test "an answer too long for the protocol becomes a failure" {
+    let short = tdj.AgentMessage.Answer { request_id: 5, answer: .Export { files: [.{ name: "a.csv", text: "{}" }] } }
+    assert tdj.decode_agent(line_of(short))? == short
+    let long = tdj.AgentMessage.Answer { request_id: 5, answer: .Export { files: [.{ name: "a.csv", text: "a".repeat(200) }] } }
+    assert tdj.decode_agent(line_of(long, 200))? == .Result { result: tdj.CommandResult.of(5, .Failed { code: .Internal }) }
+}
+
+/// Un processus sans descripteur libre.
+layer NoDescriptor: std.sys.Poll {
+    fn open() -> std.sys.Poller fails { std.sys.IoError } { fail std.sys.io_of(std.os.EMFILE, "") }
+    fn register(mut _p: std.sys.Poller, _fd: i32, _token: std.sys.Token, _interest: std.sys.Interest) {}
+    fn modify(mut _p: std.sys.Poller, _fd: i32, _token: std.sys.Token, _interest: std.sys.Interest) {}
+    fn deregister(mut _p: std.sys.Poller, _fd: i32) {}
+    fn wait(mut _p: std.sys.Poller, mut _out: Vec<std.sys.PollEvent>, _timeout_ns: Option<u64>) -> u64 { 0 }
+    fn close(mut _p: std.sys.Poller) {}
+    fn batch_capacity() -> u64 { 1 }
+}
+
+/// L'échec revient aussitôt et dure : ni silence, ni journal rempli, ni processeur occupé.
+@target(os: "linux", os: "macos")
+test "a failing accept is told once" {
+    provide { Real } { provide { NoDescriptor } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let agent = Listening.start(dir.path(), "failing")?
+        defer agent.stop()
+        assert agent.next()? is .Trouble(_)
+        assert agent.mailbox.recv_timeout(1_500_000_000) is .Err(_)
+    } }
+}

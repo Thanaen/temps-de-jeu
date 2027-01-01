@@ -1,0 +1,179 @@
+/// Le socket local sous Windows : un tube nommé, lu et écrit en mode asynchrone pour
+/// qu'une attente ait un délai sans réveiller le processeur.
+///
+/// Son descripteur de sécurité n'admet que le compte courant : celui par défaut laisse
+/// lire tout le monde. `REJECT_REMOTE` ferme le tube au réseau.
+namespace tdj.platform
+
+const PIPE_DUPLEX: u32 = 0x3
+const FIRST_INSTANCE: u32 = 0x0008_0000
+const OVERLAPPED: u32 = 0x4000_0000
+const REJECT_REMOTE: u32 = 0x8
+const UNLIMITED_INSTANCES: u32 = 255
+const PIPE_BUFFER: u32 = 65_536
+const READ_WRITE: u32 = 0xC000_0000
+const OPEN_EXISTING: u32 = 3
+/// Le serveur apprend qui se connecte, mais ne peut pas agir en son nom.
+const IDENTIFY_ONLY: u32 = 0x0011_0000
+
+const ERROR_PIPE_BUSY: u32 = 231
+const ERROR_NO_DATA: u32 = 232
+const ERROR_PIPE_CONNECTED: u32 = 535
+const ERROR_IO_PENDING: u32 = 997
+const WAIT_TIMEOUT: u32 = 258
+const DUPLICATE_SAME_ACCESS: u32 = 2
+
+/// Le délai pour qu'un serveur occupé offre une instance libre.
+const CONNECT_WAIT_MS: u32 = 2_000
+/// Le délai pour qu'un correspondant qui ne lit plus laisse finir un envoi.
+const WRITE_WAIT_MS: u64 = 10_000
+const READ_CHUNK: u64 = 65_536
+/// Un long envoi part par morceaux : le délai compte depuis le dernier que l'autre côté a lu.
+const WRITE_CHUNK: u64 = 1_048_576
+
+/// Un bout de tube et l'événement de ses opérations en cours. `Connection` et `Server`,
+/// linéaires, le ferment.
+@derive(Copy)
+struct Pipe { handle: u64 = 0, event: u64 = 0 }
+
+/// L'instance qui attend le prochain client. Il y en a toujours une : sans elle, un
+/// client trouverait la place vide.
+struct PipeListener { name: Vec<u16> = [], waiting: Pipe = Pipe {} }
+
+/// La première instance n'est créée que si le tube n'existe pas : c'est le verrou. Quand
+/// il existe, une connexion d'essai dit si c'est bien l'un des nôtres qui le tient.
+fn PipeListener.bind(name: str) -> PipeListener needs { Win32 } fails { BindError } {
+    if !(std.os.target() is .Windows) { fail .Io(std.sys.io_of(std.os.ENOSYS, name)) }
+    let units = wide(name)
+    let error = match try create_instance(units, name, FIRST_INSTANCE) {
+        .Ok(waiting) => return .{ name: units, waiting }
+        .Err(error) => error
+    }
+    let held: Option<Pipe> = try Pipe.connect(name)
+    let .Some(other) = held else { fail .Io(error) }
+    other.close()
+    fail .AlreadyHeld
+}
+
+fn PipeListener.accept(mut l: PipeListener, timeout_ms: u64) -> Option<Pipe> needs { Win32 } fails { std.sys.IoError } {
+    if !(std.os.target() is .Windows) { return .None }
+    if !l.waiting.await_client(timeout_ms)? { return .None }
+    let next = create_instance(l.name, "", 0) catch { error => {
+        // Le système refuse une instance de plus : ce client-ci s'en va, la place reste tenue.
+        let _ = Win32.disconnect_pipe(l.waiting.handle)
+        fail error
+    } }
+    .Some(std.mem.replace(mut l.waiting, next))
+}
+
+fn PipeListener.close(l: PipeListener) needs { Win32 } { l.waiting.close() }
+
+fn create_instance(units: [u16], name: str, first: u32) -> Pipe needs { Win32 } fails { std.sys.IoError } {
+    let user = own_user() ?? fail windows_error(name)
+    let descriptor: u64 = 0
+    if Win32.descriptor_of_sddl(wide("D:P(A;;GA;;;${sid_text(user)})"), 1, mut descriptor, .None) == 0 { fail windows_error(name) }
+    defer { let _ = Win32.local_free(WinPtr.of(descriptor)) }
+    let security = SecurityAttributes { descriptor }
+    let raw = Win32.create_pipe(units, PIPE_DUPLEX | OVERLAPPED | first, REJECT_REMOTE, UNLIMITED_INSTANCES, PIPE_BUFFER, PIPE_BUFFER, 0, security)
+    Pipe.over(opened(raw) ?? fail windows_error(name), name)?
+}
+
+fn Pipe.over(handle: u64, name: str) -> Pipe needs { Win32 } fails { std.sys.IoError } {
+    let event = Win32.create_event(.None, 1, 0, .None)
+    if event == 0 {
+        let error = windows_error(name)
+        let _ = Win32.close_handle(handle)
+        fail error
+    }
+    .{ handle, event }
+}
+
+fn Pipe.connect(name: str) -> Pipe needs { Win32 } fails { std.sys.IoError } {
+    if !(std.os.target() is .Windows) { fail std.sys.io_of(std.os.ENOSYS, name) }
+    let units = wide(name)
+    loop {
+        if opened(Win32.open_file(units, READ_WRITE, 0, .None, OPEN_EXISTING, OVERLAPPED | IDENTIFY_ONLY, 0)) is .Some(handle) {
+            return Pipe.over(handle, name)?
+        }
+        let code = Win32.last_error()
+        if code != ERROR_PIPE_BUSY || Win32.wait_pipe(units, CONNECT_WAIT_MS) == 0 { fail windows_error_of(code, name) }
+    }
+}
+
+fn Pipe.duplicate(p: Pipe) -> Pipe needs { Win32 } fails { std.sys.IoError } {
+    if !(std.os.target() is .Windows) { fail std.sys.io_of(std.os.ENOSYS, "") }
+    let own = Win32.current_process()
+    let handle: u64 = 0
+    if Win32.duplicate_handle(own, WinPtr.of(p.handle), own, mut handle, 0, 0, DUPLICATE_SAME_ACCESS) == 0 { fail windows_error("") }
+    Pipe.over(handle, "")?
+}
+
+/// `OVERLAPPED` : quatre mots de 64 bits, dont le dernier est l'événement.
+fn Pipe.operation(p: Pipe) -> [u64; 4] { [0, 0, 0, p.event] }
+
+/// Comment finit une opération.
+@derive(Copy)
+enum Outcome { Done(u32), TimedOut, Failed(u32) }
+
+/// Attend la fin d'une opération que le système vient de prendre (`started`), et
+/// l'annule au bout du délai. Au retour, il ne garde plus rien de ses tampons.
+fn Pipe.finish(p: Pipe, started: i32, mut operation: [u64], timeout_ms: u64) -> Outcome needs { Win32 } {
+    if started == 0 {
+        let code = Win32.last_error()
+        if code != ERROR_IO_PENDING { return .Failed(code) }
+    }
+    let late = Win32.wait(p.event, std.num.min(timeout_ms, 0x7FFF_FFFF).to_u32()) == WAIT_TIMEOUT
+    if late { let _ = Win32.cancel_io(p.handle, mut operation) }
+    let count: u32 = 0
+    // Une opération finie juste avant l'annulation garde son résultat.
+    if Win32.overlapped_result(p.handle, mut operation, mut count, 1) != 0 { return .Done(count) }
+    if late { .TimedOut } else { .Failed(Win32.last_error()) }
+}
+
+/// Vrai quand un client est là, ou est reparti avant qu'on l'attende : ce qu'il a envoyé
+/// se lit encore.
+fn Pipe.await_client(p: Pipe, timeout_ms: u64) -> bool needs { Win32 } fails { std.sys.IoError } {
+    let operation = p.operation()
+    let started = Win32.connect_pipe(p.handle, mut operation)
+    match p.finish(started, mut operation, timeout_ms) {
+        .Done(_) | .Failed(ERROR_PIPE_CONNECTED | ERROR_NO_DATA) => true
+        .TimedOut => false
+        .Failed(code) => fail windows_error_of(code, "")
+    }
+}
+
+fn Pipe.read(p: Pipe, mut into: Vec<u8>, timeout_ms: u64) -> Read needs { Win32 } {
+    if !(std.os.target() is .Windows) { return .Closed }
+    let before = into.len()
+    into.resize_u8(before + READ_CHUNK, 0)
+    let operation = p.operation()
+    let started = Win32.read_file(WinPtr.of(p.handle), mut into.items.slice_mut(before, into.len()), READ_CHUNK.to_u32(), .None, mut operation)
+    let outcome = p.finish(started, mut operation, timeout_ms)
+    into.truncate(before + match outcome { .Done(count) => count.to_u64(), .TimedOut | .Failed(_) => 0 })
+    match outcome {
+        .Done(_) => .Some
+        .TimedOut => .Idle
+        .Failed(_) => .Closed
+    }
+}
+
+fn Pipe.write(p: Pipe, bytes: [u8]) needs { Win32 } fails { std.sys.IoError } {
+    if !(std.os.target() is .Windows) { fail std.sys.io_of(std.os.ENOSYS, "") }
+    let sent: u64 = 0
+    while sent < bytes.len() {
+        let operation = p.operation()
+        let rest = bytes[sent..std.num.min(sent + WRITE_CHUNK, bytes.len())]
+        let started = Win32.write_file(WinPtr.of(p.handle), rest, rest.len().to_u32(), .None, mut operation)
+        match p.finish(started, mut operation, WRITE_WAIT_MS) {
+            .Done(count) => sent += count.to_u64()
+            .TimedOut => fail std.sys.IoError { kind: .TimedOut, path: "" }
+            .Failed(code) => fail windows_error_of(code, "")
+        }
+    }
+}
+
+fn Pipe.close(p: Pipe) needs { Win32 } {
+    if !(std.os.target() is .Windows) { return }
+    let _ = Win32.close_handle(p.handle)
+    let _ = Win32.close_handle(p.event)
+}

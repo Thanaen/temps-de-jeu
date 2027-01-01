@@ -1,0 +1,90 @@
+/// Les amis vus dans la partie en cours, demandés au client Steam qui tourne
+/// (specs/002-amis-de-jeu/research.md). Aucun identifiant de jeu n'est annoncé : pour
+/// Steam, rien n'est lancé. Rien n'est écrit, et le jeu n'est pas touché.
+namespace tdj.platform
+
+/// `k_EFriendFlagImmediate` : les amis, sans les demandes en attente.
+const IMMEDIATE: i32 = 4
+/// Compte individuel de l'univers public : le numéro de compte s'y ajoute.
+const INDIVIDUAL_ACCOUNT: u64 = 0x0110_0001_0000_0000
+const ACTIVE_PROCESS: str = r"Software\Valve\Steam\ActiveProcess"
+/// Au-delà, le nom est coupé. Steam borne les siens à 128 octets.
+const NAME_SIZE: u64 = 256
+
+/// Les appels à la bibliothèque de Steam (steam_windows.c).
+@target(os: "windows")
+pub shareable extern service Steam {
+    priv fn open(@ptr dll: [u16], mut session: SteamSession) -> i32 = "tdj_steam_open"
+    priv fn close(mut session: SteamSession) = "tdj_steam_close"
+    priv fn friend_count(session: SteamSession, flags: i32) -> i32 = "tdj_steam_friend_count"
+    priv fn friend_at(session: SteamSession, index: i32, flags: i32) -> u64 = "tdj_steam_friend_at"
+    priv fn friend_name(session: SteamSession, id: u64, @ptr mut into: [u8], size: u32) -> u32 = "tdj_steam_friend_name"
+    priv fn friend_game(session: SteamSession, id: u64, mut info: GameInfo) -> i32 = "tdj_steam_friend_game"
+}
+
+@derive(Copy)
+@repr(C)
+struct SteamSession { client: u64 = 0, friends: u64 = 0, pipe: i32 = 0, user: i32 = 0 }
+
+/// `FriendGameInfo_t`.
+@derive(Copy)
+@repr(C)
+struct GameInfo { game: u64 = 0, ip: u32 = 0, port: u16 = 0, query_port: u16 = 0, lobby: u64 = 0 }
+
+/// L'identifiant Steam du jeu, `None` pour un raccourci ou un mod : leur genre est
+/// au-dessus du numéro.
+fn GameInfo.app(g: GameInfo) -> Option<u32> { if g.game == 0 || g.game >> 24 != 0 { .None } else { .Some(g.game.to_u32()) } }
+
+fn GameInfo.place(g: GameInfo) -> tdj.Place {
+    .{
+        lobby: if g.lobby == 0 { .None } else { .Some(g.lobby) }
+        server: if g.ip == 0 { .None } else { .Some(tdj.GameServer { ip: g.ip, port: g.port }) }
+    }
+}
+
+/// Le relevé du moment. `None` : Steam fermé, déconnecté ou d'une version inconnue, aucun
+/// jeu Steam en cours, ou un autre OS.
+///
+/// À appeler dans un processus à part, d'un seul relevé : la bibliothèque de Steam reste
+/// chargée jusqu'à la fin de celui-ci. Dans l'agent, elle gênerait la mise à jour de Steam,
+/// et un plantage couperait le suivi.
+pub fn read_friends() -> Option<tdj.FriendsReading> needs { Win32, Steam } {
+    if !(std.os.target() is .Windows) { return .None }
+    let client = running_client()?
+    let session = SteamSession {}
+    if Steam.open(wide(client.dll), mut session) == 0 { return .None }
+    defer Steam.close(mut session)
+    let (app, mine) = session.playing(client.account)?
+    let friends: Vec<tdj.Friend> = []
+    for index in 0..Steam.friend_count(session, IMMEDIATE) {
+        let id = Steam.friend_at(session, index, IMMEDIATE)
+        let .Some((theirs, place)) = session.playing(id) else { continue }
+        if theirs != app { continue }
+        let .Some(tie) = tdj.Tie.between(mine, place) else { continue }
+        friends.push(.{ external_id: "$id", name: session.name_of(id), tie })
+    }
+    .Some(.{ app, placed: mine.is_known(), friends })
+}
+
+struct SteamClient { dll: str, account: u64 }
+
+/// La bibliothèque du client qui tourne et l'identifiant du compte connecté.
+fn running_client() -> Option<SteamClient> needs { Win32 } {
+    let account = registry_number(ACTIVE_PROCESS, "ActiveUser")?
+    let dll = registry_text(ACTIVE_PROCESS, "SteamClientDll64")?
+    if account == 0 || !std.path.is_abs_in(.Windows, dll) { return .None }
+    .Some(.{ dll, account: INDIVIDUAL_ACCOUNT + account.to_u64() })
+}
+
+/// Le jeu Steam en cours d'un joueur, et où il s'y trouve.
+fn SteamSession.playing(s: SteamSession, id: u64) -> Option<(u32, tdj.Place)> needs { Steam } {
+    let info = GameInfo {}
+    if Steam.friend_game(s, id, mut info) == 0 { return .None }
+    .Some((info.app()?, info.place()))
+}
+
+fn SteamSession.name_of(s: SteamSession, id: u64) -> str needs { Steam } {
+    let name: Vec<u8> = Vec.filled(NAME_SIZE, 0)
+    let length = Steam.friend_name(s, id, mut name, NAME_SIZE.to_u32())
+    std.text.from_utf8_lossy(name[..length.to_u64()])
+}

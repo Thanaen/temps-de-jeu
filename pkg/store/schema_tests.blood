@@ -1,0 +1,107 @@
+/// Ce que data-model.md interdit, la base le refuse ; ce que `tdj` écrit, elle l'accepte.
+namespace tdj.store
+
+/// L'écriture est refusée par une contrainte du schéma.
+priv fn is_barred(write: sql.Query) -> bool needs { sql.Db } fails { sql.Error } {
+    try { let _ = write.exec()?; false } catch {
+        sql.Error.Constraint => true
+        sql.Error.ForeignKeyViolation => true
+        sql.Error.UniqueViolation => true
+        _ => ?
+    }
+}
+
+priv fn program_row(identity: str, state: str, game: Option<i64>) -> sql.Query {
+    sql"INSERT INTO program (identity, display_name, state, game_id) VALUES ($identity, 'x', $state, $game)"
+}
+
+/// Une session du programme 1, à partir de l'époque.
+priv fn session_row(ended_at: i64, active_ms: i64, launched_ms: i64) -> sql.Query {
+    sql"""
+        INSERT INTO session (program_id, started_at, ended_at, local_date, utc_offset_min, active_ms, launched_ms,
+                             detection, precision, is_open)
+        VALUES (1, 0, $ended_at, '1970-01-01', 0, $active_ms, $launched_ms, 'catalog', 'full', 0)
+    """
+}
+
+test "a program follows an existing game exactly when it is one" {
+    provide { Fresh, Ready } {
+        let game = catalog_game("Hades")?.id
+        assert is_barred(program_row("a", "game", .None))?
+        assert is_barred(program_row("b", "unrecognized", .Some(game)))?
+        assert is_barred(program_row("c", "maybe", .None))?
+        assert is_barred(program_row("d", "game", .Some(game + 100)))?
+        assert !is_barred(program_row("e", "game", .Some(game)))?
+        assert !is_barred(program_row("f", "unrecognized", .None))?
+        // Un programme écarté garde son jeu pendant le délai d'annulation.
+        assert !is_barred(program_row("g", "dismissed", .Some(game)))?
+        assert is_barred(program_row("g", "dismissed", .None))?
+    }
+}
+
+test "session durations are ordered" {
+    provide { Fresh, Ready } {
+        assert is_barred(session_row(100, 0, 0))?
+        let _ = program_row("x", "unrecognized", .None).exec()?
+        for (ended_at, active_ms, launched_ms, barred) in [
+            (100i64, 50i64, 100i64, false), (100, 0, 0, false), (100, 60, 50, true), (-1, 0, 0, true), (100, -1, 50, true),
+            // Durées monotones plus longues que l'écart des instants : l'horloge murale a reculé.
+            (100, 50, 101, false),
+        ] {
+            assert is_barred(session_row(ended_at, active_ms, launched_ms))? == barred
+        }
+    }
+}
+
+test "session local date and offset are checked" {
+    provide { Fresh, Ready } {
+        let _ = program_row("x", "unrecognized", .None).exec()?
+        for (date, offset, barred) in [("2026-12-07", 840i64, false), ("07/12/2026", 60, true), ("2026-12-07", 900, true)] {
+            assert is_barred(sql"""
+                INSERT INTO session (program_id, started_at, ended_at, local_date, utc_offset_min, active_ms, launched_ms,
+                                     detection, precision, is_open)
+                VALUES (1, 0, 0, $date, $offset, 0, 0, 'catalog', 'full', 0)
+            """)? == barred
+        }
+    }
+}
+
+test "a game source is unique per launcher and a game is not merged into itself" {
+    provide { Fresh, Ready } {
+        let game = catalog_game("Hades")?.id
+        for (launcher, barred) in [("steam", false), ("epic", false), ("steam", true), ("xbox", true)] {
+            assert is_barred(sql"INSERT INTO game_source (game_id, launcher, external_id) VALUES ($game, $launcher, '1')")? == barred
+        }
+        assert is_barred(sql"UPDATE game SET merged_into = id")?
+    }
+}
+
+test "a cover tint is a hue in degrees" {
+    provide { Fresh, Ready } {
+        note_metadata_attempt(catalog_game("Hades")?, .{ ms: 0 })?
+        assert is_barred(sql"UPDATE game_metadata SET cover_hue = 360, cover_chroma = 0.1")?
+        assert !is_barred(sql"UPDATE game_metadata SET cover_hue = 359.5, cover_chroma = 0.1")?
+    }
+}
+
+/// Les listes de valeurs des CHECK et les formes texte de `tdj` doivent rester d'accord : sinon
+/// l'agent écrirait une valeur refusée.
+test "schema accepts every model value" {
+    provide { Fresh, Ready } {
+        let game = catalog_game("Hades")?
+        let kinds: Vec<tdj.SourceKind> = [.Launcher(l) for l in tdj.LAUNCHERS]
+        kinds.append_move([.Catalog, .Emulator, .Manual])
+        for kind in kinds { let _ = game_for_title(titled("Hades", kind, "tous"), .{ ms: 0 })? }
+        assert count("game_source WHERE external_id = 'tous'")? == 12
+
+        let program = find_or_create_program("x", "x", .Some(game))?.id
+        let detections: Vec<tdj.Detection> = [.Launcher(l) for l in tdj.LAUNCHERS]
+        detections.append_move([.Catalog, .Emulator, .Heuristic, .User])
+        for detection in detections {
+            for precision in [tdj.Precision.Full, .Degraded] {
+                let _ = open_session(.{ program, started_at: .{ ms: 0 }, utc_offset_min: 0, detection, precision })?
+            }
+        }
+        assert count("session")? == 26
+    }
+}

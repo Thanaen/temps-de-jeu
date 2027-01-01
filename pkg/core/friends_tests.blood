@@ -1,0 +1,26 @@
+namespace tdj
+
+/// Un endroit ; 0 : le launcher ne dit rien.
+priv fn place(lobby: u64, server: u32) -> Place {
+    Place {
+        lobby: if lobby == 0 { .None } else { .Some(lobby) }
+        server: if server == 0 { .None } else { .Some(.{ ip: server, port: 27015 }) }
+    }
+}
+
+test "friends are together only in a shared lobby or server" {
+    assert Tie.between(place(1, 0), place(1, 0)) == .Some(.Together)
+    // Chacun son salon, sans serveur pour trancher.
+    assert Tie.between(place(1, 0), place(2, 0)) == .Some(.Possible)
+    assert Tie.between(place(0, 7), place(0, 7)) == .Some(.Together)
+    assert Tie.between(place(0, 7), place(0, 8)) is .None
+    // Deux escouades, chacune son salon, sur le même serveur.
+    assert Tie.between(place(1, 7), place(2, 7)) == .Some(.Together)
+    assert Tie.between(place(1, 7), place(2, 8)) is .None
+    assert Tie.between(place(1, 7), place(2, 0)) == .Some(.Possible)
+    // Un endroit inconnu, ou de deux sortes : on ne sait pas.
+    assert Tie.between(place(0, 0), place(0, 0)) == .Some(.Possible)
+    assert Tie.between(place(1, 0), place(0, 0)) == .Some(.Possible)
+    assert Tie.between(place(0, 0), place(2, 0)) == .Some(.Possible)
+    assert Tie.between(place(1, 0), place(0, 7)) == .Some(.Possible)
+}

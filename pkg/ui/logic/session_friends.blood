@@ -1,0 +1,32 @@
+/// Les amis d'une session (specs/002-amis-de-jeu), écrits après ses heures.
+namespace tdj.ui.logic
+
+/// Amis nommés sur la ligne ; au-delà, ils sont comptés.
+const NAMED: u64 = 3
+
+/// « avec Ada et Noé », « aussi en jeu : Ada et Noé » : l'infobulle et le texte lu.
+pub fn Texts.friends_named(t: Texts, friends: tdj.SessionFriends) -> str {
+    let names = t.list(friends.names)
+    match friends.tie {
+        .Together => t.session_with(names)
+        .Possible => t.session_also_playing(names)
+    }
+}
+
+/// Ce que la ligne écrit : `friends_named`, ou « avec 5 amis ».
+pub fn Texts.friends_on_the_line(t: Texts, friends: tdj.SessionFriends) -> str {
+    let count = friends.names.len()
+    if count <= NAMED { return t.friends_named(friends) }
+    match friends.tie {
+        .Together => t.session_with_friends(count)
+        .Possible => t.session_also_playing_friends(count)
+    }
+}
+
+/// La session `spoken` telle qu'elle se lit, amis compris.
+pub fn Texts.spoken_with_friends(t: Texts, spoken: str, friends: Option<tdj.SessionFriends>) -> str {
+    match friends {
+        .Some(named) => t.session_with_aria(spoken, t.friends_named(named))
+        .None => spoken.clone()
+    }
+}

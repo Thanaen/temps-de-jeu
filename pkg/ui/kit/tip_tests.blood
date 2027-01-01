@@ -1,0 +1,15 @@
+namespace tdj.ui.kit
+
+test "a tooltip opens above when the window has no room below" {
+    assert tip_top(100.0, 80.0, 40.0, 600.0) == 104.0
+    assert tip_top(548.0, 520.0, 40.0, 600.0) == 552.0
+    assert tip_top(549.0, 520.0, 40.0, 600.0) == 476.0
+}
+
+test "a menu tooltip sits beside the menu" {
+    assert beside_left(600.0, 240.0, 180.0, 1200.0) == 412.0
+    // 8 px de marge à gauche : encore à gauche.
+    assert beside_left(196.0, 240.0, 180.0, 1200.0) == 8.0
+    // Un pixel de moins : à droite du menu.
+    assert beside_left(195.0, 240.0, 180.0, 1200.0) == 443.0
+}

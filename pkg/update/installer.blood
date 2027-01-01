@@ -1,0 +1,78 @@
+/// Quand télécharger et quand installer (FR-038, research.md R15).
+namespace tdj.update
+
+/// Un téléchargement raté est retenté après ce délai.
+priv const RETRY_MS: i64 = 24 * 60 * 60 * 1000
+/// Sans jeu ni fenêtre pendant ce temps, l'app n'est pas utilisée. Laisse aussi à
+/// l'interface qui vient de lancer l'agent le temps de s'y connecter.
+priv const QUIET_MS: i64 = 60 * 1000
+
+/// Les heures sont celles d'une horloge monotone.
+pub struct Installer {
+    priv state: State = .Idle
+    /// La dernière version demandée, et quand.
+    priv asked: Option<Asked> = .None
+    priv quiet_since: Option<i64> = .None
+}
+
+priv struct Asked {
+    version: str
+    at_ms: i64
+}
+
+priv enum State {
+    Idle
+    /// Un téléchargement remplace le paquet posé : rien n'est prêt entre-temps.
+    Downloading
+    Ready(str)
+}
+
+/// `waiting` : la version téléchargée avant le démarrage de l'agent
+/// ([[Updater.waiting]]).
+pub fn Installer.new(waiting: Option<str>) -> Installer {
+    Installer { state: if waiting is .Some(version) { .Ready(version.clone()) } else { .Idle } }
+}
+
+/// À chaque sondage. `true` : lancer [[Updater.fetch]], puis en donner la réponse à
+/// [[Installer.arrived]]. `available` est la version publiée plus récente que l'app.
+pub fn Installer.wants(mut i: Installer, available: Option<str>, online: bool, now_ms: i64) -> bool {
+    let .Some(version) = available else { return false }
+    if !online || i.state is .Downloading || i.ready(version) { return false }
+    if i.asked is .Some(asked) && asked.version == version && now_ms - asked.at_ms < RETRY_MS { return false }
+    i.asked = .Some(Asked { version: version.clone(), at_ms: now_ms })
+    i.state = .Downloading
+    true
+}
+
+/// `true` quand une version vient d'arriver. Un téléchargement que la personne a coupé
+/// reprend dès l'accès à Internet rétabli.
+pub fn Installer.arrived(mut i: Installer, answer: Result<Option<str>, tdj.net.Error>) -> bool {
+    i.state = .Idle
+    match answer {
+        .Ok(.Some(version)) => {
+            i.state = .Ready(version.clone())
+            true
+        }
+        .Ok(.None) => false
+        .Err(err) => {
+            if err is .Cut { i.asked = .None }
+            false
+        }
+    }
+}
+
+pub fn Installer.ready(i: Installer, version: str) -> bool {
+    i.state is .Ready(ready) && ready == version
+}
+
+/// `unused` : ni session de jeu, ni fenêtre. `true` quand cela dure depuis assez
+/// longtemps pour installer sans gêner personne.
+pub fn Installer.quiet(mut i: Installer, unused: bool, now_ms: i64) -> bool {
+    if !unused {
+        i.quiet_since = .None
+        return false
+    }
+    let since = i.quiet_since ?? now_ms
+    i.quiet_since = .Some(since)
+    now_ms - since >= QUIET_MS
+}

@@ -1,0 +1,143 @@
+/// Les manettes sous Linux (research.md R6), lues d'evdev : ce qui a bougé depuis le
+/// sondage précédent, jamais quel bouton ni de combien (FR-042).
+namespace tdj.platform
+
+const EVENT_SIZE: u64 = 24
+const EV_KEY: u16 = 1
+const EV_ABS: u16 = 3
+/// `EVIOCGABS(0)` : l'état d'un axe, celui de l'axe `n` à `+ n`.
+const EVIOCGABS: u64 = 0x8018_4540
+
+const INPUT_DIR: str = "/dev/input"
+
+linear struct Gamepad {
+    fd: std.os.Fd
+    /// `event7`, son nom dans `/dev/input`.
+    name: str
+    axes: Vec<Axis>
+}
+
+@derive(Copy)
+struct Axis {
+    code: u16
+    minimum: i32
+    maximum: i32
+    at: f64
+}
+
+linear struct Gamepads {
+    listening: bool = false
+    pads: Vec<Gamepad>
+    /// L'action est datée du sondage qui la lit : 5 s de retard au plus.
+    last: Option<tdj.Timestamp> = .None
+}
+
+fn Gamepads.new() -> Gamepads { .{ pads: Vec.new_linear() } }
+
+fn Gamepads.close(move g: Gamepads) needs { Link } {
+    let Gamepads { pads, .. } = move g
+    pads.drain_with { move pad => pad.close() }
+}
+
+/// Les manettes déjà branchées ne sont pas une action. Sans écoute, aucune n'est ouverte.
+fn Gamepads.set_enabled(mut g: Gamepads, enabled: bool) needs { Native } {
+    if enabled == g.listening { return }
+    g.listening = enabled
+    if enabled { let _ = g.open_new() } else { while g.pads.len_linear() > 0 { g.drop_pad(0) } }
+}
+
+/// Un bouton ou un stick qui bouge, ou une manette qui se branche.
+fn Gamepads.last_action(mut g: Gamepads, now: tdj.Timestamp) -> Option<tdj.Timestamp> needs { Native } {
+    if g.listening {
+        let acted = g.read_all()
+        if g.open_new() || acted { g.last = .Some(now) }
+    }
+    g.last
+}
+
+fn Gamepads.read_all(mut g: Gamepads) -> bool needs { Ipc } {
+    let acted = false
+    let i: u64 = 0
+    while i < g.pads.len_linear() {
+        match g.pads[i].read() {
+            .Acted => { acted = true; i += 1 }
+            .Still => { i += 1 }
+            .Unplugged => g.drop_pad(i)
+        }
+    }
+    acted
+}
+
+fn Gamepads.drop_pad(mut g: Gamepads, i: u64) needs { Link } { if g.pads.try_remove(i) is .Some(pad) { pad.close() } }
+
+/// Ouvre les manettes qui ne le sont pas encore ; vrai s'il y en avait. Une manette encore
+/// interdite (`udev` donne les droits juste après le branchement) l'est au sondage suivant.
+fn Gamepads.open_new(mut g: Gamepads) -> bool needs { Native } {
+    let opened = false
+    for entry in std.sys.Fs.list(INPUT_DIR) ?? [] {
+        if !entry.name.starts_with("event") || g.pads.view_linear().any({ pad => pad.name == entry.name }) { continue }
+        if Gamepad.open(entry.name) is .Some(pad) {
+            g.pads.push_linear(move pad)
+            opened = true
+        }
+    }
+    opened
+}
+
+fn Gamepad.open(name: str) -> Option<Gamepad> needs { Native } {
+    let capabilities = "/sys/class/input/$name/device/capabilities"
+    let codes = capability_codes(std.sys.Fs.read_text("$capabilities/abs") ?? "")
+    if !is_gamepad(capability_codes(std.sys.Fs.read_text("$capabilities/key") ?? ""), codes) { return .None }
+    let fd = std.sys.Fs.open("$INPUT_DIR/$name", .ReadNonBlock) ?? return .None
+    let axes = [axis for code in codes if axis_state(fd, code) is .Some(axis)]
+    .Some(.{ fd: move fd, name: name.clone(), axes })
+}
+
+fn axis_state(fd: std.os.Fd, code: u16) -> Option<Axis> needs { Native } {
+    if !(std.os.target() is .Linux) { return .None }
+    let info = AxisInfo {}
+    if Linux.axis_info(fd.borrow().raw_fd(), EVIOCGABS + code.to_u64(), mut info) != 0 { return .None }
+    .Some(.{ code, minimum: info.minimum, maximum: info.maximum, at: stick_position(info.value, info.minimum, info.maximum) })
+}
+
+fn Gamepad.close(move g: Gamepad) needs { Link } {
+    let Gamepad { fd, .. } = move g
+    std.sys.Fs.close_quiet(move fd)
+}
+
+@derive(Copy, Eq, Show)
+enum PadState { Acted, Still, Unplugged }
+
+/// Lit tout ce qui attend, pour ne pas le laisser s'accumuler.
+fn Gamepad.read(mut g: Gamepad) -> PadState needs { Ipc } {
+    let state = PadState.Still
+    loop {
+        let events = std.bytes.Bytes.new()
+        let read = try std.sys.Fs.read_some(g.fd, mut events)
+        match read {
+            .Ok(0) => return .Unplugged
+            .Ok(_) => for i in 0..events.len() / EVENT_SIZE { if g.acted(events.view_of()[i * EVENT_SIZE..]) { state = .Acted } }
+            .Err(error) => return if error.kind is .WouldBlock { state } else { .Unplugged }
+        }
+    }
+}
+
+/// `event` est une `struct input_event` : l'heure sur 16 octets, puis type, code et valeur.
+fn Gamepad.acted(mut g: Gamepad, event: [u8]) -> bool {
+    match std.bytes.load_u16_le(event, 16) {
+        EV_KEY => true
+        EV_ABS => {
+            let code = std.bytes.load_u16_le(event, 18)
+            for axis in mut g.axes { if axis.code == code { return axis.moved_to(std.bytes.load_i32_le(event, 20)) } }
+            false
+        }
+        _ => false
+    }
+}
+
+fn Axis.moved_to(mut a: Axis, value: i32) -> bool {
+    let to = stick_position(value, a.minimum, a.maximum)
+    if !stick_moved(a.at, to) { return false }
+    a.at = to
+    true
+}

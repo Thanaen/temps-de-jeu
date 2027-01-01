@@ -1,0 +1,57 @@
+/// La mise en veille et le réveil sous Linux (research.md R9) : le signal
+/// `PrepareForSleep` de logind. Il attend dans le socket jusqu'au sondage.
+namespace tdj.platform
+
+const LOGIND: str = "org.freedesktop.login1.Manager"
+const PREPARE_FOR_SLEEP: str = "PrepareForSleep"
+
+/// Sans logind (bus système absent), le cœur détecte la veille par les sauts d'horloge
+/// seuls ; la connexion est retentée au sondage suivant.
+linear struct LinuxPower { bus: Option<Bus> = .None }
+
+fn LinuxPower.new() -> LinuxPower { .{} }
+
+fn close_linux_power(move state: Mutex<LinuxPower>) needs { Link } {
+    let power = Mutex.into_inner(move state)
+    power.replace_bus(.None)
+    let LinuxPower { bus } = move power
+    if move bus is .Some(open) { open.close() }
+}
+
+fn LinuxPower.replace_bus(mut l: LinuxPower, move fresh: Option<Bus>) needs { Link } {
+    let old = std.mem.replace(mut l.bus, move fresh)
+    if move old is .Some(open) { open.close() }
+}
+
+fn LinuxPower.drain(mut l: LinuxPower) -> Vec<tdj.PowerEvent> needs { Native } {
+    if l.bus is .None { l.replace_bus(logind()) }
+    let events: Vec<tdj.PowerEvent> = []
+    let alive = with_held(mut l.bus, { mut bus => bus.take_power_events(mut events) }) ?? false
+    if !alive { l.replace_bus(.None) }
+    events
+}
+
+/// Le bus système, abonné. Il ne transmet que les signaux du détenteur du nom.
+fn logind() -> Option<Bus> needs { Native } {
+    let bus = match move system_bus() { .Some(bus) => move bus, .None => return .None }
+    let rule = "type='signal',sender='org.freedesktop.login1',path='/org/freedesktop/login1',interface='$LOGIND',member='$PREPARE_FOR_SLEEP'"
+    if bus.call(DBUS, "AddMatch", [rule]) is .Some(_) { return .Some(move bus) }
+    bus.close()
+    .None
+}
+
+/// Faux quand la connexion est perdue.
+fn Bus.take_power_events(mut b: Bus, mut into: Vec<tdj.PowerEvent>) -> bool needs { Ipc } {
+    loop {
+        match b.wire.next(0, bus_length) {
+            .Message(bytes) => {
+                let .Some(message) = BusMessage.decode(bytes) else { return false }
+                if message.kind != SIGNAL || message.field(INTERFACE) != LOGIND || message.field(MEMBER) != PREPARE_FOR_SLEEP { continue }
+                let reader = BusReader { bytes: message.body }
+                if reader.flag() is .Some(sleeping) { into.push(if sleeping { .Suspending } else { .Resumed }) }
+            }
+            .Nothing => return true
+            .Closed => return false
+        }
+    }
+}

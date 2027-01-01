@@ -1,0 +1,209 @@
+/// Les Réglages : l'accès à Internet, l'export, les programmes écartés, « Tout effacer » ;
+/// et l'installation d'une mise à jour, demandée depuis la barre d'onglets.
+namespace tdj.ui.logic
+
+@derive(Eq, Show)
+pub struct Settings {
+    texts: Texts
+    reading: Reading
+    version: u64 = 0
+    /// Ce que montre la bascule.
+    internet: bool = true
+    /// Les demandes de la bascule sans réponse encore.
+    pending: u64 = 0
+    /// La dernière valeur demandée.
+    wanted: bool = true
+    wipe: Wipe = .Idle
+    /// L'export en route, du choix du dossier jusqu'au message.
+    exporting: Option<tdj.ExportFormat> = .None
+}
+
+/// Où en est « Tout effacer… ».
+@derive(Copy, Eq, Show)
+pub enum Wipe {
+    Idle
+    /// La fenêtre de confirmation est ouverte.
+    Asking
+    /// La demande est partie, sans réponse encore.
+    Sending
+}
+
+pub fn Settings.new(texts: Texts) -> Settings { .{ texts, reading: Reading.new() } }
+
+/// À appeler à l'ouverture et à chaque événement du flux.
+pub fn Settings.ask(mut s: Settings, version: u64) -> Option<Ask> {
+    s.version = version
+    s.reading.ask(.Settings, version)
+}
+
+/// L'agent publie après avoir écrit un réglage, même celui d'une demande dont la réponse
+/// s'est perdue : écrit enfin, le message qui le disait refusé se retire.
+pub fn Settings.receive(mut s: Settings, move read: Reread) -> Vec<Notice> {
+    if !s.reading.receive(read.ask, read.answer) || s.pending > 0 { return [] }
+    s.internet = s.stored_internet()
+    if s.internet == s.wanted { [.Withdraw(.InternetAccess)] } else { [] }
+}
+
+/// Une base absente ou illisible laisse l'état d'avant ; sans lecture encore, rien n'est à
+/// exporter ni à effacer.
+fn Settings.state(s: Settings) -> Option<tdj.SettingsState> {
+    if s.reading.answer() is .Some(.Settings { settings }) { .Some(settings) } else { .None }
+}
+
+/// Sans base encore, le réglage vaut sa valeur par défaut : actif.
+fn Settings.stored_internet(s: Settings) -> bool {
+    if s.state() is .Some(state) { state.internet_access } else { true }
+}
+
+/// Revenu aux Réglages par un autre chemin, l'écran n'a pas de fenêtre ouverte.
+pub fn Settings.enter(mut s: Settings) { s.cancel_wipe() }
+
+pub fn Settings.internet_access(s: Settings) -> bool { s.internet }
+
+pub fn Settings.set_internet_access(mut s: Settings, on: bool) -> Reaction {
+    if on == s.internet { return .{} }
+    s.internet = on
+    s.wanted = on
+    s.pending += 1
+    .{ notices: [.Withdraw(.InternetAccess)], order: .Some(.SetInternetAccess { on, ask: s.page() }) }
+}
+
+fn Settings.page(s: Settings) -> Ask { .{ query: .Settings, version: s.version } }
+
+/// Toutes les réponses arrivées, la base ne dit pas ce qui a été demandé en dernier : la
+/// demande n'a pas été écrite.
+pub fn Settings.internet_answered(mut s: Settings, move page: Reread) -> Vec<Notice> {
+    s.pending -= 1
+    // Une base illisible dit « actif », quand l'agent, lui, le tient pour coupé : l'écran
+    // n'assure pas que rien ne part.
+    let stored = if page.answer is .Some(.Settings { settings }) { settings.internet_access } else { true }
+    s.adopt(move page)
+    if s.pending > 0 { return [] }
+    s.internet = stored
+    if s.internet == s.wanted { return [] }
+    let text = if s.internet { s.texts.settings_internet_still_on() } else { s.texts.settings_internet_still_off() }
+    [.Show(.{ subject: .InternetAccess, text })]
+}
+
+fn Settings.adopt(mut s: Settings, move page: Reread) {
+    if page.answer is .Some(answer) { s.reading.adopt(page.ask, answer.clone()) }
+}
+
+pub fn Settings.dismissed(s: Settings) -> u32 { if s.state() is .Some(state) { state.dismissed } else { 0 } }
+
+/// « 3 programmes », ou « Aucun ».
+pub fn Texts.dismissed_count(t: Texts, count: u32) -> str {
+    if count == 0 { t.settings_dismissed_none() } else { t.dismissed_programs(count.to_u64()) }
+}
+
+pub fn Settings.can_export(s: Settings) -> bool { if s.state() is .Some(state) { state.has_export } else { false } }
+
+pub fn Settings.export_description(s: Settings) -> str {
+    if s.can_export() { s.texts.settings_export_use() } else { s.texts.settings_export_nothing() }
+}
+
+/// Le bouton enfoncé.
+pub fn Settings.exporting(s: Settings) -> Option<tdj.ExportFormat> { s.exporting }
+
+/// Vrai s'il faut ouvrir le sélecteur de dossier : un second clic pendant un export ne fait
+/// rien.
+pub fn Settings.start_export(mut s: Settings, format: tdj.ExportFormat) -> bool {
+    if !s.can_export() || s.exporting is .Some(_) { return false }
+    s.exporting = .Some(format)
+    true
+}
+
+/// Ce que le sélecteur de dossier du système a rendu.
+@derive(Eq, Show)
+pub enum Picked {
+    Folder(str)
+    /// Fermé sans choix : rien à dire.
+    Closed
+    /// Il n'a pas pu s'ouvrir, et aucun dossier ne le remplace.
+    NoPicker
+}
+
+pub fn Settings.picked(mut s: Settings, move picked: Picked) -> Reaction {
+    let .Some(format) = s.exporting else { return .{} }
+    match move picked {
+        .Folder(folder) => .{ order: .Some(.Export { format, folder }) }
+        .Closed => {
+            s.exporting = .None
+            .{}
+        }
+        .NoPicker => {
+            s.exporting = .None
+            .{ notices: [.Show(.{ subject: .Export, text: s.texts.settings_export_no_picker() })] }
+        }
+    }
+}
+
+pub fn Settings.exported(mut s: Settings, exported: Exported) -> Vec<Notice> {
+    s.exporting = .None
+    [.Show(.{ subject: .Export, text: s.texts.exported(exported) })]
+}
+
+pub fn Settings.wipe(s: Settings) -> Wipe { s.wipe }
+
+/// Un jeu ou un programme en base, et aucune demande en route.
+pub fn Settings.can_wipe(s: Settings) -> bool {
+    if s.state() is .Some(state) { state.has_data && s.wipe == .Idle } else { false }
+}
+
+pub fn Settings.wipe_description(s: Settings) -> Vec<str> {
+    if s.state() is .Some(state) && state.has_data {
+        [s.texts.settings_wipe_what(), s.texts.settings_wipe_kept()]
+    } else {
+        [s.texts.settings_wipe_nothing()]
+    }
+}
+
+/// « Tout effacer… » : ouvre la fenêtre de confirmation, la seule de l'app.
+pub fn Settings.ask_wipe(mut s: Settings) { if s.can_wipe() { s.wipe = .Asking } }
+
+pub fn Settings.cancel_wipe(mut s: Settings) { if s.wipe == .Asking { s.wipe = .Idle } }
+
+pub fn Settings.confirm_wipe(mut s: Settings) -> Option<Order> {
+    if s.wipe != .Asking { return .None }
+    s.wipe = .Sending
+    .Some(.WipeAll { ask: s.page() })
+}
+
+/// Effacé, le message remplace tout autre : ce qu'il disait ou défaisait n'existe plus.
+pub fn Settings.wiped(mut s: Settings, is_done: bool, move page: Reread) -> Vec<Notice> {
+    s.wipe = .Idle
+    s.adopt(move page)
+    if is_done {
+        [.Supersede { subject: .Wipe, text: s.texts.wipe_done() }]
+    } else {
+        [.Show(.{ subject: .Wipe, text: s.texts.wipe_refused() })]
+    }
+}
+
+/// « Temps de Jeu 0.3.0 », au pied de l'écran.
+pub fn Texts.app_version(t: Texts) -> str { "${t.app_name()} ${tdj.VERSION}" }
+
+/// « Installer la version X » de la barre d'onglets (FR-038) : l'agent lance l'installation
+/// et s'arrête ; la fenêtre se ferme, et la nouvelle version la rouvre.
+@derive(Copy, Eq, Show)
+pub enum UpdateInstall { Ready, Asked }
+
+/// `None` si la demande est déjà partie.
+pub fn UpdateInstall.ask(mut u: UpdateInstall) -> Option<Order> {
+    if u == .Asked { return .None }
+    u = .Asked
+    .Some(.InstallUpdate)
+}
+
+/// Ce que devient la fenêtre après la réponse de l'agent.
+@derive(Eq, Show)
+pub enum AfterUpdate {
+    Quit
+    Stay(Notice)
+}
+
+pub fn UpdateInstall.answered(mut u: UpdateInstall, is_done: bool, texts: Texts) -> AfterUpdate {
+    if is_done { return .Quit }
+    u = .Ready
+    .Stay(.Show(.{ subject: .Update, text: texts.update_refused() }))
+}

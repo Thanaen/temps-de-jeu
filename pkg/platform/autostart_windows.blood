@@ -1,0 +1,34 @@
+/// Le démarrage à l'ouverture de session sous Windows (FR-001) : une valeur de
+/// `HKCU\…\Run`. Une désactivation depuis le Gestionnaire des tâches ou les Paramètres se
+/// lit dans `StartupApproved\Run` ; l'app ne la défait jamais (FR-016).
+namespace tdj.platform
+
+struct WindowsAutostart {
+    /// Le nom de l'entrée, tel que le Gestionnaire des tâches l'affiche.
+    name: str = AUTOSTART_NAME
+    command: str
+    run_key: str = r"Software\Microsoft\Windows\CurrentVersion\Run"
+    approved_key: str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
+}
+
+/// N'écrit que `Run` : si l'utilisateur a désactivé l'entrée, elle le reste.
+fn WindowsAutostart.register(w: WindowsAutostart) needs { Win32 } fails { std.sys.IoError } {
+    if !(std.os.target() is .Windows) { fail std.sys.io_of(std.os.ENOSYS, w.name) }
+    registry_write(w.run_key, w.name, w.command)?
+}
+
+fn WindowsAutostart.state(w: WindowsAutostart) -> tdj.AutostartState needs { Win32 } {
+    if registry_text(w.run_key, w.name) is .None { return .NotRegistered }
+    if startup_approved(registry_bytes(w.approved_key, w.name) ?? []) { .Enabled } else { .DisabledByUser }
+}
+
+/// Retire l'entrée si elle lance cet exécutable, pas une autre copie de l'app, et rend
+/// l'état d'avant. Le choix de la personne (`StartupApproved`) reste : réinstallée, l'app
+/// le retrouve (FR-016).
+fn WindowsAutostart.unregister(w: WindowsAutostart) -> tdj.AutostartState needs { Win32 } fails { std.sys.IoError } {
+    if !(std.os.target() is .Windows) { return .NotRegistered }
+    if registry_text(w.run_key, w.name) != .Some(w.command.clone()) { return .NotRegistered }
+    let before = w.state()
+    registry_remove(w.run_key, w.name)?
+    before
+}

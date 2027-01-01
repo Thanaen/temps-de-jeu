@@ -1,0 +1,131 @@
+/// Ouvrir la base : schéma, durabilité, réglages (research.md R3, data-model.md).
+///
+/// L'agent est le seul processus qui l'ouvre :
+///
+/// ```blood
+/// provide { sql.sqlite.Open(path, tdj.store.options()), tdj.store.Ready } {
+///     let answer = tdj.store.read(.Library)?
+/// }
+/// ```
+namespace tdj.store
+
+/// La base vient d'une version plus récente de l'app : ne pas y toucher.
+@derive(Copy, Eq, Show)
+pub struct NewerSchema { pub version: i64 }
+
+/// Clé du réglage « Accès à Internet » dans `setting`.
+priv const INTERNET_ACCESS: str = "internet_access"
+
+/// Le schéma, une étape par version de `user_version`. Une étape publiée ne change plus.
+priv const MIGRATIONS: [str; 5] = [
+    M0001_INITIAL, M0002_COVER_TINT, M0003_SOURCE_UNKNOWN, M0004_SESSION_PURGE, M0005_FRIENDS,
+]
+
+/// L'écriture de l'étape 3 que bsqlite refuse (une sous-requête dans une sous-requête d'un
+/// `UPDATE`), et la même, à plat : la première source Steam du jeu, sinon la première GOG.
+priv const MARK_UNKNOWN: str = r"WHERE rowid IN (
+    SELECT (SELECT s.rowid FROM game_source s
+            WHERE s.game_id = md.game_id AND s.launcher IN ('steam', 'gog')
+            ORDER BY s.launcher = 'gog'
+            LIMIT 1)
+    FROM game_metadata md
+    WHERE md.status = 'unavailable'
+)"
+priv const MARK_UNKNOWN_FLAT: str = r"WHERE rowid IN (
+    SELECT MIN(rowid) FROM game_source
+    WHERE launcher = 'steam'
+      AND game_id IN (SELECT game_id FROM game_metadata WHERE status = 'unavailable')
+    GROUP BY game_id
+) OR rowid IN (
+    SELECT MIN(rowid) FROM game_source
+    WHERE launcher = 'gog'
+      AND game_id IN (SELECT game_id FROM game_metadata WHERE status = 'unavailable')
+      AND game_id NOT IN (SELECT game_id FROM game_source WHERE launcher = 'steam')
+    GROUP BY game_id
+)"
+
+/// La base est un fichier local que seule l'app écrit : la croire (`trusted`) évite de
+/// relire toutes ses pages à l'ouverture, 50 ms pour cinq ans de sessions.
+pub fn options() -> sql.sqlite.OpenOptions { .{ trusted: true, busy_ms: 5_000 } }
+
+/// La connexion, une fois la durabilité réglée et le schéma amené à la dernière version.
+///
+/// Une écriture ouvre toujours sa transaction (`sql.tx_write`) : c'est là que la
+/// durabilité est revérifiée.
+pub layer Ready: sql.Db needs { sql.Db, sql.sqlite.Sqlite } fails { sql.Error, NewerSchema } {
+    let _ready: () = prepare()?
+
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } {
+        if !(mode is .ReadOnly) { keep_durable()? }
+        sql.Db.begin(mode)?
+    }
+    ..
+}
+
+priv fn prepare() needs { sql.Db, sql.sqlite.Sqlite } fails { sql.Error, NewerSchema } {
+    keep_durable()?
+    let version = sql.sqlite.Sqlite.pragma_i64("user_version")?
+    if version > MIGRATIONS.len.to_i64() { fail NewerSchema { version } }
+    for i in version.to_u64()..MIGRATIONS.len {
+        let step = MIGRATIONS[i].replace(MARK_UNKNOWN, MARK_UNKNOWN_FLAT)
+        // `user_version` fait partie de la transaction : une étape interrompue reprend
+        // du début à l'ouverture suivante.
+        sql.exec_script("BEGIN IMMEDIATE;\n${step}\nPRAGMA user_version = ${i + 1};\nCOMMIT;")?
+    }
+}
+
+/// `synchronous = FULL` : `fsync` du journal à chaque commit, pour qu'une coupure de
+/// courant ne perde ni point de contrôle ni clôture (FR-007, #77). `fullfsync` : sous
+/// macOS, `fsync` ne vide pas le cache du disque, seul F_FULLFSYNC le fait.
+///
+/// La connexion que `sql.sqlite` rouvre seule après une erreur du disque revient à
+/// `NORMAL` : d'où la vérification avant chaque écriture.
+priv fn keep_durable() needs { sql.sqlite.Sqlite } fails { sql.Error } {
+    if sql.sqlite.Sqlite.pragma_i64("synchronous")? == 2 && sql.sqlite.Sqlite.pragma_i64("fullfsync")? == 1 { return }
+    sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+    sql.sqlite.Sqlite.pragma_exec("fullfsync = ON")?
+}
+
+/// Réglage « Accès à Internet » (FR-036) : actif tant qu'il n'a pas été coupé.
+pub fn internet_access() -> bool needs { sql.Db } fails { sql.Error } {
+    let value: Option<str> = sql"SELECT value FROM setting WHERE key = $INTERNET_ACCESS".scalar_opt()?
+    value != .Some("0")
+}
+
+pub fn set_internet_access(on: bool) needs { sql.Db } fails { sql.Error } {
+    let value = if on { "1" } else { "0" }
+    let _ = sql.tx_write { tx =>
+        tx.exec(sql"""
+            INSERT INTO setting (key, value) VALUES ($INTERNET_ACCESS, $value)
+            ON CONFLICT (key) DO UPDATE SET value = excluded.value
+        """)?
+    }?
+}
+
+/// La valeur d'une clé d'`app_state`, l'état interne de l'agent.
+pub fn app_state(key: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT value FROM app_state WHERE key = $key".scalar_opt()?
+}
+
+pub fn set_app_state(key: str, value: str) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write { tx => provide { sql.InTx(tx.id()) } { put_app_state(key, value)? } }?
+}
+
+/// `set_app_state`, dans la transaction en cours.
+priv fn put_app_state(key: str, value: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"""
+        INSERT INTO app_state (key, value) VALUES ($key, $value)
+        ON CONFLICT (key) DO UPDATE SET value = excluded.value
+    """.exec()?
+}
+
+/// Nombre de lignes écrites depuis l'ouverture : ce qui bouge entre deux appels dit qu'une
+/// écriture a eu lieu.
+pub fn total_changes() -> i64 needs { sql.Db } fails { sql.Error } { sql"SELECT total_changes()".scalar()? }
+
+/// À appeler au démarrage de l'agent : clôt les sessions restées ouvertes (FR-007), puis
+/// purge les échéances passées pendant l'arrêt.
+pub fn on_agent_start(now: tdj.Timestamp) -> PurgeReport needs { sql.Db } fails { sql.Error } {
+    close_open_sessions()?
+    purge_expired(now)?
+}

@@ -1,0 +1,39 @@
+/// Les catalogues du système, réunis.
+namespace tdj.launchers
+
+test "installed games of every launcher of this system, absent ones aside" {
+    provide { TestMachine } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let home = dir.path()
+        let config = tdj.join_path(home, "config")
+        copy_fixture("heroic/gog_store/installed.json", tdj.join_path(config, "heroic/gog_store/installed.json"))?
+        copy_fixture("epic/1A2B3C4D5E6F.item", tdj.join_path(home, "Epic/EpicGamesLauncher/Data/Manifests/brume.item"))?
+        let vars = std.sys.EnvMap.from([
+            ("HOME", home.clone()),
+            ("USERPROFILE", home.clone()),
+            ("APPDATA", config.clone()),
+            ("XDG_CONFIG_HOME", config),
+            ("ProgramData", home),
+        ])?
+        provide { std.sys.Env.Fixed(vars), RegFile(reg_keys(fixture("gog/games.reg")?)) } {
+            // Steam se cherche aussi dans `Program Files`, donc sur la machine du test.
+            let launchers = [launcher for launcher in system_launchers() if launcher != .Steam && !(games_of(launcher) ?? []).is_empty()]
+            match std.os.target() {
+                .Windows => {
+                    assert launchers == [.Heroic, .Epic, .Gog]
+                    assert is_not_installed(try games_of(.Ubisoft))
+                    assert is_not_installed(try playtime_of(.Gog))
+                }
+                .Linux | .Wasm => {
+                    assert launchers == [.Heroic]
+                    assert is_not_installed(try games_of(.Lutris))
+                }
+                // Heroic n'y range pas sa configuration dans `XDG_CONFIG_HOME`.
+                .MacOs => assert launchers.is_empty()
+            }
+            // Un launcher dont seuls les serveurs savent le temps n'en a pas, sans erreur.
+            assert playtime_of(.Ubisoft)?.is_empty()
+        }
+    }
+}

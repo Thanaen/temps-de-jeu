@@ -1,0 +1,35 @@
+/// Les numéros de version de l'app et des paquets.
+namespace tdj.update
+
+/// `majeur.mineur.correctif`. L'ordre est celui des champs : une version publiée passe
+/// après une pré-version de même numéro.
+@derive(Copy, Eq, Ord, Show)
+pub struct Version {
+    pub major: u64
+    pub minor: u64
+    pub patch: u64
+    pub released: bool
+}
+
+/// Les nombres manquants valent zéro. Des métadonnées (`+abc`) ne comptent pas.
+pub fn Version.parse(text: str) -> Option<Version> {
+    let precise = std.text.split(text, "+")[0]
+    let halves = std.text.splitn(precise, "-", 2)
+    let parts = std.text.split(halves[0], ".")
+    if parts.len() > 3 { return .None }
+    let numbers: [u64; 3] = [0; 3]
+    for at in 0..parts.len() {
+        let .Some(number) = (try std.num.parse_u64(parts[at])).ok() else { return .None }
+        numbers[at] = number
+    }
+    .Some(Version { major: numbers[0], minor: numbers[1], patch: numbers[2], released: halves.len() == 1 })
+}
+
+/// Le numéro d'une étiquette publiée (`v1.2.0` donne `1.2.0`), si elle est plus récente
+/// que `current`. Une étiquette illisible ou de pré-version ne l'est jamais.
+pub fn newer(current: str, tag: str) -> Option<str> {
+    let text = if tag.starts_with("v") { tag[1..].clone() } else { tag.clone() }
+    let .Some(theirs) = Version.parse(text) else { return .None }
+    let .Some(ours) = Version.parse(current) else { return .None }
+    if theirs.released && theirs > ours { .Some(text) } else { .None }
+}

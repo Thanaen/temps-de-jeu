@@ -1,0 +1,83 @@
+/// Ce que le socket Unix ajoute aux tests communs de `ipc_tests.blood` : son fichier, son
+/// verrou et leurs droits.
+namespace tdj.platform
+
+@target(os: "linux", os: "macos")
+test "only the account can reach the socket" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let endpoint = scratch_endpoint(dir.path(), "rights")
+        let server = Server.bind(endpoint)?
+        defer server.close()
+        for (entry, mode) in [("${dir.path()}/run", 0o700u16), (endpoint.name.clone(), 0o600), ("${endpoint.name}.lock", 0o600)] {
+            assert std.sys.Fs.stat(entry)?.mode & 0o777 == mode
+        }
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "a stale socket file is replaced" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let endpoint = scratch_endpoint(dir.path(), "stale")
+        std.sys.Fs.make_dir_all("${dir.path()}/run")?
+        // Un arrêt brutal laisse le fichier, sans personne derrière.
+        let left = std.sys.Unix.listen(endpoint.name, 1)?
+        std.sys.Net.close(move left)?
+        assert std.sys.Fs.exists(endpoint.name)?
+
+        let server = Server.bind(endpoint)?
+        defer server.close()
+        connect(endpoint)?.close()
+        assert drop_connection(server.accept(2_000)?)
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "a released server leaves no socket file" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let endpoint = scratch_endpoint(dir.path(), "released")
+        Server.bind(endpoint)?.close()
+        assert !std.sys.Fs.exists(endpoint.name)?
+    }
+}
+
+/// Se lie, et garde la place jusqu'à ce que tous aient essayé.
+fn take_place(endpoint: Endpoint, tried: std.sync.Atomic<u64>, all: u64) -> bool needs { Ipc } {
+    let server = Server.bind(endpoint) catch {
+        BindError.AlreadyHeld | BindError.Io(_) => {
+            let _ = tried.fetch_add(1, .SeqCst)
+            return false
+        }
+    }
+    let _ = tried.fetch_add(1, .SeqCst)
+    while tried.load(.SeqCst) < all { std.sys.Clock.sleep(std.time.millis(1)) }
+    server.close()
+    true
+}
+
+@target(os: "linux", os: "macos")
+test "simultaneous starts over a stale file keep one agent" {
+    provide { Native, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        std.sys.Fs.make_dir_all("${dir.path()}/run")?
+        for round in 0..20 {
+            let endpoint = scratch_endpoint(dir.path(), "race-$round")
+            let left = std.sys.Unix.listen(endpoint.name, 1)?
+            std.sys.Net.close(move left)?
+            let tried: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+            scope {
+                let one = fork { take_place(endpoint, tried, 3) }
+                let two = fork { take_place(endpoint, tried, 3) }
+                let three = fork { take_place(endpoint, tried, 3) }
+                let held = [one.join_ok(), two.join_ok(), three.join_ok()]
+                assert [won for won in held if won].len() == 1
+            }
+        }
+    }
+}

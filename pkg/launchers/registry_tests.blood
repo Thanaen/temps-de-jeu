@@ -1,0 +1,12 @@
+namespace tdj.launchers
+
+test "the machine registry reads keys and values" {
+    if !(std.os.target() is .Windows) { return }
+    let path = r"SOFTWARE\Microsoft\Windows\CurrentVersion"
+    provide { RegistrySys, Registry.Live } {
+        assert Registry.string(.LocalMachine, path, "ProgramFilesDir").is_some()
+        assert Registry.subkeys(.LocalMachine, path).any({ key => std.text.eq_ignore_ascii_case(key, "Uninstall") })
+        assert Registry.string(.LocalMachine, path, "Absente").is_none()
+        assert Registry.subkeys(.CurrentUser, r"Software\Absente").is_empty()
+    }
+}

@@ -1,0 +1,176 @@
+/// Catalogue Lutris (research.md R7), sous Linux : la base SQLite `pga.db` de Lutris,
+/// table `games`. Un jeu installé (`installed = 1`) a son dossier (`directory`) ; son
+/// exécutable n'est pas dans la base mais dans sa configuration,
+/// `games/<configpath>.yml` (clé `exe` de la section `game`), absolu ou relatif au
+/// dossier. Le temps déjà joué (`playtime`) est compté en heures.
+///
+/// Un jeu Windows ne déclare que son exécutable : son dossier est un préfixe Wine, que
+/// partagent un launcher installé par Lutris et ses jeux, et le dossier du launcher
+/// contient souvent ces jeux (Ubisoft Connect, Steam pour Windows). Un exécutable ou un
+/// dossier que deux jeux déclarent (les jeux importés d'un launcher reprennent sa
+/// configuration) n'est à aucun. Les jeux que Lutris lance par Steam (`runner = 'steam'`)
+/// restent à Steam.
+namespace tdj.launchers
+
+/// Une installation de Lutris : sa base, et les dossiers où chercher la configuration des
+/// jeux.
+struct LutrisInstall { database: str, game_configs: Vec<str> }
+
+/// Lutris, lu depuis une ou plusieurs installations.
+struct Lutris { installs: Vec<LutrisInstall> }
+
+/// Lutris installé par le système, puis par Flatpak. La configuration des jeux est dans
+/// `~/.config/lutris/games`, ou dans le dossier de données quand Lutris n'a pas de dossier
+/// de configuration.
+fn Lutris.system() -> Lutris needs { std.sys.Env } {
+    let installs: Vec<LutrisInstall> = []
+    if data_dir() is .Some(data) { installs.push(lutris_install(config_dir(), data)) }
+    if std.sys.home_dir() is .Some(home) {
+        let flatpak = tdj.join_path(home, ".var/app/net.lutris.Lutris")
+        installs.push(lutris_install(.Some(tdj.join_path(flatpak, "config")), tdj.join_path(flatpak, "data")))
+    }
+    Lutris { installs }
+}
+
+priv fn lutris_install(config: Option<str>, data: str) -> LutrisInstall {
+    let game_configs: Vec<str> = []
+    if config is .Some(dir) { game_configs.push(tdj.join_path(dir, "lutris/games")) }
+    game_configs.push(tdj.join_path(data, "lutris/games"))
+    LutrisInstall { database: tdj.join_path(data, "lutris/pga.db"), game_configs }
+}
+
+fn Lutris.installed_games(lutris: Lutris) -> Vec<tdj.InstalledGame> needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { CatalogError } {
+    // Une installation illisible ne cache pas les jeux de l'autre.
+    let rows = lutris.rows()?
+    let games = rows.games
+    let shared_executables = claimed_twice(games, { game => game.executables })
+    let shared_dirs = claimed_twice(games, { game => game.install_dirs })
+    for game in mut games {
+        game.executables.retain { path => !shared_executables.contains(path) }
+        game.install_dirs.retain { path => !shared_dirs.contains(path) }
+    }
+    games.retain { game => !game.executables.is_empty() || !game.install_dirs.is_empty() }
+    if games.is_empty() { fail rows.unread ?? .NotInstalled }
+    games
+}
+
+/// L'import n'a lieu qu'une fois : une installation illisible le fait attendre, plutôt que
+/// d'y perdre son temps.
+fn Lutris.prior_playtime(lutris: Lutris) -> Vec<tdj.PriorPlaytime> needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { CatalogError } {
+    let rows = lutris.rows()?
+    if rows.unread is .Some(error) { fail error.clone() }
+    rows.times
+}
+
+/// La jaquette que Lutris a déjà téléchargée pour le jeu `slug` : son dossier `coverart`,
+/// à côté de la base, la nomme `<slug>.jpg` (ou `.png`). Rien pour un identifiant qui
+/// sortirait de ce dossier.
+fn Lutris.cover(lutris: Lutris, slug: str) -> Option<str> needs { std.sys.Fs } {
+    if slug.is_empty() || slug.starts_with(".") || slug.contains("/") || slug.contains("\\") { return .None }
+    for install in lutris.installs {
+        let .Some(folder) = std.path.parent_view_in(std.path.host_flavor(), install.database) else { continue }
+        for extension in ["jpg", "png"] {
+            let path = tdj.join_path(tdj.join_path(folder, "coverart"), "$slug.$extension")
+            if is_file(path) { return .Some(path) }
+        }
+    }
+    .None
+}
+
+priv struct LutrisRows {
+    games: Vec<tdj.InstalledGame>
+    times: Vec<tdj.PriorPlaytime>
+    /// L'erreur d'une installation illisible, quand une autre a des jeux.
+    unread: Option<CatalogError>
+}
+
+/// Les jeux de chaque installation qui existe, la première d'abord ; un jeu (`slug`) déjà
+/// vu dans une installation précédente est sauté.
+priv fn Lutris.rows(lutris: Lutris) -> LutrisRows needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { CatalogError } {
+    let found = LutrisRows { games: [], times: [], unread: .None }
+    let seen: Set<str> = []
+    for install in lutris.installs {
+        if !is_file(install.database) { continue }
+        match move try query_copy(install.database, LUTRIS_GAMES) {
+            .Ok(rows) => found.add(install, rows, mut seen)
+            .Err(error) => { found.unread = .Some(error) }
+        }
+    }
+    if found.games.is_empty() { fail found.unread ?? .NotInstalled }
+    found
+}
+
+priv const LUTRIS_GAMES: str = """
+    SELECT COALESCE(NULLIF(TRIM(slug), ''), CAST(id AS TEXT)), TRIM(name), COALESCE(runner, ''), directory, configpath, playtime
+    FROM games
+    WHERE installed = 1 AND TRIM(COALESCE(name, '')) != '' AND COALESCE(runner, '') != 'steam'
+    ORDER BY id
+    """
+
+/// Une ligne d'un type inattendu ne cache pas les autres jeux, et un temps illisible
+/// n'empêche pas de reconnaître le jeu.
+priv fn LutrisRows.add(mut found: LutrisRows, install: LutrisInstall, rows: bsqlite.RowSet, mut seen: Set<str>) needs { std.sys.Env, std.sys.Fs } {
+    let slugs: Vec<str> = []
+    for i in 0..rows.rows.len() {
+        let .Some(slug) = text_cell(rows, i, 0) else { continue }
+        let .Some(name) = text_cell(rows, i, 1) else { continue }
+        let .Some(runner) = text_cell(rows, i, 2) else { continue }
+        slugs.push(slug.clone())
+        if seen.contains(slug) { continue }
+        if known_ms(number_cell(rows, i, 5) ?? 0.0, 3_600_000.0) is .Some(total_ms) {
+            found.times.push(tdj.PriorPlaytime { launcher: .Lutris, external_id: slug.clone(), total_ms })
+        }
+        let directory: Option<str> = installer_path(text_cell(rows, i, 3) ?? "").map { move path => expand_home(path) }
+        let executable = lutris_executable(install, directory, text_cell(rows, i, 4) ?? "")
+        found.games.push(tdj.InstalledGame {
+            launcher: .Lutris
+            external_id: slug
+            name
+            install_dirs: if runner == "wine" { [] } else { just(directory) }
+            executables: just(executable)
+        })
+    }
+    for slug in slugs { let _ = seen.insert(slug.clone()) }
+}
+
+priv fn lutris_executable(install: LutrisInstall, directory: Option<str>, config: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let exe = expand_home(configured_exe(install, config.trim())?.trim())
+    let path = if directory is .Some(dir) { executable_in(dir, exe)? } else { absolute_executable(exe)? }
+    if is_generic_runner(path) { .None } else { .Some(path) }
+}
+
+/// `exe` de la section `game` de `games/<config>.yml`, dans le premier dossier de
+/// configuration qui a ce fichier.
+priv fn configured_exe(install: LutrisInstall, config: str) -> Option<str> needs { std.sys.Fs } {
+    if config.is_empty() || config.contains("/") || config.contains("\\") { return .None }
+    for dir in install.game_configs {
+        let .Some(bytes) = read_file(tdj.join_path(dir, "$config.yml")) else { continue }
+        if game_exe(bytes) is .Some(exe) && !exe.trim_view().is_empty() { return .Some(exe) }
+    }
+    .None
+}
+
+fn game_exe(text: [u8]) -> Option<str> {
+    let doc: yaml.Doc = (try yaml.Doc.parse(std.text.from_utf8_lossy(text))).ok()?
+    let game = doc.get(doc.root_id()?, "game")?
+    doc.as_str(doc.get(game, "exe")?)
+}
+
+/// `~` en tête de chemin, comme Lutris le développe.
+priv fn expand_home(path: str) -> str needs { std.sys.Env } {
+    if path != "~" && !path.starts_with("~/") { return path.clone() }
+    let .Some(home) = std.sys.home_dir() else { return path.clone() }
+    if path == "~" { home } else { tdj.join_path(home, path[2..].clone()) }
+}
+
+/// Les chemins que `declared` rend pour plus d'un jeu.
+priv fn claimed_twice(games: [tdj.InstalledGame], declared: tdj.InstalledGame -> [str]) -> Set<str> {
+    let once: Set<str> = []
+    let twice: Set<str> = []
+    for game in games {
+        for path in declared(game) {
+            if !once.insert(path.clone()) { let _ = twice.insert(path.clone()) }
+        }
+    }
+    twice
+}

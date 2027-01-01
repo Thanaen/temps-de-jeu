@@ -1,0 +1,256 @@
+/// Catalogue Heroic Games Launcher (research.md R7), sur les trois OS. Heroic installe des
+/// jeux Epic (par Legendary), GOG, et des jeux ajoutés à la main ; ses fichiers sont dans
+/// son dossier de configuration :
+///
+/// - Epic : `legendaryConfig/legendary/installed.json`, un objet par `app_name` ;
+/// - GOG : `gog_store/installed.json`, les noms venant de `store_cache/gog_library.json`,
+///   à défaut du dossier ;
+/// - ajoutés à la main : `sideload_apps/library.json`. Heroic leur donne pour dossier celui
+///   de l'exécutable, souvent `/usr/bin` ou `/Applications` : seul l'exécutable (ou le
+///   paquet `.app`) est déclaré, s'il n'en lance pas un autre (`flatpak`, un shell). Un jeu
+///   de navigateur n'en a pas et n'est pas rendu.
+///
+/// Le temps déjà joué est dans `store/timestamp.json`, en minutes (`totalPlayed`) par
+/// `app_name`, pour tous les jeux que Heroic a lancés : seul celui des jeux rendus ici est
+/// importé.
+namespace tdj.launchers
+
+/// Heroic, lu depuis un ou plusieurs dossiers de configuration.
+struct Heroic { roots: Vec<str> }
+
+/// Le dossier de configuration de Heroic sur ce système, et celui de sa version Flatpak
+/// sous Linux.
+fn Heroic.system() -> Heroic needs { std.sys.Env } {
+    let roots: Vec<str> = []
+    if config_dir() is .Some(config) { roots.push(tdj.join_path(config, "heroic")) }
+    if std.os.target() is .Linux && std.sys.home_dir() is .Some(home) {
+        roots.push(tdj.join_path(home, ".var/app/com.heroicgameslauncher.hgl/config/heroic"))
+    }
+    Heroic { roots }
+}
+
+fn Heroic.installed_games(heroic: Heroic) -> Vec<tdj.InstalledGame> needs { std.sys.Fs } fails { CatalogError } {
+    let games: Vec<tdj.InstalledGame> = []
+    for folder in move heroic.folders() { games.append_move(folder.games) }
+    some_games(games)?
+}
+
+fn Heroic.prior_playtime(heroic: Heroic) -> Vec<tdj.PriorPlaytime> needs { std.sys.Fs } fails { CatalogError } {
+    let folders = heroic.folders()
+    if folders.all({ folder => folder.games.is_empty() }) { fail .NotInstalled }
+    let times: Vec<tdj.PriorPlaytime> = []
+    for folder in folders {
+        let played = heroic_played(folder.root)
+        for game in folder.games {
+            let .Some(entry) = played.get_view(game.external_id) else { continue }
+            let .Some(total_ms) = known_ms(entry.total_played ?? 0.0, 60_000.0) else { continue }
+            times.push(tdj.PriorPlaytime { launcher: .Heroic, external_id: game.external_id.clone(), total_ms })
+        }
+    }
+    times
+}
+
+/// Les bibliothèques de Heroic, la clé de leur liste de jeux, et ce que sa grille ajoute à
+/// l'adresse d'une jaquette.
+priv struct HeroicLibrary { file: str, list: str, grid: str }
+
+priv const HEROIC_LIBRARIES: [HeroicLibrary; 3] = [
+    HeroicLibrary { file: "store_cache/legendary_library.json", list: "library", grid: "?h=400&resize=1&w=300" },
+    HeroicLibrary { file: "store_cache/gog_library.json", list: "games", grid: "" },
+    HeroicLibrary { file: "sideload_apps/library.json", list: "games", grid: "" },
+]
+
+/// La jaquette que Heroic a déjà en cache pour le jeu `app_name`, dans le premier dossier
+/// qui en a une. Sa grille montre l'image `art_square` de ses bibliothèques, qu'il garde
+/// dans `images-cache` sous l'empreinte SHA-256 de cette adresse, en hexadécimal et sans
+/// extension.
+fn Heroic.cover(heroic: Heroic, app_name: str) -> Option<str> needs { std.sys.Fs } {
+    for root in heroic.roots {
+        for library in HEROIC_LIBRARIES {
+            for game in listed_games(tdj.join_path(root, library.file), library.list) {
+                if game.app_name != app_name { continue }
+                let .Some(art) = game.art_square else { break }
+                if !art.starts_with("http") { break }
+                let digest = std.crypto.sha256("$art${library.grid}")
+                let path = tdj.join_path(tdj.join_path(root, "images-cache"), std.enc.hex_str(digest))
+                if is_file(path) { return .Some(path) }
+                break
+            }
+        }
+    }
+    .None
+}
+
+/// Un dossier de Heroic et les jeux qu'il est le premier à déclarer.
+priv struct HeroicFolder { root: str, games: Vec<tdj.InstalledGame> }
+
+priv fn Heroic.folders(heroic: Heroic) -> Vec<HeroicFolder> needs { std.sys.Fs } {
+    let folders: Vec<HeroicFolder> = []
+    let seen: Set<str> = []
+    for root in heroic.roots {
+        let games = legendary_games(root)
+        games.append_move(heroic_gog_games(root))
+        games.append_move(sideloaded_games(root))
+        games.retain { game => seen.insert(game.external_id.clone()) }
+        folders.push(HeroicFolder { root: root.clone(), games })
+    }
+    folders
+}
+
+/// Un jeu installé par Legendary ou par GOG.
+@derive(std.Json)
+priv struct HeroicInstalled {
+    @std.Json(alias: "appName")
+    app_name: str
+    title: Option<str>
+    install_path: str
+    executable: str = ""
+    is_dlc: bool = false
+}
+
+/// Nommé par son titre, à défaut par `library`, à défaut par son dossier.
+priv fn HeroicInstalled.game(entry: HeroicInstalled, library: Map<str, str>) -> Option<tdj.InstalledGame> {
+    if entry.is_dlc || entry.app_name.trim_view().is_empty() { return .None }
+    let install = installer_path(entry.install_path)?
+    let name = first_name([entry.title.clone(), library.lookup(entry.app_name), file_name(install)])?
+    let executable = executable_in(install, entry.executable)
+    .Some(tdj.InstalledGame {
+        launcher: .Heroic
+        external_id: entry.app_name.clone()
+        name
+        install_dirs: [install]
+        executables: just(executable)
+    })
+}
+
+priv fn legendary_games(root: str) -> Vec<tdj.InstalledGame> needs { std.sys.Fs } {
+    let .Some(bytes) = read_file(tdj.join_path(root, "legendaryConfig/legendary/installed.json")) else { return [] }
+    let installed = json_entries<HeroicInstalled>(std.json.Cursor.new(bytes)) ?? []
+    [game for entry in installed if entry.game([]) is .Some(game)]
+}
+
+priv fn heroic_gog_games(root: str) -> Vec<tdj.InstalledGame> needs { std.sys.Fs } {
+    let installed = json_list<HeroicInstalled>(tdj.join_path(root, "gog_store/installed.json"), "installed")
+    // La bibliothèque compte aussi les jeux non installés : rien à y chercher sans jeu
+    // installé.
+    if installed.is_empty() { return [] }
+    let titles: Map<str, str> = []
+    for game in listed_games(tdj.join_path(root, "store_cache/gog_library.json"), "games") {
+        if game.title is .Some(title) { titles.insert(game.app_name.clone(), title.clone()) }
+    }
+    [game for entry in installed if entry.game(titles) is .Some(game)]
+}
+
+@derive(std.Json)
+priv struct Sideloaded {
+    app_name: str
+    title: str = ""
+    install: SideloadedInstall = SideloadedInstall { executable: .None }
+    is_installed: bool = true
+}
+
+@derive(std.Json)
+priv struct SideloadedInstall { executable: Option<str> }
+
+priv fn sideloaded_games(root: str) -> Vec<tdj.InstalledGame> needs { std.sys.Fs } {
+    let entries = json_list<Sideloaded>(tdj.join_path(root, "sideload_apps/library.json"), "games")
+    [game for entry in entries if entry.game() is .Some(game)]
+}
+
+priv fn Sideloaded.game(entry: Sideloaded) -> Option<tdj.InstalledGame> {
+    let name = entry.title.trim()
+    if !entry.is_installed || name.is_empty() { return .None }
+    let executable = absolute_executable(entry.install.executable ?? "")?
+    if is_generic_runner(executable) { return .None }
+    // Sous macOS, Heroic garde le paquet `.app`, qui est un dossier.
+    let bundle = has_extension(executable, "app")
+    .Some(tdj.InstalledGame {
+        launcher: .Heroic
+        external_id: entry.app_name.clone()
+        name
+        install_dirs: if bundle { [executable.clone()] } else { [] }
+        executables: if bundle { [] } else { [executable] }
+    })
+}
+
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct HeroicPlayed { total_played: Option<f64> }
+
+priv fn heroic_played(root: str) -> Map<str, HeroicPlayed> needs { std.sys.Fs } {
+    let bytes = read_file(tdj.join_path(root, "store/timestamp.json")) ?? []
+    std.json.decode_bytes<Map<str, HeroicPlayed>>(bytes) ?? []
+}
+
+/// Un jeu d'une bibliothèque, réduit aux champs lus ici.
+priv struct Listed { app_name: str, title: Option<str>, art_square: Option<str> }
+
+/// Les jeux de la liste `key` du fichier `path` ; aucun si le fichier manque ou est abîmé.
+///
+/// Les bibliothèques gardent la page de boutique de chaque jeu possédé, installé ou non :
+/// plusieurs Mio pour une grande bibliothèque, relus à chaque relecture des catalogues.
+/// Seuls les champs voulus sont construits, le reste n'est que survolé
+/// (docs/perf/catalogues.md).
+priv fn listed_games(path: str, key: str) -> Vec<Listed> needs { std.sys.Fs } {
+    let .Some(bytes) = read_file(path) else { return [] }
+    try { json_children(json_field(bytes, key)?, { entry => listed(entry) })? } catch { std.json.Bad { .. } => [] }
+}
+
+/// Rien quand l'entrée n'est pas un objet ou n'a pas d'identifiant ; un champ d'un autre
+/// type que texte se lit comme absent.
+priv fn listed(entry: std.json.Cursor) -> Option<Listed> {
+    let fields = entry
+    let app_name: Option<str> = .None
+    let title: Option<str> = .None
+    let art_square: Option<str> = .None
+    while (fields.next_field() ?? .None) is .Some(field) {
+        if field.key_eq("app_name") {
+            app_name = json_text(field.value)
+        } else if field.key_eq("title") {
+            title = json_text(field.value)
+        } else if field.key_eq("art_square") {
+            art_square = json_text(field.value)
+        }
+    }
+    if app_name is .Some(name) { .Some(Listed { app_name: name, title, art_square }) } else { .None }
+}
+
+priv fn json_text(value: std.json.Cursor) -> Option<str> { (try value.as_str()).ok() }
+
+/// Les entrées de la liste `key` du fichier JSON `path` ; absent, vide (`null`) ou abîmé,
+/// il ne dit rien, comme pour Heroic.
+priv fn json_list<T: std.Json>(path: str, key: str) -> Vec<T> needs { std.sys.Fs } {
+    let .Some(bytes) = read_file(path) else { return [] }
+    try { json_entries<T>(json_field(bytes, key)?)? } catch { std.json.Bad { .. } => [] }
+}
+
+/// Les entrées lisibles d'un objet ou d'un tableau JSON : une entrée abîmée ne cache pas les
+/// autres.
+priv fn json_entries<T: std.Json>(list: std.json.Cursor) -> Vec<T> fails { std.json.Bad } {
+    json_children(list, { entry => (try entry.decode<T>()).ok() })?
+}
+
+/// Ce que `read` tire de chaque valeur d'un objet ou d'un tableau JSON ; une autre valeur n'en
+/// a pas.
+priv fn json_children<T>(list: std.json.Cursor, read: std.json.Cursor -> Option<T>) -> Vec<T> fails { std.json.Bad } {
+    let found: Vec<T> = []
+    let rest = list
+    match list.kind()? {
+        .Array => while rest.next_elem()? is .Some(child) {
+            if read(child) is .Some(item) { found.push(item) }
+        }
+        .Object => while rest.next_field()? is .Some(field) {
+            if read(field.value) is .Some(item) { found.push(item) }
+        }
+        _ => ()
+    }
+    found
+}
+
+/// La valeur `key` d'un document lu jusqu'au bout : abîmé après elle, il ne la rend pas.
+priv fn json_field(bytes: [u8], key: str) -> std.json.Cursor fails { std.json.Bad } {
+    let document = std.json.Cursor.new(bytes)
+    let found = document.field(key)?
+    while document.next_field()?.is_some() {}
+    found
+}

@@ -1,0 +1,19 @@
+/// Le build perso du mainteneur (docs/perso.md) : sa mise à jour, ses envois et ses retours.
+/// Seul `app/perso` en dépend ; l'app publique ne lie aucune de ses lignes (FR-030).
+Package {
+    name: "tdj.perso"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "tdj" }
+        Dep { name: "tdj.store", caps: [.Clock, .Fs, .Random, .Stdio] }
+        Dep { name: "tdj.platform", caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler], allow_ffi: true }
+        Dep { name: "tdj.agent", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "tdj.net", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "tdj.perso_net", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "toml", source: .Blood }
+        Dep { name: "zip", source: .Blood }
+    ]
+    // Aucun symbole à soi : `Extras` relance l'app par `tdj.platform`.
+    ffi: Ffi { symbols: [] }
+}

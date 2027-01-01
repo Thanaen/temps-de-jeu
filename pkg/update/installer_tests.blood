@@ -1,0 +1,59 @@
+namespace tdj.update
+
+priv const DAY_MS: i64 = 24 * 60 * 60 * 1000
+
+test "a new release is downloaded once" {
+    let installer = Installer.new(.None)
+    assert !installer.wants(.None, true, 0)
+    assert installer.wants(.Some("0.2.0"), true, 0)
+    assert !installer.wants(.Some("0.2.0"), true, 0)
+    assert !installer.ready("0.2.0")
+    assert installer.arrived(.Ok(.Some("0.2.0")))
+    assert installer.ready("0.2.0")
+    // Le paquet posé n'est pas celui d'une autre version annoncée.
+    assert !installer.ready("0.3.0")
+    assert !installer.wants(.Some("0.2.0"), true, 2 * DAY_MS)
+    // Une version sortie depuis remplace celle qui attend.
+    assert installer.wants(.Some("0.3.0"), true, 0)
+    assert !installer.ready("0.2.0")
+}
+
+test "a version downloaded before the agent started is ready" {
+    let installer = Installer.new(.Some("0.2.0"))
+    assert installer.ready("0.2.0")
+    assert !installer.wants(.Some("0.2.0"), true, 0)
+}
+
+test "a failed download waits a day" {
+    let installer = Installer.new(.None)
+    assert installer.wants(.Some("0.2.0"), true, 0)
+    assert !installer.arrived(.Err(.Request { detail: "hors ligne" }))
+    assert !installer.wants(.Some("0.2.0"), true, DAY_MS / 2)
+    assert installer.wants(.Some("0.2.0"), true, DAY_MS)
+    assert !installer.ready("0.2.0")
+}
+
+// FR-036.
+test "internet access off downloads nothing" {
+    let installer = Installer.new(.None)
+    assert !installer.wants(.Some("0.2.0"), false, 0)
+    assert installer.wants(.Some("0.2.0"), true, 0)
+}
+
+test "a download cut by the user resumes with internet access" {
+    let installer = Installer.new(.None)
+    assert installer.wants(.Some("0.2.0"), true, 0)
+    assert !installer.arrived(.Err(.Cut))
+    assert !installer.wants(.Some("0.2.0"), false, 0)
+    assert installer.wants(.Some("0.2.0"), true, 0)
+}
+
+test "the app must stay unused for a minute" {
+    let installer = Installer.new(.None)
+    assert !installer.quiet(true, 0)
+    assert !installer.quiet(true, 30_000)
+    // Une fenêtre ouverte ou une partie : le compte repart de zéro.
+    assert !installer.quiet(false, 60_000)
+    assert !installer.quiet(true, 60_000)
+    assert installer.quiet(true, 120_000)
+}

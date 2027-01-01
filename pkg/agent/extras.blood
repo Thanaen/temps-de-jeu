@@ -1,0 +1,40 @@
+/// Ce que l'exécutable du mainteneur ajoute à l'agent (docs/perso.md) : l'app publique
+/// fournit `Extras.None`, et seul `app/perso` lie le code qui fait ces travaux (FR-030).
+namespace tdj.agent
+
+/// Un travail à faire à part.
+@derive(Copy, Eq, Show)
+pub enum ExtraWork {
+    Plain
+    /// Avec une copie de la base, sans l'identité des amis.
+    WithDatabase
+}
+
+pub shareable service Extras {
+    /// Combien de temps attendre la place d'instance unique : l'agent d'avant se remplace.
+    fn bind_patience_ms() -> i64
+    /// Relever les amis de la partie en cours (specs/002-amis-de-jeu).
+    fn follows_friends() -> bool
+    /// L'agent tient la place d'instance unique, et va suivre.
+    fn started()
+    /// À chaque sondage : le travail à lancer. Aucun tant que le précédent n'a pas fini.
+    fn due(online: bool) -> Option<ExtraWork>
+    /// Fait, à côté du suivi, le travail que `due` vient d'annoncer. `database` manque si sa
+    /// copie a échoué.
+    fn work(database: Option<Vec<u8>>)
+    /// Après un sondage. `true` : un nouvel agent attend la place, celui-ci doit s'arrêter.
+    /// `idle` : aucune session de jeu.
+    fn restart(idle: bool) -> bool
+    /// L'agent s'arrête de lui-même : « Quitter », ou une mise à jour.
+    fn stopped()
+}
+
+pub layer Extras.None: Extras {
+    fn bind_patience_ms() -> i64 { 0 }
+    fn follows_friends() -> bool { false }
+    fn started() {}
+    fn due(_online: bool) -> Option<ExtraWork> { .None }
+    fn work(_database: Option<Vec<u8>>) {}
+    fn restart(_idle: bool) -> bool { false }
+    fn stopped() {}
+}

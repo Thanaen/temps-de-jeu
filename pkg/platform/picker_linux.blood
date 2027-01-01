@@ -1,0 +1,153 @@
+/// Le sélecteur de fichiers sous Linux : celui du bureau, par le portail XDG. Sans portail,
+/// l'app n'en a pas.
+namespace tdj.platform
+
+const FILE_CHOOSER: Remote = Remote {
+    name: "org.freedesktop.portal.Desktop", path: "/org/freedesktop/portal/desktop", interface: "org.freedesktop.portal.FileChooser"
+}
+const REQUEST: str = "org.freedesktop.portal.Request"
+
+/// Ce que répond le portail : choisi, fermé, ou autre chose (il n'a pas pu s'ouvrir).
+const PORTAL_CHOSEN: u32 = 0
+const PORTAL_CLOSED: u32 = 1
+
+/// Une demande au portail, que son signal `Response` termine.
+linear struct Request { bus: Bus, handle: str }
+
+fn Request.open(what: PickKind, accept: str) -> Option<Request> needs { Native } {
+    let bus = match move session_bus() { .Some(bus) => move bus, .None => return .None }
+    match bus.ask_portal(what, accept) {
+        .Some(handle) => .Some(.{ bus: move bus, handle })
+        .None => {
+            bus.close()
+            .None
+        }
+    }
+}
+
+/// L'objet de la demande.
+fn Bus.ask_portal(mut b: Bus, what: PickKind, accept: str) -> Option<str> needs { Link } {
+    let _ = b.call(DBUS, "AddMatch", ["type='signal',sender='${FILE_CHOOSER.name}',interface='$REQUEST',member='Response'"])?
+    let reply = b.ask(FILE_CHOOSER, "OpenFile", "ssa{sv}", open_file(what, accept))?
+    reply.text()
+}
+
+/// Les arguments de `OpenFile` : aucune fenêtre parente, le titre et les options.
+fn open_file(what: PickKind, accept: str) -> Vec<u8> {
+    let body = std.bytes.Bytes.new()
+    put_text(mut body, "")
+    put_text(mut body, accept)
+    pad(mut body, 4)
+    let length_at = body.len()
+    body.push_u32_le(0)
+    pad(mut body, 8)
+    let start = body.len()
+    put_text(mut body, "accept_label")
+    put_signature(mut body, "s")
+    put_text(mut body, accept)
+    pad(mut body, 8)
+    put_text(mut body, match what { .Folder => "directory", .Files => "multiple" })
+    put_signature(mut body, "b")
+    pad(mut body, 4)
+    body.push_u32_le(1)
+    body.put_u32_le(length_at, (body.len() - start).to_u32())
+    body.into_vec()
+}
+
+/// La personne prend le temps qu'elle veut. Le portail parti, il n'y a plus rien à choisir.
+fn Request.wait(move r: Request) -> PickedPaths needs { Link } {
+    let Request { bus, handle } = move r
+    defer bus.close()
+    loop {
+        match bus.wire.next(60_000, bus_length) {
+            .Message(bytes) => {
+                let .Some(message) = BusMessage.decode(bytes) else { return .NoPicker }
+                if message.kind == SIGNAL && message.field(PATH) == handle && message.field(MEMBER) == "Response" { return portal_answer(message.body) }
+            }
+            .Nothing => ()
+            .Closed => return .NoPicker
+        }
+    }
+}
+
+fn portal_answer(move body: Vec<u8>) -> PickedPaths {
+    let reader = BusReader { bytes: body }
+    match reader.number() {
+        .Some(PORTAL_CHOSEN) => PickedPaths.of(reader.chosen_paths() ?? [])
+        .Some(PORTAL_CLOSED) => .Closed
+        _ => .NoPicker
+    }
+}
+
+/// Le champ `uris` de la réponse, parmi d'autres que l'app ne lit pas.
+fn BusReader.chosen_paths(mut r: BusReader) -> Option<Vec<str>> {
+    let length = r.number()?.to_u64()
+    r.align(8)
+    let end = r.at + length
+    while r.at < end {
+        r.align(8)
+        let key = r.text()?
+        let signature = r.signature()?
+        if key == "uris" && signature == "as" { return .Some([path for uri in r.texts()? if file_path(uri) is .Some(path)]) }
+        let types = std.bytes.of_str(signature)
+        let at: u64 = 0
+        r.skip(types, mut at)?
+    }
+    .None
+}
+
+fn BusReader.texts(mut r: BusReader) -> Option<Vec<str>> {
+    let length = r.number()?.to_u64()
+    let end = r.at + length
+    let texts: Vec<str> = []
+    while r.at < end { texts.push(r.text()?) }
+    .Some(texts)
+}
+
+/// Passe la valeur du type écrit en `types[at]`, et ce type. `None` pour un type que le
+/// portail n'emploie pas.
+fn BusReader.skip(mut r: BusReader, types: Vec<u8>, mut at: u64) -> Option<()> {
+    let kind = types.get_cloned(at)?
+    at += 1
+    match kind {
+        's' | 'o' => { let _ = r.text()? }
+        'b' | 'u' => { let _ = r.number()? }
+        '(' => {
+            r.align(8)
+            while types.get_cloned(at)? != ')' { r.skip(types, mut at)? }
+            at += 1
+        }
+        'a' => {
+            let length = r.number()?.to_u64()
+            if types.get_cloned(at)? == '(' { r.align(8) }
+            let (end, element) = (r.at + length, at)
+            // Un tableau vide a quand même un type à passer.
+            at = skip_type(types, element)?
+            while r.at < end {
+                let again = element
+                r.skip(types, mut again)?
+            }
+        }
+        _ => return .None
+    }
+    .Some(())
+}
+
+/// La place du type après celui de `types[at]`.
+fn skip_type(types: Vec<u8>, at: u64) -> Option<u64> {
+    match types.get_cloned(at)? {
+        'a' => skip_type(types, at + 1)
+        '(' => {
+            let next = at + 1
+            while types.get_cloned(next)? != ')' { next = skip_type(types, next)? }
+            .Some(next + 1)
+        }
+        _ => .Some(at + 1)
+    }
+}
+
+/// Le chemin d'une adresse `file://`.
+fn file_path(uri: str) -> Option<str> {
+    let path = std.enc.percent_decode_bytes(std.bytes.of_str(uri.strip_prefix("file://") ?? return .None)) ?? return .None
+    .Some(std.text.from_utf8_lossy(path))
+}

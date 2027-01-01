@@ -1,0 +1,37 @@
+/// Point d'entrée de Temps de Jeu : sans argument, l'interface ; avec `--agent`, le suivi en
+/// arrière-plan, qui ne touche jamais à la fenêtre ; avec `--popover`, l'interface réduite au
+/// popover de la zone de notification, que l'agent lance au clic sur l'icône.
+namespace temps_de_jeu
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let args = std.os.args()
+    // Avant tout : l'installeur et le désinstalleur lancent l'app pour leurs étapes.
+    let hooked = provide { tdj.platform.Native, std.sys.Random.Live, std.sys.SystemStdio, tdj.agent.Journal.Stderr } { tdj.agent.run_install_hook(args) }
+    if hooked { return 0 }
+    if args.contains(tdj.platform.AGENT_ARG) {
+        provide {
+            tdj.platform.Native, tdj.Environment.Of(tdj.own_environment()), std.sys.SystemStdio, tdj.agent.Live
+            http.Client.Reactor(tdj.net.HTTPS), tdj.net.Relay.Live(tdj.net.RELAY)
+            tdj.agent.Journal.Stderr, tdj.agent.Extras.None
+            tdj.update.Updater.Velopack(installed_copy())
+        } {
+            return tdj.agent.run()
+        }
+    }
+    provide {
+        tdj.platform.Native, std.sys.SystemStdio, std.sys.Threads.Live, tdj.Environment.Of(tdj.own_environment()), tdj.Regional.Live, tdj.platform.Feedback.Absent
+        ui.WindowHost, tdj.ui.Wakeup, std.os.Libc, tdj.update.Shell32
+    } {
+        // Sans quoi la barre des tâches sépare la fenêtre du raccourci épinglé.
+        if installed_copy() is .Some(app) { tdj.update.join_shortcut(app) }
+        if tdj.platform.PopoverArgs.parse(args) is .Some(popover) { return tdj.ui.run_popover(popover) }
+        tdj.ui.run()
+    }
+}
+
+/// La copie que Velopack a installée ; `None` pour un build local.
+fn installed_copy() -> Option<tdj.update.Installed> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let .Ok(exe) = try std.sys.Process.self_path() else { return .None }
+    let .Ok(data) = try tdj.platform.data_dir() else { return .None }
+    tdj.update.Installed.of(exe, data)
+}

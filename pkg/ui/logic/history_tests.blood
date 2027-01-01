@@ -1,0 +1,390 @@
+namespace tdj.ui.logic
+
+/// Samedi 5 décembre 2026, 21 h 36.
+fn saturday_evening() -> tdj.WallTime { .of(saturday(), 21 * 3600 + 36 * 60) }
+
+fn history_on(now: tdj.WallTime) -> History { .new(now, .Mon) }
+
+/// Une session de `minutes` de l'historique, à l'heure de Greenwich.
+struct Played { game: i64, name: str, day: tdj.Day, hour: i64, minutes: i64 }
+
+fn a_few_weeks() -> Vec<Played> {
+    [
+        .{ game: 1, name: "Astérie", day: day(2026, 11, 20), hour: 10, minutes: 50 }
+        .{ game: 2, name: "Rouille & Braise", day: day(2026, 12, 2), hour: 18, minutes: 130 }
+        .{ game: 1, name: "Astérie", day: day(2026, 12, 4), hour: 14, minutes: 112 }
+        .{ game: 3, name: "Orbite basse", day: day(2026, 12, 4), hour: 21, minutes: 88 }
+        .{ game: 1, name: "Astérie", day: day(2026, 12, 5), hour: 15, minutes: 125 }
+    ]
+}
+
+fn Played.session(p: Played) -> tdj.DaySession {
+    let started: tdj.WallTime = .of(p.day, p.hour * 3600)
+    .{
+        id: .{ id: started.seconds }, game: .{ id: p.game }, name: p.name.clone(), started_at: .{ ms: started.seconds * 1000 }
+        started, ended: .{ seconds: started.seconds + p.minutes * 60 }, active_ms: minutes(p.minutes), is_open: false
+        friends: .None
+    }
+}
+
+/// Ce que l'agent répond à `query` quand sa base contient `all`, sans comparaison.
+fn answer_to(query: tdj.Query, all: Vec<Played>) -> Option<tdj.Answer> {
+    let .History { period, detail, .. } = query else { return .None }
+    let days: Vec<tdj.DayTotal> = []
+    let games: Vec<tdj.GameTotal> = []
+    let sessions: Vec<tdj.DaySession> = []
+    for p in all {
+        if !period.contains(p.day) { continue }
+        add_to_day(mut days, p.day, minutes(p.minutes))
+        match detail {
+            .Games => match (games.find_index { g => g.game.id == p.game }) {
+                .Some(at) => games[at].active_ms += minutes(p.minutes)
+                .None => games.push(total(p.game, p.name, minutes(p.minutes)))
+            }
+            .Day { day } => if day == p.day { sessions.push(p.session()) }
+        }
+    }
+    tdj.rank_games(mut games)
+    let tracking_start: Option<tdj.WallTime> = if all.is_empty() { .None } else { .Some(all[0].session().started) }
+    .Some(.History { history: .{ period, tracking_start, days, games, sessions, previous: .None, open: [] } })
+}
+
+/// Relit l'écran, comme il le fait après chaque geste.
+fn refresh(mut history: History, all: Vec<Played>) {
+    if history.reading.ask(history.query(saturday_evening()), 1) is .Some(ask) {
+        let _ = history.reading.receive(ask, answer_to(ask.query, all))
+    }
+}
+
+fn opened(all: Vec<Played>) -> History {
+    let history = history_on(saturday_evening())
+    refresh(mut history, all)
+    history
+}
+
+/// L'historique, tout juste lu.
+fn composed_history(history: tdj.HistoryPeriod, live: Option<LiveNow>, selected: tdj.Day, today: tdj.Day) -> HistoryView {
+    HistoryView.compose(.{ history: history.clone(), until: .Some(today), has_detail: true }, live, selected, today)
+}
+
+fn slot_minutes(view: HistoryView) -> Vec<i64> { [if s.active_ms is .Some(ms) { ms / 60_000 } else { -1 } for s in view.slots] }
+
+fn row_names(view: HistoryView) -> Vec<str> { [row.session.name.clone() for row in view.rows] }
+
+test "the history opens on this month with today chosen" {
+    let history = opened(a_few_weeks())
+    let view = history.compose(.None)
+    assert history.view == .Month && history.selected == saturday()
+    assert view.total_ms == .Some(minutes(130 + 88 + 112 + 125))
+    assert slot_minutes(view)[..6] == [0, 130, 0, 200, 125, -1]
+    assert view.slots.len() == 31
+    assert view.slots[4].selected && view.slots[4].current
+    assert view.selected_ms == .Some(minutes(125))
+    assert view.rows.len() == 1
+    // Mois en cours : rien après ; le suivi a commencé en novembre.
+    assert history.neighbour(.Back) is .Some(_)
+    assert history.neighbour(.Forward) == .None
+    // Le 1er décembre 2026 est un mardi.
+    assert history.blanks() == 1
+}
+
+test "choosing a day lists its sessions in the order they started" {
+    let history = opened(a_few_weeks())
+    history.select(day(2026, 12, 4))
+    // En attendant la réponse, l'écran ne montre pas l'ancien jour sous le nouveau.
+    assert history.compose(.None).rows.is_empty()
+    refresh(mut history, a_few_weeks())
+    let view = history.compose(.None)
+    assert view.selected_ms == .Some(minutes(200))
+    assert row_names(view) == ["Astérie", "Orbite basse"]
+    assert FR.history_hours(view.rows[0]) == "14:00 – 15:52"
+}
+
+test "a session past midnight counts on the day it started" {
+    let all: Vec<Played> = [.{ game: 1, name: "Astérie", day: day(2026, 12, 3), hour: 23, minutes: 150 }]
+    let history = opened(all)
+    assert slot_minutes(history.compose(.None))[2..4] == [150, 0]
+    history.select(day(2026, 12, 3))
+    refresh(mut history, all)
+    assert FR.history_hours(history.compose(.None).rows[0]) == "23:00 – 01:30"
+    history.select(day(2026, 12, 4))
+    refresh(mut history, all)
+    assert history.compose(.None).rows.is_empty()
+    assert FR.history_empty(history.compose(.None)) == .Some(FR.history_no_session_day())
+}
+
+test "the period arrows move by one month and stop at both ends" {
+    let history = opened(a_few_weeks())
+    // Le 5 novembre est d'avant le suivi : le premier jour suivi le remplace.
+    assert history.neighbour(.Back) == .Some(day(2026, 11, 20))
+    history.select(day(2026, 11, 20))
+    refresh(mut history, a_few_weeks())
+    let november = history.compose(.None)
+    assert november.total_ms == .Some(minutes(50)) && november.selected_ms == .Some(minutes(50))
+    assert slot_minutes(november)[18..21] == [-1, 50, 0]
+    assert history.neighbour(.Back) == .None
+    // Le 20 décembre est à venir : aujourd'hui le remplace.
+    assert history.neighbour(.Forward) == .Some(saturday())
+}
+
+test "switching view keeps the day and shows bars or top games" {
+    let history = opened(a_few_weeks())
+    history.select(day(2026, 12, 4))
+    history.show(.Week)
+    refresh(mut history, a_few_weeks())
+    let week = history.compose(.None)
+    assert history.selected == day(2026, 12, 4)
+    assert slot_minutes(week) == [0, 0, 130, 0, 200, 125, -1]
+    assert week.rows.len() == 2
+    let chart = FR.history_chart(week)
+    assert chart.unit == .Day && chart.columns[4].selected
+    assert FR.history_title(week) == "Semaine du 30 novembre"
+    history.show(.Year)
+    refresh(mut history, a_few_weeks())
+    let year = history.compose(.None)
+    assert slot_minutes(year)[10..] == [50, 455]
+    assert year.slots.len() == 12
+    assert !year.slots[10].current && year.slots[11].current && !year.slots[11].selected
+    // Les mois d'avant le suivi n'ont pas de mesure.
+    assert slot_minutes(year)[9] == -1
+    assert seen(FR.history_since(year) ?? "").contains("20 novembre")
+    assert [g.name.clone() for g in year.games] == ["Astérie", "Rouille & Braise", "Orbite basse"]
+    assert FR.history_title(year) == "2026"
+}
+
+test "the calendar arrows stay on days that can be chosen" {
+    let history = opened(a_few_weeks())
+    history.select(day(2026, 12, 4))
+    let december = history.compose(.None)
+    refresh(mut history, a_few_weeks())
+    december = history.compose(.None)
+    assert december.day_beside(-1) == .Some(day(2026, 12, 3))
+    // Un jour à venir ne se choisit pas, ni un jour d'un autre mois.
+    assert december.day_beside(7) == .None
+    assert december.day_beside(-7) == .None
+    history.select(day(2026, 11, 20))
+    refresh(mut history, a_few_weeks())
+    let november = history.compose(.None)
+    assert november.day_beside(7) == .Some(day(2026, 11, 27))
+    assert november.day_beside(-7) == .None
+}
+
+test "an empty base shows the same screen at zero" {
+    let history = opened([])
+    let view = history.compose(.None)
+    assert view.total_ms == .Some(0) && view.selected_ms == .Some(0)
+    // Seul aujourd'hui existe, à zéro.
+    assert [s.day for s in view.slots if s.active_ms is .Some(_)] == [saturday()]
+    assert history.neighbour(.Back) == .None && history.neighbour(.Forward) == .None
+    assert FR.history_empty(view) == .Some(FR.history_no_session_today())
+    history.show(.Year)
+    refresh(mut history, [])
+    assert FR.history_empty(history.compose(.None)) == .Some(FR.history_no_games_year_current(2026))
+}
+
+test "a year shows five games then unfolds the others" {
+    let all = [Played { game: n, name: "Jeu $n", day: day(2026, 11, 20), hour: 18, minutes: 70 - n } for n in 1..8i64]
+    let history = opened(all)
+    history.show(.Year)
+    refresh(mut history, all)
+    let year = history.compose(.None)
+    assert year.games.len() == 7
+    assert year.shown_games(.Top) == 5 && year.shown_games(.All) == 7
+    assert FR.history_expander(year, .Top) == .Some("et 2 autres jeux en 2026")
+    assert FR.history_expander(year, .All) == .Some(FR.home_collapse())
+    // Une autre période replie la liste.
+    history.listing = .All
+    history.show(.Month)
+    assert history.listing == .Top
+}
+
+test "the current period is asked again each minute, a past one is not" {
+    let history = history_on(saturday_evening())
+    let later: tdj.WallTime = .{ seconds: saturday_evening().seconds + 59 }
+    assert history.query(later) == history.query(saturday_evening())
+    let next: tdj.WallTime = .{ seconds: saturday_evening().seconds + 60 }
+    assert history.query(next) != history.query(saturday_evening())
+    history.select(day(2026, 11, 20))
+    assert history.query(next) == history.query(saturday_evening())
+}
+
+test "at midnight the chosen day follows today, and an ended period is asked again whole" {
+    let eve: tdj.WallTime = .of(day(2026, 12, 31), 23 * 3600 + 59 * 60)
+    let midnight: tdj.WallTime = .of(day(2027, 1, 1), 0)
+    let history = history_on(eve)
+    assert !history.turn(eve)
+    history.select(day(2026, 12, 15))
+    let before = history.query(eve)
+    assert history.turn(midnight)
+    assert history.selected == day(2026, 12, 15)
+    // Décembre est fini : la comparaison ne s'arrête plus au 30 novembre à 23 h 59.
+    assert history.query(midnight) != before
+    let following = history_on(eve)
+    assert following.turn(midnight)
+    assert following.selected == day(2027, 1, 1)
+}
+
+// ── L'avance du direct ──
+
+fn open_at(started: tdj.WallTime, active: i64) -> tdj.DaySession {
+    let session = Played { game: 1, name: "Astérie", day: started.day(), hour: 0, minutes: active }.session()
+    session.started = started
+    session.started_at = .{ ms: started.seconds * 1000 }
+    session.is_open = true
+    session
+}
+
+/// Le mois de décembre d'une base où une seule session est ouverte.
+fn december_with(session: tdj.DaySession) -> tdj.HistoryPeriod {
+    .{
+        period: .containing(.Month, saturday(), .Mon), tracking_start: .Some(.of(day(2026, 11, 1), 0))
+        days: [.{ day: session.started.day(), active_ms: session.active_ms }], games: [], sessions: [session.clone()]
+        previous: .None
+        open: [
+            .{
+                started_at: session.started_at, game: session.game, name: session.name.clone(), day: session.started.day()
+                active_ms: session.active_ms
+            },
+        ]
+    }
+}
+
+fn live_on(session: tdj.DaySession, on: tdj.Day, active: i64, today_min: i64) -> Option<LiveNow> {
+    let live = playing_on(on, session.started.day(), total(1, "Astérie", minutes(today_min)), session.started_at)
+    if live.playing is .Some(playing) {
+        let current = playing.session.clone()
+        current.active_ms = minutes(active)
+        live.playing = .Some(.{ session: current, started: session.started })
+    }
+    .Some(live)
+}
+
+test "the live session advances its row, its day and the total" {
+    let session = open_at(.of(saturday(), 20 * 3600), 10)
+    let view = composed_history(december_with(session), live_on(session, saturday(), 12, 12), saturday(), saturday())
+    assert view.total_ms == .Some(minutes(12))
+    assert view.selected_ms == .Some(minutes(12))
+    assert view.slots[4].active_ms == .Some(minutes(12))
+    assert view.rows[0].session.active_ms == minutes(12)
+    assert view.rows[0].ongoing
+    assert FR.history_hours(view.rows[0]) == "20:00 – en cours"
+    // Sans agent, une session restée ouverte n'est pas « en cours ».
+    let silent = composed_history(december_with(session), .None, saturday(), saturday())
+    assert !silent.rows[0].ongoing
+}
+
+test "a session begun yesterday advances yesterday, not today" {
+    let friday = day(2026, 12, 4)
+    let session = open_at(.of(friday, 23 * 3600), 50)
+    let view = composed_history(december_with(session), live_on(session, saturday(), 65, 0), friday, saturday())
+    assert view.slots[3].active_ms == .Some(minutes(65))
+    assert view.slots[4].active_ms == .Some(0)
+    assert view.rows[0].session.active_ms == minutes(65)
+}
+
+test "another month is not touched by the live session" {
+    let session = open_at(.of(saturday(), 20 * 3600), 10)
+    let november = december_with(session)
+    november.period = .containing(.Month, day(2026, 11, 20), .Mon)
+    november.days = []
+    november.sessions = []
+    let view = composed_history(november, live_on(session, saturday(), 12, 12), day(2026, 11, 20), saturday())
+    assert view.total_ms == .Some(0) && view.selected_ms == .Some(0)
+}
+
+test "the compare line counts the live time" {
+    let session = open_at(.of(saturday(), 20 * 3600), 10)
+    let history = december_with(session)
+    let period = history.period.previous()
+    history.previous = .Some(.{ baseline: .{ period, until: .None }, total_ms: minutes(2) })
+    let view = composed_history(history, live_on(session, saturday(), 12, 12), saturday(), saturday())
+    let .Some(gap) = view.compare else { assert false; return }
+    assert gap.compare == .More { ms: minutes(10) }
+}
+
+test "the heat has four even steps, on a scale of two hours at least" {
+    let quiet = opened([.{ game: 1, name: "Astérie", day: day(2026, 12, 4), hour: 10, minutes: 30 }]).compose(.None)
+    assert [quiet.heat(minutes(m)) for m in [0i64, 1, 30, 31, 90, 120]] == [0i64, 1, 1, 2, 3, 4]
+    let busy = opened([.{ game: 1, name: "Astérie", day: day(2026, 12, 4), hour: 10, minutes: 400 }]).compose(.None)
+    assert [busy.heat(minutes(m)) for m in [100i64, 101, 400]] == [1i64, 2, 4]
+}
+
+test "a calendar day says why it has no measure" {
+    let view = opened(a_few_weeks()).compose(.None)
+    assert seen(FR.calendar_day(view.slots[5], view, .Written)) == seen(FR.history_day_future(FR.date_long(day(2026, 12, 6))))
+    assert FR.calendar_day(view.slots[4], view, .Written).contains("2\u{a0}h\u{a0}05")
+    let before: Slot = .{ day: day(2026, 11, 1), active_ms: .None, current: false, selected: false }
+    assert FR.calendar_day(before, view, .Spoken) == FR.history_day_untracked(FR.date_long(before.day))
+}
+
+test "a past midnight session moves the year too, and only the live one moves" {
+    let friday = day(2026, 12, 4)
+    let session = open_at(.of(friday, 23 * 3600), 40)
+    let year = december_with(session)
+    year.period = .containing(.Year, saturday(), .Mon)
+    year.games = [total(1, "Astérie", minutes(40))]
+    let live = live_on(session, saturday(), 46, 0)
+    let view = composed_history(year, live, friday, saturday())
+    assert view.slots[11].active_ms == .Some(minutes(46))
+    assert view.games[0].active_ms == minutes(46)
+    // Un message de l'agent d'avant minuit dit la même chose.
+    let late = composed_history(december_with(session), live_on(session, friday, 46, 40), friday, saturday())
+    assert late.selected_ms == .Some(minutes(46))
+    // Une autre session restée ouverte (arrêt brutal) n'avance rien.
+    let other = open_at(.of(friday, 22 * 3600), 46)
+    let elsewhere = composed_history(december_with(session), live_on(other, saturday(), 46, 0), friday, saturday())
+    assert elsewhere.total_ms == .Some(minutes(40))
+    assert !elsewhere.rows[0].ongoing
+}
+
+test "the arrows shorten the 31st and stay within the tracked days" {
+    let october: Vec<Played> = [.{ game: 1, name: "Astérie", day: day(2026, 10, 12), hour: 10, minutes: 5 }]
+    let history = opened(october)
+    history.select(day(2026, 10, 31))
+    assert history.neighbour(.Forward) == .Some(day(2026, 11, 30))
+    history.select(day(2026, 11, 30))
+    assert history.neighbour(.Forward) == .Some(saturday())
+    history.select(day(2026, 11, 3))
+    assert history.neighbour(.Back) == .Some(day(2026, 10, 12))
+    history.select(saturday())
+    history.show(.Week)
+    assert history.neighbour(.Back) == .Some(day(2026, 11, 28))
+    assert history.neighbour(.Forward) == .None
+    history.show(.Year)
+    assert history.neighbour(.Back) == .None
+}
+
+test "a session row is read with its times and its friends" {
+    let session = a_few_weeks()[4].session()
+    let row: SessionRow = .{ session: session.clone(), ongoing: false }
+    assert seen(FR.history_row_spoken(row)) == "Astérie, de 15:00 à 17:05~: 2~heures 5~minutes"
+    session.friends = .Some(friends(.Together, ["Ada"]))
+    let ongoing: SessionRow = .{ session, ongoing: true }
+    assert EN.history_row_spoken(ongoing).starts_with("Astérie, since ")
+    assert EN.history_row_spoken(ongoing).ends_with(", with Ada")
+}
+
+test "a choice that was not read says nothing, not zero" {
+    let history = opened(a_few_weeks())
+    // Un autre jour du mois lu : son temps est connu, ses sessions non.
+    history.select(day(2026, 12, 4))
+    let beside = history.compose(.None)
+    assert beside.selected_ms == .Some(minutes(200)) && !beside.has_detail
+    assert FR.history_empty(beside) == .None
+    history.select(day(2026, 11, 20))
+    let unread = history.compose(.None)
+    assert unread.total_ms == .None && unread.selected_ms == .None
+    assert unread.slots.all { slot => slot.active_ms is .None }
+    assert FR.history_empty(unread) == .None
+    let twentieth = unread.slots[19]
+    assert FR.calendar_day(twentieth, unread, .Spoken) == FR.date_long(twentieth.day)
+}
+
+test "after midnight without an answer the new day is not zero" {
+    let history = opened(a_few_weeks())
+    assert history.turn(.of(day(2026, 12, 6), 60))
+    let view = history.compose(.None)
+    assert view.selected == day(2026, 12, 6) && view.selected_ms == .None
+    assert slot_minutes(view)[4..6] == [125, -1]
+    assert view.total_ms == .Some(minutes(130 + 88 + 112 + 125))
+}

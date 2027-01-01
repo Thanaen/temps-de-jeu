@@ -1,0 +1,61 @@
+namespace tdj.net
+
+priv const LATEST: str = "/v1/release/latest"
+
+/// La dernière version, demandée à un relais qui ne sert que `answer`.
+priv fn latest(answer: Vec<u8>, etag: Option<str> = .None) -> (Result<Release, Error>, Vec<Asked>)
+    needs { Loopback, http.Client, Internet } fails { std.sys.IoError } {
+    with_relay([Route { path: LATEST, answer: answer.clone() }]) { base =>
+        try fetch_release(base, etag)
+    }?
+}
+
+priv fn tagged(body: str) -> Vec<u8> {
+    reply("200 OK", [("Content-Type", "application/json"), ("ETag", "\"abc\"")], body)
+}
+
+test "the latest release and its etag" {
+    provide { Loopback, http.Client.Reactor(LOCAL_HTTP), Internet.Fixed(true) } {
+        let (release, asked) = latest(tagged("{\"tag\":\"v1.2.0\"}"))?
+        assert release == .Ok(.Latest { tag: "v1.2.0", etag: .Some("\"abc\"") })
+        assert lines(asked) == ["GET $LATEST HTTP/1.1"]
+    }
+}
+
+// FR-038 : rien qui identifie la personne ou l'installation, pas même la version de
+// l'app.
+test "the request carries nothing about the user" {
+    provide { Loopback, http.Client.Reactor(LOCAL_HTTP), Internet.Fixed(true) } {
+        let (release, asked) = latest(bare("304 Not Modified"), .Some("\"abc\""))?
+        assert release == .Ok(.NotModified)
+        assert asked.len() == 1
+        assert header_names(asked[0]) == ["accept", "connection", "host", "if-none-match", "user-agent"]
+        assert asked[0].headers.contains(("user-agent", "temps-de-jeu"))
+        assert asked[0].headers.contains(("if-none-match", "\"abc\""))
+    }
+}
+
+test "no release yet" {
+    provide { Loopback, http.Client.Reactor(LOCAL_HTTP), Internet.Fixed(true) } {
+        let (release, _) = latest(tagged("{\"tag\":null}"))?
+        assert release == .Ok(.NoRelease)
+    }
+}
+
+// Un relais absent ou en panne n'est jamais « aucune version publiée ».
+test "a refusal is an error" {
+    provide { Loopback, http.Client.Reactor(LOCAL_HTTP), Internet.Fixed(true) } {
+        let refusals: Vec<(str, u16)> = [("404 Not Found", 404), ("502 Bad Gateway", 502)]
+        for (status, code) in refusals {
+            let (release, _) = latest(bare(status))?
+            assert release == .Err(.Status { code })
+        }
+    }
+}
+
+test "an unreadable body is an error" {
+    provide { Loopback, http.Client.Reactor(LOCAL_HTTP), Internet.Fixed(true) } {
+        let (release, _) = latest(json("<html>"))?
+        assert release is .Err(.Body { .. })
+    }
+}

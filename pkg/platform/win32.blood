@@ -1,0 +1,172 @@
+/// Les fonctions de Windows qu'appelle l'app, et les structures qu'elles lisent ou
+/// remplissent. Chacune n'est appelée que d'un fichier `*_windows.blood`.
+namespace tdj.platform
+
+@target(os: "windows")
+pub shareable extern service Win32 {
+    // Partagées avec la bibliothèque standard : mêmes types qu'elle.
+    priv fn close_handle(handle: u64) -> i32 = "CloseHandle"
+    priv fn last_error() -> u32 = "GetLastError"
+    priv fn create_event(security: Option<WinPtr>, manual_reset: i32, initial: i32, name: Option<WinPtr>) -> u64 = "CreateEventW"
+    priv fn wait(handle: u64, timeout_ms: u32) -> u32 = "WaitForSingleObject"
+    priv fn set_standard(which: u32, handle: u64) -> i32 = "SetStdHandle"
+    priv fn local_free(memory: Option<WinPtr>) -> Option<WinPtr> = "LocalFree"
+
+    // Attente du fil principal (bell_windows.blood).
+    priv fn set_event(event: u64) -> i32 = "SetEvent"
+    priv fn wait_with_messages(count: u32, @ptr handles: [u64], ms: u32, mask: u32, flags: u32) -> u32 = "MsgWaitForMultipleObjectsEx"
+    priv fn peek_message(mut message: WinMessage, window: u64, first: u32, last: u32, remove: u32) -> i32 = "PeekMessageW"
+    priv fn dispatch_message(message: WinMessage) -> i64 = "DispatchMessageW"
+
+    // Fermeture de la session (system_asks_windows.blood).
+    priv fn create_window(extended: u32, @ptr class: [u16], @ptr title: [u16], style: u32, x: i32, y: i32, width: i32, height: i32, parent: u64, menu: u64, module: u64, param: u64) -> u64 = "CreateWindowExW"
+    priv fn set_window_word(window: u64, index: i32, value: u64) -> u64 = "SetWindowLongPtrW"
+    priv fn window_word(window: u64, index: i32) -> u64 = "GetWindowLongPtrW"
+    priv fn usual_answer(window: u64, message: u32, wide: u64, long: i64) -> i64 = "DefWindowProcW"
+    priv fn next_message(mut message: WinMessage, window: u64, first: u32, last: u32) -> i32 = "GetMessageW"
+    priv fn sleep(ms: u32) = "Sleep"
+    @c_symbol("tdj_on_window_message")
+    priv fn on_window_message() -> std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>
+
+    // Tubes nommés (ipc_windows.blood).
+    priv fn create_pipe(@ptr name: [u16], open_mode: u32, pipe_mode: u32, max_instances: u32, out_size: u32, in_size: u32, default_timeout_ms: u32, security: SecurityAttributes) -> u64 = "CreateNamedPipeW"
+    priv fn connect_pipe(pipe: u64, @ptr mut overlapped: [u64]) -> i32 = "ConnectNamedPipe"
+    priv fn disconnect_pipe(pipe: u64) -> i32 = "DisconnectNamedPipe"
+    priv fn wait_pipe(@ptr name: [u16], timeout_ms: u32) -> i32 = "WaitNamedPipeW"
+    priv fn open_file(@ptr name: [u16], access: u32, share: u32, security: Option<WinPtr>, creation: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    priv fn read_file(file: Option<WinPtr>, @ptr mut into: [u8], count: u32, read: Option<WinPtr>, @ptr mut overlapped: [u64]) -> i32 = "ReadFile"
+    priv fn write_file(file: Option<WinPtr>, @ptr bytes: [u8], count: u32, written: Option<WinPtr>, @ptr mut overlapped: [u64]) -> i32 = "WriteFile"
+    priv fn overlapped_result(file: u64, @ptr mut overlapped: [u64], mut transferred: u32, wait: i32) -> i32 = "GetOverlappedResult"
+    priv fn cancel_io(file: u64, @ptr mut overlapped: [u64]) -> i32 = "CancelIoEx"
+    priv fn descriptor_of_sddl(@ptr sddl: [u16], revision: u32, mut descriptor: u64, size: Option<WinPtr>) -> i32 = "ConvertStringSecurityDescriptorToSecurityDescriptorW"
+    priv fn duplicate_handle(from: Option<WinPtr>, handle: Option<WinPtr>, to: Option<WinPtr>, mut copy: u64, access: u32, inherit: i32, options: u32) -> i32 = "DuplicateHandle"
+
+    // Processus (processes_windows.blood).
+    priv fn current_process() -> Option<WinPtr> = "GetCurrentProcess"
+    priv fn process_list(flags: u32, pid: u32) -> u64 = "CreateToolhelp32Snapshot"
+    priv fn first_process(list: u64, mut entry: ProcessEntry) -> i32 = "Process32FirstW"
+    priv fn next_process(list: u64, mut entry: ProcessEntry) -> i32 = "Process32NextW"
+    priv fn open_process(access: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess"
+    priv fn image_name(process: u64, flags: u32, @ptr mut path: [u16], mut size: u32) -> i32 = "QueryFullProcessImageNameW"
+    priv fn process_times(process: u64, mut created: FileTime, mut exited: FileTime, mut kernel: FileTime, mut user: FileTime) -> i32 = "GetProcessTimes"
+    priv fn open_token(process: u64, access: u32, mut token: u64) -> i32 = "OpenProcessToken"
+    priv fn token_user(token: u64, class: u32, @ptr mut into: [u8], size: u32, mut written: u32) -> i32 = "GetTokenInformation"
+
+    // Premier plan (foreground_windows.blood).
+    priv fn foreground_window() -> u64 = "GetForegroundWindow"
+    priv fn window_process(window: u64, mut pid: u32) -> u32 = "GetWindowThreadProcessId"
+    priv fn is_zoomed(window: u64) -> i32 = "IsZoomed"
+    priv fn window_long(window: u64, index: i32) -> i32 = "GetWindowLongW"
+    priv fn window_rect(window: u64, mut rect: ScreenRect) -> i32 = "GetWindowRect"
+    priv fn monitor_of(window: u64, fallback: u32) -> u64 = "MonitorFromWindow"
+    priv fn monitor_info(monitor: u64, mut info: MonitorInfo) -> i32 = "GetMonitorInfoW"
+    priv fn allow_foreground(pid: u32) -> i32 = "AllowSetForegroundWindow"
+
+    // Activité (activity_windows.blood).
+    priv fn last_input(mut info: LastInputInfo) -> i32 = "GetLastInputInfo"
+    priv fn tick_count() -> u32 = "GetTickCount"
+    priv fn gamepad_state(slot: u32, mut state: XInputState) -> u32 = "XInputGetState"
+
+    // Veille (power_windows.blood).
+    priv fn subscribe_power(flags: u32, @ptr recipient: [u64], mut registration: u64) -> u32 = "PowerRegisterSuspendResumeNotification"
+    priv fn unsubscribe_power(registration: u64) -> u32 = "PowerUnregisterSuspendResumeNotification"
+    priv fn create_queue(file: u64, existing: u64, key: u64, threads: u32) -> u64 = "CreateIoCompletionPort"
+    priv fn post(queue: u64, bytes: u32, key: u64, overlapped: u64) -> i32 = "PostQueuedCompletionStatus"
+    priv fn take(queue: u64, mut bytes: u32, mut key: u64, mut overlapped: u64, timeout_ms: u32) -> i32 = "GetQueuedCompletionStatus"
+    @c_symbol("tdj_on_power")
+    priv fn on_power() -> std.ffi.CFn<PowerCallback>
+
+    // Registre (registry_windows.blood).
+    priv fn registry_get(root: u64, @ptr key: [u16], @ptr name: [u16], flags: u32, kind: u64, @ptr mut into: [u8], mut size: u32) -> i32 = "RegGetValueW"
+    priv fn registry_set(root: u64, @ptr key: [u16], @ptr name: [u16], kind: u32, @ptr bytes: [u8], size: u32) -> i32 = "RegSetKeyValueW"
+    priv fn registry_delete(root: u64, @ptr key: [u16], @ptr name: [u16]) -> i32 = "RegDeleteKeyValueW"
+
+    // Réglages régionaux (regional_windows.blood).
+    priv fn ui_languages(flags: u32, mut count: u32, @ptr mut into: [u16], mut size: u32) -> i32 = "GetUserPreferredUILanguages"
+    priv fn locale_info(locale: Option<WinPtr>, kind: u32, @ptr mut into: [u16], size: i32) -> i32 = "GetLocaleInfoEx"
+    priv fn system_flag(action: u32, param: u32, mut value: i32, update: u32) -> i32 = "SystemParametersInfoW"
+}
+
+/// Une adresse dans la mémoire du système. `None` pour NULL.
+@derive(Copy)
+@repr(transparent)
+struct WinPtr { priv address: u64 }
+
+fn WinPtr.of(address: u64) -> Option<WinPtr> { if address == 0 { .None } else { .Some(WinPtr { address }) } }
+
+@derive(Copy)
+@repr(C)
+struct SecurityAttributes { size: u32 = 24, descriptor: u64, inherit: i32 = 0 }
+
+/// Marque la signature C de `on_power` (power_windows.blood).
+@derive(Copy)
+@repr(C)
+struct PowerCallback { tag: u8 }
+
+/// Centaines de nanosecondes depuis 1601.
+@derive(Copy)
+@repr(C)
+struct FileTime { low: u32 = 0, high: u32 = 0 }
+
+fn FileTime.ticks(f: FileTime) -> u64 { (f.high.to_u64() << 32) | f.low.to_u64() }
+
+/// `PROCESSENTRY32W`.
+@repr(C)
+struct ProcessEntry {
+    size: u32 = 568
+    usage: u32 = 0
+    pid: u32 = 0
+    heap: u64 = 0
+    module: u32 = 0
+    threads: u32 = 0
+    parent: u32 = 0
+    priority: i32 = 0
+    flags: u32 = 0
+    name: [u16; 260] = [0; 260]
+}
+
+@derive(Copy, Eq, Show)
+@repr(C)
+struct ScreenRect { left: i32 = 0, top: i32 = 0, right: i32 = 0, bottom: i32 = 0 }
+
+@derive(Copy)
+@repr(C)
+struct MonitorInfo { size: u32 = 40, monitor: ScreenRect = ScreenRect {}, work: ScreenRect = ScreenRect {}, flags: u32 = 0 }
+
+@derive(Copy)
+@repr(C)
+struct LastInputInfo { size: u32 = 8, tick: u32 = 0 }
+
+/// `XINPUT_STATE` : l'état des boutons et des sticks n'est jamais regardé (FR-042).
+@derive(Copy)
+@repr(C)
+struct XInputState { packet: u32 = 0, gamepad: [u32; 3] = [0; 3] }
+
+const INVALID_HANDLE: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
+/// Un handle ouvert, ou `None`.
+fn opened(raw: u64) -> Option<u64> { if raw == 0 || raw == INVALID_HANDLE { .None } else { .Some(raw) } }
+
+fn wide(text: str) -> Vec<u16> { std.sys.utf8_to_utf16_nul(text) }
+
+/// Le texte UTF-16 d'un tampon, jusqu'à son premier zéro. Un chemin de Windows peut
+/// contenir un caractère isolé, qu'UTF-8 ne sait pas écrire : il est remplacé.
+fn narrow(units: [u16]) -> str {
+    let end: u64 = 0
+    while end < units.len() && units[end] != 0 { end += 1 }
+    std.utf16.utf16_to_utf8_lossy(units[..end])
+}
+
+/// L'erreur du dernier appel, traduite comme celles de la bibliothèque standard quand
+/// elle a un sens commun.
+fn windows_error(what: str) -> std.sys.IoError needs { Win32 } { windows_error_of(Win32.last_error(), what) }
+
+fn windows_error_of(code: u32, what: str) -> std.sys.IoError {
+    let kind: std.sys.IoKind = match code {
+        2 | 3 => .NotFound
+        5 => .Denied
+        109 | 232 | 233 => .BrokenPipe
+        _ => .Other { code: code.to_i32() }
+    }
+    .{ kind, path: what.clone() }
+}

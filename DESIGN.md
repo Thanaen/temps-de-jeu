@@ -34,21 +34,21 @@ Ce fichier rassemble ce que cinq tours de relecture, puis quatre tours sur les a
 19. Un mot n'a qu'un sens : « session » désigne une partie jouée, donc pas « ouverture de session ». Une action n'a qu'un nom, du bouton au message.
 20. Une infobulle ne répète jamais un texte visible.
 21. Le libellé lu par un lecteur d'écran nomme l'objet : « Corriger Astérie », « vendredi 4 décembre : 4 heures 40 minutes (aujourd'hui) ».
-22. Les espaces insécables s'écrivent dans le catalogue de textes français. Ne pas porter en Rust les expressions régulières du générateur de maquettes : elles s'appliquent aussi aux noms de jeux et de programmes, qui sont des données et doivent rester tels quels, et elles n'ont pas de sens en anglais.
+22. Les espaces insécables s'écrivent dans les textes français (`pkg/ui/logic/text_*.blood`). Ne pas porter dans l'app les expressions régulières du générateur de maquettes : elles s'appliquent aussi aux noms de jeux et de programmes, qui sont des données et doivent rester tels quels, et elles n'ont pas de sens en anglais.
 
 ## Mouvement
 
 23. Avant d'animer : à quelle fréquence est-ce vu, et quel est le but, en un mot. Plusieurs fois par jour : pas d'animation.
-24. Une animation qui peut être relancée repart de sa valeur courante. En GPUI, cela s'écrit à la main.
+24. Une animation qui peut être relancée repart de sa valeur courante. Les ressorts de Blood UI le font ; une animation calculée par l'app doit le faire aussi.
 25. Ne pas interpoler deux couleurs qui se croisent : la pastille de la bascule disparaissait à mi-course. Seule sa position est animée.
-26. Quand une ligne part, la suivante arrive sous le curseur avec les mêmes boutons : les clics sont ignorés pendant 200 ms, même si le retrait est instantané.
+26. Quand une ligne part, la suivante arrive sous le curseur avec les mêmes boutons : le second clic d'un double clic (moins de 400 ms, au même endroit) est ignoré. Le clavier et les autres lignes répondent toujours : trier vite ne perd aucune décision.
 27. Une image clé se vérifie : chaque image intermédiaire doit se trouver entre son départ et son arrivée. Une démonstration ne joue rien au chargement.
 28. Mouvement réduit veut dire moins et plus doux, pas zéro. Plus aucun déplacement ni repli : la ligne retirée part d'un coup. Une pulsation répétée s'arrête : le point reste fixe. Seul reste le fondu d'une chose qui arrive : message d'annulation, jaquette.
 
-## GPUI
+## Blood UI
 
-29. Aligner des textes de corps différents demande les métriques des fontes : GPUI aligne les bas de boîtes.
-30. Ce que GPUI ne fournit pas se dessine : barre de défilement, anneau de focus (deux ombres étalées), icône de zone de notification, logo.
+29. Des textes de corps différents s'alignent par leur ligne de base (`.Baseline`), pas par le bas de leur boîte.
+30. Ce que Blood UI ne fournit pas se dessine : barre de défilement, logo. L'anneau de focus vient du moteur : lui désigner la forme à entourer (`focus_for`).
 31. Un en-tête collé pendant le défilement n'existe pas : le bloc d'en-tête reste fixe et seule la liste défile.
 
 ## Tester avec le pire

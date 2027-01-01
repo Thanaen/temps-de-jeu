@@ -1,0 +1,168 @@
+/// Icône de la zone de notification, ou de la barre des menus sous macOS (T048, FR-014,
+/// research.md R10). Son menu montre le jeu en cours et le temps du jour, ouvre l'app et quitte
+/// en arrêtant le suivi. Sans zone de notification, l'agent suit sans icône.
+namespace tdj.agent
+
+/// Au-delà, le nom du jeu se coupe dans le menu : une durée ne se coupe jamais (DESIGN.md,
+/// « Données extrêmes »).
+priv const NAME_MAX: u64 = 32
+/// L'infobulle de l'icône donne le nom entier, dans la limite de 127 caractères de Windows.
+priv const TOOLTIP_NAME_MAX: u64 = 80
+/// Sans clic ni nouvelle du suivi, l'icône se redessine quand même : rien n'annonce que VoiceOver
+/// vient de s'activer.
+priv const LOOK_AGAIN_MS: i64 = 60_000
+
+/// Ce que l'icône et son menu affichent.
+@derive(Eq, Show)
+struct TrayLines {
+    game: str
+    today: str
+    /// Le nom de l'app, et le jeu en cours en entier : un menu natif n'a pas d'infobulle pour
+    /// le nom coupé.
+    tooltip: str
+    playing: bool
+}
+
+fn TrayLines.of(live: tdj.Live, texts: tdj.ui.logic.Texts) -> TrayLines {
+    .{
+        game: playing_line(live, texts, NAME_MAX) ?? texts.tray_idle()
+        today: texts.named_duration(texts.home_today(), texts.duration(live.today_active_ms))
+        tooltip: if playing_line(live, texts, TOOLTIP_NAME_MAX) is .Some(game) { "${texts.app_name()}\n$game" } else { texts.app_name() }
+        playing: live.current is .Some(_)
+    }
+}
+
+priv fn playing_line(live: tdj.Live, texts: tdj.ui.logic.Texts, max: u64) -> Option<str> {
+    let current = live.current?
+    .Some(texts.tray_playing(tdj.ui.logic.cut_end(current.name, max), texts.duration(current.active_ms)))
+}
+
+/// Ce qu'on a demandé à l'icône.
+@derive(Copy, Eq, Show)
+enum TrayAsk { OpenApp, Popover, Quit }
+
+/// `native` : le clic principal montre le menu, pas le popover.
+fn draw_tray(mut bar: menubar.Bar, lines: TrayLines, texts: tdj.ui.logic.Texts, native: bool, mut asked: Option<TrayAsk>) {
+    match std.os.target() {
+        // La barre des menus colore elle-même l'icône, et écrirait le titre à côté d'elle.
+        .MacOs => bar.icon("timer")
+        // Certains bureaux de Linux écrivent aussi le titre à côté de l'icône.
+        .Linux => bar.icon("timer", color: if lines.playing { .Orange } else { .Auto })
+        .Windows | .Wasm => {
+            bar.icon("timer", color: if lines.playing { .Orange } else { .Auto })
+            bar.title(lines.tooltip)
+        }
+    }
+    if !native && bar.clicked() { asked = .Some(if std.os.target() is .Linux { .OpenApp } else { .Popover }) }
+    let _ = bar.item(lines.game, enabled: false)
+    let _ = bar.item(lines.today, enabled: false)
+    bar.separator()
+    if bar.item(texts.tray_open()) { asked = .Some(.OpenApp) }
+    if bar.item(texts.tray_quit()) { asked = .Some(.Quit) }
+}
+
+/// Ce que l'icône montre, tel que le suivi le lui dit.
+@derive(Eq, Show)
+struct TrayState {
+    lines: TrayLines
+    /// Le popover est trop lent, ou absent : le clic principal montre le menu.
+    native: bool
+}
+
+/// Ce que le suivi dit à l'icône.
+enum TrayNews {
+    Show(TrayState)
+    /// Le suivi est fini et la base fermée : le processus doit finir, avec ce code.
+    Over(u8)
+}
+
+/// Du suivi vers l'icône. Il n'attend jamais qu'elle lise : son menu ouvert la retient.
+linear struct TrayFeed {
+    news: std.sync.Sink<TrayNews>
+    bell: tdj.platform.Bell
+    texts: tdj.ui.logic.Texts
+    told: Option<TrayState> = .None
+}
+
+fn TrayFeed.new(move news: std.sync.Sink<TrayNews>, bell: tdj.platform.Bell) -> TrayFeed needs { tdj.Regional } {
+    .{ news, bell, texts: tdj.ui.logic.Texts.of(tdj.Regional.current()) }
+}
+
+/// Réveille l'icône si ce qu'elle montre a changé.
+fn TrayFeed.show(mut f: TrayFeed, live: tdj.Live, native: bool) needs { tdj.platform.Calls } {
+    let state = TrayState { lines: TrayLines.of(live, f.texts), native }
+    if f.told == .Some(state.clone()) { return }
+    let _ = f.news.send(.Show(state.clone()))
+    f.bell.ring()
+    f.told = .Some(state)
+}
+
+fn TrayFeed.over(f: TrayFeed, code: u8) needs { tdj.platform.Calls } {
+    let _ = f.news.send(.Over(code))
+    f.bell.ring()
+}
+
+fn TrayFeed.release(move f: TrayFeed) {
+    let TrayFeed { news, .. } = move f
+    news.release()
+}
+
+/// Tient l'icône sur le fil principal jusqu'à la fin du suivi, dont il rend le code de sortie.
+/// `tracking` est la boîte du suivi.
+fn hold_tray(bell: tdj.platform.Bell, news: std.sync.Channel<TrayNews>, tracking: std.sync.Sink<Message>) -> u8
+    needs { menubar.Host, tdj.platform.Native, tdj.Regional } {
+    let tray = Tray.open(tdj.ui.logic.Texts.of(tdj.Regional.current()))
+    defer tray.close()
+    // L'icône après le premier sondage. Attendre sur la file laisse aussi la tâche du suivi
+    // commencer sur un ordinateur à un seul processeur : `std.tasks.PoolTasks` y compte ce fil
+    // comme occupé dès qu'il attend dans le système.
+    let shown = match try news.recv() {
+        .Ok(.Show(state)) => state
+        .Ok(.Over(code)) => return code
+        .Err(_) => return 1
+    }
+    loop {
+        if tray.show(shown) is .Some(ask) && tray.message_of(ask) is .Some(message) { let _ = tracking.send(message) }
+        bell.wait(tray.icon.fd(), LOOK_AGAIN_MS)
+        while news.try_recv() is .Ok(new) {
+            match new {
+                .Show(state) => { shown = state }
+                .Over(code) => return code
+            }
+        }
+    }
+}
+
+priv struct Tray { icon: menubar.Tray, texts: tdj.ui.logic.Texts }
+
+priv fn Tray.open(texts: tdj.ui.logic.Texts) -> Tray needs { menubar.Host } { .{ icon: menubar.open(), texts } }
+
+/// Lit les clics et met l'icône à jour. Rend ce qu'on lui a demandé, une fois son menu refermé.
+priv fn Tray.show(mut t: Tray, state: TrayState) -> Option<TrayAsk> needs { menubar.Host, tdj.platform.Native } {
+    let texts = t.texts
+    // VoiceOver presse l'icône sans clic : seul le menu natif lui répond.
+    let native = state.native || tdj.platform.mac_voice_over_enabled()
+    let asked: Option<TrayAsk> = .None
+    if !t.icon.update({ mut bar => draw_tray(mut bar, state.lines, texts, native, mut asked) }) { return .Some(.Quit) }
+    asked
+}
+
+priv fn Tray.message_of(t: Tray, ask: TrayAsk) -> Option<Message> needs { menubar.Host, tdj.platform.Native } {
+    match ask {
+        .OpenApp => .Some(.OpenApp)
+        // Contrôle-clic est un clic secondaire sous macOS.
+        .Popover => if tdj.platform.mac_control_pressed() { .None } else { .Some(.IconClicked { anchor: t.anchor() }) }
+        .Quit => .Some(.Stop)
+    }
+}
+
+/// L'endroit où ouvrir le popover.
+priv fn Tray.anchor(t: Tray) -> Option<tdj.platform.Anchor> needs { menubar.Host, tdj.platform.Native } {
+    if std.os.target() is .MacOs { return tdj.platform.mac_tray_anchor() }
+    let panel = menubar.Panel { open: true }
+    t.icon.place(mut panel, 0.0, 0.0)
+    let at = panel.at?
+    .Some(.Desktop(.{ x: at.x.to_f64(), y: at.y.to_f64(), width: 0.0, height: 0.0 }))
+}
+
+priv fn Tray.close(mut t: Tray) needs { menubar.Host } { t.icon.close() }

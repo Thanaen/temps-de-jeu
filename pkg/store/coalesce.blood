@@ -1,0 +1,143 @@
+/// Sessions d'un même jeu qui se chevauchent ou se suivent de près (#110).
+///
+/// Avant la règle « une seule session par jeu » (#93), chaque exécutable d'un jeu (son
+/// lanceur, son client, son gestionnaire de plantage) ouvrait sa propre session :
+/// l'historique déjà enregistré garde ces doublons, qui s'affichent comme des sessions de
+/// « moins d'une minute ». Un non reconnu promu jeu peut encore en amener. Un jeu fermé puis
+/// relancé presque aussitôt (mise à jour, plantage, lanceur qui redémarre le client) reste
+/// aussi une seule session : deux sessions séparées de moins de `tdj.RELAUNCH_GAP_MS` n'en
+/// font qu'une.
+///
+/// La fusion donne le même résultat à chaque passage. L'agent la lance à chaque démarrage,
+/// et pour le jeu d'une session chaque fois qu'il la clôt : les temps sont alors ceux d'une
+/// fusion en une fois, tant qu'aucune ligne ne chevauche une session déjà fusionnée. Sinon
+/// (un non reconnu promu jeu qui tournait à côté), la session fusionnée compte comme une
+/// seule ligne et ses écarts de relance, moins de 2 minutes chacun, peuvent revenir dans le
+/// temps lancé.
+namespace tdj.store
+
+/// Une session close, telle que la fusion la lit et l'écrit.
+@derive(sql.Row)
+priv struct ClosedRow {
+    id: i64
+    origin_game_id: i64
+    started_at: i64
+    ended_at: i64
+    active_ms: i64
+    launched_ms: i64
+    placed_ms: Option<i64>
+    precision: str
+    local_date: str
+    utc_offset_min: i64
+}
+
+/// Une précision que cette version ne connaît pas vaut une mesure dégradée.
+priv fn ClosedRow.is_full(row: ClosedRow) -> bool { row.precision == tdj.Precision.Full.as_str() }
+
+/// Fusionne les sessions closes d'un même jeu d'origine qui se chevauchent ou que sépare
+/// moins de `tdj.RELAUNCH_GAP_MS`. Celles de deux jeux fusionnés restent à part : « Séparer »
+/// rend à chacun les siennes (FR-025). Les sessions en attente de suppression et celles des
+/// programmes non reconnus (sans jeu) ne sont pas touchées.
+pub fn coalesce_sessions() needs { sql.Db } fails { sql.Error } { coalesce(sql"origin_game_id IS NOT NULL")? }
+
+/// La même fusion, pour le seul jeu d'origine de `session` : l'agent la lance à chaque
+/// clôture, une relance rejoint alors la session d'avant.
+pub fn coalesce_sessions_after(session: tdj.SessionId) needs { sql.Db } fails { sql.Error } {
+    coalesce(sql"origin_game_id = (SELECT origin_game_id FROM session WHERE id = ${session.id})")?
+}
+
+priv fn coalesce(chosen: sql.Query) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write { tx => provide { sql.InTx(tx.id()) } {
+        let closed: Vec<ClosedRow> = rows(sql"""
+            SELECT id, origin_game_id, started_at, ended_at, active_ms, launched_ms, placed_ms, precision,
+                local_date, utc_offset_min
+            FROM session WHERE ${chosen} AND is_open = 0 AND purge_after IS NULL
+        """)?
+        closed.sort_by_key { s => (s.origin_game_id, s.started_at, s.id) }
+        for (from, to) in runs(closed, tdj.RELAUNCH_GAP_MS) {
+            if to - from > 1 { merge(closed[from..to])? }
+        }
+    } }?
+}
+
+/// Les bornes des suites de lignes d'un même jeu, par début croissant, dont chacune commence moins de
+/// `gap_ms` après la plus tardive des fins d'avant ; avec un écart nul, les grappes de
+/// lignes qui se chevauchent.
+priv fn runs(sessions: [ClosedRow], gap_ms: i64) -> Vec<(u64, u64)> {
+    let found: Vec<(u64, u64)> = []
+    let first = 0u64
+    let end = 0i64
+    for i in 0..sessions.len() {
+        let s = sessions[i]
+        if i > first && s.origin_game_id == sessions[first].origin_game_id && s.started_at < end + gap_ms {
+            end = std.num.max(end, s.ended_at)
+            continue
+        }
+        if i > first { found.push((first, i)) }
+        first = i
+        end = s.ended_at
+    }
+    if !sessions.is_empty() { found.push((first, sessions.len())) }
+    found
+}
+
+/// Réunit `group` (au moins deux lignes, par début croissant) en une session.
+///
+/// Elle garde la ligne qui a mesuré le plus de temps actif (le client du jeu plutôt que son
+/// lanceur), la première en cas d'égalité. Elle commence avec la première ligne, au jour de
+/// celle-ci (une session compte en entier le jour où elle commence, Q9), et finit avec la
+/// dernière. Les temps se comptent par grappe de lignes qui se chevauchent, puis
+/// s'additionnent d'une grappe à l'autre : l'écart d'une relance n'est ni lancé ni actif.
+priv fn merge(group: [ClosedRow]) needs { sql.Db } fails { sql.Error } {
+    let first = group[0]
+    let kept = 0u64
+    for i in 1..group.len() { if group[i].active_ms > group[kept].active_ms { kept = i } }
+    let id = group[kept].id
+    let (active_ms, launched_ms): (i64, i64) = (0, 0)
+    for (from, to) in runs(group, 0) {
+        let (active, launched) = cluster_times(group[from..to])
+        active_ms += active
+        launched_ms += launched
+    }
+    let placed_ms: Option<i64> = .None
+    for s in group {
+        if s.placed_ms is .Some(ms) { placed_ms = .Some((placed_ms ?? 0) + ms) }
+        if s.id == id { continue }
+        move_friends(.{ id: s.id }, .{ id })?
+        let _ = sql"DELETE FROM session WHERE id = ${s.id}".exec()?
+    }
+    let precision: tdj.Precision = if group.all({ s => s.is_full() }) { .Full } else { .Degraded }
+    let _ = sql"""
+        UPDATE session
+        SET started_at = ${first.started_at}, ended_at = ${last_end(group)}, active_ms = $active_ms,
+            launched_ms = $launched_ms, placed_ms = $placed_ms, precision = ${precision.as_str()},
+            local_date = ${first.local_date}, utc_offset_min = ${first.utc_offset_min}
+        WHERE id = $id
+    """.exec()?
+}
+
+priv fn last_end(group: [ClosedRow]) -> i64 {
+    let end = group[0].ended_at
+    for s in group { end = std.num.max(end, s.ended_at) }
+    end
+}
+
+/// Temps actif et temps lancé d'une grappe de lignes qui se chevauchent. Une ligne seule
+/// garde les siens : déjà fusionnée, elle couvre une relance que son temps lancé ne compte
+/// pas. Quand le premier plan est connu, il n'appartient qu'à un programme à la fois : les
+/// temps actifs s'additionnent. Mesure dégradée : chaque programme a pu compter le même temps
+/// comme actif, seul le plus grand est gardé.
+priv fn cluster_times(cluster: [ClosedRow]) -> (i64, i64) {
+    if cluster.len() == 1 { return (cluster[0].active_ms, cluster[0].launched_ms) }
+    // L'horloge murale a pu reculer pendant une session : le temps lancé vient d'une horloge
+    // monotone et peut dépasser l'écart des instants.
+    let launched_ms = last_end(cluster) - cluster[0].started_at
+    let (sum_ms, longest_ms): (i64, i64) = (0, 0)
+    for s in cluster {
+        launched_ms = std.num.max(launched_ms, s.launched_ms)
+        sum_ms += s.active_ms
+        longest_ms = std.num.max(longest_ms, s.active_ms)
+    }
+    let full = cluster.all { s => s.is_full() }
+    (if full { std.num.min(sum_ms, launched_ms) } else { longest_ms }, launched_ms)
+}

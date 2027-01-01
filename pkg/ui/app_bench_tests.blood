@@ -1,0 +1,163 @@
+/// Un banc d'essai de l'app entière : la fenêtre sans écran, une base d'essai pour l'agent, et
+/// une horloge qu'on avance.
+///
+/// ```
+/// provide { tdj.World.Test } {
+///     let b = Bench.open(demo())
+///     b.click(tab(.Games))
+///     assert b.reads("Astérie")
+/// }
+/// ```
+namespace tdj.ui.tests
+
+pub struct Bench {
+    scene: ui.Scene<tdj.ui.Msg>
+    shell: ui.Window
+    pub app: tdj.ui.App<tdj.ui.Model>
+    /// Ce que l'agent répond ; à changer avant `data_changed`.
+    pub base: Base
+    /// Les lectures demandées, puis les commandes, dans l'ordre.
+    pub asked: Vec<tdj.Query> = []
+    pub orders: Vec<tdj.ui.logic.Order> = []
+}
+
+pub fn Bench.open(move base: Base, width: f32 = 1080.0, height: f32 = 760.0) -> Bench needs { std.sys.Clock, tdj.World } {
+    tdj.World.apply(.WallJump { ms: base.now.seconds * 1000 - tdj.now().ms })
+    let texts: tdj.ui.logic.Texts = .{ lang: .Fr }
+    let model = tdj.ui.Model.new(tdj.ui.Context.new(texts, .Mon), "")
+    let bench = Bench {
+        scene: ui.Scene.open<tdj.ui.Msg>(256, width, height)
+        shell: ui.Window.headless(.Dark)
+        app: .{ kit: tdj.ui.kit.Kit.new(tdj.ui.theme.Colors.dark(), texts), model }
+        base: move base
+    }
+    bench.scene.prefer(.Instant)
+    bench.app.refresh()
+    bench.wait(0)
+    bench
+}
+
+fn answer(mut app: tdj.ui.App<tdj.ui.Model>, move msg: tdj.ui.Msg, move cmds: ui.Cmds<tdj.ui.Msg>) -> ui.Cmds<tdj.ui.Msg> {
+    app.handle(move msg, mut cmds)
+    move cmds
+}
+
+pub fn Bench.input(mut b: Bench, input: ui.Input) needs { std.sys.Clock } {
+    b.app.model.cx.tick()
+    b.scene.input_with(mut b.app, input, tdj.ui.draw, answer)
+    b.settle()
+}
+
+/// Dessine, rend au kit ce que la fenêtre montre, et à l'app ce que l'agent répond, jusqu'à ce
+/// que rien ne change plus.
+fn Bench.settle(mut b: Bench) needs { std.sys.Clock } {
+    let _ = b.scene.step_with(b.app, mut b.shell, ui.OutlineText {}, tdj.ui.draw)
+    if b.app.kit.watch(mut b.scene, true) is .Some(event) { return b.act(.Kit(move event)) }
+    for order in move std.mem.take(mut b.app.model.cx.orders) { b.orders.push(move order) }
+    let asks = std.mem.take(mut b.app.model.cx.asks)
+    for ask in asks {
+        b.asked.push(ask.query)
+        b.act(.Answered(.{ ask, answer: b.base.answer(ask.query) }))
+    }
+}
+
+/// Envoie un message à l'app.
+pub fn Bench.act(mut b: Bench, move msg: tdj.ui.Msg) needs { std.sys.Clock } {
+    let now_ns = std.sys.Clock.now()
+    b.scene.later.push(ui.engine.Later<tdj.ui.Msg> { due_ns: now_ns, msg: move msg })
+    b.input(.Tick { now_ns })
+}
+
+/// L'agent publie son état.
+pub fn Bench.live(mut b: Bench, live: tdj.Live) needs { std.sys.Clock } { b.act(.Feed(.Live { live: tdj.ui.logic.LiveNow.of(live.clone()) })) }
+
+pub fn Bench.data_changed(mut b: Bench) needs { std.sys.Clock } { b.act(.Feed(.DataChanged)) }
+
+/// Laisse passer le temps, une seconde à la fois : les réveils arrivent à leur heure.
+pub fn Bench.wait(mut b: Bench, ms: i64) needs { std.sys.Clock, tdj.World } {
+    let left = ms
+    while left > 1000 {
+        tdj.World.advance(1000)
+        b.input(.Tick { now_ns: std.sys.Clock.now() })
+        left -= 1000
+    }
+    tdj.World.advance(left)
+    b.input(.Tick { now_ns: std.sys.Clock.now() })
+}
+
+pub fn Bench.key(mut b: Bench, key: ui.KeyIn) needs { std.sys.Clock } { b.input(.Key { key }) }
+
+pub fn Bench.shift_tab(mut b: Bench) needs { std.sys.Clock } { b.input(.Key { key: .Tab, mods: .{ shift: true } }) }
+
+/// Ctrl, ou Cmd sur macOS, avec une touche.
+pub fn Bench.with_ctrl(mut b: Bench, key: ui.KeyIn) needs { std.sys.Clock } { b.input(.Key { key, mods: .{ cmd: true } }) }
+
+pub fn Bench.type(mut b: Bench, text: str) needs { std.sys.Clock } { for ch in text.chars() { b.key(.Char { ch }) } }
+
+/// L'élément de l'écran ouvert à ces clés.
+pub fn at(path: [str]) -> ui.Id { tdj.ui.screen_id(path) }
+
+pub fn Bench.rect(b: Bench, id: ui.Id) -> ui.Rect { b.scene.rect_of(id) ?? ui.Rect.new(-1.0, -1.0, 0.0, 0.0) }
+
+pub fn Bench.shows(b: Bench, id: ui.Id) -> bool { b.scene.rect_of(id) is .Some(_) }
+
+pub fn Bench.is_focused(b: Bench, id: ui.Id) -> bool { b.scene.focused() == id }
+
+/// L'anneau du clavier est dessiné, autour de ce qui a le focus.
+pub fn Bench.has_ring(b: Bench) -> bool { b.scene.slab.shown.focus_anchor != ui.NO_NODE }
+
+/// Un texte de l'écran est exactement `text`.
+pub fn Bench.reads(b: Bench, text: str) -> bool { b.texts().any { shown => shown == text } }
+
+/// Les textes de l'écran, dans l'ordre du dessin.
+pub fn Bench.texts(b: Bench) -> Vec<str> { shown_texts(b.scene) }
+
+fn shown_texts<Msg>(scene: ui.Scene<Msg>) -> Vec<str> {
+    let decl = scene.slab.v.decl
+    let texts: Vec<str> = []
+    for node in 0..decl.len() {
+        let from = decl.text_at[node].to_u64()
+        let shown = std.text.from_utf8(decl.bytes[from..from + decl.text_len[node].to_u64()].to_vec()) ?? ""
+        if !shown.is_empty() { texts.push(shown) }
+    }
+    texts
+}
+
+/// `text` est à l'écran, même coupé en plusieurs morceaux : une durée en a un par nombre et par
+/// unité.
+pub fn Bench.says(b: Bench, text: str) -> bool {
+    let all = ""
+    for shown in b.texts() { all = "$all $shown" }
+    all.contains(text)
+}
+
+/// Les jeux de la base que l'écran nomme, dans l'ordre du dessin.
+pub fn Bench.games(b: Bench) -> Vec<str> { [t.clone() for t in b.texts() if b.base.games.any({ known => known.1 == t })] }
+
+pub fn Bench.click(mut b: Bench, id: ui.Id) needs { std.sys.Clock } {
+    let r = b.rect(id)
+    let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    b.input(.Move { x, y })
+    b.input(.Down { x, y })
+    b.input(.Up { x, y })
+}
+
+/// Fait défiler la zone de `dy`.
+pub fn Bench.wheel(mut b: Bench, area: ui.Id, dy: f32) needs { std.sys.Clock } {
+    let r = b.rect(area)
+    b.input(.Wheel { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0, dy })
+}
+
+/// Tab jusqu'à cet élément ; faux s'il n'y arrive pas.
+pub fn Bench.tab_to(mut b: Bench, id: ui.Id) -> bool needs { std.sys.Clock } {
+    for _ in 0..200u64 {
+        if b.is_focused(id) { return true }
+        b.key(.Tab)
+    }
+    false
+}
+
+pub fn Bench.scroll_of(b: Bench, area: ui.Id) -> f32 { b.scene.eph.scroll_of(area) }
+
+/// Un onglet de la barre.
+pub fn tab(tab: tdj.ui.logic.Tab) -> ui.Id { tdj.ui.tab_id(tab) }

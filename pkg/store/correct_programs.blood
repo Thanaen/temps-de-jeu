@@ -1,0 +1,100 @@
+/// Corrections d'un programme : « Ce n'est pas un jeu », « C'est un jeu », et retrait de la
+/// liste des programmes écartés.
+namespace tdj.store
+
+@derive(sql.Row)
+priv struct TargetRow {
+    id: i64
+    identity: str
+    state: str
+    game_id: Option<i64>
+    decided_by_user: bool
+    display_name: str
+    pending: bool
+}
+
+/// Le programme et son nom affiché. Absent, ou suivi dans un jeu qui attend sa suppression
+/// (la purge l'efface avec lui) : `NotFound`. Écarté pendant son délai d'annulation (il sera
+/// gardé, réduit à son nom), ou dans un état hors de `allowed` : `Invalid`.
+priv fn expect_program(program: tdj.ProgramId, allowed: [tdj.ProgramState]) -> (Before, str) needs { sql.Db } fails { sql.Error, Refused } {
+    let found: Option<TargetRow> = sql"""
+        SELECT p.id AS id, p.identity AS identity, p.state AS state, p.game_id AS game_id,
+               p.decided_by_user AS decided_by_user, p.display_name AS display_name,
+               p.purge_after IS NOT NULL AS pending
+        FROM program p LEFT JOIN game g ON g.id = p.game_id
+        WHERE p.id = ${program.id} AND (p.state = 'dismissed' OR g.purge_after IS NULL)
+    """.query_opt()?
+    let .Some(row) = found else { fail Refused.NotFound }
+    if row.pending || !allowed.any({ s => s.as_str() == row.state }) { fail Refused.Invalid }
+    let TargetRow { id, identity, state, game_id, decided_by_user, display_name, pending: _ } = move row
+    (.{ id, identity, state, game_id, decided_by_user }, display_name)
+}
+
+/// « Ce n'est pas un jeu » sur un jeu (FR-020) ou un programme suivi (FR-021) : programmes
+/// `dismissed`, tranchés par l'utilisateur, et leurs sessions, avec une échéance. Elles
+/// sortent aussitôt des stats ; à l'échéance, la purge les efface et réduit les programmes à
+/// leur nom (FR-042).
+///
+/// Visé, un jeu part comme pour « Supprimer le jeu », avec les jeux fusionnés dans le sien :
+/// ses programmes peuvent n'être que les leurs (un jeu importé d'un launcher), et il ne
+/// resterait alors qu'une coquille.
+pub fn dismiss(target: tdj.NotGame, now: tdj.Timestamp) -> Erasure needs { sql.Db } fails { sql.Error, Refused } {
+    let until = tdj.purge_deadline(now)
+    sql.tx_write { tx => provide { sql.InTx(tx.id()) } {
+        let dismissed: Vec<Before> = match target {
+            .Game(game) => {
+                expect_game(game, .Shown)?
+                rows(sql"SELECT id, identity, state, game_id, decided_by_user FROM program WHERE ${programs_of(game)}")?
+            }
+            .Program(program) => [expect_program(program, [.Game, .Unrecognized])?.0]
+        }
+        // Un jeu sans programme à écarter (temps antérieur seul) : c'est « Supprimer le
+        // jeu » qui s'applique.
+        if dismissed.is_empty() { fail Refused.Invalid }
+        let games = match target { .Game(game) => mark_games(game, until)?, .Program(_) => [] }
+        let sessions: Vec<tdj.SessionId> = []
+        for p in dismissed {
+            let _ = sql"""
+                UPDATE program SET state = 'dismissed', decided_by_user = 1, purge_after = ${until.ms} WHERE id = ${p.id}
+            """.exec()?
+            sessions.append_move(mark_sessions(sql"program_id = ${p.id}", until)?)
+        }
+        Erasure { dismissed, games, sessions, until }
+    } }?
+}
+
+/// « C'est un jeu » sur un programme non reconnu (FR-021) : il rejoint `game`, ou un nouveau
+/// jeu à son nom, et ses sessions déjà écrites prennent ce jeu pour origine : le temps
+/// observé entre dans les stats. Rend l'identité du programme.
+pub fn mark_game(program: tdj.ProgramId, game: Option<tdj.GameId>, now: tdj.Timestamp) -> str needs { sql.Db } fails { sql.Error, Refused } {
+    sql.tx_write { tx => provide { sql.InTx(tx.id()) } {
+        let (found, name) = expect_program(program, [.Unrecognized])?
+        let joined = match game {
+            .Some(known) => { expect_game(known, .Shown)?; known }
+            .None => join_title(.{ name, source: .Manual, external_id: found.identity.clone() }, now)?
+        }
+        let _ = sql"""
+            UPDATE program SET state = 'game', game_id = ${joined.id}, decided_by_user = 1 WHERE id = ${program.id}
+        """.exec()?
+        attribute_sessions(program, joined)?
+        found.identity
+    } }?
+}
+
+/// Retire un programme de la liste des programmes écartés (FR-024) : il redevient non
+/// reconnu, sans jeu, et sera de nouveau proposé la prochaine fois qu'il tourne. Il reste
+/// tranché par l'utilisateur : un catalogue qui le connaît ne le promeut pas en jeu
+/// (`promote_to_game`), c'est à lui de dire. Pendant le délai d'annulation, c'est
+/// l'annulation qui sert. Rend son identité.
+pub fn restore_dismissed(program: tdj.ProgramId) -> str needs { sql.Db } fails { sql.Error, Refused } {
+    sql.tx_write { tx => provide { sql.InTx(tx.id()) } {
+        let (found, _) = expect_program(program, [.Dismissed])?
+        // La purge a déjà effacé ses sessions ; le temps proposé sera celui de ses prochains
+        // lancements.
+        let _ = sql"DELETE FROM session WHERE program_id = ${program.id}".exec()?
+        let _ = sql"""
+            UPDATE program SET state = 'unrecognized', game_id = NULL, decided_by_user = 1 WHERE id = ${program.id}
+        """.exec()?
+        found.identity
+    } }?
+}

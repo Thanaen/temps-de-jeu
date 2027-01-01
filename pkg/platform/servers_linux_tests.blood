@@ -1,0 +1,110 @@
+/// De vrais serveurs, privés au test : un Xvfb et un bus D-Bus, jamais ceux de la session
+/// de la personne qui lance les tests. Sans `Xvfb` ni `dbus-daemon`, un test passe son
+/// tour, sauf en CI où il échoue.
+namespace tdj.platform
+
+linear struct TestServer { process: std.sys.IoChild, address: str }
+
+/// Lance `program` et lit la première ligne qu'il écrit : son adresse.
+fn start_server(program: str, args: [str]) -> Option<TestServer> needs { Native } fails { std.sys.IoError, NotFound } {
+    let options = std.sys.SpawnOptions { stderr: .Null, ..std.sys.SpawnOptions.piped() }
+    let started = try std.sys.spawn_io(std.sys.Command { args: args.to_vec(), ..std.sys.command(program) }, options)
+    let process = match move started {
+        .Ok(process) => move process
+        .Err(error) => if env_var("CI") is .Some(_) { fail error } else { return .None }
+    }
+    errdefer process.abort()
+    let line = std.bytes.Bytes.new()
+    while !line.view_of().any({ byte => byte == '\n' }) { if process.read_stdout_within(mut line, 10_000_000_000)? == 0 { fail NotFound {} } }
+    .Some(.{ process: move process, address: std.text.from_utf8_lossy(line).trim() })
+}
+
+fn TestServer.stop(move s: TestServer) needs { Native } {
+    let TestServer { process, address: _ } = move s
+    process.abort()
+}
+
+/// Un serveur X virtuel, sans gestionnaire de fenêtres. `address` est son affichage.
+fn private_x(options: [str] = []) -> Option<TestServer> needs { Native } fails { std.sys.IoError, NotFound } {
+    let arguments: Vec<str> = ["-displayfd", "1", "-nolisten", "tcp", "-screen", "0", "640x480x24"]
+    arguments.append_cloned(options.to_vec())
+    let server = start_server("Xvfb", arguments)?
+    match move server {
+        .Some(server) => {
+            server.address = ":${server.address}"
+            .Some(move server)
+        }
+        .None => .None
+    }
+}
+
+fn private_bus() -> Option<TestServer> needs { Native } fails { std.sys.IoError, NotFound } {
+    start_server("dbus-daemon", ["--session", "--nofork", "--print-address=1"])?
+}
+
+
+/// Le nom unique de qui envoie un message, à qui répondre.
+const SENDER: u8 = 7
+
+/// Une réponse d'un faux service : à cette méthode, avec `key` pour dernier texte de sa
+/// demande s'il y en a une.
+struct FakeAnswer { method: str, key: str = "", signature: str, body: Vec<u8> }
+
+/// Tient `name` sur le bus et répond jusqu'à `done`. `ready` compte les services en place.
+fn serve_fake(address: str, name: str, answers: [FakeAnswer], ready: std.sync.Atomic<u64>, done: std.sync.Atomic<bool>) needs { Ipc, Linux, std.test.Asserts } {
+    let bus = match move Bus.open(address) { .Some(bus) => move bus, .None => { std.test.fail_msg("bus injoignable"); return } }
+    defer bus.close()
+    assert bus.own_name(name)
+    let _ = ready.fetch_add(1, .SeqCst)
+    while !done.load(.SeqCst) {
+        let bytes = match bus.wire.next(10, bus_length) {
+            .Message(bytes) => bytes
+            .Nothing => continue
+            .Closed => return
+        }
+        let .Some(call) = BusMessage.decode(bytes) else { continue }
+        if call.kind != METHOD_CALL { continue }
+        let reply = BusMessage { kind: METHOD_ERROR, reply_to: call.serial }
+        reply.fields.insert(DESTINATION, call.field(SENDER))
+        reply.fields.insert(ERROR_NAME, "org.freedesktop.DBus.Error.Failed")
+        for answer in answers {
+            if answer.method != call.field(MEMBER) || !std.text.from_utf8_lossy(call.body).ends_with("${answer.key}\0") && !answer.key.is_empty() { continue }
+            reply.kind = METHOD_RETURN
+            let _ = reply.fields.remove(ERROR_NAME)
+            reply.fields.insert(SIGNATURE, answer.signature.clone())
+            reply.body = answer.body.clone()
+        }
+        assert bus.send(move reply)
+    }
+}
+
+const METHOD_ERROR: u8 = 3
+const ERROR_NAME: u8 = 4
+
+/// Demande `name` au bus ; vrai si on en devient le détenteur.
+fn Bus.own_name(mut b: Bus, name: str) -> bool needs { Ipc } {
+    let body = std.bytes.Bytes.new()
+    put_text(mut body, name)
+    pad(mut body, 4)
+    body.push_u32_le(0)
+    let request = BusMessage { kind: METHOD_CALL, body: body.into_vec() }
+    request.fields.insert(DESTINATION, DBUS.name.clone())
+    request.fields.insert(PATH, DBUS.path.clone())
+    request.fields.insert(INTERFACE, DBUS.interface.clone())
+    request.fields.insert(MEMBER, "RequestName")
+    request.fields.insert(SIGNATURE, "su")
+    if !b.send(move request) { return false }
+    loop {
+        let .Some(bytes) = b.wire.answer(bus_length) else { return false }
+        let .Some(reply) = BusMessage.decode(bytes) else { return false }
+        if reply.reply_to == b.last_serial { return reply.kind == METHOD_RETURN && u32_at(reply.body, 0) == .Some(1) }
+    }
+}
+
+fn wait_for(count: std.sync.Atomic<u64>, wanted: u64) needs { Native, std.test.Asserts } {
+    let deadline = std.sys.Clock.now() + 10_000_000_000
+    while count.load(.SeqCst) < wanted {
+        if std.sys.Clock.now() > deadline { std.test.fail_msg("les faux services ne démarrent pas") }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}

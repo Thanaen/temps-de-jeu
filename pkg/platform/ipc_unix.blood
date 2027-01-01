@@ -1,0 +1,97 @@
+/// Le socket Unix de `ipc.blood` : sous Linux et macOS.
+///
+/// Un fichier de socket survit à un arrêt brutal ; c'est donc un verrou exclusif sur
+/// `<socket>.lock` qui désigne le processus en place, et le système le relâche à la fin
+/// de ce processus, même brutale. Qui obtient le verrou remplace sans risque un fichier
+/// laissé derrière, et deux agents lancés ensemble ne peuvent pas se déloger.
+namespace tdj.platform
+
+linear struct SocketListener { path: str, fd: std.os.Fd, lock: std.os.Fd }
+
+/// Connexions que le système garde en attente d'un `accept`.
+const BACKLOG: i32 = 16
+
+// La poignée de plus ne passe pas aux programmes que l'app lance.
+const F_DUPFD_CLOEXEC_LINUX: i32 = 1_030
+const F_DUPFD_CLOEXEC_MACOS: i32 = 67
+
+fn SocketListener.bind(path: str) -> SocketListener needs { std.sys.Fs, std.sys.Unix } fails { BindError } {
+    try { SocketListener.take(path)? } catch {
+        error => fail if error.kind is .WouldBlock { BindError.AlreadyHeld } else { BindError.Io(error) }
+    }
+}
+
+/// Échoue en `WouldBlock` quand un autre processus tient le verrou.
+priv fn SocketListener.take(path: str) -> SocketListener needs { std.sys.Fs, std.sys.Unix } fails { std.sys.IoError } {
+    if std.path.parent_view_in(.Posix, path) is .Some(dir) { make_private_dir(dir.to_owned())? }
+    let lock = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$path.lock"), .ReadWriteCreateNoFollow, 0o600)?
+    errdefer std.sys.Fs.close_quiet(move lock)
+    std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?
+    if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+    let fd = std.sys.Unix.listen_with_mode(path, BACKLOG, 0o600)?
+    .{ path: path.clone(), fd: move fd, lock: move lock }
+}
+
+/// Un dossier qui existe garde ses droits.
+priv fn make_private_dir(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if dir.is_empty() || std.sys.Fs.exists(dir)? { return }
+    if std.path.parent_view_in(.Posix, dir) is .Some(parent) { std.sys.Fs.make_dir_all(parent.to_owned())? }
+    std.sys.Fs.create_dir_mode(dir, 0o700) catch {
+        // L'autre des deux processus lancés ensemble l'a créé.
+        error => if !(error.kind is .Exists) { fail error }
+    }
+}
+
+fn SocketListener.accept(l: SocketListener, timeout_ms: u64) -> Option<std.os.Fd> needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    if !wait_readable(l.fd, timeout_ms)? { return .None }
+    .Some(std.sys.Net.accept(l.fd)?)
+}
+
+/// Le verrou part en dernier : un autre processus ne se lie qu'une fois la place nette.
+fn SocketListener.close(move l: SocketListener) needs { std.sys.Fs, std.sys.Net } {
+    let SocketListener { path, fd, lock } = move l
+    std.sys.Net.close_quiet(move fd)
+    let _removed: Option<()> = try std.sys.Fs.remove(path)
+    std.sys.Fs.close_quiet(move lock)
+}
+
+fn socket_connect(path: str) -> std.os.Fd needs { std.sys.Unix } fails { std.sys.IoError } { std.sys.Unix.connect(path)? }
+
+fn socket_write(fd: std.os.Fd, text: [u8]) needs { std.sys.Net } fails { std.sys.IoError } { std.sys.Net.send(fd, text)? }
+
+/// Ajoute à `into` ce qui arrive dans le délai.
+fn socket_read(fd: std.os.Fd, mut into: Vec<u8>, timeout_ms: u64) -> Read needs { std.sys.Net, std.sys.Poll } {
+    let .Ok(ready) = try wait_readable(fd, timeout_ms) else { return .Closed }
+    if !ready { return .Idle }
+    let received = std.bytes.Bytes.new()
+    let n = std.sys.Net.recv(fd, mut received) ?? 0
+    if n == 0 { return .Closed }
+    into.push_bytes(received)
+    .Some
+}
+
+@target(os: "linux", os: "macos")
+pub shareable extern service Posix {
+    priv fn fcntl(fd: i32, command: i32, ...value: i32) -> i32 fails { std.os.Errno } = "fcntl"
+    // stderr.blood
+    priv fn dup2(from: i32, to: i32) -> i32 fails { std.os.Errno } = "dup2"
+}
+
+/// Une autre poignée sur la même connexion, qui ne se ferme qu'avec la dernière.
+fn socket_duplicate(fd: std.os.Fd) -> std.os.Fd needs { Link } fails { std.sys.IoError } {
+    if std.os.target() is .Windows { fail std.sys.io_of(std.os.ENOSYS, "") }
+    let command = if std.os.target() is .Linux { F_DUPFD_CLOEXEC_LINUX } else { F_DUPFD_CLOEXEC_MACOS }
+    let raw = Posix.fcntl(fd.borrow().raw_fd(), command, 0) catch { std.os.Errno { code } => fail std.sys.io_of(code, "") }
+    std.os.from_raw(raw)
+}
+
+fn socket_close(move fd: std.os.Fd) needs { std.sys.Net } { std.sys.Net.close_quiet(move fd) }
+
+/// `fd` a quelque chose à lire, ou l'autre côté a fermé, avant la fin du délai.
+fn wait_readable(fd: std.os.Fd, timeout_ms: u64) -> bool needs { std.sys.Poll } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    defer { let _closed: Option<()> = try std.sys.Poll.close(mut poller) }
+    std.sys.Poll.register_fd(mut poller, fd.borrow(), .{ raw: 0 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    std.sys.Poll.wait(mut poller, mut events, .Some(timeout_ms * 1_000_000))? > 0
+}

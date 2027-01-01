@@ -1,0 +1,52 @@
+/// Les processus du compte courant sous macOS (research.md R4, FR-041, FR-055), par
+/// `libproc` : l'exécutable, le parent et l'heure de création, rien de leur mémoire ni de
+/// leur ligne de commande.
+namespace tdj.platform
+
+@derive(Copy)
+struct MacProcesses {}
+
+const PROC_PIDTBSDINFO: i32 = 3
+const PATH_MAX: u64 = 4_096
+/// Places de plus que de processus : il s'en crée entre les deux appels.
+const NEWCOMERS: u64 = 64
+
+fn MacProcesses.snapshot(mut _: MacProcesses) -> Vec<tdj.ProcessInfo> needs { Native } {
+    if !(std.os.target() is .MacOs) { return [] }
+    let user = Mac.user_id()
+    [info for pid in all_pids() if mac_process(pid, user) is .Some(info)]
+}
+
+fn all_pids() -> Vec<i32> needs { Mac } {
+    if !(std.os.target() is .MacOs) { return [] }
+    // Sans tableau, le système dit combien il y en a.
+    let nowhere: Vec<i32> = []
+    let expected = Mac.list_pids(mut nowhere, 0)
+    if expected <= 0 { return [] }
+    let pids: Vec<i32> = Vec.filled(expected.to_u64() + NEWCOMERS, 0)
+    let bytes = (pids.len() * 4).to_i32()
+    let count = Mac.list_pids(mut pids, bytes)
+    if count <= 0 { return [] }
+    pids.truncate(count.to_u64())
+    pids
+}
+
+/// `None` pour un autre compte, ou un processus qui vient de se terminer.
+fn mac_process(pid: i32, user: u32) -> Option<tdj.ProcessInfo> needs { Mac } {
+    if !(std.os.target() is .MacOs) { return .None }
+    let record: Vec<u8> = Vec.filled(BSD_INFO_SIZE, 0)
+    if Mac.process_info(pid, PROC_PIDTBSDINFO, 0, mut record) != BSD_INFO_SIZE.to_i32() { return .None }
+    let info = BsdInfo.decode(record)
+    if info.user != user { return .None }
+    let path: Vec<u8> = Vec.filled(PATH_MAX, 0)
+    let length = Mac.process_path(pid, mut path)
+    if length <= 0 { return .None }
+    .Some(.{
+        pid: pid.to_u32()
+        parent_pid: info.parent
+        exe_path: std.text.from_utf8_lossy(path[0..length.to_u64()])
+        started_at: info.started_at
+        steam_app_id: .None
+        runs_under_wine: false
+    })
+}

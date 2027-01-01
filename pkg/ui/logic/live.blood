@@ -1,0 +1,224 @@
+/// L'état en direct de l'agent (contracts/ipc.md), et le temps qui passe entre deux de
+/// ses messages : `Feed.now` ajoute au dernier message reçu ce qui s'est écoulé depuis.
+///
+/// Les durées s'affichent à la minute : l'écran redessine à chaque message, et au bout de
+/// `Feed.next_change` ; pas plus souvent (docs/perf/interface-ouverte.md).
+///
+/// Les instants `at_ms` viennent de l'horloge monotone (`tdj.mono_ms`).
+namespace tdj.ui.logic
+
+/// Pourquoi le suivi n'est plus lu.
+@derive(Copy, Eq, Show)
+pub enum Loss {
+    /// L'agent ne répond pas ou plus : personne ne mesure.
+    AgentGone
+    /// L'agent parle une autre version du protocole : il continue de suivre, mais
+    /// l'interface ne peut pas le lire (contracts/ipc.md).
+    ProtocolMismatch
+}
+
+/// Ce que la connexion à l'agent apporte à l'interface.
+@derive(Eq, Show)
+pub enum FeedEvent {
+    Live { live: LiveNow }
+    /// Une écriture a touché les stats : les écrans relisent.
+    DataChanged
+    /// La liaison est perdue. Si l'agent revient, `DataChanged` puis `Live` suivent.
+    Closed { loss: Loss }
+}
+
+/// La partie en cours.
+@derive(Eq, Show)
+pub struct Playing {
+    pub session: tdj.CurrentSession
+    /// Son début, à l'heure locale de l'interface : elle compte pour ce jour-là, entière
+    /// (FR-054). Une fois la session en base, `Aheads` lui préfère le jour rangé, qui ne
+    /// change pas avec le fuseau.
+    pub started: tdj.WallTime
+}
+
+/// Ce que l'agent dit du suivi à un instant.
+@derive(Eq, Show)
+pub struct LiveNow {
+    pub playing: Option<Playing>
+    /// Temps actif du jour, partie en cours comprise.
+    pub today_active_ms: i64
+    /// Le jour local du message : un message d'hier n'est pas le total d'aujourd'hui.
+    pub on: tdj.Day
+    pub unrecognized: u32
+    pub precision: tdj.Precision
+    pub autostart: tdj.AutostartState
+    pub update: Option<AppUpdate>
+}
+
+/// Une version de l'app plus récente que celle qui tourne (FR-038).
+@derive(Eq, Show)
+pub struct AppUpdate {
+    pub version: str
+    /// Elle peut s'installer tout de suite.
+    pub ready: bool
+}
+
+/// L'état à afficher.
+@derive(Eq, Show)
+pub enum FeedNow {
+    /// Pas encore de nouvelle de l'agent.
+    Waiting
+    Lost {
+        loss: Loss
+        /// Le dernier nombre connu de programmes non reconnus.
+        unrecognized: u32
+    }
+    Live { live: LiveNow }
+}
+
+@derive(Eq, Show)
+pub struct Feed {
+    state: State = .Waiting
+    /// Change quand ce que les écrans ont lu est périmé : à chaque `data_changed`, et
+    /// quand le suivi est perdu, car la dernière mesure est peut-être écrite.
+    pub data_version: u64 = 0
+}
+
+@derive(Eq, Show)
+enum State {
+    Waiting
+    Lost { loss: Loss, unrecognized: u32 }
+    Live(Received)
+}
+
+@derive(Eq, Show)
+struct Received {
+    live: LiveNow
+    at_ms: i64
+    /// La partie n'a pas avancé depuis le message d'avant : le joueur est absent.
+    stalled: bool
+}
+
+/// Au-delà, un agent muet n'a pas de partie qui avance : il écrit toutes les 10 s.
+const MAX_INTERPOLATION_MS: i64 = 15_000
+
+/// L'heure locale de l'interface à cet instant.
+pub fn local_time(at: tdj.Timestamp) -> tdj.WallTime needs { std.sys.Clock } {
+    tdj.WallTime.at(at, tdj.utc_offset_min(at))
+}
+
+/// Le message de l'agent, daté à l'heure locale de l'interface.
+pub fn LiveNow.of(move live: tdj.Live) -> LiveNow needs { std.sys.Clock } {
+    let playing: Option<Playing> = match live.current {
+        .Some(session) => .Some(.{ session: session.clone(), started: local_time(session.session_started_at) })
+        .None => .None
+    }
+    .{
+        playing
+        today_active_ms: live.today_active_ms
+        on: local_time(live.now).day()
+        unrecognized: live.unrecognized_pending
+        precision: live.precision
+        autostart: live.autostart
+        update: match live.update_available {
+            .Some(version) => .Some(.{ version: version.clone(), ready: live.update_ready })
+            .None => .None
+        }
+    }
+}
+
+/// `None` : ce message ne change pas l'état en direct.
+fn FeedEvent.of(message: tdj.AgentMessage) -> Option<FeedEvent> needs { std.sys.Clock } {
+    match message {
+        .Live { live } => .Some(.Live { live: LiveNow.of(live.clone()) })
+        .DataChanged => .Some(.DataChanged)
+        .Hello { .. } | .Result { .. } | .Answer { .. } => .None
+    }
+}
+
+pub fn Feed.new() -> Feed { .{} }
+
+pub fn Feed.receive(mut f: Feed, move event: FeedEvent, at_ms: i64) {
+    match event {
+        .Live { live } => {
+            let stalled = if f.state is .Live(before) { before.live.playing_unmoved(live) } else { false }
+            f.state = .Live(.{ live: live.clone(), at_ms, stalled })
+        }
+        .DataChanged => f.data_version += 1
+        .Closed { loss } => {
+            f.state = .Lost { loss, unrecognized: f.unrecognized() }
+            f.data_version += 1
+        }
+    }
+}
+
+pub fn Feed.now(f: Feed, at_ms: i64) -> FeedNow {
+    match f.state {
+        .Waiting => .Waiting
+        .Lost { loss, unrecognized } => .Lost { loss, unrecognized }
+        .Live(received) => .Live { live: received.now(at_ms) }
+    }
+}
+
+/// Dans combien de temps, en millisecondes, le temps de la partie ou celui du jour change
+/// à l'écran ; `None` s'il ne change plus avant le message suivant. Les autres durées en
+/// dérivent avec un autre reste à la minute : elles suivent au message suivant.
+pub fn Feed.next_change(f: Feed, at_ms: i64) -> Option<i64> {
+    let .Live(received) = f.state else { return .None }
+    let .Some(playing) = received.live.playing else { return .None }
+    if received.stalled { return .None }
+    let elapsed = received.elapsed(at_ms)
+    let wait = std.num.min(
+        until_change(playing.session.active_ms + elapsed), until_change(received.live.today_active_ms + elapsed),
+    )
+    if wait <= MAX_INTERPOLATION_MS - elapsed { .Some(wait) } else { .None }
+}
+
+fn Feed.unrecognized(f: Feed) -> u32 {
+    match f.state {
+        .Waiting => 0
+        .Lost { unrecognized, .. } => unrecognized
+        .Live(received) => received.live.unrecognized
+    }
+}
+
+/// Le nombre de programmes non reconnus qui attendent, le dernier connu quand le suivi
+/// est perdu.
+pub fn FeedNow.unrecognized(now: FeedNow) -> u32 {
+    match now {
+        .Waiting => 0
+        .Lost { unrecognized, .. } => unrecognized
+        .Live { live } => live.unrecognized
+    }
+}
+
+pub fn FeedNow.live(now: FeedNow) -> Option<LiveNow> {
+    if now is .Live { live } { .Some(live.clone()) } else { .None }
+}
+
+/// Ce qui s'ajoute au message : rien sans partie, ni si le joueur est absent.
+fn Received.elapsed(r: Received, at_ms: i64) -> i64 {
+    if r.stalled || r.live.playing is .None {
+        0
+    } else {
+        std.num.clamp(at_ms - r.at_ms, 0, MAX_INTERPOLATION_MS)
+    }
+}
+
+fn Received.now(r: Received, at_ms: i64) -> LiveNow {
+    let live = r.live.clone()
+    let elapsed = r.elapsed(at_ms)
+    if r.live.playing is .Some(playing) {
+        // L'agent range la partie au jour où elle a commencé : son temps n'est dans le
+        // total du jour que si ce jour est celui du message.
+        if playing.started.day() == live.on { live.today_active_ms += elapsed }
+        let session = playing.session.clone()
+        session.active_ms += elapsed
+        live.playing = .Some(.{ session, started: playing.started })
+    }
+    live
+}
+
+/// La même partie, et pas une milliseconde de temps actif en plus.
+fn LiveNow.playing_unmoved(before: LiveNow, after: LiveNow) -> bool {
+    before.playing is .Some(_) && before.playing == after.playing
+}
+
+/// Une valeur négative s'affiche « 0 min » jusqu'à dépasser zéro.
+fn until_change(ms: i64) -> i64 { if ms < 0 { 1 - ms } else { tdj.DurationParts.until_change(ms) } }

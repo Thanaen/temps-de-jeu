@@ -1,0 +1,209 @@
+/// Le graphique en barres (design-system.md, section 4, « Barres » et « Barres par jeu ») :
+/// ce que chaque colonne mesure, écrit et dit. Le dessin n'a plus qu'à le poser.
+namespace tdj.ui.logic
+
+/// Ce que compte une colonne.
+@derive(Copy, Eq, Show)
+pub enum ChartUnit { Day, Week, Month }
+
+@derive(Eq, Show)
+pub struct ChartColumn {
+    /// Sous l'axe : « ven. ».
+    pub label: str
+    /// Dans l'infobulle et le texte lu : « vendredi 4 décembre ».
+    pub name: str
+    /// `None` : à venir, ou d'avant le début du suivi. Ni zéro, ni barre.
+    pub active_ms: Option<i64>
+    /// La colonne d'aujourd'hui, de cette semaine ou de ce mois.
+    pub current: bool
+    pub selected: bool
+    /// Les morceaux de la barre, de bas en haut ; vide, elle est d'un tenant.
+    pub parts: Vec<BarPart>
+}
+
+/// Un morceau de barre : un jeu de la liste, ou les autres jeux du jour réunis.
+@derive(Eq, Show)
+pub struct BarPart {
+    pub fill: Fill
+    /// Le nom du jeu, ou « 3 autres jeux ».
+    pub name: str
+    pub active_ms: i64
+}
+
+@derive(Copy, Eq, Show)
+pub enum Fill {
+    /// La couleur du jeu, en sRGB (`game_tints`).
+    Game { rgb: [u8; 3] }
+    /// Le gris des barres.
+    Others
+}
+
+/// Un morceau tel qu'il se dessine.
+@derive(Eq, Show)
+pub struct BarPiece {
+    pub fill: Fill
+    /// L'infobulle ; `None` pour le morceau qui réunit ce qui ne tenait pas, que
+    /// l'infobulle de la colonne détaille.
+    pub tip: Option<str>
+    pub height: i64
+}
+
+@derive(Eq, Show)
+pub struct Chart {
+    pub title: str
+    pub unit: ChartUnit
+    pub columns: Vec<ChartColumn>
+}
+
+/// Sens d'un pas au clavier.
+@derive(Copy, Eq, Show)
+pub enum Step { Back, Forward }
+
+/// L'échelle va au moins jusqu'à une heure : une minute ne fait pas une barre pleine.
+const SCALE_FLOOR_MS: i64 = 60 * MINUTE_MS
+/// Dès qu'une colonne l'atteint, toutes s'écrivent en heures arrondies.
+const ROUNDED_FROM_MS: i64 = 100 * HOUR_MS
+/// La hauteur d'une barre ou d'un morceau, au moins, pour qu'il se voie, en px.
+const BAR_MIN: i64 = 3
+/// L'écart entre deux morceaux d'une barre, en px.
+pub const PART_GAP: i64 = 2
+
+pub fn ChartColumn.day(t: Texts, day: tdj.Day, active_ms: Option<i64>, today: bool) -> ChartColumn {
+    .{
+        label: t.weekday_short(day), name: t.date_long(day), active_ms, current: today, selected: false, parts: []
+    }
+}
+
+/// La valeur du haut du graphique.
+pub fn Chart.scale_ms(c: Chart) -> i64 {
+    c.columns.fold(SCALE_FLOOR_MS, |top, column| std.num.max(top, column.active_ms ?? 0))
+}
+
+/// Les valeurs s'écrivent en heures arrondies sans unité (`DurationForm.RoundedHours`), dite
+/// une fois au-dessus : `Texts.chart_caption`.
+pub fn Chart.is_rounded(c: Chart) -> bool {
+    c.unit == .Month || c.columns.any { column => (column.active_ms ?? 0) >= ROUNDED_FROM_MS }
+}
+
+/// La hauteur d'une barre dans un graphique de `height` px : zéro n'en a pas, une minute
+/// jouée se voit toujours.
+pub fn bar_height(active_ms: i64, scale_ms: i64, height: i64) -> i64 {
+    if active_ms == 0 { 0 } else { std.num.max((active_ms * height + scale_ms / 2) / scale_ms, BAR_MIN) }
+}
+
+/// La colonne mesurée voisine de celle qui est choisie, pour les flèches gauche et droite.
+pub fn Chart.neighbour(c: Chart, step: Step) -> Option<u64> {
+    let measured = [i for i in 0..c.columns.len() if c.columns[i].active_ms is .Some(_)]
+    let .Some(at) = measured.find_index({ i => c.columns[i].selected }) else { return .None }
+    match step {
+        .Back => if at > 0 { .Some(measured[at - 1]) } else { .None }
+        .Forward => if at + 1 < measured.len() { .Some(measured[at + 1]) } else { .None }
+    }
+}
+
+pub fn Texts.chart_caption(t: Texts, unit: ChartUnit) -> str {
+    match unit {
+        .Day => t.chart_hours_caption()
+        .Week => t.chart_weeks_hours_caption()
+        .Month => t.history_months_caption()
+    }
+}
+
+/// Le graphique lu en entier. Les jours se séparent d'un point-virgule : chacun a déjà ses
+/// virgules.
+pub fn Texts.chart_description(t: Texts, chart: Chart) -> str {
+    let columns: Vec<str> = []
+    for column in chart.columns {
+        if t.column_text(column, chart.unit, .Spoken) is .Some(text) { columns.push(text) }
+    }
+    "${chart.title}. ${t.list_semicolon(columns)}"
+}
+
+/// L'infobulle ou le texte lu d'une colonne mesurée : « vendredi 4 décembre : 4 h 40
+/// (aujourd'hui), dont Astérie : 2 h 46 et Orbite basse : 29 min ».
+pub fn Texts.column_text(t: Texts, column: ChartColumn, unit: ChartUnit, wording: Wording) -> Option<str> {
+    let .Some(active_ms) = column.active_ms else { return .None }
+    let duration = t.worded(active_ms, wording)
+    let day = if column.current {
+        match unit {
+            .Day => t.chart_day_today(column.name, duration)
+            .Week => t.chart_week_current(column.name, duration)
+            .Month => t.chart_month_current(column.name, duration)
+        }
+    } else {
+        t.chart_day(column.name, duration)
+    }
+    .Some(match column.parts.len() {
+        0 => day
+        // Un seul morceau ne redit pas le temps du jour.
+        1 => t.chart_day_one(day, column.parts[0].name)
+        _ => t.chart_day_parts(day, t.list([t.part_text(part, wording) for part in column.parts]))
+    })
+}
+
+/// « Astérie : 2 h 46 ».
+fn Texts.part_text(t: Texts, part: BarPart, wording: Wording) -> str {
+    t.named_duration(part.name, t.worded(part.active_ms, wording))
+}
+
+/// Les morceaux d'un jour : un par jeu de `listed`, du plus joué de la semaine en bas, puis
+/// les autres jeux du jour en un seul morceau gris, nommé par le jeu s'il est seul.
+/// `week` : tous les jeux de la semaine, dont `listed` est le début.
+pub fn Texts.split_by_game(
+    t: Texts, games: Vec<GameTime>, week: Vec<tdj.GameTotal>, shown: u64, tints: Map<tdj.GameId, [u8; 3]>,
+) -> Vec<BarPart> {
+    let listed = week[..std.num.min(shown, week.len())]
+    let played = games.filter { game => game.active_ms > 0 }
+    let parts: Vec<BarPart> = []
+    for game in listed {
+        if played.find({ time => time.game == game.game }) is .Some(time) {
+            let rgb: Option<[u8; 3]> = try tints.get(game.game)
+            let fill: Fill = if rgb is .Some(rgb) { .Game { rgb } } else { .Others }
+            parts.push(.{ fill, name: game.name.clone(), active_ms: time.active_ms })
+        }
+    }
+    let folded = played.filter { time => !listed.any({ game => game.game == time.game }) }
+    if folded.is_empty() { return parts }
+    let count = folded.len()
+    let alone: Option<tdj.GameTotal> = if count == 1 { week.find { game => game.game == folded[0].game } } else { .None }
+    let name = if alone is .Some(game) {
+        game.name.clone()
+    } else if parts.is_empty() {
+        t.games_count(count)
+    } else {
+        t.chart_others(count)
+    }
+    parts.push(.{ fill: .Others, name, active_ms: sum([time.active_ms for time in folded]) })
+    parts
+}
+
+/// Les morceaux qui tiennent dans une barre de `height` px, de bas en haut : une barre courte
+/// garde ses premiers jeux et réunit les suivants en un morceau gris, plutôt que de grandir
+/// au-delà de sa valeur.
+pub fn Texts.bar_pieces(t: Texts, parts: [BarPart], height: i64) -> Vec<BarPiece> {
+    let room = std.num.max((height + PART_GAP) / (BAR_MIN + PART_GAP), 1).to_u64()
+    let kept = if parts.len() > room { room - 1 } else { parts.len() }
+    let actives = [part.active_ms for part in parts[..kept]]
+    if kept < parts.len() { actives.push(sum([part.active_ms for part in parts[kept..]])) }
+    let heights = piece_heights(actives, height)
+    let pieces = [
+        BarPiece { fill: parts[i].fill, tip: .Some(t.part_text(parts[i], .Written)), height: heights[i] }
+        for i in 0..kept
+    ]
+    if kept < parts.len() { pieces.push(.{ fill: .Others, tip: .None, height: heights[kept] }) }
+    pieces
+}
+
+/// La hauteur de chaque morceau : `BAR_MIN` chacun, le reste au prorata, arrondi au plus fort
+/// reste pour que les morceaux et leurs écarts fassent la barre au pixel près.
+fn piece_heights(actives: [i64], height: i64) -> Vec<i64> {
+    let count = actives.len().to_i64()
+    let free = std.num.max(height - PART_GAP * (count - 1) - BAR_MIN * count, 0)
+    let total = std.num.max(sum(actives), 1)
+    let heights = [active * free / total for active in actives]
+    let left = free - sum(heights)
+    let order = [i for i in 0..actives.len()]
+    order.sort_by_key { i => -(actives[i] * free % total) }
+    for i in order[..left.to_u64()] { heights[i] += 1 }
+    [h + BAR_MIN for h in heights]
+}

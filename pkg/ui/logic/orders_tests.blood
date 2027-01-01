@@ -1,0 +1,56 @@
+namespace tdj.ui.logic
+
+test "commands reach the agent in the order they were asked" {
+    provide { TestAgent(three_games()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let orders: std.sync.Channel<Order> = std.sync.Channel.unbounded()
+        defer orders.release()
+        let reports: std.sync.Channel<Report> = std.sync.Channel.unbounded()
+        defer reports.release()
+        let answered = reports.sink()
+        defer answered.release()
+        let ask: Ask = .{ query: .Settings, version: 1 }
+        for on in [false, true, false] { let _ = orders.send(.SetInternetAccess { on, ask }) }
+        orders.close()
+        orders.with_receiver { asked => run_orders(asked, answered, { => () }) }
+        assert Script.asked() == [tdj.Setting.InternetAccess(on).message(1) for on in [false, true, false]]
+        assert reports.len() == 3
+    }
+}
+
+test "a read replaced by a newer one of the same question is not sent" {
+    provide { TestAgent(three_games()) } {
+        let asks: std.sync.Channel<Ask> = std.sync.Channel.unbounded()
+        defer asks.release()
+        let answers: std.sync.Channel<Reread> = std.sync.Channel.unbounded()
+        defer answers.release()
+        let answered = answers.sink()
+        defer answered.release()
+        let sent: Vec<Ask> = [.{ query: .Settings, version: 1 }, .{ query: .Dismissed, version: 1 }, .{ query: .Settings, version: 2 }]
+        for ask in sent { let _ = asks.send(ask) }
+        asks.close()
+        asks.with_receiver { waiting => run_reads(waiting, answered, { => () }) }
+        let read: Vec<Reread> = []
+        let _ = answers.drain(mut read)
+        assert [r.ask for r in read] == [sent[1], sent[2]]
+    }
+}
+
+test "a lost command lets the next one go" {
+    provide { TestAgent(three_games()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let orders: std.sync.Channel<Order> = std.sync.Channel.unbounded()
+        defer orders.release()
+        let reports: std.sync.Channel<Report> = std.sync.Channel.unbounded()
+        defer reports.release()
+        let answered = reports.sink()
+        defer answered.release()
+        Script.answer_to("réglage", .Silent)
+        let _ = orders.send(.SetInternetAccess { on: false, ask: .{ query: .Settings, version: 1 } })
+        let _ = orders.send(.InstallUpdate)
+        orders.close()
+        orders.with_receiver { asked => run_orders(asked, answered, { => () }) }
+        let told: Vec<Report> = []
+        let _ = reports.drain(mut told)
+        assert told.len() == 2 && told[0] is .InternetAccessSet(_) && told[1] is .UpdateAsked { .. }
+        assert Script.asked().len() == 2
+    }
+}

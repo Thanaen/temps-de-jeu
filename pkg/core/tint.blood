@@ -1,0 +1,154 @@
+/// Teinte d'une jaquette (#115) : la couleur que l'accueil donne au jeu dans ses barres.
+///
+/// C'est la couleur la plus chromatique de l'image, pondérée par la surface qu'elle couvre,
+/// lue en OKLCH. L'interface la ramène ensuite à la clarté et à la chroma de son thème :
+/// seules la teinte et la chroma comptent ici.
+namespace tdj
+
+/// Sous cette chroma (OKLCH), un pixel est un gris : il ne vote pour aucune teinte, et une
+/// jaquette dont la meilleure couleur n'atteint pas ce seuil est neutre.
+priv const NEUTRAL_CHROMA: f64 = 0.04
+/// Sous cette opacité, un pixel ne compte pas : c'est le fond de l'image.
+priv const OPAQUE: u8 = 128
+/// Nombre de cases de teinte sur le cercle.
+priv const HUE_BINS: u64 = 24
+/// Largeur d'une case de teinte, en degrés.
+priv const BIN_DEGREES: f64 = 15.0
+
+/// Une couleur OKLab.
+@derive(Copy)
+priv struct Oklab { l: f64, a: f64, b: f64 }
+
+/// Somme des pixels d'une case de teinte.
+@derive(Copy)
+priv struct HueBin { a: f64 = 0.0, b: f64 = 0.0, count: f64 = 0.0 }
+
+priv fn HueBin.add(mut bin: HueBin, other: HueBin) {
+    bin.a += other.a
+    bin.b += other.b
+    bin.count += other.count
+}
+
+/// La teinte d'une image RVBA ; `None` pour une image neutre (grise, transparente ou
+/// vide), à qui l'interface donne une teinte de repli.
+///
+/// Les pixels colorés se rangent par teinte, par cases de 15° ; chaque case est jugée avec
+/// ses deux voisines, pour qu'une couleur à cheval sur deux cases ne se divise pas. La
+/// gagnante a la plus grande chroma moyenne fois le nombre de ses pixels : un fond terne
+/// mais coloré et étendu peut battre un petit motif vif, et l'inverse. Deux couleurs à
+/// moins de 45° l'une de l'autre se mêlent.
+pub fn CoverTint.of_rgba(rgba: [u8]) -> Option<CoverTint> {
+    let bins = [HueBin {}; 24]
+    for i in 0..rgba.len() / 4 {
+        if rgba[i * 4 + 3] >= OPAQUE {
+            let lab = oklab([rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2]])
+            if std.f64.hypot(lab.a, lab.b) >= NEUTRAL_CHROMA {
+                let bin = (degrees(std.f64.atan2(lab.b, lab.a)) / BIN_DEGREES).to_u64() % HUE_BINS
+                bins[bin].add(.{ a: lab.a, b: lab.b, count: 1.0 })
+            }
+        }
+    }
+    let best: Option<CoverTint> = .None
+    let best_weight = 0.0
+    for i in 0..HUE_BINS {
+        let sum = bins[i]
+        sum.add(bins[(i + HUE_BINS - 1) % HUE_BINS])
+        sum.add(bins[(i + 1) % HUE_BINS])
+        // Chroma moyenne fois le nombre de pixels.
+        let weight = std.f64.hypot(sum.a, sum.b)
+        if sum.count > 0.0 && weight >= best_weight {
+            best_weight = weight
+            best = .Some(.{ hue: degrees(std.f64.atan2(sum.b, sum.a)), chroma: weight / sum.count })
+        }
+    }
+    if best is .Some(tint) && tint.chroma >= NEUTRAL_CHROMA { best } else { .None }
+}
+
+/// Une couleur OKLCH : clarté de 0 à 1, chroma, teinte en degrés.
+@derive(Copy, Eq, Show)
+pub struct Oklch { pub l: f64, pub c: f64, pub h: f64 }
+
+pub fn Oklch.from_srgb(rgb: [u8; 3]) -> Oklch {
+    let lab = oklab(rgb)
+    .{ l: lab.l, c: std.f64.hypot(lab.a, lab.b), h: degrees(std.f64.atan2(lab.b, lab.a)) }
+}
+
+/// La couleur en sRGB. Hors de ce que l'écran montre, la chroma baisse jusqu'à ce qu'elle y
+/// entre : la teinte et la clarté restent.
+pub fn Oklch.to_srgb(color: Oklch) -> [u8; 3] {
+    let shown = color
+    let linear = shown.to_linear()
+    while shown.c > 0.0 && linear[..].any({ v => v < -0.0001 || v > 1.0001 }) {
+        shown.c = std.f64.max(shown.c - 0.005, 0.0)
+        linear = shown.to_linear()
+    }
+    to_srgb(linear)
+}
+
+/// L'écart perçu entre deux couleurs (distance dans OKLab).
+pub fn Oklch.distance(x: Oklch, y: Oklch) -> f64 {
+    let p = x.lab()
+    let q = y.lab()
+    std.f64.hypot(std.f64.hypot(p.l - q.l, p.a - q.a), p.b - q.b)
+}
+
+priv fn Oklch.lab(color: Oklch) -> Oklab {
+    let h = color.h * std.f64.PI / 180.0
+    .{ l: color.l, a: color.c * std.f64.cos(h), b: color.c * std.f64.sin(h) }
+}
+
+/// En sRGB linéaire, sans borne.
+priv fn Oklch.to_linear(color: Oklch) -> [f64; 3] {
+    let lab = color.lab()
+    let l = cube(lab.l + 0.396_337_777_4 * lab.a + 0.215_803_757_3 * lab.b)
+    let m = cube(lab.l - 0.105_561_345_8 * lab.a - 0.063_854_172_8 * lab.b)
+    let s = cube(lab.l - 0.089_484_177_5 * lab.a - 1.291_485_548_0 * lab.b)
+    [
+        4.076_741_662_1 * l - 3.307_711_591_3 * m + 0.230_969_929_2 * s
+        -1.268_438_004_6 * l + 2.609_757_401_1 * m - 0.341_319_396_5 * s
+        -0.004_196_086_3 * l - 0.703_418_614_7 * m + 1.707_614_701_0 * s
+    ]
+}
+
+priv fn cube(x: f64) -> f64 { x * x * x }
+
+/// Un angle en radians, en degrés de 0 (compris) à 360 (exclu) : `rem_euclid` peut rendre
+/// 360 pour un angle infime sous zéro.
+priv fn degrees(radians: f64) -> f64 {
+    let degrees = std.f64.rem_euclid(radians * 180.0 / std.f64.PI, 360.0)
+    if degrees < 360.0 { degrees } else { 0.0 }
+}
+
+/// D'après la définition de Björn Ottosson.
+priv fn oklab(rgb: [u8; 3]) -> Oklab {
+    let c = to_linear(rgb)
+    let l = std.f64.cbrt(0.412_221_470_8 * c[0] + 0.536_332_536_3 * c[1] + 0.051_445_992_9 * c[2])
+    let m = std.f64.cbrt(0.211_903_498_2 * c[0] + 0.680_699_545_1 * c[1] + 0.107_396_956_6 * c[2])
+    let s = std.f64.cbrt(0.088_302_461_9 * c[0] + 0.281_718_837_6 * c[1] + 0.629_978_700_5 * c[2])
+    Oklab {
+        l: 0.210_454_255_3 * l + 0.793_617_785_0 * m - 0.004_072_046_8 * s
+        a: 1.977_998_495_1 * l - 2.428_592_205_0 * m + 0.450_593_709_9 * s
+        b: 0.025_904_037_1 * l + 0.782_771_766_2 * m - 0.808_675_766_0 * s
+    }
+}
+
+/// Une couleur sRGB en lumière linéaire, de 0 à 1.
+pub fn to_linear(rgb: [u8; 3]) -> [f64; 3] {
+    [linear_channel(rgb[0]), linear_channel(rgb[1]), linear_channel(rgb[2])]
+}
+
+priv fn linear_channel(value: u8) -> f64 {
+    let c = value.to_f64() / 255.0
+    if c <= 0.04045 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) }
+}
+
+/// L'inverse de `to_linear`, hors de 0 à 1 ramené au bord.
+pub fn to_srgb(linear: [f64; 3]) -> [u8; 3] {
+    [srgb_channel(linear[0]), srgb_channel(linear[1]), srgb_channel(linear[2])]
+}
+
+priv fn srgb_channel(value: f64) -> u8 {
+    let v = std.f64.clamp(value, 0.0, 1.0)
+    let c = if v <= 0.003_130_8 { 12.92 * v } else { 1.055 * std.f64.pow(v, 1.0 / 2.4) - 0.055 }
+    std.f64.round(c * 255.0).to_u8()
+}

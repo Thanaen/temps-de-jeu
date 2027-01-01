@@ -1,0 +1,132 @@
+namespace tdj.store
+
+priv fn known(name: str, launcher: tdj.Launcher, external_id: str, minutes: i64) -> NamedPlaytime {
+    .{ name: name.clone(), time: .{ launcher, external_id: external_id.clone(), total_ms: minutes * MINUTE } }
+}
+
+/// Joue `minutes` minutes, session détectée par `detection`.
+priv fn play_detected(program: tdj.ProgramId, detection: tdj.Detection, minutes: i64) needs { sql.Db } fails { sql.Error, UnknownProgram, SessionNotOpen } {
+    let id = open_session(.{ program, started_at: .{ ms: 1_000 }, utc_offset_min: 0, detection, precision: .Full })?
+    let ms = minutes * MINUTE
+    close_session(id, .{ ended_at: .{ ms: 1_000 + ms }, active_ms: ms / 2, launched_ms: ms, precision: .Full })?
+}
+
+/// Le temps importé : « jeu launcher minutes ».
+priv fn imported_times() -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    sql.column(sql"""
+        SELECT g.detected_name || ' ' || p.launcher || ' ' || (p.total_ms / 60000) FROM prior_time p
+        JOIN game g ON g.id = p.game_id ORDER BY g.detected_name, p.launcher
+    """)?
+}
+
+priv fn hades_by_steam() -> tdj.GameId needs { sql.Db } fails { sql.Error } { game_for_title(steam_title("Hades", "1145360"), .{ ms: 0 })? }
+
+test "prior time joins the game of its title and is marked once" {
+    provide { Fresh, Ready } {
+        let hades = hades_by_steam()?
+        assert prior_time_to_read()? is .Some(_)
+        let times = [known("Hades", .Steam, "1145360", 90), known("Hades", .Gog, "1207664663", 30), known("Celeste", .Steam, "504230", 600)]
+        import_prior_time(times, [], .{ ms: 5 })?
+        assert prior_time_to_read()? == .None
+        let expected = ["Celeste steam 600", "Hades gog 30", "Hades steam 90"]
+        assert imported_times()? == expected
+        // Le GOG de Hades a rejoint le jeu déjà connu par son nom.
+        assert count("game")? == 2
+        assert count("prior_time WHERE launcher = 'gog' AND game_id = ${hades.id}")? == 1
+
+        // Déjà fait : un second appel ne change rien.
+        import_prior_time([known("Hades", .Steam, "1145360", 900)], [], .{ ms: 9 })?
+        assert imported_times()? == expected
+        assert app_state("prior_time_imported_at")? == .Some("5")
+    }
+}
+
+/// Un launcher illisible au premier import (sa base verrouillée) reste à importer : les autres
+/// sont faits, lui seul est repris plus tard.
+test "a launcher unreadable at import stays pending alone" {
+    provide { Fresh, Ready } {
+        assert prior_time_to_read()? == .Some([l for l in tdj.LAUNCHERS])
+        import_prior_time([known("Hades", .Steam, "1145360", 90)], [.Gog], .{ ms: 5 })?
+        assert prior_time_to_read()? == .Some([.Gog])
+        import_prior_time([known("Celeste", .Gog, "1207664663", 30)], [], .{ ms: 9 })?
+        assert prior_time_to_read()? == .None
+        assert imported_times()? == ["Celeste gog 30", "Hades steam 90"]
+    }
+}
+
+test "an import with nothing still marks it done" {
+    provide { Fresh, Ready } {
+        import_prior_time([], [], .{ ms: 7 })?
+        assert prior_time_to_read()? == .None
+        assert imported_times()?.is_empty()
+    }
+}
+
+/// Une installation d'avant l'import : les heures que Temps de Jeu a déjà mesurées par Steam
+/// sont dans le total de Steam, et en sont retirées. Le temps ouvert, pas le temps actif.
+test "prior time leaves out what was already measured through that launcher" {
+    provide { Fresh, Ready } {
+        let program = find_or_create_program("steam:1145360", "Hades", .Some(hades_by_steam()?))?.id
+        play_detected(program, .Launcher(.Steam), 20)?
+        import_prior_time([known("Hades", .Steam, "1145360", 90), known("Hades", .Gog, "1207664663", 15)], [], .{ ms: 5 })?
+        assert imported_times()? == ["Hades gog 15", "Hades steam 70"]
+    }
+}
+
+/// Un programme vu avant que le catalogue ne connaisse son jeu, puis reconnu par lui, et un
+/// programme que l'utilisateur a déclaré jeu : rien ne les rattache à Steam. Le jeu n'a pas
+/// d'autre launcher (le catalogue et l'ajout à la main n'en sont pas) : Steam a dû compter ce
+/// temps.
+test "prior time leaves out unattributed sessions of a single launcher game" {
+    provide { Fresh, Ready } {
+        let early = find_or_create_program("path:/games/hades/hades.exe", "Hades", .None)?.id
+        play_detected(early, .Heuristic, 10)?
+        assert promote_to_game(early, catalog_game("Hades")?)?
+        play_detected(early, .Catalog, 5)?
+        let decided = find_or_create_program("path:/games/hades/launch.exe", "Hades", .None)?.id
+        play_detected(decided, .Heuristic, 5)?
+        // « C'est un jeu » : un jeu à son nom, de source « ajout à la main ».
+        let _ = mark_game(decided, .None, .{ ms: 0 })?
+        play_detected(decided, .User, 5)?
+        import_prior_time([known("Hades", .Steam, "1145360", 90)], [], .{ ms: 5 })?
+        assert imported_times()? == ["Hades steam 65"]
+    }
+}
+
+/// Deux launchers pour un même jeu : rien ne dit lequel a compté une session sans launcher,
+/// elle n'est retirée d'aucun.
+test "prior time keeps unattributed sessions of a game with two launchers" {
+    provide { Fresh, Ready } {
+        let program = find_or_create_program("path:/games/hades/hades.exe", "Hades", .Some(hades_by_steam()?))?.id
+        play_detected(program, .User, 10)?
+        import_prior_time([known("Hades", .Steam, "1145360", 90), known("Hades", .Gog, "1207664663", 30)], [], .{ ms: 5 })?
+        assert imported_times()? == ["Hades gog 30", "Hades steam 90"]
+    }
+}
+
+test "prior time all measured already writes nothing" {
+    provide { Fresh, Ready } {
+        let program = find_or_create_program("steam:1145360", "Hades", .Some(hades_by_steam()?))?.id
+        play_detected(program, .Launcher(.Steam), 60)?
+        import_prior_time([known("Hades", .Steam, "1145360", 59)], [], .{ ms: 5 })?
+        assert imported_times()?.is_empty()
+        assert prior_time_to_read()? == .None
+    }
+}
+
+test "prior time titles join the games created by the same import" {
+    provide { Fresh, Ready } {
+        import_prior_time([
+            known("Prey", .Steam, "1", 10)
+            known("Prey", .Gog, "a", 20)
+            // Une même source distingue deux jeux du même nom.
+            known("Prey", .Steam, "2", 40)
+            // Le premier Prey a déjà son GOG : celui-ci rejoint le second.
+            known("Prey", .Gog, "b", 80)
+        ], [], .{ ms: 5 })?
+        assert sql.column<str>(sql"""
+            SELECT group_concat(external_id, ' ') FROM (SELECT game_id, external_id FROM game_source ORDER BY external_id)
+            GROUP BY game_id ORDER BY game_id
+        """)? == ["1 a", "2 b"]
+    }
+}

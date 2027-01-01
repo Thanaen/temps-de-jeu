@@ -1,0 +1,8 @@
+/// Des chemins de la machine qui exécute l'app, avec son séparateur : `std.path.join` met un `/`
+/// partout.
+namespace tdj
+
+pub fn join_path(base: str, child: str) -> str { std.path.join_in(std.path.host_flavor(), base, child) }
+
+/// Le dossier qui contient `path`, vide s'il n'en dit pas.
+pub fn parent_path(path: str) -> str { std.path.parent_in(std.path.host_flavor(), path) ?? "" }

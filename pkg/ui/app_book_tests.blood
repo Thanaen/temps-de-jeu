@@ -1,0 +1,218 @@
+/// La base des écrans qui corrigent : ce que l'agent en lit, et ce qu'une commande y change.
+namespace tdj.ui.tests
+
+pub struct BookGame {
+    pub id: i64
+    pub name: str
+    /// Le jeu qui l'a absorbé.
+    pub into: Option<i64> = .None
+    pub is_gone: bool = false
+    pub has_programs: bool = true
+    pub before_ms: i64 = 0
+    pub friends: Vec<tdj.GameFriend> = []
+}
+
+/// Une session comptée, et ce qu'elle a duré au-delà de son temps de jeu.
+pub struct BookSession {
+    pub id: i64
+    pub played: Played
+    pub paused: i64 = 0
+    pub friends: Option<tdj.SessionFriends> = .None
+    pub is_gone: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum Fate { Waiting, Counted, Away }
+
+pub struct BookProgram { pub id: i64, pub name: str, pub minutes: i64 = 0, pub sightings: u32 = 1, pub since: tdj.Day = tdj.Day { number: 0 }, pub fate: Fate = .Waiting }
+
+pub struct Book {
+    pub games: Vec<BookGame> = []
+    pub sessions: Vec<BookSession> = []
+    pub programs: Vec<BookProgram> = []
+    pub has_internet: bool = true
+    pub now: tdj.Timestamp = .{ ms: 0 }
+    /// Refuse toute commande.
+    pub refuses: bool = false
+    pub received: Vec<tdj.UiMessage> = []
+    undo: Vec<Undoable> = []
+}
+
+@derive(Copy)
+enum Undoable { Session(i64), Game(i64), Program(i64) }
+
+pub fn session(id: i64, played: Played) -> BookSession { .{ id, played } }
+
+fn Book.shows(b: Book, id: i64) -> bool { b.games.any { g => g.id == id && g.into is .None && !g.is_gone } }
+
+/// Les sessions du jeu et de ceux qu'il a absorbés, dans l'ordre où elles ont commencé.
+fn Book.sessions_of(b: Book, id: i64) -> Vec<BookSession> {
+    [
+        s.clone() for s in b.sessions
+        if !s.is_gone && (s.played.game == id || b.games.any { g => g.id == s.played.game && g.into == .Some(id) })
+    ]
+}
+
+fn Book.absorbed(b: Book, id: i64) -> Vec<tdj.AbsorbedGame> {
+    [.{ id: .{ id: g.id }, name: g.name.clone() } for g in b.games if g.into == .Some(id)]
+}
+
+fn Book.detail(b: Book, id: i64) -> Option<tdj.GameDetail> {
+    if !b.shows(id) { return .None }
+    let game = b.games.find({ g => g.id == id })?
+    let own = b.sessions_of(id)
+    let played: Vec<Played> = [s.played for s in own]
+    let active_ms = total(played)
+    let paused: i64 = 0
+    for s in own { paused += s.paused * MINUTE }
+    let prior: Vec<tdj.PriorTime> = if game.before_ms > 0 { [.{ launcher: .Steam, total_ms: game.before_ms }] } else { [] }
+    let sessions: Vec<tdj.GameSession> = [s.read() for s in own]
+    sessions.reverse()
+    .Some(.{
+        id: .{ id }, name: game.name.clone(), launchers: [.Steam], active_ms, launched_ms: active_ms + paused, before_tracking: prior
+        days: day_totals(played), sessions, friends: game.friends.clone(), absorbed: b.absorbed(id), has_programs: game.has_programs
+        has_other_game: b.games.any({ g => g.id != id && b.shows(g.id) })
+    })
+}
+
+fn BookSession.read(s: BookSession) -> tdj.GameSession {
+    let started = s.played.started()
+    .{
+        id: .{ id: s.id }, started_at: s.played.at(), started, ended: .{ seconds: started.seconds + (s.played.minutes + s.paused) * 60 }
+        active_ms: s.played.minutes * MINUTE, launched_ms: (s.played.minutes + s.paused) * MINUTE, is_open: s.played.is_open
+        friends: s.friends.clone()
+    }
+}
+
+/// Du plus joué au moins joué.
+fn Book.library(b: Book) -> Vec<tdj.LibraryGame> {
+    let games: Vec<tdj.LibraryGame> = [b.library_game(g) for g in b.games if b.shows(g.id)]
+    games.sort_by_key { g => -g.active_ms }
+    games
+}
+
+fn Book.library_game(b: Book, g: BookGame) -> tdj.LibraryGame {
+    let own: Vec<Played> = [s.played for s in b.sessions_of(g.id)]
+    let last_session: Option<tdj.LastSession> = if own.is_empty() { .None } else { .Some(last_on(own[own.len() - 1].started())) }
+    .{ id: .{ id: g.id }, name: g.name.clone(), active_ms: total(own), last_session, before_tracking_ms: g.before_ms, absorbed: b.absorbed(g.id) }
+}
+
+/// `None` : rien à en dire, `Base` répond.
+fn Book.answer(b: Book, query: tdj.Query) -> Option<tdj.Answer> {
+    match query {
+        .Game { game } => .Some(.Game { detail: b.detail(game.id) })
+        .Library => .Some(.Library { games: b.library() })
+        .Unrecognized => .Some(.Unrecognized { programs: [
+            .{ id: .{ id: p.id }, name: p.name.clone(), observed_ms: p.minutes * MINUTE, sightings: p.sightings, first_seen: p.since }
+            for p in b.programs if p.fate == .Waiting
+        ] })
+        .Dismissed => .Some(.Dismissed { programs: b.away() })
+        .Settings => {
+            let has_data = !b.games.is_empty() || !b.programs.is_empty()
+            .Some(.Settings { settings: .{ internet_access: b.has_internet, dismissed: b.away().len().to_u32(), has_data, has_export: !b.games.is_empty() } })
+        }
+        .Program { program } => .Some(.Program { state: b.state_of(program.id) })
+        .Week { .. } | .History { .. } | .Covers | .Export { .. } => .None
+    }
+}
+
+fn Book.state_of(b: Book, program: i64) -> Option<tdj.ProgramState> {
+    .Some(match b.programs.find({ p => p.id == program })?.fate {
+        .Waiting => .Unrecognized
+        .Counted => .Game
+        .Away => .Dismissed
+    })
+}
+
+fn Book.away(b: Book) -> Vec<tdj.DismissedProgram> { [.{ id: .{ id: p.id }, name: p.name.clone() } for p in b.programs if p.fate == .Away] }
+
+fn Book.handle(mut b: Book, message: tdj.UiMessage) -> tdj.Outcome {
+    b.received.push(message.clone())
+    if b.refuses { return .Failed { code: .Internal } }
+    match message {
+        .RenameGame { game_id, name, .. } => for i in 0..b.games.len() { if b.games[i].id == game_id.id { b.games[i].name = name.clone() } }
+        .MergeGames { source_id, target_id, .. } => for i in 0..b.games.len() {
+            if b.games[i].id == source_id.id || b.games[i].into == .Some(source_id.id) { b.games[i].into = .Some(target_id.id) }
+        }
+        .SplitGame { game_id, .. } => for i in 0..b.games.len() { if b.games[i].id == game_id.id { b.games[i].into = .None } }
+        .DeleteSession { session_id, .. } => return b.erase(.Session(session_id.id))
+        .DeleteGame { game_id, .. } => return b.erase(.Game(game_id.id))
+        .MarkNotGame { target, .. } => match target.target() {
+            .Some(.Game(game)) => return b.erase(.Game(game.id))
+            .Some(.Program(program)) => return b.erase(.Program(program.id))
+            .None => ()
+        }
+        .MarkGame { program_id, .. } => b.send_to(program_id.id, .Counted)
+        .RestoreDismissed { program_id, .. } => b.send_to(program_id.id, .Counted)
+        .Undo { undo_token, .. } => b.set_gone(b.undo[std.num.parse_u64(undo_token) ?? 0], false)
+        .SetSetting { key, value, .. } => if tdj.Setting.parse(key, value) is .Some(.InternetAccess(on)) { b.has_internet = on }
+        .WipeAll { .. } => {
+            b.games = []
+            b.sessions = []
+            b.programs = []
+        }
+        .Hello { .. } | .Read { .. } | .RefreshMetadata { .. } | .InstallUpdate { .. } | .Quit { .. } => ()
+    }
+    .Done { undo: .None }
+}
+
+fn Book.erase(mut b: Book, target: Undoable) -> tdj.Outcome {
+    b.set_gone(target, true)
+    b.undo.push(target)
+    .Done { undo: .Some(.{ token: "${b.undo.len() - 1}", until: tdj.purge_deadline(b.now) }) }
+}
+
+fn Book.set_gone(mut b: Book, target: Undoable, is_gone: bool) {
+    match target {
+        .Session(id) => for i in 0..b.sessions.len() { if b.sessions[i].id == id { b.sessions[i].is_gone = is_gone } }
+        .Game(id) => for i in 0..b.games.len() { if b.games[i].id == id { b.games[i].is_gone = is_gone } }
+        .Program(id) => b.send_to(id, if is_gone { .Away } else { .Waiting })
+    }
+}
+
+fn Book.send_to(mut b: Book, program: i64, fate: Fate) {
+    for i in 0..b.programs.len() { if b.programs[i].id == program { b.programs[i].fate = fate } }
+}
+
+service Shelf {
+    fn book() -> Book
+}
+
+fn held(book: Book) -> Mutex<Book> { Mutex.new(book.clone()) }
+
+layer BookAgent(move start: Book): tdj.ui.logic.Agent, Shelf {
+    let held: Mutex<Book> = held(start)
+
+    fn read(query: tdj.Query) -> Option<tdj.Answer> { held.with { mut b => b.answer(query) } }
+    fn send(message: tdj.UiMessage) -> Option<tdj.Outcome> { held.with { mut b => .Some(b.handle(message)) } }
+    fn book() -> Book { held.with { mut b => b.clone() } }
+}
+
+/// L'agent exécute ce que les écrans ont commandé, et l'app l'apprend.
+pub fn Bench.obey(mut b: Bench) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    while !b.orders.is_empty() {
+        let order = b.orders.remove(0) ?? return
+        let book = (b.base.book ?? Book {}).clone()
+        book.now = b.app.model.cx.at
+        provide { BookAgent(book) } {
+            let report = order.run()
+            b.base.book = .Some(Shelf.book())
+            b.act(.Reported(report))
+        }
+    }
+}
+
+/// Ce que l'agent a reçu, sans les lectures.
+pub fn Bench.received(b: Bench) -> Vec<tdj.UiMessage> { if b.base.book is .Some(book) { book.received.clone() } else { [] } }
+
+/// Les textes de cet élément, l'un après l'autre.
+pub fn Bench.text_in(b: Bench, id: ui.Id) -> str {
+    let decl = b.scene.slab.v.decl
+    let .Some(start) = decl.find(id) else { return "" }
+    let text = ""
+    for node in start.to_u64()..decl.end[start.to_u64()].to_u64() {
+        let from = decl.text_at[node].to_u64()
+        text = "$text${std.text.from_utf8(decl.bytes[from..from + decl.text_len[node].to_u64()].to_vec()) ?? ""}"
+    }
+    text
+}

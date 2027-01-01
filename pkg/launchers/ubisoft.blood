@@ -1,0 +1,29 @@
+/// Catalogue Ubisoft Connect (research.md R7) : chaque jeu installé a son dossier sous
+/// `HKLM\SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs\<id>` (`InstallDir`, écrit avec
+/// des `/`), et son nom dans l'entrée de désinstallation `Uplay Install <id>`. Sans elle,
+/// le nom du dossier en tient lieu.
+///
+/// Ubisoft Connect inscrit aussi les jeux Ubisoft achetés sur Steam ou Epic, dans leur
+/// dossier : `Catalogs.launchers` place Steam et Epic avant lui pour qu'ils les gardent.
+namespace tdj.launchers
+
+priv const UBISOFT_INSTALLS: str = r"SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs"
+
+fn ubisoft_games() -> Vec<tdj.InstalledGame> needs { Registry } {
+    let games: Vec<tdj.InstalledGame> = []
+    for id in Registry.subkeys(.LocalMachine, UBISOFT_INSTALLS) {
+        let dir = Registry.string(.LocalMachine, "$UBISOFT_INSTALLS\\$id", "InstallDir") ?? ""
+        let .Some(install) = installer_path(dir) else { continue }
+        let folder = std.path.file_name_view_in(.Windows, install) ?? ""
+        let name = uninstall_name("Uplay Install $id") ?? folder.to_owned()
+        if name.is_empty() { continue }
+        games.push(tdj.InstalledGame {
+            launcher: .Ubisoft
+            external_id: id.clone()
+            name
+            install_dirs: [install]
+            executables: []
+        })
+    }
+    games
+}

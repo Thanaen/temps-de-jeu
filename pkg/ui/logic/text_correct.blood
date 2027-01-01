@@ -1,0 +1,349 @@
+/// Le menu Corriger de la fiche (FR-022, FR-023, FR-025, FR-026) et ses messages, où un
+/// nom de jeu arrive coupé à 32 caractères.
+namespace tdj.ui.logic
+
+pub fn Texts.game_rename(t: Texts) -> str { match t.lang { .Fr => "Renommer", .En => "Rename" } }
+
+pub fn Texts.game_rename_aria(t: Texts, name: str) -> str {
+    match t.lang {
+        .Fr => "Renommer $name"
+        .En => "Rename $name"
+    }
+}
+
+pub fn Texts.game_correct(t: Texts) -> str { match t.lang { .Fr => "Corriger", .En => "Fix" } }
+
+pub fn Texts.game_correct_aria(t: Texts, name: str) -> str {
+    match t.lang {
+        .Fr => "Corriger $name"
+        .En => "Fix $name"
+    }
+}
+
+pub fn Texts.game_merge(t: Texts) -> str { match t.lang { .Fr => "Fusionner avec…", .En => "Merge into…" } }
+
+/// `name` : le jeu absorbé.
+pub fn Texts.game_split(t: Texts, name: str) -> str {
+    match t.lang {
+        .Fr => "Séparer $name"
+        .En => "Split $name"
+    }
+}
+
+/// Plus de trois jeux absorbés : une seule entrée ouvre leur liste.
+pub fn Texts.game_split_many(t: Texts) -> str { match t.lang { .Fr => "Séparer…", .En => "Split…" } }
+
+pub fn Texts.game_split_title(t: Texts, name: str) -> str {
+    match t.lang {
+        .Fr => "Jeux fusionnés avec $name"
+        .En => "Games merged into $name"
+    }
+}
+
+pub fn Texts.game_not_game_tip(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Erreur de détection\u{a0}: efface ses sessions\u{a0}; il ne sera plus suivi."
+        .En => "Detected by mistake: erases its sessions; it won’t be tracked anymore."
+    }
+}
+
+pub fn Texts.game_delete(t: Texts) -> str { match t.lang { .Fr => "Supprimer le jeu", .En => "Delete game" } }
+
+pub fn Texts.game_delete_tip(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Efface son historique\u{a0}; il sera de nouveau suivi s’il est relancé."
+        .En => "Erases its history; it will be tracked again the next time it runs."
+    }
+}
+
+pub fn Texts.game_name_label(t: Texts) -> str { match t.lang { .Fr => "Nom du jeu", .En => "Game name" } }
+
+pub fn Texts.game_merge_title(t: Texts, name: str) -> str {
+    match t.lang {
+        .Fr => "Fusionner $name avec"
+        .En => "Merge $name into"
+    }
+}
+
+pub fn Texts.game_merge_caption(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Le jeu choisi garde son nom et sa jaquette."
+        .En => "The chosen game keeps its name and cover."
+    }
+}
+
+pub fn Texts.game_merge_aria(t: Texts, name: str) -> str {
+    match t.lang {
+        .Fr => "Fusionner $name avec un autre jeu"
+        .En => "Merge $name into another game"
+    }
+}
+
+pub fn Texts.merge_list(t: Texts) -> str { match t.lang { .Fr => "Jeux", .En => "Games" } }
+
+pub fn Texts.session_actions(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Actions sur la session"
+        .En => "Session actions"
+    }
+}
+
+/// `session` : la ligne telle qu'elle se lit.
+pub fn Texts.session_actions_aria(t: Texts, session: str) -> str {
+    match t.lang {
+        .Fr => "Actions sur la session\u{a0}: $session"
+        .En => "Session actions: $session"
+    }
+}
+
+pub fn Texts.session_delete(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Supprimer la session"
+        .En => "Delete session"
+    }
+}
+
+pub fn Texts.session_deleted(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Session supprimée."
+        .En => "Session deleted."
+    }
+}
+
+pub fn Texts.sessions_deleted(t: Texts, n: u64) -> str {
+    match (t.lang, t.plural(n)) {
+        (.Fr, .One) => "${t.number(n)}\u{a0}session supprimée."
+        (.Fr, .Other) => "${t.number(n)}\u{a0}sessions supprimées."
+        (.En, .One) => "${t.number(n)} session deleted."
+        (.En, .Other) => "${t.number(n)} sessions deleted."
+    }
+}
+
+pub fn Texts.game_deleted(t: Texts, name: str) -> str {
+    match t.lang {
+        .Fr => "$name supprimé avec son historique. Il sera de nouveau suivi s’il est relancé."
+        .En => "$name deleted with its history. It will be tracked again the next time it runs."
+    }
+}
+
+pub fn Texts.game_deleted_playing(t: Texts, name: str) -> str {
+    match t.lang {
+        .Fr => "$name supprimé avec son historique. Sa session en cours repart de zéro."
+        .En => "$name deleted with its history. Its current session restarts from zero."
+    }
+}
+
+pub fn Texts.games_deleted(t: Texts, n: u64) -> str {
+    match (t.lang, t.plural(n)) {
+        (.Fr, .One) => "${t.number(n)}\u{a0}jeu supprimé avec son historique. Il sera de nouveau suivi s’il est relancé."
+        (.Fr, .Other) => "${t.number(n)}\u{a0}jeux supprimés avec leur historique. Ils seront de nouveau suivis s’ils sont relancés."
+        (.En, .One) => "${t.number(n)} game deleted with its history. It will be tracked again the next time it runs."
+        (.En, .Other) => "${t.number(n)} games deleted with their history. They will be tracked again the next time they run."
+    }
+}
+
+/// Plusieurs jeux supprimés dans le délai, dont celui qui tourne.
+pub fn Texts.games_deleted_playing(t: Texts, n: u64) -> str {
+    match (t.lang, t.plural(n)) {
+        (.Fr, .One) => "${t.number(n)}\u{a0}jeu supprimé avec son historique. Sa session en cours repart de zéro."
+        (.Fr, .Other) => "${t.number(n)}\u{a0}jeux supprimés avec leur historique. Celui qui tourne repart de zéro\u{a0}; les autres seront de nouveau suivis s’ils sont relancés."
+        (.En, .One) => "${t.number(n)} game deleted with its history. Its current session restarts from zero."
+        (.En, .Other) => "${t.number(n)} games deleted with their history. The running one restarts from zero; the others will be tracked again the next time they run."
+    }
+}
+
+pub fn Texts.game_dismissed(t: Texts, name: str) -> str {
+    match t.lang {
+        .Fr => "$name n’est plus suivi. Sessions effacées."
+        .En => "$name is no longer tracked. Sessions erased."
+    }
+}
+
+pub fn Texts.games_dismissed(t: Texts, n: u64) -> str {
+    match (t.lang, t.plural(n)) {
+        (.Fr, .One) => "${t.number(n)}\u{a0}jeu n’est plus suivi. Sessions effacées."
+        (.Fr, .Other) => "${t.number(n)}\u{a0}jeux ne sont plus suivis. Sessions effacées."
+        (.En, .One) => "${t.number(n)} game is no longer tracked. Sessions erased."
+        (.En, .Other) => "${t.number(n)} games are no longer tracked. Sessions erased."
+    }
+}
+
+pub fn Texts.changes_done(t: Texts, n: u64) -> str {
+    match (t.lang, t.plural(n)) {
+        (.Fr, .One) => "${t.number(n)}\u{a0}modification effectuée."
+        (.Fr, .Other) => "${t.number(n)}\u{a0}modifications effectuées."
+        (.En, .One) => "${t.number(n)} change made."
+        (.En, .Other) => "${t.number(n)} changes made."
+    }
+}
+
+pub fn Texts.game_merged(t: Texts, source: str, target: str) -> str {
+    match t.lang {
+        .Fr => "$source fusionné avec ${target}."
+        .En => "$source merged into ${target}."
+    }
+}
+
+/// Le jeu fusionné en avait absorbé d'autres : « Annuler » ne le déferait pas exactement.
+pub fn Texts.game_merged_for_good(t: Texts, source: str, target: str) -> str {
+    match t.lang {
+        .Fr => "$source fusionné avec ${target}. «\u{a0}Séparer\u{a0}», dans Corriger, le défait."
+        .En => "$source merged into ${target}. “Split”, in Fix, undoes it."
+    }
+}
+
+pub fn Texts.games_merged(t: Texts, n: u64) -> str {
+    match (t.lang, t.plural(n)) {
+        (.Fr, .One) => "${t.number(n)}\u{a0}jeu fusionné."
+        (.Fr, .Other) => "${t.number(n)}\u{a0}jeux fusionnés."
+        (.En, .One) => "${t.number(n)} game merged."
+        (.En, .Other) => "${t.number(n)} games merged."
+    }
+}
+
+pub fn Texts.game_split_done(t: Texts, name: str, target: str) -> str {
+    match t.lang {
+        .Fr => "$name et $target sont de nouveau séparés."
+        .En => "$name and $target are separate again."
+    }
+}
+
+pub fn Texts.games_split(t: Texts, n: u64) -> str {
+    match (t.lang, t.plural(n)) {
+        (.Fr, .One) => "${t.number(n)}\u{a0}jeu séparé."
+        (.Fr, .Other) => "${t.number(n)}\u{a0}jeux séparés."
+        (.En, .One) => "${t.number(n)} game split off."
+        (.En, .Other) => "${t.number(n)} games split off."
+    }
+}
+
+pub fn Texts.game_rename_refused(t: Texts, name: str) -> str {
+    match t.lang {
+        .Fr => "$name garde son nom\u{a0}: le changement n’a pas pu être enregistré."
+        .En => "$name keeps its name: the change couldn’t be saved."
+    }
+}
+
+pub fn Texts.game_merge_refused(t: Texts, source: str, target: str) -> str {
+    match t.lang {
+        .Fr => "$source n’a pas été fusionné avec ${target}\u{a0}: la demande n’a pas pu être enregistrée."
+        .En => "$source wasn’t merged into $target: the request couldn’t be saved."
+    }
+}
+
+pub fn Texts.game_split_refused(t: Texts, name: str, target: str) -> str {
+    match t.lang {
+        .Fr => "$name est resté fusionné avec ${target}\u{a0}: la demande n’a pas pu être enregistrée."
+        .En => "$name is still merged into $target: the request couldn’t be saved."
+    }
+}
+
+pub fn Texts.session_delete_refused(t: Texts) -> str {
+    match t.lang {
+        .Fr => "La session n’a pas été supprimée\u{a0}: la demande n’a pas pu être enregistrée."
+        .En => "The session wasn’t deleted: the request couldn’t be saved."
+    }
+}
+
+pub fn Texts.game_delete_refused(t: Texts, name: str) -> str {
+    match t.lang {
+        .Fr => "$name n’a pas été supprimé\u{a0}: la demande n’a pas pu être enregistrée."
+        .En => "$name wasn’t deleted: the request couldn’t be saved."
+    }
+}
+
+pub fn Texts.game_dismiss_refused(t: Texts, name: str) -> str {
+    match t.lang {
+        .Fr => "$name est toujours suivi\u{a0}: la demande n’a pas pu être enregistrée."
+        .En => "$name is still tracked: the request couldn’t be saved."
+    }
+}
+
+pub fn Texts.session_still_deleted(t: Texts) -> str {
+    match t.lang {
+        .Fr => "La session est restée supprimée\u{a0}: l’annulation n’a pas abouti."
+        .En => "The session is still deleted: the undo didn’t go through."
+    }
+}
+
+pub fn Texts.game_still_deleted(t: Texts, name: str) -> str {
+    match t.lang {
+        .Fr => "$name est resté supprimé\u{a0}: l’annulation n’a pas abouti."
+        .En => "$name is still deleted: the undo didn’t go through."
+    }
+}
+
+pub fn Texts.game_still_dismissed(t: Texts, name: str) -> str {
+    match t.lang {
+        .Fr => "$name est resté écarté\u{a0}: l’annulation n’a pas abouti."
+        .En => "$name is still dismissed: the undo didn’t go through."
+    }
+}
+
+pub fn Texts.game_still_merged(t: Texts, name: str, target: str) -> str {
+    match t.lang {
+        .Fr => "$name est resté fusionné avec ${target}\u{a0}: l’annulation n’a pas abouti."
+        .En => "$name is still merged into $target: the undo didn’t go through."
+    }
+}
+
+pub fn Texts.game_still_split(t: Texts, name: str, target: str) -> str {
+    match t.lang {
+        .Fr => "$name est resté séparé de ${target}\u{a0}: l’annulation n’a pas abouti."
+        .En => "$name is still separate from $target: the undo didn’t go through."
+    }
+}
+
+pub fn Texts.sessions_still_deleted(t: Texts, n: u64) -> str {
+    match (t.lang, t.plural(n)) {
+        (.Fr, .One) => "${t.number(n)}\u{a0}session est restée supprimée\u{a0}: l’annulation n’a pas abouti."
+        (.Fr, .Other) => "${t.number(n)}\u{a0}sessions sont restées supprimées\u{a0}: l’annulation n’a pas abouti."
+        (.En, .One) => "${t.number(n)} session is still deleted: the undo didn’t go through."
+        (.En, .Other) => "${t.number(n)} sessions are still deleted: the undo didn’t go through."
+    }
+}
+
+pub fn Texts.games_still_deleted(t: Texts, n: u64) -> str {
+    match (t.lang, t.plural(n)) {
+        (.Fr, .One) => "${t.number(n)}\u{a0}jeu est resté supprimé\u{a0}: l’annulation n’a pas abouti."
+        (.Fr, .Other) => "${t.number(n)}\u{a0}jeux sont restés supprimés\u{a0}: l’annulation n’a pas abouti."
+        (.En, .One) => "${t.number(n)} game is still deleted: the undo didn’t go through."
+        (.En, .Other) => "${t.number(n)} games are still deleted: the undo didn’t go through."
+    }
+}
+
+pub fn Texts.games_still_dismissed(t: Texts, n: u64) -> str {
+    match (t.lang, t.plural(n)) {
+        (.Fr, .One) => "${t.number(n)}\u{a0}jeu est resté écarté\u{a0}: l’annulation n’a pas abouti."
+        (.Fr, .Other) => "${t.number(n)}\u{a0}jeux sont restés écartés\u{a0}: l’annulation n’a pas abouti."
+        (.En, .One) => "${t.number(n)} game is still dismissed: the undo didn’t go through."
+        (.En, .Other) => "${t.number(n)} games are still dismissed: the undo didn’t go through."
+    }
+}
+
+pub fn Texts.games_still_merged(t: Texts, n: u64) -> str {
+    match (t.lang, t.plural(n)) {
+        (.Fr, .One) => "${t.number(n)}\u{a0}jeu est resté fusionné\u{a0}: l’annulation n’a pas abouti."
+        (.Fr, .Other) => "${t.number(n)}\u{a0}jeux sont restés fusionnés\u{a0}: l’annulation n’a pas abouti."
+        (.En, .One) => "${t.number(n)} game is still merged: the undo didn’t go through."
+        (.En, .Other) => "${t.number(n)} games are still merged: the undo didn’t go through."
+    }
+}
+
+pub fn Texts.games_still_split(t: Texts, n: u64) -> str {
+    match (t.lang, t.plural(n)) {
+        (.Fr, .One) => "${t.number(n)}\u{a0}jeu est resté séparé\u{a0}: l’annulation n’a pas abouti."
+        (.Fr, .Other) => "${t.number(n)}\u{a0}jeux sont restés séparés\u{a0}: l’annulation n’a pas abouti."
+        (.En, .One) => "${t.number(n)} game is still separate: the undo didn’t go through."
+        (.En, .Other) => "${t.number(n)} games are still separate: the undo didn’t go through."
+    }
+}
+
+pub fn Texts.changes_not_undone(t: Texts, n: u64) -> str {
+    match (t.lang, t.plural(n)) {
+        (.Fr, .One) => "${t.number(n)}\u{a0}modification est restée en place\u{a0}: l’annulation n’a pas abouti."
+        (.Fr, .Other) => "${t.number(n)}\u{a0}modifications sont restées en place\u{a0}: l’annulation n’a pas abouti."
+        (.En, .One) => "${t.number(n)} change is still in place: the undo didn’t go through."
+        (.En, .Other) => "${t.number(n)} changes are still in place: the undo didn’t go through."
+    }
+}

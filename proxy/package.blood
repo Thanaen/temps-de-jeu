@@ -1,0 +1,12 @@
+/// Le relais réseau de Temps de Jeu (specs/001-suivi-temps-de-jeu/contracts/proxy.md).
+Package {
+    name: "tdj.relay"
+    entry: "tdj.relay.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "cache", source: .Blood }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "tls.awslc", source: .Blood, caps: [.Fs, .Random], allow_ffi: true }
+    ]
+}

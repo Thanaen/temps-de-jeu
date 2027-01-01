@@ -1,0 +1,253 @@
+/// Zone qui défile, avec sa barre (design-system.md, section 4, « Défilement ») : pouce de
+/// 8 px arrondi, zone cliquable de 16 px au bord droit, toujours visible, sans animation.
+///
+/// La zone suit le focus : Tab mène à chaque bouton, et le montre s'il est caché sous un bord.
+namespace tdj.ui.kit
+
+/// Ce qu'une zone montre de son contenu.
+@derive(Copy, Eq, Show)
+struct Span { area: ui.Id, offset: f32, view: f32, most: f32 }
+
+@derive(Copy, Eq, Show)
+pub struct ScrollDrag { area: ui.Id, step: DragStep }
+
+/// `y` : la place du pointeur depuis le haut de la barre.
+@derive(Copy, Eq, Show)
+enum DragStep { Grab(f32), Pull(f32), Drop }
+
+@derive(Copy)
+struct Jump { area: ui.Id, y: f32 }
+
+/// Le pouce tiré : la zone, et où le pointeur l'a pris depuis son bord haut.
+@derive(Copy)
+struct Grab { area: ui.Id, inside: f32 }
+
+const BAR_WIDTH: f32 = tdj.ui.theme.SIZE_SCROLLBAR_HIT
+const THUMB_WIDTH: f32 = tdj.ui.theme.SIZE_SCROLLBAR_THUMB
+/// Il reste attrapable avec un très long contenu.
+const THUMB_MIN: f32 = 32.0
+/// Ce qui reste visible au-delà de l'élément qui prend le focus.
+const FOCUS_ROOM: f32 = 48.0
+/// Les lignes dessinées au-delà de ce qui se voit.
+const OVERSCAN: u64 = 6
+
+@derive(Copy)
+pub enum Edge {
+    Plain
+    /// Un filet en haut tant que quelque chose passe sous ce bord : sous un en-tête fixe.
+    Hairline
+}
+
+/// La zone prend la place qu'on lui laisse ; son contenu se range en colonne.
+@inline
+pub fn scroll_area<Msg: Carries>(mut v: ui.View<Msg>, k: Kit, key: str, edge: Edge, body: |mut ui.View<Msg>| -> ()) {
+    v.stack(key, ui.Box.fill()) { mut v =>
+        let area = v.scope_id().child("view")
+        v.scroll("view", ui.Box.fill()) { mut v => body(mut v) }
+        if edge is .Hairline && k.offset(area) > 0.0 { hairline(mut v, "edge", k.colors.border_subtle) }
+        scroll_bar(mut v, k, area)
+    }
+}
+
+/// Une longue liste nommée `label`, dont seules les lignes visibles sont dessinées : `count`
+/// lignes de `row_height` px. La clé et la hauteur de chacune sont à la charge de l'appelant.
+/// `foot` : l'espace laissé sous la dernière.
+@inline
+pub fn scroll_list<Msg: Carries>(mut v: ui.View<Msg>, k: Kit, key: str, label: str, count: u64, row_height: f32, foot: f32 = 0.0, row: |mut ui.View<Msg>, u64| -> ()) {
+    v.stack(key, ui.Box.fill()) { mut v =>
+        v.describe_label(label)
+        let area = v.scope_id().child("view")
+        let (from, to) = k.visible_rows(area, count, row_height, v.height())
+        v.scroll("view", ui.Box.fill()) { mut v =>
+            v.spacer("before", .Fill, .Fixed(from.to_f32() * row_height))
+            for i in from..to { row(mut v, i) }
+            v.spacer("after", .Fill, .Fixed((count - to).to_f32() * row_height + foot))
+        }
+        scroll_bar(mut v, k, area)
+    }
+}
+
+/// La zone `key` d'un `scroll_area` ou d'un `scroll_list`, dans l'élément `parent`.
+pub fn area_id(parent: ui.Id, key: str) -> ui.Id { parent.child(key).child("view") }
+
+/// À `y` px du haut, d'un coup : 0 quand la liste change d'ordre ou de filtre.
+pub fn Kit.scroll_to(mut k: Kit, area: ui.Id, y: f32) {
+    // Les lignes de là-bas se dessinent dès la prochaine image, et l'une d'elles peut prendre
+    // le focus.
+    for span in mut k.seen.spans { if span.area == area { span.offset = y } }
+    k.jumps.push(Jump { area, y })
+}
+
+/// Fait défiler juste assez pour montrer la ligne `index` d'un `scroll_list`.
+pub fn Kit.reveal_row(mut k: Kit, area: ui.Id, index: u64, row_height: f32) {
+    let .Some(span) = k.span(area) else { return }
+    let top = index.to_f32() * row_height
+    let y = revealed(span, top, row_height, 0.0)
+    if y != span.offset { k.scroll_to(area, y) }
+}
+
+fn Kit.span(k: Kit, area: ui.Id) -> Option<Span> { k.seen.spans.find { span => span.area == area } }
+
+/// Combien de px de la zone sont passés sous son bord haut.
+pub fn Kit.offset(k: Kit, area: ui.Id) -> f32 { if k.span(area) is .Some(span) { span.offset } else { 0.0 } }
+
+/// Avant la première image, la zone vaut toute la fenêtre.
+fn Kit.visible_rows(k: Kit, area: ui.Id, count: u64, row_height: f32, window: f32) -> (u64, u64) {
+    let (offset, view) = if k.span(area) is .Some(span) { (span.offset, span.view) } else { (0.0f32, window) }
+    let first = std.f32.floor(offset / row_height).to_u64()
+    let last = std.f32.ceil((offset + view) / row_height).to_u64()
+    (std.num.min(std.u64.saturating_sub(first, OVERSCAN), count), std.num.min(last + OVERSCAN, count))
+}
+
+/// Le pouce, depuis le haut de la barre : sa place et sa hauteur.
+fn Span.thumb(s: Span) -> (f32, f32) {
+    let height = std.num.min(std.num.max(s.view * s.view / (s.view + s.most), THUMB_MIN), s.view)
+    (s.offset / s.most * (s.view - height), height)
+}
+
+fn scroll_bar<Msg: Carries>(mut v: ui.View<Msg>, k: Kit, area: ui.Id) {
+    let .Some(span) = k.span(area) else { return }
+    if span.most <= 0.0 { return }
+    let (top, height) = span.thumb()
+    v.row("bar", ui.Box { w: .Fill, h: .Fixed(span.view), justify: .End }) { mut v =>
+        v.decorative()
+        let inset = v.style(ui.Style { pad: ui.Insets { left: (BAR_WIDTH - THUMB_WIDTH) / 2.0, top, right: 0.0, bottom: 0.0 } })
+        v.col("track", ui.Box { w: .Fixed(BAR_WIDTH), h: .Fill, style: inset }) { mut v =>
+            v.on_drag { e =>
+                let y = e.y - e.rect.y
+                .Some(Msg.kit(.Drag(ScrollDrag { area, step: match e.kind { .Start => .Grab(y), .Move => .Pull(y), .End | .Cancel => .Drop } })))
+            }
+            let held = k.grab is .Some(grab) && grab.area == area
+            let thumb = v.style(ui.Style {
+                corners: .Capsule
+                bg: .Some(if held { k.colors.text_secondary } else { k.colors.data_bar })
+                hover_bg: .Some(k.colors.text_secondary)
+                inherit_hover: true
+                transition: .Snap
+            })
+            v.rect("thumb", ui.Box { w: .Fixed(THUMB_WIDTH), h: .Fixed(height), style: thumb })
+        }
+        pointer_only(mut v)
+    }
+}
+
+/// Un clic sur la piste amène le milieu du pouce sous le pointeur, qui le tient alors.
+fn Kit.drag(mut k: Kit, drag: ScrollDrag) {
+    let .Some(span) = k.span(drag.area) else { k.grab = .None; return }
+    let (top, height) = span.thumb()
+    match drag.step {
+        .Grab(y) => {
+            let on_thumb = y >= top && y <= top + height
+            k.grab = .Some(Grab { area: drag.area, inside: if on_thumb { y - top } else { height / 2.0 } })
+            if !on_thumb { k.pull(span, y) }
+        }
+        .Pull(y) => k.pull(span, y)
+        .Drop => k.grab = .None
+    }
+}
+
+fn Kit.pull(mut k: Kit, span: Span, y: f32) {
+    let .Some(grab) = k.grab else { return }
+    let (_, height) = span.thumb()
+    let travel = std.num.max(span.view - height, 1.0)
+    k.scroll_to(span.area, std.num.clamp((y - grab.inside) / travel, 0.0, 1.0) * span.most)
+}
+
+fn Jump.run<Msg>(j: Jump, mut scene: ui.Scene<Msg>) {
+    let .Some(range) = scene.scroll_range_of(j.area) else { return }
+    let from = scene.eph.scroll_at(j.area, scene.now_ns).x
+    if scene.eph.scroll_by(j.area, j.y - from, range.most, scene.now_ns) {
+        scene.scroll_moved = true
+        scene.pending = scene.pending.join(.Paint)
+    }
+}
+
+fn spans_of<Msg>(scene: ui.Scene<Msg>) -> Vec<Span> {
+    let decl = scene.slab.v.decl
+    let spans: Vec<Span> = []
+    for node in 0..decl.len() {
+        if !(decl.kind[node] is .Scroll) { continue }
+        let area = decl.id[node]
+        if scene.scroll_range_of(area) is .Some(range) {
+            spans.push(Span { area, offset: std.num.clamp(scene.eph.scroll_at(area, scene.now_ns).x, 0.0, range.most), view: range.height, most: range.most })
+        }
+    }
+    spans
+}
+
+/// Ce qui montre l'élément qui a le focus du clavier, s'il est sous un bord : il vient de le
+/// recevoir, ou ce qui le précède s'est déplié. La molette, elle, peut le laisser derrière.
+fn reveal_focus<Msg>(scene: ui.Scene<Msg>, before: Seen) -> Option<Jump> {
+    let focus = scene.focused()
+    if scene.eph.pointer_focus { return .None }
+    if focus == before.focus {
+        if !before.is_focus_shown || is_shown(scene, focus) { return .None }
+        let areas = areas_around(scene, focus)
+        if before.spans.any({ old => areas.any { span => old.area == span.area && old.offset != span.offset } }) { return .None }
+    }
+    jump_to(scene, focus)
+}
+
+/// Le moteur ne donne de clavier qu'aux boutons qui se voient.
+fn is_shown<Msg>(scene: ui.Scene<Msg>, id: ui.Id) -> bool { scene.routing.displayed.tabs.any { target => target.owner.key == id.bits } }
+
+/// `None` s'il se voit déjà.
+fn jump_to<Msg>(scene: ui.Scene<Msg>, id: ui.Id) -> Option<Jump> {
+    let rect = scene.rect_of(id)?
+    for span in areas_around(scene, id) {
+        let frame = scene.rect_of(span.area)?
+        let y = revealed(span, rect.y - frame.y + span.offset, rect.h, FOCUS_ROOM)
+        if y != span.offset { return .Some(Jump { area: span.area, y }) }
+    }
+    .None
+}
+
+@derive(Copy)
+struct Hidden { id: ui.Id, jump: Jump }
+
+/// Le bouton que Tab vient de sauter. Le moteur ne va qu'à ceux qui se voient : quand le suivant
+/// est loin sous un bord, il passe au premier d'après.
+fn skipped_by_tab<Msg>(scene: ui.Scene<Msg>, from: ui.Id) -> Option<Hidden> {
+    let to = scene.focused()
+    if from == to || from.is_none() || scene.eph.pointer_focus { return .None }
+    let tabs = scene.routing.displayed.tabs
+    let at = tabs.find_index({ target => target.owner.key == from.bits })?
+    let is_next = tabs[(at + 1) % tabs.len()].owner.key == to.bits
+    if !is_next && tabs[(at + tabs.len() - 1) % tabs.len()].owner.key != to.bits { return .None }
+    let decl = scene.slab.v.decl
+    let count = decl.len()
+    let node = decl.find(from)?.to_u64()
+    let end = decl.find(to)?.to_u64()
+    loop {
+        node = if is_next { (node + 1) % count } else { (node + count - 1) % count }
+        if node == end { return .None }
+        if !takes_focus(scene, node) || is_shown(scene, decl.id[node]) { continue }
+        if decl.marks.any({ mark => mark.node.to_u64() == node && note_of(mark) is .Some(.PointerOnly | .GroupOther) }) { continue }
+        if jump_to(scene, decl.id[node]) is .Some(jump) { return .Some(Hidden { id: decl.id[node], jump }) }
+    }
+}
+
+/// Le défilement le plus proche qui montre `height` px à `top` du contenu, avec `room` autour.
+fn revealed(span: Span, top: f32, height: f32, room: f32) -> f32 {
+    let low = top + height + room - span.view
+    let high = top - room
+    std.num.clamp(std.num.max(std.num.min(span.offset, high), low), 0.0, span.most)
+}
+
+/// Un bouton, ou un champ.
+fn takes_focus<Msg>(scene: ui.Scene<Msg>, node: u64) -> bool {
+    scene.slab.v.decl.msg[node] is .Some(_) || scene.slab.v.fields.any({ field => field.node.to_u64() == node })
+}
+
+/// Les zones défilantes autour de `id`, la plus proche d'abord.
+fn areas_around<Msg>(scene: ui.Scene<Msg>, id: ui.Id) -> Vec<Span> {
+    let decl = scene.slab.v.decl
+    let spans = spans_of(scene)
+    let areas: Vec<Span> = []
+    let node = decl.find(id) ?? return areas
+    while decl.parent[node.to_u64()] != ui.NO_NODE {
+        node = decl.parent[node.to_u64()]
+        for span in spans { if span.area == decl.id[node.to_u64()] { areas.push(span) } }
+    }
+    areas
+}

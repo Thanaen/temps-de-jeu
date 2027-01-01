@@ -1,0 +1,64 @@
+namespace tdj.store
+
+priv fn picture(kind: ImageKind, byte: u8) -> Image { .{ kind, bytes: [byte, byte, byte] } }
+
+/// Une boîte à retours vide, dans un système de fichiers en mémoire.
+layer Box = { std.sys.MemFs, std.sys.Clock.Test }
+
+test "a deposited feedback is waiting and a draft is not" {
+    provide { Box } {
+        deposit_feedback("/perso", "deuxième", [], .{ ms: 2 })?
+        deposit_feedback("/perso", "premier", [], .{ ms: 1 })?
+        std.sys.Fs.make_dir_all("/perso/retours/3.tmp")?
+        std.sys.Fs.write("/perso/retours/3.tmp/texte.txt", std.bytes.of_str("en cours"))?
+        let waiting = waiting_feedback("/perso")
+        assert [f.name.clone() for f in waiting] == ["1", "2"]
+        assert waiting[0].text()? == "premier"
+        assert waiting[0].images().is_empty()
+    }
+}
+
+test "a long feedback is cut" {
+    provide { Box } {
+        deposit_feedback("/perso", "é".repeat(FEEDBACK_MAX_CHARS + 10), [], .{ ms: 1 })?
+        assert waiting_feedback("/perso")[0].text()? == "é".repeat(FEEDBACK_MAX_CHARS)
+    }
+}
+
+test "no box is no feedback" {
+    provide { Box } { assert waiting_feedback("/perso").is_empty() }
+}
+
+test "the images of a feedback come back in order" {
+    provide { Box } {
+        let images = [picture(if n == 1 { .Jpeg } else { .Png }, n) for n in 0u8..11]
+        deposit_feedback("/perso", "avec captures", images, .{ ms: 7 })?
+        let attached = waiting_feedback("/perso")[0].images()
+        assert attached.len() == tdj.FEEDBACK_MAX_IMAGES
+        for i in 0..attached.len() { assert std.sys.Fs.read(attached[i])? == images[i].bytes }
+        assert attached[1].ends_with("02.jpg")
+    }
+}
+
+test "images marked sent stay marked and a removed feedback is gone" {
+    provide { Box } {
+        deposit_feedback("/perso", "x", [picture(.Png, 1)], .{ ms: 1 })?
+        let waiting = waiting_feedback("/perso")
+        assert !waiting[0].images_sent()
+        waiting[0].mark_images_sent()?
+        let again = waiting_feedback("/perso")
+        assert again[0].images_sent()
+        assert again[0].images().len() == 1
+        again[0].remove()?
+        assert waiting_feedback("/perso").is_empty()
+    }
+}
+
+test "the perso build is installed by its config file" {
+    provide { Box } {
+        std.sys.Fs.make_dir_all("/data")?
+        assert perso_dir("/data") == .None
+        std.sys.Fs.write("/data/perso.toml", [])?
+        assert perso_dir("/data") == .Some(tdj.join_path("/data", "perso"))
+    }
+}

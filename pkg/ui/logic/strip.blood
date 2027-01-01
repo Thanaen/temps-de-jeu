@@ -1,0 +1,59 @@
+/// Le bandeau « En cours » (design-system.md, section 4 et planche « Bandeau ») : toujours
+/// présent ; quand rien ne tourne, il confirme que le suivi fonctionne.
+namespace tdj.ui.logic
+
+@derive(Eq, Show)
+pub enum Strip {
+    /// Pas encore de nouvelle de l'agent : rien à dire.
+    Waiting
+    Resting { dot: Dot, title: str, detail: str, aria: str }
+    Playing { session: tdj.CurrentSession, text: SessionText }
+}
+
+/// La forme du point dit la différence avant la couleur (DESIGN.md, règles 8 et 9).
+@derive(Copy, Eq, Show)
+pub enum Dot {
+    /// Plein : le suivi est actif.
+    Tracking
+    /// Creux : le suivi est à l'arrêt.
+    Stopped
+}
+
+/// Ce qui s'écrit d'une partie en cours, dans le bandeau comme dans le popover de la zone
+/// de notification.
+@derive(Eq, Show)
+pub struct SessionText {
+    /// « depuis 20:12 ».
+    pub since: str
+    /// Ce que lit un lecteur d'écran.
+    pub aria: str
+}
+
+pub fn Texts.strip(t: Texts, now: FeedNow, today: tdj.Day) -> Strip {
+    match now {
+        .Waiting => .Waiting
+        .Lost { loss: .AgentGone, .. } => .Resting {
+            dot: .Stopped, title: t.live_lost_title(), detail: t.live_lost_detail(), aria: t.live_lost_aria()
+        }
+        .Lost { loss: .ProtocolMismatch, .. } => .Resting {
+            dot: .Tracking, title: t.live_idle_title(), detail: t.live_mismatch_detail(), aria: t.live_mismatch_aria()
+        }
+        .Live { live } => match live.playing {
+            .Some(playing) => .Playing { session: playing.session.clone(), text: t.session_text(playing, today) }
+            .None => .Resting {
+                dot: .Tracking, title: t.live_idle_title(), detail: t.live_idle_detail(), aria: t.live_idle_aria()
+            }
+        }
+    }
+}
+
+pub fn Texts.session_text(t: Texts, playing: Playing, today: tdj.Day) -> SessionText {
+    let time = t.clock_time(playing.started)
+    let since = if playing.started.day() == today {
+        t.live_since(time)
+    } else {
+        t.live_since_date(t.date_short(playing.started.day()), time)
+    }
+    let aria = t.live_aria(playing.session.name, t.duration_spoken(playing.session.active_ms), since)
+    .{ since, aria }
+}

@@ -1,0 +1,30 @@
+/// L'attente du fil principal sous macOS : la file d'événements de l'app, qu'un événement à elle
+/// réveille. Elle remplace `[NSApp run]`.
+namespace tdj.platform
+
+/// `NSEventTypeApplicationDefined`.
+const APP_EVENT: u64 = 15
+
+@derive(Copy)
+@repr(C) struct MacPoint { x: f64 = 0.0, y: f64 = 0.0 }
+
+fn mac_finish_launching() needs { Mac } {
+    if std.os.target() is .MacOs { Mac.finish_launching(Mac.shared_app(Mac.app_class())) }
+}
+
+fn mac_ring() needs { Mac } {
+    if !(std.os.target() is .MacOs) { return }
+    let pool = Mac.pool_push()
+    defer Mac.pool_pop(pool)
+    let event = Mac.new_event(Mac.event_class(), APP_EVENT, MacPoint {}, 0, 0.0, 0, .None, 0, 0, 0)
+    Mac.post_event(Mac.shared_app(Mac.app_class()), event, false)
+}
+
+fn mac_wait_for_event(ms: i64) needs { Mac } {
+    if !(std.os.target() is .MacOs) { return }
+    let pool = Mac.pool_push()
+    defer Mac.pool_pop(pool)
+    let app = Mac.shared_app(Mac.app_class())
+    let until = Mac.after(Mac.date_class(), ms.to_f64() / 1000.0)
+    if Mac.next_event(app, std.u64.MAX, until, mac_string("kCFRunLoopDefaultMode"), true) is .Some(event) { Mac.send_event(app, event) }
+}

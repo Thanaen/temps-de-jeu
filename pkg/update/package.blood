@@ -1,0 +1,17 @@
+/// L'installation et la mise à jour de l'app avec Velopack (contracts/packaging.md,
+/// research.md R15), en parlant son contrat : ses étapes, sa liste de paquets, son
+/// programme de mise à jour.
+Package {
+    name: "tdj.update"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "tdj.net", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "xml", source: .Blood }
+        Dep { name: "zip", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: ["SetCurrentProcessExplicitAppUserModelID"]
+        windows: Link { libs: ["shell32"] }
+    }
+}

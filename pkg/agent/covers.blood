@@ -1,0 +1,307 @@
+/// Jaquettes et noms officiels (FR-034, FR-035, research.md R11) : un jeu à la fois, et
+/// seulement si « Accès à Internet » est actif (FR-036), comme le dit l'écran Réglages. Un jeu
+/// Steam ou GOG est demandé au relais du projet ; un jeu Lutris ou Heroic prend la jaquette que
+/// son launcher a déjà en cache sur la machine. Ce qui a été obtenu n'est jamais redemandé
+/// (SC-008) ; un échec l'est au plus une fois par jour. Une source qui ne connaît pas le jeu
+/// n'est plus demandée : le jeu l'est aussitôt à sa source suivante (un jeu GOG que le relais
+/// ignore prend la jaquette que Heroic a en cache).
+///
+/// `Covers` ne connaît pas les fils : `poll` rend la demande à faire partir, la boucle rapporte
+/// la réponse par `arrived`. `fetch_cover` et `catch_up` travaillent à côté du suivi.
+///
+/// Les jaquettes vont dans le dossier `covers` des données, nommées par l'identifiant du jeu et
+/// l'heure de leur arrivée ; la base n'en garde que le nom de fichier. L'heure rend chaque nom
+/// unique : un identifiant repris par un autre jeu (après « Tout effacer ») ne fait pas montrer
+/// à l'interface l'image restée dans son cache sous l'ancien nom.
+namespace tdj.agent
+
+/// Âge sous lequel un fichier temporaire est celui d'une écriture en cours.
+const WRITING_MS: i64 = 60_000
+
+/// Tout est à jour : la base n'est relue qu'au bout de ce délai.
+priv const IDLE_MS: i64 = 10 * 60_000
+
+/// Écart entre deux jeux demandés à la suite. Un jeu prend deux requêtes au plus : 120 par
+/// minute, bien sous les 300 que le relais admet par adresse IP (contracts/proxy.md).
+const PACE_MS: i64 = 1_000
+
+/// À qui demander, dans l'ordre : les boutiques passent par le relais, Lutris et Heroic par les
+/// fichiers de la machine.
+priv const SOURCES: [tdj.Launcher; 4] = [.Steam, .Gog, .Lutris, .Heroic]
+
+/// Une demande à faire partir, avec son numéro : la réponse à une demande abandonnée ne sert
+/// pas.
+@derive(Eq, Show)
+struct CoverQuestion { number: u64, request: tdj.store.MetadataRequest }
+
+@derive(Eq, Show)
+enum CoverAnswer {
+    Found { official_name: Option<str>, picture: Option<Fitted> }
+    /// La source ne connaît pas ce jeu.
+    Unknown
+    Failed { why: str }
+}
+
+/// Ce qu'un sondage des jaquettes a fait.
+@derive(Eq, Show)
+struct CoverStep {
+    /// Un nom ou une jaquette vient d'arriver.
+    changed: bool = false
+    ask: Option<CoverQuestion> = .None
+}
+
+struct Covers {
+    dir: str
+    pending: Option<CoverQuestion> = .None
+    arrived: Option<CoverAnswer> = .None
+    asks: u64 = 0
+    /// Rien à demander avant cette heure.
+    idle_until: tdj.Timestamp = .{ ms: 0 }
+    /// La base a changé : elle est relue avant `idle_until`.
+    look: bool = true
+    /// Départ de la dernière demande, à l'horloge monotone.
+    asked_at: Option<i64> = .None
+    /// Un jeu a été servi : le suivant part sans attendre un sondage, pour que les jeux d'une
+    /// bibliothèque s'enchaînent. Un échec du relais ne l'enchaîne pas : en panne, il n'use pas
+    /// en quelques minutes l'essai du jour de toute la bibliothèque. Une jaquette absente du
+    /// cache de Lutris ou Heroic l'enchaîne : rien n'est parti sur le réseau.
+    chained: bool = false
+}
+
+/// Retire du dossier les jaquettes que la base ne cite plus : celles des jeux supprimés depuis.
+fn Covers.open(dir: str) -> Covers needs { sql.Db, std.sys.Fs, std.sys.Clock, Journal } {
+    let covers = Covers { dir: dir.clone() }
+    covers.sweep()
+    covers
+}
+
+/// Le sondage a écrit dans la base, peut-être un jeu nouveau : elle est relue sans attendre.
+fn Covers.look_again(mut c: Covers) { c.look = true }
+
+/// La réponse à une demande. Elle attend le prochain `poll` ou `woken`.
+fn Covers.arrived(mut c: Covers, number: u64, move answer: CoverAnswer) {
+    let .Some(pending) = c.pending.clone() else { return }
+    if pending.number != number { return }
+    let local = pending.request.launcher == .Lutris || pending.request.launcher == .Heroic
+    c.chained = local || !(answer is .Failed(_))
+    c.arrived = .Some(answer)
+}
+
+/// Quand appeler `woken`, à l'horloge monotone.
+fn Covers.due(c: Covers) -> Option<i64> { if c.chained { c.asked_at.map { move at => at + PACE_MS } } else { .None } }
+
+/// À l'heure de `due`. `free` est faux pendant une partie ou accès coupé : la réponse attend le sondage,
+/// et les demandes ne s'enchaînent pas à côté du jeu.
+fn Covers.woken(mut c: Covers, now: tdj.Timestamp, free: bool) -> CoverStep needs { sql.Db, std.sys.Fs, std.sys.Clock, Journal } {
+    c.chained = false
+    if free { c.poll(now, true) } else { .{} }
+}
+
+/// À chaque sondage : range la réponse arrivée puis, si l'accès à Internet est ouvert, demande
+/// le jeu suivant.
+fn Covers.poll(mut c: Covers, now: tdj.Timestamp, online: bool) -> CoverStep needs { sql.Db, std.sys.Fs, std.sys.Clock, Journal } {
+    let changed = false
+    if c.pending.clone() is .Some(pending) {
+        let .Some(answer) = c.arrived.take() else { return .{} }
+        c.pending = .None
+        changed = c.keep(pending.request, answer, now)
+    }
+    let paced = if c.asked_at is .Some(at) { tdj.mono_ms() - at >= PACE_MS } else { true }
+    // Accès coupé, rien n'est retenu : rouvert, il sert au sondage suivant.
+    if !online || !paced || !(c.look || now >= c.idle_until) { return .{ changed } }
+    c.pending = c.next(now)
+    .{ changed, ask: c.pending.clone() }
+}
+
+/// « Tout effacer » (FR-026) : la réponse attendue est abandonnée, car l'identifiant de son jeu
+/// peut être repris par un autre. Le dossier perd tout ce que la base ne cite plus, donc tout,
+/// et les jeux détectés ensuite sont demandés sans attendre.
+fn Covers.wiped(mut c: Covers) needs { sql.Db, std.sys.Fs, std.sys.Clock, Journal } {
+    c.pending = .None
+    c.arrived = .None
+    c.look = true
+    c.sweep()
+}
+
+priv fn Covers.next(mut c: Covers, now: tdj.Timestamp) -> Option<CoverQuestion> needs { sql.Db, std.sys.Fs, std.sys.Clock, Journal } {
+    let next = or_report("jaquette", try tdj.store.next_metadata_request(SOURCES, now)) ?? .None
+    let .Some(request) = next else {
+        c.look = false
+        // Le ménage du dossier garde sa cadence : pas à chaque écriture du suivi.
+        if now >= c.idle_until {
+            c.idle_until = .{ ms: now.ms + IDLE_MS }
+            c.sweep()
+        }
+        return .None
+    }
+    // Noté avant la requête : un agent arrêté pendant qu'elle part ne la refait pas avant un
+    // jour. Sans cette note, pas de requête.
+    if or_report("jaquette", try tdj.store.note_metadata_attempt(request.game, now)) is .None {
+        c.look = false
+        c.idle_until = .{ ms: now.ms + IDLE_MS }
+        return .None
+    }
+    c.asked_at = .Some(tdj.mono_ms())
+    c.asks += 1
+    .Some(.{ number: c.asks, request })
+}
+
+priv fn Covers.keep(c: Covers, request: tdj.store.MetadataRequest, move answer: CoverAnswer, now: tdj.Timestamp) -> bool needs { sql.Db, std.sys.Fs, std.sys.Clock, Journal } {
+    match move answer {
+        // Retenté demain.
+        .Failed { why } => { Journal.report("jaquette : $why"); false }
+        .Unknown => { let _ = or_report("jaquette", try tdj.store.set_unknown(request)); false }
+        .Found { official_name, picture } => {
+            let cover: Option<tdj.store.SavedCover> = .None
+            if move picture is .Some(fitted) {
+                let file = "${request.game.id}-${now.ms}.${fitted.cover.format.extension()}"
+                write_cover(c.dir, file, fitted.cover.bytes) catch { e => {
+                    Journal.report("jaquette : $e")
+                    return false
+                } }
+                cover = .Some(.{ file, tint: fitted.tint })
+            }
+            let kept = or_report("jaquette", try tdj.store.set_metadata(request.game, .{ official_name, cover }, now))
+            // Le jeu a disparu : sa jaquette ne reste pas.
+            if kept == .Some(false) { c.sweep() }
+            kept ?? false
+        }
+    }
+}
+
+/// Retire les fichiers que la base ne cite plus. Un fichier temporaire récent est celui d'une
+/// écriture en cours, peut-être dans `catch_up` : il reste.
+priv fn Covers.sweep(c: Covers) needs { sql.Db, std.sys.Fs, std.sys.Clock, Journal } {
+    let kept = or_report("jaquette", try tdj.store.cover_files()) ?? return
+    for entry in std.sys.Fs.list(c.dir) ?? [] {
+        let path = tdj.join_path(c.dir, entry.name)
+        let writing = entry.name.ends_with(".part") && (try std.sys.Fs.stat(path)) is .Ok(file) && recent(file, WRITING_MS)
+        if !writing && !kept.contains(entry.name) { let _removed: Option<()> = try std.sys.Fs.remove(path) }
+    }
+}
+
+/// Modifié il y a moins de `within_ms`. Une date à venir ne compte pas.
+priv fn recent(file: std.sys.Stat, within_ms: i64) -> bool needs { std.sys.Clock } {
+    let age = tdj.now().ms - file.modified.ns / 1_000_000
+    age >= 0 && age < within_ms
+}
+
+/// Écrit la jaquette d'un coup : un agent arrêté en route laisse au pire un fichier temporaire,
+/// que le prochain ménage retire.
+priv fn write_cover(dir: str, file: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    let path = tdj.join_path(dir, file)
+    std.sys.Fs.write("$path.part", bytes)?
+    std.sys.Fs.rename("$path.part", path)?
+}
+
+/// La jaquette que le launcher du jeu a en cache. `None` aussi pour les boutiques.
+fn cached_path(request: tdj.store.MetadataRequest) -> Option<str> needs { tdj.launchers.Catalogs } {
+    tdj.launchers.Catalogs.cover(request.launcher, request.external_id)
+}
+
+/// Demande les métadonnées d'un jeu à sa source, et prépare la jaquette reçue. `cached` vient de
+/// `cached_path` : les catalogues ne se lisent que sur le fil du suivi.
+fn fetch_cover(request: tdj.store.MetadataRequest, cached: Option<str>) -> CoverAnswer needs { tdj.net.Relay, std.sys.Fs, std.sys.Clock } {
+    let shop: tdj.net.Shop = match request.launcher {
+        .Steam => .Steam
+        .Gog => .Gog
+        .Lutris | .Heroic => return launcher_cover(request, cached)
+        // Seules les quatre sources sont demandées ; une autre serait retentée demain plutôt
+        // que classée pour de bon.
+        other => return .Failed { why: "${other.as_str()} : launcher non interrogé" }
+    }
+    match try tdj.net.Relay.game(shop, request.external_id) {
+        .Ok(.Found { official_name, cover }) => .Found { official_name, picture: cover.map { move cover => fit_cover(cover) } }
+        .Ok(.Unknown) => .Unknown
+        .Err(e) => .Failed { why: "$e" }
+    }
+}
+
+/// Au-delà, ce n'est pas une jaquette : la même limite que pour le relais.
+const LOCAL_LIMIT: u64 = 8 * 1024 * 1024
+
+/// Heroic écrit ses images directement à leur place, sans fichier temporaire : un fichier
+/// modifié il y a moins longtemps est peut-être encore en cours d'écriture.
+const SETTLING_MS: i64 = 10_000
+
+/// La jaquette que Lutris ou Heroic a déjà en cache pour ce jeu, sans nom officiel : le nom
+/// reste celui du launcher. Absente (pas encore téléchargée par le launcher), trop lourde ou
+/// illisible : un échec, retenté le lendemain.
+priv fn launcher_cover(request: tdj.store.MetadataRequest, cached: Option<str>) -> CoverAnswer needs { std.sys.Fs, std.sys.Clock } {
+    match try read_cached(cached) {
+        .Ok(cover) => .Found { official_name: .None, picture: .Some(fit_cover(cover)) }
+        .Err(no) => .Failed { why: "${request.launcher.as_str()} « ${request.external_id} » : ${no.why}" }
+    }
+}
+
+priv struct NoCover { why: str }
+
+priv fn read_cached(cached: Option<str>) -> tdj.net.Cover needs { std.sys.Fs, std.sys.Clock } fails { NoCover } {
+    let .Some(path) = cached else { fail NoCover { why: "pas de jaquette en cache" } }
+    let file = std.sys.Fs.stat(path) catch { e => fail NoCover { why: "$e" } }
+    if file.len > LOCAL_LIMIT { fail NoCover { why: "jaquette trop lourde" } }
+    if recent(file, SETTLING_MS) { fail NoCover { why: "jaquette en cours de téléchargement" } }
+    let bytes = std.sys.Fs.read(path) catch { e => fail NoCover { why: "$e" } }
+    let cover = tdj.net.Cover.from_bytes(bytes) ?? fail NoCover { why: "format inconnu" }
+    if !whole(cover) { fail NoCover { why: "jaquette incomplète" } }
+    cover
+}
+
+/// L'image va jusqu'à son marqueur de fin : un téléchargement coupé garde des premiers octets
+/// valides mais perd la fin.
+fn whole(cover: tdj.net.Cover) -> bool {
+    let len = cover.bytes.len()
+    match cover.format {
+        .Jpeg => cover.bytes[len - 2..len] == b"\xff\xd9"
+        .Png => cover.bytes[len - 8..len - 4] == b"IEND"
+        .WebP => len >= std.bytes.load_u32_le(cover.bytes, 4).to_u64() + 8
+    }
+}
+
+/// Jaquettes d'une version d'avant, encore à leur taille d'origine ou sans teinte.
+@derive(Eq, Show)
+struct OldCovers { dir: str, saved: Vec<str>, untinted: Vec<str> }
+
+@derive(Eq, Show)
+struct Tinted { file: str, tint: Option<tdj.CoverTint> }
+
+fn Covers.old(c: Covers) -> OldCovers needs { sql.Db, Journal } {
+    .{
+        dir: c.dir.clone()
+        saved: or_report("jaquette", try tdj.store.cover_files()) ?? []
+        untinted: or_report("jaquette", try tdj.store.untinted_covers()) ?? []
+    }
+}
+
+/// Réduit une fois les jaquettes trop larges, sous le même nom (le format se lit dans les
+/// octets, pas dans l'extension), et lit les teintes qui manquent. Une interface ouverte garde
+/// l'image d'avant jusqu'à sa fermeture : c'est la même image.
+fn catch_up(old: OldCovers) -> Vec<Tinted> needs { std.sys.Fs, Journal } {
+    let tints: Vec<Tinted> = []
+    for file in old.saved {
+        let untinted = old.untinted.contains(file)
+        let cover: Option<tdj.net.Cover> = if (try std.sys.Fs.read(tdj.join_path(old.dir, file))) is .Ok(bytes) { tdj.net.Cover.from_bytes(bytes) } else { .None }
+        let .Some(cover) = cover else {
+            // Illisible : neutre, et plus relue au démarrage suivant.
+            if untinted { tints.push(.{ file: file.clone(), tint: .None }) }
+            continue
+        }
+        if !untinted && !too_wide(cover) { continue }
+        let fitted = fit_cover(cover)
+        if fitted.shrunk {
+            write_cover(old.dir, file, fitted.cover.bytes) catch { e => Journal.report("jaquette $file : $e") }
+        }
+        if untinted { tints.push(.{ file: file.clone(), tint: fitted.tint }) }
+    }
+    tints
+}
+
+/// Range les teintes lues par `catch_up` ; vrai s'il y en a.
+fn keep_tints(tints: [Tinted]) -> bool needs { sql.Db, Journal } {
+    let kept = false
+    for tinted in tints {
+        if or_report("jaquette", try tdj.store.set_cover_tint(tinted.file, tinted.tint)) is .Some(_) { kept = true }
+    }
+    kept
+}

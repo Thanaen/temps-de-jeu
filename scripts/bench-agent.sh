@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Banc de la boucle de suivi en arrière-plan (docs/perf/boucle-de-suivi.md).
 #
-# Lance le vrai agent (`temps-de-jeu --agent`, compilé en release), fenêtre
+# Lance le vrai agent (`temps-de-jeu --agent`, compilé comme la version publiée), fenêtre
 # fermée, dans un dossier jetable : base, socket, HOME et bibliothèque Steam
 # factice n'y touchent à rien d'autre. Mesure, pour chaque exécution, le CPU,
 # les réveils (changements de contexte volontaires, tous fils confondus), la
@@ -25,7 +25,11 @@ WARMUP=15
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BIN=${TDJ_BENCH_BIN:-$ROOT/target/release/temps-de-jeu}
 
-[ -n "${TDJ_BENCH_BIN:-}" ] || cargo build --release --locked -p temps-de-jeu --manifest-path "$ROOT/Cargo.toml" >&2
+if [ -z "${TDJ_BENCH_BIN:-}" ]; then
+    mkdir -p "$ROOT/target/release"
+    # `generic`, comme la version publiée (scripts/release.sh).
+    (cd "$ROOT" && BLOOD_CPU=generic blood build temps_de_jeu.main -o "$BIN") >&2
+fi
 
 RESULTS=$(mktemp)
 BENCH_PIDS=()

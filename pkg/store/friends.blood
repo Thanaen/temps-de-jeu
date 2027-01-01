@@ -1,0 +1,139 @@
+/// Les amis vus dans les parties (specs/002-amis-de-jeu) : l'agent ajoute chaque relevé à
+/// la session en cours, l'interface lit les noms d'une session et les totaux d'un jeu.
+///
+/// Tout est rattaché à la session : supprimée, elle emporte ses amis, et un ami que plus
+/// aucune session ne cite est oublié.
+namespace tdj.store
+
+/// Ce que Steam rend pour un nom qu'il n'a pas encore reçu.
+priv const UNKNOWN_NAME: str = "[unknown]"
+
+/// Les identifiants Steam du jeu et de ceux fusionnés avec lui.
+pub fn steam_apps(game: tdj.GameId) -> Vec<u32> needs { sql.Db } fails { sql.Error } {
+    let ids = sql.column<str>(sql"""
+        SELECT external_id FROM game_source
+        WHERE launcher = 'steam' AND game_id IN (
+            SELECT g.id FROM game g JOIN game mine ON mine.id = ${game.id}
+            WHERE COALESCE(g.merged_into, g.id) = COALESCE(mine.merged_into, mine.id))
+    """)?
+    // Un raccourci ajouté à la main n'a pas d'identifiant court.
+    let apps: Vec<u32> = []
+    for id in ids {
+        let app: Option<u32> = try std.num.parse_u32(id)
+        if app is .Some(app) { apps.push(app) }
+    }
+    apps
+}
+
+/// Ajoute `elapsed_ms`, le temps joué que `reading` représente, à la session et à chaque
+/// ami vu ; 0 dit seulement que Steam a été interrogé. Une session disparue entre-temps
+/// est ignorée.
+pub fn add_friends(session: tdj.SessionId, reading: tdj.FriendsReading, elapsed_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let placed_ms = if reading.placed { elapsed_ms } else { 0 }
+    sql.tx_write { tx =>
+        let updated = tx.exec(sql"UPDATE session SET placed_ms = COALESCE(placed_ms, 0) + $placed_ms WHERE id = ${session.id}")?
+        if updated > 0 && elapsed_ms > 0 {
+            for friend in reading.friends {
+                // Un nom inconnu ne remplace pas celui qu'on avait.
+                let seen = friend.name.trim()
+                let name: Option<str> = if seen.is_empty() || seen == UNKNOWN_NAME { .None } else { .Some(seen) }
+                let id: i64 = tx.scalar(sql"""
+                    INSERT INTO friend (launcher, external_id, name)
+                    VALUES ('steam', ${friend.external_id}, COALESCE($name, ${friend.external_id}))
+                    ON CONFLICT (launcher, external_id) DO UPDATE SET name = COALESCE($name, name)
+                    RETURNING id
+                """)?
+                let (together_ms, possible_ms): (i64, i64) = match friend.tie {
+                    .Together => (elapsed_ms, 0)
+                    .Possible => (0, elapsed_ms)
+                }
+                let _ = tx.exec(sql"""
+                    INSERT INTO session_friend (session_id, friend_id, together_ms, possible_ms)
+                    VALUES (${session.id}, $id, $together_ms, $possible_ms)
+                    ON CONFLICT (session_id, friend_id) DO UPDATE SET
+                        together_ms = together_ms + excluded.together_ms,
+                        possible_ms = possible_ms + excluded.possible_ms
+                """)?
+            }
+        }
+    }?
+}
+
+/// Donne à la session `kept` les amis de `gone`, qui va être supprimée parce qu'elle ne
+/// fait qu'une avec elle ; la fusion additionne elle-même leurs `placed_ms`.
+priv fn move_friends(gone: tdj.SessionId, kept: tdj.SessionId) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"""
+        INSERT INTO session_friend (session_id, friend_id, together_ms, possible_ms)
+        SELECT ${kept.id}, friend_id, together_ms, possible_ms
+        FROM session_friend WHERE session_id = ${gone.id}
+        ON CONFLICT (session_id, friend_id) DO UPDATE SET
+            together_ms = together_ms + excluded.together_ms,
+            possible_ms = possible_ms + excluded.possible_ms
+    """.exec()?
+}
+
+/// Oublie les amis que plus aucune session ne cite.
+priv fn forget_unseen() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM friend WHERE NOT EXISTS (SELECT 1 FROM session_friend WHERE friend_id = friend.id)".exec()?
+}
+
+/// Les amis vus dans des sessions déjà lues, par session.
+struct Seen { by_session: Map<i64, Vec<SeenRow>> }
+
+/// Une ligne de `session_friend`, avec le nom de l'ami.
+@derive(sql.Row)
+priv struct SeenRow { session_id: i64, friend_id: i64, name: str, together_ms: i64, possible_ms: i64 }
+
+/// Une requête sur les identifiants des sessions : la fiche et l'Historique viennent de
+/// les lire, les retrouver par une sous-requête coûtait plus que les amis eux-mêmes, même
+/// sans aucun ami (docs/perf/amis.md).
+fn Seen.in_sessions(sessions: [SessionRow]) -> Seen needs { sql.Db } fails { sql.Error } {
+    let ids = std.json.encode([s.id for s in sessions])
+    let by_session: Map<i64, Vec<SeenRow>> = Map.new()
+    let found: Vec<SeenRow> = rows(sql"""
+        SELECT sf.session_id AS session_id, sf.friend_id AS friend_id, f.name AS name,
+               sf.together_ms AS together_ms, sf.possible_ms AS possible_ms
+        FROM session_friend sf JOIN friend f ON f.id = sf.friend_id
+        WHERE sf.session_id IN (SELECT value FROM json_each($ids))
+    """)?
+    for row in move found { by_session.push_entry(row.session_id, row) }
+    .{ by_session }
+}
+
+/// Les amis que nomme la session. Celle où un ami a été vu dans la partie ne nomme pas
+/// ceux qui n'étaient que sur le jeu. Bien des jeux ne disent jamais où sont leurs joueurs
+/// (research.md, R2) : sans ces derniers, une soirée jouée ensemble se lirait comme jouée
+/// seul.
+fn Seen.named(seen: Seen, session: SessionRow) -> Option<tdj.SessionFriends> {
+    let .Some(all) = seen.by_session.get_view(session.id) else { return .None }
+    let together = names(all.filter { r => r.together_ms > 0 }) { r => r.together_ms }
+    if !together.is_empty() { return .Some(.{ tie: .Together, names: together }) }
+    let stayed = names(all.filter { r => r.possible_ms > 0 && r.possible_ms * 2 >= session.active_ms }) { r => r.possible_ms }
+    if !stayed.is_empty() { return .Some(.{ tie: .Possible, names: stayed }) }
+    .None
+}
+
+/// Les noms, du plus présent au moins présent.
+priv fn names(move present: Vec<SeenRow>, time: SeenRow -> i64) -> Vec<str> {
+    present.sort_by_key { r => (-time(r), r.name.clone(), r.friend_id) }
+    [r.name.clone() for r in present]
+}
+
+/// Les amis vus sur toutes ces sessions, ceux avec qui on a le plus joué d'abord.
+fn Seen.totals(seen: Seen) -> Vec<tdj.GameFriend> {
+    let totals: Map<i64, tdj.GameFriend> = Map.new()
+    for all in seen.by_session.values_view() {
+        for r in all {
+            let at = totals.ensure(r.friend_id, .{ name: r.name.clone(), sessions: 0, together_ms: 0, possible_ms: 0 })
+            totals.with_value_mut(at) { mut t =>
+                if r.together_ms > 0 { t.sessions += 1 }
+                t.together_ms += r.together_ms
+                t.possible_ms += r.possible_ms
+            }
+        }
+    }
+    let ranked = totals.into_entries()
+    ranked.retain { f => f.1.together_ms + f.1.possible_ms > 0 }
+    ranked.sort_by_key { f => (-f.1.together_ms, -f.1.possible_ms, f.1.name.clone(), f.0) }
+    [friend for (_, friend) in move ranked]
+}
