@@ -31,6 +31,8 @@ TDJ_DATA_DIR=/tmp/tdj TDJ_IPC_ENDPOINT=/tmp/tdj.sock dbus-run-session -- xvfb-ru
   'timeout 10 target/temps-de-jeu & sleep 6; import -window root /tmp/ecran.png; wait'
 ```
 
+Une ligne « lecture de la base : agent injoignable » au démarrage est normale : la première lecture part avant que l'agent lancé ait ouvert son socket, puis elle est refaite.
+
 La CI construit aussi le build perso (`temps_de_jeu.perso.main`, sous Windows) et teste le relais de `proxy/`, un espace de travail Blood à part : si le changement y touche, lancer les commandes correspondantes de `.github/workflows/ci.yml`. Un passage sur un OS n'exécute pas le code propre aux deux autres : dire dans la PR ce qui n'a pas été essayé.
 
 ## Pièges
