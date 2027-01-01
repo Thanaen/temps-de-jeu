@@ -47,7 +47,7 @@ Le jeton est un jeton à accès fin, limité au seul dépôt privé, avec le con
 
 ## Compilation
 
-`.github/workflows/perso.yml` part quand la CI de main a réussi. Il compile l'exécutable Windows du commit validé, s'il est encore en tête de main, et le publie dans le dépôt privé sous l'étiquette `perso-<numéro de build>`, en gardant les cinq dernières versions. L'app télécharge l'exécutable, `temps-de-jeu.exe`, et les polices, `fonts.zip`. `TempsDeJeu-perso.zip` réunit les deux : il sert à la première installation. Il ne fait rien sans les secrets `PERSO_REPO` (`propriétaire/nom`) et `PERSO_TOKEN` (jeton à accès fin limité à ce dépôt, contenu en lecture et écriture). Seules l'étape qui vérifie leur présence et celle qui publie les reçoivent.
+`.github/workflows/perso.yml` tourne sur GitHub, qui a des machines Windows. Il part quand TanStack Source y copie main, donc une fois la CI de main réussie ([forge.md](forge.md)). Il compile l'exécutable Windows du commit validé, s'il est encore en tête de main, et le publie dans le dépôt privé sous l'étiquette `perso-<numéro de build>`, en gardant les cinq dernières versions. L'app télécharge l'exécutable, `temps-de-jeu.exe`, et les polices, `fonts.zip`. `TempsDeJeu-perso.zip` réunit les deux : il sert à la première installation. Il ne fait rien sans les secrets `PERSO_REPO` (`propriétaire/nom`) et `PERSO_TOKEN` (jeton à accès fin limité à ce dépôt, contenu en lecture et écriture). Seules l'étape qui vérifie leur présence et celle qui publie les reçoivent.
 
 Le numéro de build est celui du workflow : recréer le workflow le remettrait à 1, et l'app installée ne verrait plus de version plus récente. Le dépôt privé doit avoir au moins un commit.
 

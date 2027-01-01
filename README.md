@@ -9,7 +9,7 @@ Une application de bureau qui suit automatiquement le temps de jeu sur la machin
 
 ## État du projet
 
-L'app est en développement, vers la v1 ([milestone v1](https://github.com/Thanaen/temps-de-jeu/milestone/1), suivi dans l'[epic #8](https://github.com/Thanaen/temps-de-jeu/issues/8)). Aucune version n'est encore publiée ; elles paraîtront dans les [versions GitHub](https://github.com/Thanaen/temps-de-jeu/releases).
+L'app est en développement, vers la v1 ([milestone v1](https://source.tanstack.com/@Thanaen/temps-de-jeu/milestones/1), suivi dans l'[epic #8](https://source.tanstack.com/@Thanaen/temps-de-jeu/issues/8)). Les versions paraissent sur [TanStack Source](https://source.tanstack.com/@Thanaen/temps-de-jeu/releases), où vit le projet ; [GitHub](https://github.com/Thanaen/temps-de-jeu) n'en a qu'une copie en lecture seule.
 
 Ce qui existe déjà :
 
@@ -19,7 +19,7 @@ Ce qui existe déjà :
 - les jaquettes, les noms officiels et la vérification de mise à jour, par un petit relais (`proxy/`), derrière le réglage « Accès à Internet » ;
 - l'installation et les mises à jour automatiques sous Windows et Linux, avec [Velopack](https://velopack.io).
 
-Ce qui reste pour la v1 : les vérifications sur de vrais Windows, macOS et bureaux Linux, la mesure du panel de détection et la publication de la première version. Il n'y a pas d'installeur pour macOS : il demande un compte développeur Apple.
+Ce qui reste pour la v1 : les vérifications sur de vrais Windows, macOS et bureaux Linux, et la mesure du panel de détection. Il n'y a pas d'installeur pour macOS : il demande un compte développeur Apple.
 
 Le développement suit [spec-kit](https://github.com/github/spec-kit) :
 
@@ -29,10 +29,10 @@ Le développement suit [spec-kit](https://github.com/github/spec-kit) :
 
 ## Installer
 
-Dès la première version publiée, sans droits administrateur :
+Sans droits administrateur :
 
-- **Windows 10 et plus** : [`TempsDeJeu-Setup.exe`](https://github.com/Thanaen/temps-de-jeu/releases/latest/download/TempsDeJeu-Setup.exe). L'installeur n'est pas signé : Windows affiche un avertissement au premier lancement.
-- **Linux** (glibc 2.35 et plus) : l'AppImage [x86_64](https://github.com/Thanaen/temps-de-jeu/releases/latest/download/TempsDeJeu-x86_64.AppImage) ou [ARM64](https://github.com/Thanaen/temps-de-jeu/releases/latest/download/TempsDeJeu-aarch64.AppImage), à rendre exécutable. Elle s'ajoute au menu des applications à son premier lancement.
+- **Windows 10 et plus** : [`TempsDeJeu-Setup.exe`](https://source.tanstack.com/@Thanaen/temps-de-jeu/releases/latest/download/TempsDeJeu-Setup.exe). L'installeur n'est pas signé : Windows affiche un avertissement au premier lancement.
+- **Linux** (glibc 2.35 et plus) : l'AppImage [x86_64](https://source.tanstack.com/@Thanaen/temps-de-jeu/releases/latest/download/TempsDeJeu-x86_64.AppImage) ou [ARM64](https://source.tanstack.com/@Thanaen/temps-de-jeu/releases/latest/download/TempsDeJeu-aarch64.AppImage), à rendre exécutable. Elle s'ajoute au menu des applications à son premier lancement.
 - **macOS** 15 ou plus, sur Apple Silicon : à construire depuis les sources, avec son numéro de version (il faut les [prérequis](#construire-et-lancer), `jq` et un clone complet). Sans ce numéro, l'app se croit plus ancienne que toute version publiée :
 
   ```sh
@@ -51,7 +51,7 @@ L'app se met ensuite à jour d'elle-même, jamais pendant une partie. La désins
 Il faut le compilateur [Blood](https://github.com/anomalyco/blood), à la version de [`workspace.blood`](workspace.blood) (0.0.28), et un compilateur C :
 
 - **Windows** : [LLVM](https://github.com/llvm/llvm-project/releases), et un Git plus ancien que 2.56 dans le `PATH` ([pourquoi](docs/blood.md#installer)).
-- **Linux** : `bash scripts/setup-blood-linux.sh`. Il installe Clang, wgpu-native et les bibliothèques de fenêtre sous Ubuntu 24.04 x86_64.
+- **Linux** : `bash scripts/setup-blood-linux.sh`. Il installe Clang, wgpu-native et les bibliothèques de fenêtre sous Ubuntu 24.04. `bash scripts/install-blood-linux.sh` pose ensuite Blood dans `~/.blood/bin`.
 - **macOS** : les outils en ligne de commande de Xcode 16.3.
 
 Construisez depuis la racine du dépôt :
@@ -94,7 +94,8 @@ Sans ces deux variables, l'app travaille sur vos vraies données : l'interface r
 | `proxy/` | le relais des requêtes Internet |
 | `DESIGN.md`, `docs/design/` | le design system |
 | `docs/perf/`, `scripts/bench*` | les passages performance, leurs bancs et leurs mesures |
-| `scripts/release*` | la construction d'une version et ses notes |
+| `scripts/release*` | la construction d'une version, ses notes et sa publication |
+| `.source/`, `.github/` | la CI, la publication et le miroir ([docs/forge.md](docs/forge.md)) |
 | `changes/` | les notes de version, une par changement |
 | `tests/` | fichiers de launchers factices et panel de détection |
 

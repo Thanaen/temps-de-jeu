@@ -48,7 +48,7 @@ Questions soulevées par la conception du design system.
 
 ### Session 2026-12-11
 
-- Q : Les requêtes réseau révèlent-elles à quels jeux joue l'utilisateur ? → R : Oui, au service interrogé, avec l'adresse IP. Elles passent donc par un relais du projet, sans journal, qui seul voit l'adresse IP ; les boutiques ne voient que le relais (FR-034). GitHub voit l'adresse IP seulement quand il fournit les fichiers d'une mise à jour, sans aucun jeu à côté (FR-038).
+- Q : Les requêtes réseau révèlent-elles à quels jeux joue l'utilisateur ? → R : Oui, au service interrogé, avec l'adresse IP. Elles passent donc par un relais du projet, sans journal, qui seul voit l'adresse IP ; les boutiques ne voient que le relais (FR-034). TanStack Source voit l'adresse IP seulement quand il fournit les fichiers d'une mise à jour, sans aucun jeu à côté (FR-038).
 - Q : L'app installe-t-elle elle-même ses mises à jour ? → R : Oui, avec Velopack, comme Bientôt (24 décembre 2026). Elle les télécharge en arrière-plan et les installe quand personne ne s'en sert, ou au clic, jamais pendant une session de jeu (FR-038).
 
 ### Session 2026-12-15
@@ -245,7 +245,7 @@ Chaque cas renvoie à l'exigence qui le tranche.
 - **FR-036** : L'utilisateur DOIT pouvoir couper tout accès réseau de l'app (FR-034 et FR-038) par un seul réglage ; l'app DOIT alors rester entièrement fonctionnelle.
 - **FR-037** : La détection des jeux DOIT fonctionner sans réseau, et la liste des programmes qui tournent NE DOIT jamais quitter la machine.
 - **FR-038** : Le système PEUT vérifier sur Internet s'il existe une nouvelle version de l'app. Cette requête NE DOIT contenir aucune donnée d'usage ni identifiant de l'utilisateur, DOIT passer par le même relais (FR-034), et NE DOIT PAS avoir lieu plus d'une fois par jour. L'existence d'une nouvelle version DOIT être signalée dans la fenêtre de l'app, jamais par une notification.
-  - Une app installée (contrat : [contracts/packaging.md](./contracts/packaging.md)) PEUT télécharger la nouvelle version, puis l'installer. Le relais renvoie ce téléchargement vers GitHub, qui publie les fichiers et voit donc l'adresse IP de la machine ; la requête NE DOIT contenir ni jeu, ni donnée d'usage, ni identifiant. L'intégrité des paquets DOIT être vérifiée avant leur installation.
+  - Une app installée (contrat : [contracts/packaging.md](./contracts/packaging.md)) PEUT télécharger la nouvelle version, puis l'installer. Le relais renvoie ce téléchargement vers TanStack Source, qui publie les fichiers et voit donc l'adresse IP de la machine ; la requête NE DOIT contenir ni jeu, ni donnée d'usage, ni identifiant. L'intégrité des paquets DOIT être vérifiée avant leur installation.
   - L'installation NE DOIT PAS avoir lieu pendant une session de jeu. Elle a lieu d'elle-même quand aucune fenêtre de l'app n'est ouverte, ou quand l'utilisateur la demande dans la fenêtre. Elle NE DOIT toucher ni à l'historique ni aux réglages.
 
 **Posture du produit**

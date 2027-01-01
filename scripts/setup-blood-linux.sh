@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 # Pose sous Ubuntu ce dont `ui` a besoin pour compiler : Clang, wgpu-native et
 # les bibliothèques de fenêtre, avec le rendu logiciel, Xvfb et D-Bus que les
-# tests et un lancement sans écran demandent. Le compilateur Blood s'installe à part (README).
-#
-# Tout va dans les dossiers du système, sans variable d'environnement : le shell
-# de Pullfrog ne garde que PATH, HOME et quelques noms fixes.
+# tests et un lancement sans écran demandent. Le compilateur Blood s'installe à part
+# (install-blood-linux.sh).
 set -euo pipefail
 
 WGPU_VERSION=v29.0.1.1
@@ -42,7 +40,7 @@ if [ "$(cat /usr/local/share/wgpu-native.version 2>/dev/null)" != "$WGPU_VERSION
   echo "$WGPU_VERSION" | as_root tee /usr/local/share/wgpu-native.version > /dev/null
 fi
 
-# /usr/local/bin passe avant /usr/bin, où l'image des runners a son propre clang.
+# /usr/local/bin passe avant /usr/bin, où un autre clang peut se trouver.
 for tool in clang clang++ ld.lld llvm-ar; do
   if [ -x "/usr/lib/llvm-19/bin/$tool" ]; then
     as_root ln -sf "/usr/lib/llvm-19/bin/$tool" "/usr/local/bin/$tool"

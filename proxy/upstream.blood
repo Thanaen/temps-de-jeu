@@ -1,7 +1,7 @@
 /// Les requêtes vers l'amont.
 namespace tdj.relay
 
-priv const USER_AGENT: str = "temps-de-jeu-proxy (+https://github.com/Thanaen/temps-de-jeu)"
+priv const USER_AGENT: str = "temps-de-jeu-proxy (+https://source.tanstack.com/@Thanaen/temps-de-jeu)"
 
 /// Une réponse plus longue que ça n'est pas une fiche de jeu.
 priv const JSON_LIMIT: u64 = 4 * 1024 * 1024

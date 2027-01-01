@@ -259,7 +259,7 @@ L'inscription a lieu au premier lancement. Si l'utilisateur la désactive ensuit
 - **Jaquettes** : pour un jeu Steam, image publique du CDN de Steam par identifiant d'application ; pour GOG, API publique des produits par identifiant ; pour Lutris et Heroic, les images déjà en cache sur la machine. Aucune clé d'API, aucun compte. Les autres jeux gardent le visuel de remplacement du design system.
 - Requêtes limitées à l'identifiant du jeu (FR-034) ; une fois récupérées, les métadonnées ne sont plus redemandées (FR-035, SC-008) ; un échec est retenté au plus une fois par jour.
 - **Mise à jour** (FR-038) : `GET <relais>/v1/release/latest`, au plus une fois par jour, avec `If-None-Match` ; résultat affiché dans la fenêtre seulement. Une app installée télécharge ensuite la version (R15).
-- **Relais** (FR-034, FR-038) : toutes ces requêtes passent par le relais du projet, `https://temps-de-jeu.thanaen.dev/` (code dans `proxy/`, contrat dans [contracts/proxy.md](contracts/proxy.md)). Steam et GOG ne voient que lui, jamais l'adresse IP de la machine, et GitHub ne la voit que pour les fichiers d'une mise à jour (R15) ; le relais ne garde rien et ne transmet que l'identifiant du jeu. Relais injoignable : l'app ne contacte pas les services en direct, elle redemande le lendemain.
+- **Relais** (FR-034, FR-038) : toutes ces requêtes passent par le relais du projet, `https://temps-de-jeu.thanaen.dev/` (code dans `proxy/`, contrat dans [contracts/proxy.md](contracts/proxy.md)). Steam et GOG ne voient que lui, jamais l'adresse IP de la machine, et TanStack Source ne la voit que pour les fichiers d'une mise à jour (R15) ; le relais ne garde rien et ne transmet que l'identifiant du jeu. Relais injoignable : l'app ne contacte pas les services en direct, elle redemande le lendemain.
 
 **Choix remplacé le 2026-12-31** : `ureq` avec `rustls` et `ring`, remplacés avec le langage (R1). Deux différences : `HTTPS_PROXY` n'est plus suivi, le client HTTP de Blood ne le lit pas ; `TDJ_RELAY_URL`, qui changeait l'adresse du relais dans un build de débogage, n'existe plus. Les tests fournissent un relais local à la place (`tdj.net.Relay.Live`).
 
@@ -310,7 +310,7 @@ L'inscription a lieu au premier lancement. Si l'utilisateur la désactive ensuit
 
 ## R15. Installation et mises à jour
 
-**Décision** : [Velopack](https://velopack.io), comme Bientôt : outil `vpk` à une version épinglée, installeur sans droits administrateur sous Windows, AppImage sous Linux (x86_64 et ARM64), versions publiées sur GitHub par `.github/workflows/release.yml`. Le détail (noms, canaux, étapes) est dans [contracts/packaging.md](contracts/packaging.md).
+**Décision** : [Velopack](https://velopack.io), comme Bientôt : outil `vpk` à une version épinglée, installeur sans droits administrateur sous Windows, AppImage sous Linux (x86_64 et ARM64), versions publiées sur TanStack Source par `.source/workflows/release.ts`. Le détail (noms, canaux, étapes) est dans [contracts/packaging.md](contracts/packaging.md).
 
 **Pourquoi** : un seul outil installe, met à jour et désinstalle, sans élévation ; le mainteneur l'exploite déjà pour Bientôt.
 
@@ -321,7 +321,7 @@ L'inscription a lieu au premier lancement. Si l'utilisateur la désactive ensuit
 - **L'agent s'en charge.** Il tourne en permanence, fait seul des requêtes (R11) et sait si une session est ouverte. La vérification quotidienne ne change pas ; quand elle trouve une version plus récente, l'agent lit la liste des paquets et les télécharge sur un fil à part, sans jamais commencer pendant une session de jeu (principe IV). Un échec est retenté le lendemain, ou au prochain démarrage de l'agent.
 - **Quand installer.** L'installation arrête l'agent. Elle attend donc qu'aucun jeu ne tourne et qu'aucune fenêtre ne soit connectée depuis une minute, puis relance l'agent seul. Dans la fenêtre, « Installer la version X » la déclenche tout de suite, sauf pendant une session, et la fenêtre se rouvre. L'agent n'essaie qu'une fois de lui-même chaque version (`update_install_tried`) : un échec relance l'ancienne version, qui recommencerait sans fin. Le bouton reste.
 - **Au démarrage de l'app**, l'exécutable répond d'abord aux étapes de l'installeur, puis s'arrête. Il n'installe jamais à ce moment-là : l'installation se ferait à l'ouverture de session ou de la fenêtre, même jeu en cours.
-- **Source des paquets.** L'app lit la liste et les paquets par le relais (`/updates/`), qui renvoie vers GitHub. Aucune requête ne porte l'identifiant d'installation que la bibliothèque de Velopack envoie (FR-038). Couper « Accès à Internet » arrête un téléchargement en route ; il reprend quand l'accès revient.
+- **Source des paquets.** L'app lit la liste et les paquets par le relais (`/updates/`), qui renvoie vers TanStack Source. Aucune requête ne porte l'identifiant d'installation que la bibliothèque de Velopack envoie (FR-038). Couper « Accès à Internet » arrête un téléchargement en route ; il reprend quand l'accès revient.
 - **Dossier des paquets sous Linux** : `updates/`, dans le dossier de données. Velopack les met d'office dans `/var/tmp/velopack`, ouvert à tous les comptes de la machine : un autre compte pourrait y déposer un paquet que l'app installerait.
 - **Hors d'une copie installée** (exécutable construit depuis les sources), rien de tout cela n'existe : la nouvelle version est signalée, sans plus. Le build perso a sa propre mise à jour ([docs/perso.md](../../docs/perso.md)).
 - **Désinstallation Windows** : l'app retire sa valeur `Run`, si elle désigne bien cet exécutable. L'historique reste dans le dossier de données (principe VII) ; « Tout effacer » sert à le supprimer avant. Si le démarrage automatique était actif, sa marque (`autostart_registered_at`) est vidée, pour qu'une réinstallation l'inscrive de nouveau ; désactivé par la personne, il le reste (FR-016).
@@ -329,7 +329,7 @@ L'inscription a lieu au premier lancement. Si l'utilisateur la désactive ensuit
 
 **Écart macOS** (principe V) : Velopack sait faire un paquet macOS, mais Gatekeeper le bloque sans signature Developer ID ni notarisation, donc sans compte développeur Apple. Il faudrait aussi y livrer le `.plist` de R10. La nouvelle version y est signalée, sans installation.
 
-**Sans signature sous Windows** : SmartScreen avertit au premier lancement de l'installeur. L'attestation de provenance de GitHub permet de vérifier d'où vient un fichier, mais Windows n'en tient pas compte.
+**Sans signature sous Windows** : SmartScreen avertit au premier lancement de l'installeur.
 
 **Alternatives écartées** : MSI ou Inno Setup (installation seule, mise à jour à écrire) ; Microsoft Store et Flatpak (publication et mises à jour hors de notre main, bac à sable qui gêne la lecture des processus) ; étendre au public la mise à jour du build perso (un exécutable seul, sans installeur ni différentiel, et un jeton d'accès).
 

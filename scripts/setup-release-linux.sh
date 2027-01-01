@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Pose sous Ubuntu 22.04 (x86_64 ou arm64) ce dont une version Linux a besoin
 # (contracts/packaging.md). C'est la glibc de cette image, 2.35, qui décide des
-# systèmes où l'AppImage se lance. À lancer avant .github/actions/blood.
+# systèmes où l'AppImage se lance. À lancer avant
+# install-blood-linux.sh.
 #
 # Deux écarts avec setup-blood-linux.sh, qui fait le reste :
 #   - Clang 19 et libstdc++ 14 viennent de leurs dépôts : Ubuntu 22.04 ne les a pas ;

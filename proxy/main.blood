@@ -1,6 +1,6 @@
 /// Relais de Temps de Jeu : l'app lui demande le nom officiel et la jaquette d'un jeu, et la
-/// dernière version publiée, pour que Steam, GOG et GitHub ne voient jamais l'adresse IP de
-/// l'utilisateur à côté des jeux auxquels il joue. Il renvoie vers GitHub les fichiers d'une
+/// dernière version publiée, pour que Steam, GOG et TanStack Source ne voient jamais l'adresse IP de
+/// l'utilisateur à côté des jeux auxquels il joue. Il renvoie vers TanStack Source les fichiers d'une
 /// mise à jour. Contrat : specs/001-suivi-temps-de-jeu/contracts/proxy.md.
 ///
 /// Le relais ne journalise rien : ni lui ni le serveur HTTP de Blood n'écrivent quoi que ce

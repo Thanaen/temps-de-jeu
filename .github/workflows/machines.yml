@@ -1,0 +1,122 @@
+name: Machines
+
+# Ce que TanStack Source ne peut pas faire sur ses machines Linux : essayer l'app sous Windows et macOS, construire
+# l'image du relais, et construire la version Windows. La CI et la publication de Source lancent ce workflow et lisent
+# son résultat (.source/machines.ts). Il n'a aucun secret, et prend son code sur Source, PR comprises.
+# Une version porte le commit construit : personne ne peut en faire passer une pour une autre.
+run-name: ${{ inputs.tache }} ${{ inputs.tache == 'version' && inputs.commit || inputs.cle }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      tache:
+        description: essais ou version
+        required: true
+      commit:
+        description: Commit de Source à prendre
+        required: true
+      cle:
+        description: Ce que ce run prouve, et sous quoi Source le retrouve
+        required: true
+      groupe:
+        description: Un nouveau run de ce groupe annule le précédent
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: ${{ inputs.groupe }}
+  cancel-in-progress: true
+
+env:
+  COMMIT: ${{ inputs.commit }}
+  SOURCE: https://source.tanstack.com/Thanaen/temps-de-jeu.git
+
+defaults:
+  run:
+    # Sous Windows, pwsh ignore l'échec d'une commande suivie d'une autre.
+    shell: bash
+
+jobs:
+  essais:
+    name: Blood (${{ matrix.os }})
+    if: inputs.tache == 'essais'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      # Tout l'historique : le numéro de version compte les commits. Sous Windows, Git écrirait des CRLF, que Bash ne lit
+      # pas.
+      - &code
+        name: Code
+        run: |
+          git config --global core.autocrlf false
+          git init -q --object-format=sha256 .
+          git fetch -q "$SOURCE" "$COMMIT"
+          git checkout -q --detach FETCH_HEAD
+
+      # Le disque C: des runners Windows est lent, D: (celui du dépôt) non : les
+      # bases des tests y attendaient chaque `fsync`.
+      - name: Cache et fichiers temporaires sur D (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          mkdir -p /d/blood-cache /d/tmp
+          {
+            echo 'BLOOD_CACHE_DIR=D:\blood-cache'
+            echo 'TEMP=D:\tmp'
+            echo 'TMP=D:\tmp'
+          } >> "$GITHUB_ENV"
+
+      # Le chemin d'une socket y tient en 103 octets, et le dossier temporaire du
+      # compte en prend déjà 49.
+      - name: Dossier temporaire court (macOS)
+        if: runner.os == 'macOS'
+        run: echo 'TMPDIR=/tmp' >> "$GITHUB_ENV"
+
+      - name: Blood
+        uses: ./.github/actions/blood
+
+      # Le build perso du mainteneur (docs/perso.md) n'est publié que pour Windows. Ses paquets sont vérifiés et testés avec
+      # les autres.
+      - name: Essais
+        run: bash scripts/essais.sh temps_de_jeu.main ${{ runner.os == 'Windows' && 'temps_de_jeu.perso.main' || '' }}
+
+  # L'image que Vercel construira : une erreur s'y voit ici, pas au déploiement.
+  relais:
+    name: Image du relais
+    if: inputs.tache == 'essais'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - *code
+      - name: Image
+        working-directory: proxy
+        run: |
+          docker build -t relais .
+          docker run -d --rm --name relais -p 3000:80 relais
+          curl -fsS --retry 10 --retry-delay 1 --retry-all-errors http://localhost:3000/
+          docker stop relais
+
+  version:
+    name: Paquet (win-x64)
+    if: inputs.tache == 'version'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - *code
+
+      - name: Blood
+        uses: ./.github/actions/blood
+
+      - name: Construction
+        run: bash scripts/release-files.sh win-x64 dist
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-win-x64
+          path: dist/
+          retention-days: 7
+          if-no-files-found: error

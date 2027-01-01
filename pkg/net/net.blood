@@ -1,7 +1,7 @@
 /// Tout ce que Temps de Jeu demande à Internet, dans le processus de l'agent : au
 /// relais du projet (contracts/proxy.md), les jaquettes et les noms officiels
 /// (FR-034), la dernière version publiée et ses fichiers (FR-038). L'app n'appelle
-/// ni Steam, ni GOG, ni GitHub elle-même ; seul un paquet se télécharge chez GitHub,
+/// ni Steam, ni GOG elle-même ; seul un paquet se télécharge sur TanStack Source,
 /// où le relais renvoie.
 namespace tdj.net
 

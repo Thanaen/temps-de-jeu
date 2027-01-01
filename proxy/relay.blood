@@ -61,7 +61,7 @@ priv fn answer(req: http.Request, arrived_ns: u64) -> http.Response needs { http
 
 priv fn respond(req: http.Request, seat_by: u64) -> http.Response needs { http.Client, Seats, Memo, std.sys.Clock } fails { Failure } {
     match req.route_id {
-        HOME => text(200, "Relais de Temps de Jeu, sans journal : https://github.com/Thanaen/temps-de-jeu\n")
+        HOME => text(200, "Relais de Temps de Jeu, sans journal : https://source.tanstack.com/@Thanaen/temps-de-jeu\n")
         UPDATE => update_file(req.param(0) ?? "")
         RELEASE => latest_release(req.header("If-None-Match"), seat_by)?
         GAME => if game_key(req) is .Some(key) { sheet(key, seat_by)? } else { not_found() }

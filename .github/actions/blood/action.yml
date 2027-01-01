@@ -1,41 +1,12 @@
 name: Blood
-description: Pose le compilateur Blood de `workspace.blood`, ce dont `ui` a besoin, et les dépendances de `package.lock`.
-inputs:
-  cache:
-    description: >-
-      `false` là où un agent travaille ensuite : le cache s'enregistre en fin de
-      job, et la CI reprendrait un compilateur que l'agent a pu modifier.
-    default: 'true'
+description: Pose sous Windows ou macOS le compilateur Blood de `workspace.blood` et les dépendances de `package.lock`. Sous Linux, scripts/install-blood-linux.sh.
 runs:
   using: composite
   steps:
-    - name: Clang, wgpu-native et bibliothèques de fenêtre (Linux)
-      if: runner.os == 'Linux'
-      shell: bash
-      run: bash scripts/setup-blood-linux.sh
-
-    # v0.0.28. À changer avec `toolchain` dans workspace.blood.
-    - name: Compilateur (Linux x86_64, macOS)
-      if: runner.os != 'Windows' && !(runner.os == 'Linux' && runner.arch == 'ARM64')
+    # v0.0.28. À changer avec `toolchain` dans workspace.blood et scripts/install-blood-linux.sh.
+    - name: Compilateur (macOS)
+      if: runner.os == 'macOS'
       uses: anomalyco/blood/.github/actions/setup-blood@c3b7430d145ebedb7248e0b92a86780d14c8c211
-      with:
-        cache: ${{ inputs.cache }}
-
-    # L'action de Blood refuse Linux ARM64, que son installeur accepte.
-    - name: Compilateur (Linux ARM64)
-      if: runner.os == 'Linux' && runner.arch == 'ARM64'
-      shell: bash
-      env:
-        BLOOD_COMMIT: c3b7430d145ebedb7248e0b92a86780d14c8c211
-        INSTALLER_SHA256: 29e42b571c5a519500dd65a94a285d20ade25f9a953f78c935f139309b526251
-      run: |
-        set -euo pipefail
-        version=$(sed -nE 's/.*toolchain: "([0-9.]+)".*/\1/p' workspace.blood)
-        installer=$RUNNER_TEMP/install-blood.sh
-        curl -fsSL --proto '=https' -o "$installer" "https://raw.githubusercontent.com/anomalyco/blood/$BLOOD_COMMIT/tools/install/install.sh"
-        echo "$INSTALLER_SHA256  $installer" | sha256sum --check --quiet
-        sh "$installer" --root "$HOME/.blood" --version "$version"
-        echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
     # Le LLVM de l'image change sans prévenir, et Clang 23.1.0 à 23.1.6 compile mal
     # certaines boucles : la version est celle des essais Windows de Blood.

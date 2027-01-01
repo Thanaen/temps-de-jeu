@@ -2,7 +2,7 @@
 # Construit la version installable de Temps de Jeu pour une plateforme
 # (specs/001-suivi-temps-de-jeu/contracts/packaging.md) : l'installeur ou
 # l'AppImage, les paquets de mise à jour et la liste que lisent les copies
-# installées. Le workflow Release le lance et publie le dossier rendu.
+# installées. scripts/release-files.sh le lance pour une publication.
 #
 #   scripts/release.sh --target {win-x64|linux-x64|linux-arm64} <dossier>
 #
@@ -10,12 +10,11 @@
 # désigne toujours le même code. Pour un essai :
 #   RELEASE_ANY_BRANCH=1   accepte une autre branche ;
 #   FIRST_RELEASE=1        ne cherche pas de version précédente ;
-#   RELEASE_FEED=<adresse> la prend ailleurs que sur GitHub ;
+#   RELEASE_FEED=<adresse> la prend ailleurs que sur TanStack Source ;
 #   RELEASE_PACK_ID=<id>   construit une app à part, qui n'est pas la vraie ;
 #   RELEASE_VERSION=<x.y.z> impose le numéro.
-# RELEASE_NO_FETCH=1 : l'appelant a déjà mis origin/main à jour.
 #
-# Demande Blood (.github/actions/blood) et vpk 1.2.161 : c'est son Update.exe qui
+# Demande Blood (README) et vpk 1.2.161 : c'est son Update.exe qui
 # installe les mises à jour, et `tdj.update` parle le contrat de cette version.
 #   dotnet tool install --global vpk --version 1.2.161
 # Sous Linux, la machine se prépare avec scripts/setup-release-linux.sh.
@@ -35,7 +34,7 @@ platform=$2
 mkdir -p "$3"
 output=$(cd "$3" && pwd)
 root=$(cd "$(dirname "$0")/.." && pwd)
-feed=${RELEASE_FEED:-https://github.com/Thanaen/temps-de-jeu/releases/latest/download/}
+feed=${RELEASE_FEED:-https://source.tanstack.com/@Thanaen/temps-de-jeu/releases/latest/download/}
 pack_id=${RELEASE_PACK_ID:-Thanaen.TempsDeJeu}
 # Le titre nomme le raccourci et l'entrée des applications installées.
 title="Temps de Jeu"
@@ -59,7 +58,7 @@ here=$(uname -sm)
 [[ $(git -C "$root" rev-parse --is-shallow-repository) == false ]] ||
     fail "clone superficiel : son nombre de commits n'est pas celui de main"
 if [[ ${RELEASE_ANY_BRANCH:-} != 1 ]]; then
-    [[ ${RELEASE_NO_FETCH:-} == 1 ]] || git -C "$root" fetch --quiet origin main
+    git -C "$root" fetch --quiet origin main
     [[ $(git -C "$root" rev-parse HEAD) == $(git -C "$root" rev-parse origin/main) ]] ||
         fail "une version vient de origin/main (RELEASE_ANY_BRANCH=1 pour un essai)"
 fi

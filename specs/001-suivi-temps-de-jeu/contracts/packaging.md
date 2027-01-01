@@ -1,6 +1,6 @@
 # Contrat : version installable
 
-Ce que publie `.github/workflows/release.yml`, construit par `scripts/release.sh`, et ce dont dépendent les copies déjà installées. Les raisons sont dans [research.md](../research.md), R15.
+Ce que publie `.source/workflows/release.ts`, construit par `scripts/release.sh`, et ce dont dépendent les copies déjà installées. Les raisons sont dans [research.md](../research.md), R15.
 
 ## Ce qui ne change plus
 
@@ -29,7 +29,7 @@ Le titre « Temps de Jeu » nomme le raccourci et l'entrée des applications ins
 | `*.nupkg` | paquets de mise à jour, complet et différentiel ; l'app ne télécharge que le complet |
 | `releases.<canal>.json` | liste des paquets d'un canal, que lisent les copies installées |
 
-Une version sort pour toutes les plateformes, ou pas du tout. Elle reste un brouillon jusqu'à ce que tous ses fichiers soient envoyés. Chaque fichier a une attestation de provenance : `gh attestation verify <fichier> --repo Thanaen/temps-de-jeu`.
+Une version sort pour toutes les plateformes, ou pas du tout. Elle reste un brouillon jusqu'à ce que tous ses fichiers soient envoyés. TanStack Source montre l'empreinte SHA-256 de chaque fichier. Les trois dernières versions gardent leurs fichiers ; les plus anciennes, leurs notes et leur étiquette. Les fichiers des versions 0.1.119 à 0.1.159 restent aussi sur GitHub, avec leur attestation de provenance.
 
 ## Contenu d'un paquet
 
@@ -58,13 +58,12 @@ L'AppImage demande glibc 2.35 ou plus (Ubuntu 22.04) et les bibliothèques d'un 
 
 ## Publier
 
-- **Première version** : lancer le workflow Release à la main, depuis l'onglet Actions. Le relais doit d'abord servir `/updates/`.
-- **Ensuite** : chaque nuit, si main a changé. Le lancer à la main publie tout de suite. Dans les deux cas, la CI de ce commit doit avoir réussi.
-- **Revenir en arrière** : marquer une version plus ancienne « latest » sur GitHub, sans supprimer celle qu'elle remplace. Une copie qui l'a téléchargée sans l'avoir installée ne l'installe plus, une fois sa vérification quotidienne faite. La nuit ne republie pas une version déjà publiée ; la suivante part au prochain commit de main.
+- **Publier** : chaque nuit, si main a changé. `src workflow run release.ts` publie tout de suite. Dans les deux cas, la CI de ce commit doit avoir réussi.
+- **Revenir en arrière** : marquer la version ratée comme préversion (`src release edit v<x.y.z> --prerelease`), sans la supprimer : la précédente redevient la dernière. Une copie qui l'a téléchargée sans l'avoir installée ne l'installe plus, une fois sa vérification quotidienne faite. La nuit ne republie pas une version déjà publiée ; la suivante part au prochain commit de main.
 - Une PR qui touche à la publication construit les paquets sans rien publier.
 - Les notes viennent des fichiers de `changes/` ajoutés depuis la version précédente.
 
-La version de `vpk` est épinglée dans `.github/workflows/release.yml` (1.2.161). L'app ne lie pas la bibliothèque de Velopack : `pkg/update` parle son contrat directement (arguments `--veloapp-*`, `releases.<canal>.json`, `Update.exe` ou `UpdateNix`). Avant de changer de version, vérifier que ce contrat tient et rejouer « Installation et mise à jour » du [guide de validation](../quickstart.md).
+La version de `vpk` est épinglée dans `scripts/release-files.sh` (1.2.161). L'app ne lie pas la bibliothèque de Velopack : `pkg/update` parle son contrat directement (arguments `--veloapp-*`, `releases.<canal>.json`, `Update.exe` ou `UpdateNix`). Avant de changer de version, vérifier que ce contrat tient et rejouer « Installation et mise à jour » du [guide de validation](../quickstart.md).
 
 ## Essayer sans publier
 

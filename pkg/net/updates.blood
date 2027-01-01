@@ -1,5 +1,5 @@
 /// Les fichiers d'une nouvelle version (FR-038, contracts/proxy.md, `/updates/`). Le
-/// relais renvoie vers GitHub, qui les publie et voit donc l'adresse IP, mais aucun
+/// relais renvoie vers TanStack Source, qui les publie et voit donc l'adresse IP, mais aucun
 /// jeu.
 namespace tdj.net
 

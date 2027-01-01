@@ -20,11 +20,11 @@ for f in $(git diff --name-only --diff-filter=AM "$BASE"...HEAD -- 'changes/*.md
     continue
   fi
   found=1
-  grep -qE '^fr: .+' "$f" || { echo "::error file=$f::Ligne « fr: » manquante."; status=1; }
-  grep -qE '^en: .+' "$f" || { echo "::error file=$f::Ligne « en: » manquante."; status=1; }
+  grep -qE '^fr: .+' "$f" || { echo "$f : ligne « fr: » manquante."; status=1; }
+  grep -qE '^en: .+' "$f" || { echo "$f : ligne « en: » manquante."; status=1; }
 done
 if [ "$found" = 0 ]; then
-  echo "::error::Une PR feat, fix ou perf doit ajouter un fichier changes/<sujet>.md (voir changes/README.md)."
+  echo "Une PR feat, fix ou perf doit ajouter un fichier changes/<sujet>.md (voir changes/README.md)."
   exit 1
 fi
 exit $status

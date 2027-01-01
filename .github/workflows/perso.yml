@@ -1,16 +1,16 @@
 name: Build perso
 
 # Build Windows du mainteneur (docs/perso.md) : l'exécutable de `app/perso`,
-# compilé une fois la CI de main passée, puis publié dans un dépôt privé dont
-# l'app installée tire ses mises à jour. Le dépôt et son jeton sont des
-# secrets, lus par les deux seules étapes qui en ont besoin : ni la
-# compilation ni les actions tierces ne les voient. Le build ne contient
-# aucune donnée ; les données de l'app ne passent jamais par ce dépôt public.
+# compilé une fois la CI de main passée sur TanStack Source, qui ne copie ici
+# qu'un main vert, puis publié dans un dépôt privé dont l'app installée tire ses
+# mises à jour. Ce workflow reste sur GitHub : il lui faut une machine Windows,
+# et son numéro de run est celui du build (docs/perso.md). Le dépôt et son jeton
+# sont des secrets, lus par les deux seules étapes qui en ont besoin : ni la
+# compilation ni les actions tierces ne les voient. Le build ne contient aucune
+# donnée ; les données de l'app ne passent jamais par ce dépôt public.
 
 on:
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
+  push:
     branches: [main]
   workflow_dispatch:
 
@@ -20,22 +20,15 @@ permissions:
 jobs:
   windows:
     name: Build perso (Windows)
-    if: >-
-      (github.event_name == 'workflow_run'
-        && github.event.workflow_run.conclusion == 'success'
-        && github.event.workflow_run.event == 'push'
-        && github.event.workflow_run.head_repository.full_name == github.repository)
-      || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    if: github.ref == 'refs/heads/main'
     runs-on: windows-latest
     timeout-minutes: 60
     # Seul le dernier main compte : un nouveau build annule celui en cours.
-    # Sur le job, à côté de son `if:` : une CI ratée ou annulée n'annule pas
-    # un build valide.
     concurrency:
       group: perso
       cancel-in-progress: true
     steps:
-      # Rien sans les secrets. Une CI relancée sur un ancien commit ne publie
+      # Rien sans les secrets. Un run relancé sur un ancien commit ne publie
       # pas non plus du vieux code sous un numéro plus récent : seul le
       # dernier main se publie.
       - name: À publier
@@ -44,7 +37,7 @@ jobs:
         env:
           PERSO_REPO: ${{ secrets.PERSO_REPO }}
           PERSO_TOKEN: ${{ secrets.PERSO_TOKEN }}
-          COMMIT: ${{ github.event.workflow_run.head_sha || github.sha }}
+          COMMIT: ${{ github.sha }}
         run: |
           if [ -z "$PERSO_REPO" ] || [ -z "$PERSO_TOKEN" ]; then
             echo "Pas de secrets PERSO_REPO et PERSO_TOKEN : rien à publier."
@@ -57,11 +50,9 @@ jobs:
           fi
           echo "go=true" >> "$GITHUB_OUTPUT"
 
-      # Le commit que la CI a validé, pas le main du moment.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.go.outputs.go == 'true'
         with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           # Tout l'historique : le numéro de version compte les commits.
           fetch-depth: 0
           persist-credentials: false
@@ -98,7 +89,7 @@ jobs:
           GH_TOKEN: ${{ secrets.PERSO_TOKEN }}
           PERSO_REPO: ${{ secrets.PERSO_REPO }}
           TAG: perso-${{ github.run_number }}
-          COMMIT: ${{ github.event.workflow_run.head_sha || github.sha }}
+          COMMIT: ${{ github.sha }}
         run: |
           7z a -bso0 TempsDeJeu-perso.zip ./perso/*
           7z a -bso0 fonts.zip ./perso/fonts/*
