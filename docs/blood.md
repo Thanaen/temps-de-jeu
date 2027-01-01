@@ -8,7 +8,7 @@ La version du compilateur est celle de `toolchain` dans [`workspace.blood`](../w
 
 - **Linux (Ubuntu 24.04)** : `scripts/setup-blood-linux.sh` pose Clang, wgpu-native et les bibliothèques de fenêtre, puis l'installeur officiel pose Blood. C'est ce que font la CI et Pullfrog.
 - **Windows** : l'installeur officiel et LLVM. Git pour Windows 2.56 refuse la configuration que Blood lui passe (`unable to access 'NUL'`, [anomalyco/blood#13129](https://github.com/anomalyco/blood/issues/13129)) : mettre un Git plus ancien devant dans le `PATH`, par exemple MinGit 2.50.
-- **macOS** 15 ou plus, sur Apple Silicon : l'installeur officiel et les outils en ligne de commande de Xcode 16.3.
+- **macOS** 15 ou plus, sur Apple Silicon : l'installeur officiel et les outils en ligne de commande de Xcode 16.3. Lancer les tests avec `TMPDIR=/tmp blood test` : le chemin d'une socket est limité à 103 octets, et le dossier temporaire du compte est trop long.
 
 ## Boucle
 
