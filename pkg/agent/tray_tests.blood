@@ -1,0 +1,69 @@
+namespace tdj.agent
+
+const MINUTE: i64 = 60_000
+
+fn live_of(today_active_ms: i64, current: Option<(str, i64)>) -> tdj.Live {
+    .{
+        now: .{ ms: 0 }
+        current: match current {
+            .Some((name, active_ms)) => .Some(.{ game_id: .{ id: 1 }, name: name.clone(), session_started_at: .{ ms: 0 }, active_ms })
+            .None => .None
+        }
+        today_active_ms
+        unrecognized_pending: 0
+        precision: .Full
+        autostart: .Enabled
+        update_available: .None
+        update_ready: false
+    }
+}
+
+const FR: tdj.ui.logic.Texts = .{ lang: .Fr }
+const EN: tdj.ui.logic.Texts = .{ lang: .En }
+
+test "the menu shows the game and the day in the language of the app" {
+    let playing = TrayLines.of(live_of(125 * MINUTE, .Some(("Hades", 72 * MINUTE))), FR)
+    assert playing.game == "En cours\u{a0}: Hades, 1\u{a0}h\u{a0}12"
+    assert playing.today == "Aujourd’hui\u{a0}: 2\u{a0}h\u{a0}05"
+    assert playing.playing
+
+    let idle = TrayLines.of(live_of(41 * MINUTE, .None), EN)
+    assert idle.game == "Tracking on: no game running"
+    assert idle.tooltip == "Temps de Jeu"
+    assert idle.today == "Today: 41\u{a0}min"
+    assert !idle.playing
+}
+
+test "a session under a minute is not zero" {
+    let lines = TrayLines.of(live_of(20_000, .Some(("Hades", 20_000))), FR)
+    assert lines.game == "En cours\u{a0}: Hades, moins de 1\u{a0}min"
+    assert lines.today == "Aujourd’hui\u{a0}: moins de 1\u{a0}min"
+}
+
+/// Un nom se coupe, jamais une durée.
+test "a long name is cut and the duration kept whole" {
+    let name = "The Elder Scrolls V: Skyrim Special Edition Anniversary"
+    let lines = TrayLines.of(live_of(90 * MINUTE, .Some((name.clone(), 90 * MINUTE))), EN)
+    assert lines.game == "Now playing: The Elder Scrolls V: Skyrim Spe…, 1\u{a0}h\u{a0}30"
+    // Le nom entier reste lisible dans l'infobulle de l'icône.
+    assert lines.tooltip == "Temps de Jeu\nNow playing: $name, 1\u{a0}h\u{a0}30"
+    assert TrayLines.of(live_of(MINUTE, .Some(("Celeste", MINUTE))), EN).game == "Now playing: Celeste, 1\u{a0}min"
+}
+
+test "the menu opens the app and quits" {
+    let lines = TrayLines.of(live_of(0, .None), EN)
+    for (row, wanted) in [("Open Temps de Jeu", TrayAsk.OpenApp), ("Quit and stop tracking", TrayAsk.Quit)] {
+        let asked: Option<TrayAsk> = .None
+        let _ = menubar.press(row, { mut bar => draw_tray(mut bar, lines, EN, false, mut asked) })
+        assert asked == .Some(wanted)
+    }
+}
+
+/// Trop lent, le popover laisse le clic principal au menu natif.
+test "a click on the icon asks for the popover or leaves the native menu" {
+    let lines = TrayLines.of(live_of(0, .None), EN)
+    let asked: Option<TrayAsk> = .None
+    let _ = menubar.press_icon({ mut bar => draw_tray(mut bar, lines, EN, false, mut asked) })
+    assert asked == .Some(if std.os.target() is .Linux { TrayAsk.OpenApp } else { TrayAsk.Popover })
+    assert !menubar.look({ mut bar => draw_tray(mut bar, lines, EN, true, mut asked) }).takes_clicks
+}

@@ -1,0 +1,234 @@
+namespace tdj.platform
+
+fn env(pairs: [(str, str)]) -> std.sys.EnvMap fails { std.Malformed } { std.sys.EnvMap.from(pairs)? }
+
+test "xwayland server" {
+    let mutter: Vec<str> = ["/usr/bin/Xwayland", ":0", "-rootless", "-noreset", "-listenfd", "-initfd"]
+    for display in [":0", ":0.0", "unix:0"] { assert xwayland_serves(mutter, display) }
+    // Le XWayland de gamescope sert un autre écran.
+    assert !xwayland_serves(["Xwayland", ":2", "-rootless"], ":0")
+    assert !xwayland_serves(["Xwayland", ":10"], ":1")
+    // Un zombie n'a plus de ligne de commande.
+    assert !xwayland_serves([], ":0")
+    assert !xwayland_serves(["/usr/bin/Xorg", ":0"], ":0")
+    assert !xwayland_serves(mutter, "")
+}
+
+test "gnome settings are read on gnome only" {
+    for (desktop, gnome) in [
+        ("GNOME", true)
+        ("ubuntu:GNOME", true)
+        ("Budgie:GNOME", true)
+        ("GNOME-Flashback:GNOME", true)
+        ("Pantheon", true)
+        ("KDE", false)
+        ("XFCE", false)
+        ("X-Cinnamon", false)
+    ] {
+        provide { std.sys.Env.Fixed(env([("XDG_CURRENT_DESKTOP", desktop.clone())])?) } { assert is_gnome() == gnome }
+    }
+    provide { std.sys.Env.Empty } { assert !is_gnome() }
+}
+
+test "hour cycle of the locale" {
+    // en_US, fr_FR, de_DE, ja_JP de glibc.
+    assert hour_cycle_of_format("%r") == .Some(.H12)
+    assert hour_cycle_of_format("%T") == .Some(.H24)
+    assert hour_cycle_of_format("%H:%M:%S") == .Some(.H24)
+    assert hour_cycle_of_format("%H時%M分%S秒") == .Some(.H24)
+    assert hour_cycle_of_format("%l:%M:%S %p") == .Some(.H12)
+    assert hour_cycle_of_format("%-I:%M %p") == .Some(.H12)
+    assert hour_cycle_of_format("100%% %M") == .None
+    assert hour_cycle_of_format("") == .None
+}
+
+test "session type" {
+    let cases: Vec<(Vec<(str, str)>, Session)> = [
+        ([("XDG_SESSION_TYPE", "wayland"), ("DISPLAY", ":0")], .Wayland)
+        ([("XDG_SESSION_TYPE", "x11"), ("DISPLAY", ":0")], .X11)
+        ([("XDG_SESSION_TYPE", "tty"), ("WAYLAND_DISPLAY", "wayland-0"), ("DISPLAY", ":0")], .Wayland)
+        ([("WAYLAND_DISPLAY", ""), ("DISPLAY", ":1")], .X11)
+        ([], .Unknown)
+    ]
+    for (vars, session) in cases {
+        provide { std.sys.Env.Fixed(env(vars)?) } { assert Session.current() == session }
+    }
+}
+
+test "wine and steam processes" {
+    assert is_wine_loader("/home/a/.steam/steam/steamapps/common/Proton 9.0 (Beta)/files/bin/wine64-preloader")
+    assert is_wine_loader("/usr/bin/wine")
+    assert !is_wine_loader("/usr/bin/wineserver")
+    assert is_steam_reaper("/home/a/.local/share/Steam/ubuntu12_32/reaper")
+}
+
+test "program in a wine command line" {
+    let elden = r"Z:\home\a\.steam\steam\steamapps\common\Elden Ring\Game\eldenring.exe"
+    assert WineProgram.of([elden.clone(), "-eac-nop-loaded"]) == .Some(.Windows(elden))
+    assert WineProgram.of(["/opt/wine/bin/wine64-preloader", "/opt/wine/bin/wine64", r"C:\Program Files\Jeu\Jeu.EXE -windowed"])
+        == .Some(.Windows(r"C:\Program Files\Jeu\Jeu.EXE"))
+    assert WineProgram.of(["c:/windows/system32/services.exe"]) == .Some(.Windows("c:/windows/system32/services.exe"))
+    // Lutris : `wine /chemin/jeu.exe`.
+    assert WineProgram.of(["/usr/lib/wine/wine64-preloader", "/home/a/Games/jeu/Jeu.exe", "-arg"])
+        == .Some(.Host("/home/a/Games/jeu/Jeu.exe"))
+    assert WineProgram.of(["jeu.exe"]) == .None
+    assert WineProgram.of(["/usr/bin/wineserver"]) == .None
+    assert WineProgram.of([]) == .None
+}
+
+test "windows path on the host" {
+    let prefix = "/home/a/.wine"
+    assert WinePath.of(r"C:\Program Files\Jeu\Jeu.exe", prefix) == .Some(.{
+        via_device: "/home/a/.wine/dosdevices/c:/Program Files/Jeu/Jeu.exe"
+        usual: "/home/a/.wine/drive_c/Program Files/Jeu/Jeu.exe"
+    })
+    for (windows, usual) in [
+        (r"Z:\home\a\Jeux\Jeu.exe", "/home/a/Jeux/Jeu.exe")
+        (r"D:\Jeu.exe", "/home/a/.wine/dosdevices/d:/Jeu.exe")
+    ] {
+        let .Some(path) = WinePath.of(windows, prefix) else { fail NotFound {} }
+        assert path.usual == usual
+    }
+    assert WinePath.of("C:", prefix) == .None
+}
+
+test "language from the locale" {
+    let cases: Vec<(Vec<(str, str)>, Option<str>)> = [
+        ([("LANG", "fr_FR.UTF-8")], .Some("fr-FR"))
+        ([("LANGUAGE", "de_CH:de"), ("LANG", "fr_FR.UTF-8")], .Some("de-CH"))
+        ([("LC_ALL", "C.UTF-8"), ("LANG", "pt_BR@latin")], .Some("pt-BR"))
+        ([("LANG", "C")], .None)
+        ([], .None)
+    ]
+    for (vars, language) in cases {
+        provide { std.sys.Env.Fixed(env(vars)?) } { assert locale_language() == language }
+    }
+}
+
+test "time locale chosen by the user" {
+    let cases: Vec<(Vec<(str, str)>, bool)> = [
+        ([("LC_TIME", "fr_FR.UTF-8"), ("LANG", "en_US.UTF-8")], true)
+        ([("LC_ALL", ""), ("LANG", "de_DE.UTF-8")], true)
+        ([("LC_TIME", "C"), ("LANG", "de_DE.UTF-8")], false)
+        ([("LANG", "C.UTF-8")], false)
+        ([("LC_ALL", "POSIX")], false)
+        ([], false)
+    ]
+    for (vars, chosen) in cases {
+        provide { std.sys.Env.Fixed(env(vars)?) } { assert has_time_locale() == chosen }
+    }
+}
+
+test "first day of the week in glibc" {
+    // en_US, fr_FR (1997-11-30 est un dimanche), et les locales qui partent d'un lundi.
+    assert glibc_first_weekday(19_971_130, 1) == .Sun
+    assert glibc_first_weekday(19_971_130, 2) == .Mon
+    assert glibc_first_weekday(19_971_201, 1) == .Mon
+    assert glibc_first_weekday(19_971_130, 7) == .Sat
+    assert glibc_first_weekday(0, 1) == .Mon
+    assert glibc_first_weekday(19_971_130, 0) == .Mon
+}
+
+test "autostart file" {
+    assert desktop_autostart_state(.None) == .NotRegistered
+    let entry = autostart_entry("Temps de Jeu", "/opt/Temps de Jeu/temps-de-jeu", ["--agent"])
+    assert entry.starts_with("[Desktop Entry]\nType=Application\n")
+    assert entry.contains("\nExec=\"/opt/Temps de Jeu/temps-de-jeu\" --agent\n")
+    assert entry.contains("\nTryExec=/opt/Temps de Jeu/temps-de-jeu\n")
+    let gnome = entry.replace("X-GNOME-Autostart-enabled=true", "X-GNOME-Autostart-enabled=false")
+    for (text, state) in [
+        (entry.clone(), tdj.AutostartState.Enabled)
+        (gnome, .DisabledByUser)
+        ("${entry}Hidden=true\n", .DisabledByUser)
+        ("${entry}Hidden=1\n", .DisabledByUser)
+        ("${entry}X-MATE-Autostart-enabled=false\n", .DisabledByUser)
+        // Une clé d'une autre section ne compte pas.
+        ("$entry[Desktop Action x]\nHidden=true\n", .Enabled)
+    ] {
+        assert desktop_autostart_state(.Some(text.clone())) == state
+    }
+    assert desktop_exec("$entry[Desktop Action x]\nExec=autre\n") == .Some("\"/opt/Temps de Jeu/temps-de-jeu\" --agent")
+    assert desktop_exec("[Desktop Entry]\nName=x\n") == .None
+}
+
+test "menu entry names the image and its icon" {
+    let entry = menu_entry("Temps de Jeu", "temps-de-jeu", "/home/a/Mes apps/TempsDeJeu.AppImage")
+    assert entry.contains("\nExec=\"/home/a/Mes apps/TempsDeJeu.AppImage\"\n")
+    assert entry.contains("\nTryExec=/home/a/Mes apps/TempsDeJeu.AppImage\n")
+    assert entry.contains("\nIcon=temps-de-jeu\n")
+}
+
+test "exec arguments" {
+    for (arg, exec) in [
+        ("--agent", "--agent")
+        ("/a b/c", "\"/a b/c\"")
+        ("/a\"b$$", r#""/a\\"b\\$""#)
+        ("/100%", "/100%%")
+        ("", "\"\"")
+        ("a\nb", "\"a\\nb\"")
+    ] {
+        let entry = menu_entry("n", "i", arg)
+        assert desktop_exec(entry) == .Some(exec.clone())
+    }
+    assert desktop_file_name("Temps de Jeu") == "temps-de-jeu.desktop"
+}
+
+test "kde animation factor" {
+    assert kde_animations_off("[General]\nAnimationDurationFactor=1\n[KDE]\nAnimationDurationFactor=0\n") == .Some(true)
+    assert kde_animations_off("[KDE]\nAnimationDurationFactor=0.5\n") == .Some(false)
+    assert kde_animations_off("[General]\nAnimationDurationFactor=0\n") == .None
+}
+
+test "idle notice" {
+    let notice = IdleNotice { timeout_ms: 10_000 }
+    assert notice.last_input(.{ ms: 50_000 }) == .{ ms: 50_000 }
+    notice.idled(.{ ms: 60_000 })
+    assert notice.last_input(.{ ms: 65_000 }) == .{ ms: 50_000 }
+    // L'annonce ne se répète pas ; une répétition ne la décale pas.
+    notice.idled(.{ ms: 70_000 })
+    assert notice.last_input(.{ ms: 400_000 }) == .{ ms: 50_000 }
+    notice.resumed()
+    assert notice.last_input(.{ ms: 401_000 }) == .{ ms: 401_000 }
+}
+
+test "parent and start are counted after the last parenthesis" {
+    let stat = "4242 (a) b (c)) S 17 4242 4242 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 98765 0 0"
+    assert parent_and_start(std.bytes.of_str(stat)) == .Some((17, 98_765))
+    assert parent_and_start(std.bytes.of_str("4242 (court) S 17")) == .None
+    // Un nom coupé au milieu d'un caractère : pas de l'UTF-8.
+    let cut = std.bytes.of_str("4243 (aventure_")
+    cut.push(0xc3)
+    cut.append_copy(std.bytes.of_str(") S 1 4243 4243 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 555 0 0"))
+    assert parent_and_start(cut) == .Some((1, 555))
+}
+
+test "input capabilities" {
+    // Les mots du noyau vont du plus fort au plus faible.
+    assert capability_codes("3") == [0u16, 1]
+    assert capability_codes("1 0") == [64u16]
+    assert capability_codes("30000 3 \n") == [0u16, 1, 80, 81]
+    assert capability_codes("").is_empty()
+    assert capability_codes("illisible").is_empty()
+}
+
+test "a gamepad has sticks and gamepad buttons" {
+    let sticks = [0u16, 1]
+    assert is_gamepad([0x130u16, 0x131], sticks)
+    assert is_gamepad([0x120u16], sticks)
+    // Une souris, un pavé tactile, et une manette sans stick.
+    assert !is_gamepad([0x110u16, 0x111], [])
+    assert !is_gamepad([0x14Au16], sticks)
+    assert !is_gamepad([0x130u16], [])
+}
+
+test "a stick that drifts is at rest" {
+    assert stick_position(0, -32_768, 32_767).abs() < 0.001
+    assert stick_position(2_000, -32_768, 32_767) == 0.0
+    assert stick_position(32_767, -32_768, 32_767) == 1.0
+    assert stick_position(0, 0, 255) == -1.0
+    // Un axe sans étendue.
+    assert stick_position(5, 0, 0) == 0.0
+    assert !stick_moved(0.0, 0.0)
+    assert !stick_moved(0.5, 0.505)
+    assert stick_moved(0.5, 0.52)
+}

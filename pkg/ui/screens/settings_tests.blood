@@ -1,0 +1,211 @@
+/// Les Réglages : la bascule d'Internet, l'export et la fenêtre de confirmation.
+namespace tdj.ui.tests
+
+fn setting(item: str, control: str) -> ui.Id { tdj.ui.settings.control_id(item, control) }
+fn dialog(key: str) -> ui.Id { tdj.ui.settings.dialog_button(key) }
+fn dialog_panel() -> ui.Id { tdj.ui.kit.id_of(["root", "wipe", "middle", "panel"]) }
+fn internet(b: Bench) -> bool { b.app.model.settings.settings.internet_access() }
+
+fn settings_of(move book: Book) -> Bench needs { std.sys.Clock, tdj.World } { programs_of(move book, .Tab(.Settings)) }
+
+/// La fenêtre de confirmation, ouverte au clavier.
+fn dialog_opened() -> Bench needs { std.sys.Clock, tdj.World } {
+    let b = settings_of(library_of_three())
+    if b.tab_to(setting("wipe", "open")) { b.key(.Enter) }
+    b
+}
+
+test "the internet toggle asks the agent from the keyboard" {
+    provide { tdj.World.Test, std.sys.SystemFs, std.sys.SystemStdio } {
+        let b = settings_of(library_of_three())
+        assert internet(b)
+        assert b.tab_to(setting("internet", "toggle"))
+        b.key(.Space)
+        assert !internet(b)
+        b.obey()
+        assert !internet(b) && b.message() == ""
+        assert b.received() == [tdj.Setting.InternetAccess(false).message(1)]
+        b.key(.Enter)
+        b.obey()
+        assert internet(b) && b.received().len() == 2
+    }
+}
+
+test "a refused toggle comes back, says so, and the message leaves on its own" {
+    provide { tdj.World.Test, std.sys.SystemFs, std.sys.SystemStdio } {
+        let book = library_of_three()
+        book.has_internet = false
+        book.refuses = true
+        let b = settings_of(move book)
+        assert b.enter_on(setting("internet", "toggle"))
+        assert !internet(b)
+        assert b.message() == "L’accès à Internet est resté coupé~: le changement n’a pas pu être enregistré."
+        b.wait(9000)
+        assert b.message() == ""
+    }
+}
+
+test "one click on the internet toggle flips it once, on its track or on its edge" {
+    provide { tdj.World.Test } {
+        let b = settings_of(library_of_three())
+        let target = b.rect(setting("internet", "toggle"))
+        assert (target.w, target.h) == (44.0, 32.0)
+        b.click(setting("internet", "toggle"))
+        assert !internet(b) && b.orders.len() == 1
+        let (x, y) = (target.x + 1.0, target.y + 1.0)
+        b.input(.Move { x, y })
+        b.input(.Down { x, y })
+        b.input(.Up { x, y })
+        assert internet(b) && b.orders.len() == 2
+    }
+}
+
+test "without a game there is nothing to export, until one is there" {
+    provide { tdj.World.Test } {
+        let b = settings_of(Book {})
+        assert !b.tab_to(setting("export", "CSV"))
+        b.click(setting("export", "CSV"))
+        assert b.app.model.settings.chores.is_empty()
+        b.base.book = .Some(library_of_three())
+        b.data_changed()
+        assert b.tab_to(setting("export", "JSON"))
+    }
+}
+
+test "one picker at a time, and a closed one leaves nothing behind" {
+    provide { tdj.World.Test } {
+        let b = settings_of(library_of_three())
+        assert b.tab_to(setting("export", "JSON"))
+        b.key(.Enter)
+        b.key(.Enter)
+        assert b.app.model.settings.chores.len() == 1
+        assert b.app.model.settings.chores[0] is .PickFolder { accept } && accept == "Exporter ici"
+        b.app.model.settings.chores.clear()
+        b.act(.Settings(.Picked(.Closed)))
+        assert b.message() == "" && b.orders == []
+        b.key(.Enter)
+        assert b.app.model.settings.chores.len() == 1
+    }
+}
+
+test "the chosen folder is where the agent's files go" {
+    provide { tdj.World.Test } {
+        let b = settings_of(library_of_three())
+        assert b.tab_to(setting("export", "CSV"))
+        b.key(.Enter)
+        b.act(.Settings(.Picked(.Folder("D:/Exports"))))
+        assert b.orders == [.Export { format: .Csv, folder: "D:/Exports" }]
+        b.act(.Reported(.Exported(.Csv { folder: "D:/Exports", files: 2 })))
+        assert b.message() == "Historique exporté dans Exports~: 2~fichiers CSV."
+    }
+}
+
+test "without data there is nothing to erase" {
+    provide { tdj.World.Test } {
+        let b = settings_of(Book {})
+        assert !b.tab_to(setting("wipe", "open"))
+        b.click(setting("wipe", "open"))
+        assert !b.shows(dialog_panel())
+    }
+}
+
+test "the dialog keeps the focus and escape cancels" {
+    provide { tdj.World.Test } {
+        let b = dialog_opened()
+        assert b.is_focused(dialog("cancel")) && b.has_ring()
+        b.key(.Tab)
+        assert b.is_focused(dialog("confirm"))
+        b.key(.Tab)
+        assert b.is_focused(dialog("cancel"))
+        b.shift_tab()
+        assert b.is_focused(dialog("confirm"))
+        b.key(.Escape)
+        assert !b.shows(dialog_panel())
+        assert b.is_focused(setting("wipe", "open")) && b.orders == []
+    }
+}
+
+test "a click on the veil cancels, a click in the dialog does not" {
+    provide { tdj.World.Test } {
+        let b = dialog_opened()
+        let r = b.rect(dialog_panel())
+        for (x, y) in [(r.x + 12.0, r.y + 12.0), (40.0f32, 20.0f32)] {
+            assert b.shows(dialog_panel())
+            b.input(.Move { x, y })
+            b.input(.Down { x, y })
+            b.input(.Up { x, y })
+        }
+        // Sur les onglets : ils ne reçoivent pas le clic.
+        assert !b.shows(dialog_panel()) && screen(b) == .Tab(.Settings)
+        assert b.orders == []
+    }
+}
+
+test "cancel gives the focus back" {
+    provide { tdj.World.Test } {
+        let b = dialog_opened()
+        b.key(.Enter)
+        assert !b.shows(dialog_panel())
+        assert b.is_focused(setting("wipe", "open")) && b.orders == []
+    }
+}
+
+test "confirming erases everything and says so" {
+    provide { tdj.World.Test, std.sys.SystemFs, std.sys.SystemStdio } {
+        let b = dialog_opened()
+        b.key(.Tab)
+        b.key(.Enter)
+        assert !b.shows(dialog_panel())
+        b.obey()
+        assert b.received()[0] is .WipeAll { .. }
+        assert screen(b) == .Tab(.Settings) && b.is_focused(tdj.ui.settings.title_id())
+        assert b.message() == "Toutes les données ont été effacées."
+        assert !b.tab_to(setting("wipe", "open"))
+    }
+}
+
+test "a refused wipe says nothing was erased and can be retried" {
+    provide { tdj.World.Test, std.sys.SystemFs, std.sys.SystemStdio } {
+        let b = dialog_opened()
+        b.refuse()
+        b.key(.Tab)
+        b.key(.Enter)
+        b.obey()
+        assert b.message() == "Rien n’a été effacé~: la demande n’a pas pu être enregistrée."
+        assert b.tab_to(setting("wipe", "open"))
+    }
+}
+
+test "undo does not reach behind the dialog" {
+    provide { tdj.World.Test } {
+        let b = dialog_opened()
+        b.app.kit.notice(.Show(.{ subject: .Programs, text: "Écarté.", undo: .Some(.One) }))
+        b.wait(0)
+        b.with_ctrl(.Char { ch: 'z' })
+        assert b.shows(dialog_panel()) && b.message() == "Écarté."
+    }
+}
+
+test "a feedback is written on several lines, then left for the agent" {
+    provide { tdj.World.Test, std.sys.SystemFs, std.sys.SystemStdio } {
+        let b = settings_of(library_of_three())
+        assert !b.reads("Envoyer un retour")
+        b.app.model.settings.offer_feedback()
+        b.data_changed()
+        assert b.reads("Envoyer un retour")
+        assert b.tab_to(tdj.ui.settings.line_id(0))
+        b.type("ab")
+        b.key(.Left)
+        b.key(.Enter)
+        assert b.is_focused(tdj.ui.settings.line_id(1))
+        b.key(.Backspace)
+        assert b.is_focused(tdj.ui.settings.line_id(0))
+        b.key(.Enter)
+        b.type("éà")
+        b.key(.Backspace)
+        assert b.enter_on(tdj.ui.settings.column_id().child("feedback").child("actions").child("send"))
+        assert b.app.model.settings.chores.any { chore => chore is .Deposit { text, images } && text == "a\néb" && images.is_empty() }
+        b.act(.Settings(.Feedback(.Sent(.Ok(())))))
+        assert b.reads("Retour enregistré : il part bientôt si l'accès à Internet est actif.")
+    }
+}

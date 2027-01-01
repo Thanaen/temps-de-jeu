@@ -1,0 +1,302 @@
+/// Ce que l'interface lit de la base, et que l'agent lui rend.
+///
+/// L'agent est le seul processus qui ouvre la base : l'interface demande une `Query`
+/// et reçoit la `Answer` de même nom. Chaque réponse vient d'un seul instantané, pour
+/// que ses totaux se recoupent (DESIGN.md, règle 16).
+namespace tdj
+
+/// Temps actif d'un jour.
+@derive(Copy, Eq, Show, std.Json)
+pub struct DayTotal { pub day: Day, pub active_ms: i64 }
+
+/// Temps actif d'un jeu un jour donné : un morceau de la barre de ce jour (#115).
+@derive(Copy, Eq, Show, std.Json)
+pub struct DayGame {
+    pub day: Day
+    /// Le jeu pour les stats (la cible d'une fusion, s'il y en a une).
+    pub game: GameId
+    pub active_ms: i64
+}
+
+/// Temps actif d'un jeu sur une période.
+@derive(Eq, Show, std.Json)
+pub struct GameTotal {
+    /// Le jeu pour les stats (la cible d'une fusion, s'il y en a une).
+    pub game: GameId
+    pub name: str
+    pub active_ms: i64
+}
+
+/// Range les jeux du plus joué au moins joué, à égalité par nom sans casse ni accents, puis
+/// par identifiant.
+pub fn rank_games(mut games: Vec<GameTotal>) {
+    games.sort_by_key { game => (-game.active_ms, search_key(game.name), game.game.id) }
+}
+
+/// Une session encore ouverte, telle qu'au dernier point de contrôle.
+@derive(Eq, Show, std.Json)
+pub struct OpenSession {
+    /// Ce qui la désigne dans l'état en direct de l'agent.
+    pub started_at: Timestamp
+    /// Le jeu affiché sous lequel elle compte.
+    pub game: GameId
+    pub name: str
+    /// Le jour où elle compte (FR-054).
+    pub day: Day
+    pub active_ms: i64
+}
+
+/// Tout ce que l'accueil lit.
+@derive(Eq, Show, std.Json)
+pub struct WeekStats {
+    pub today: Day
+    pub week: Period
+    /// Début du suivi : l'heure murale du début de la première session comptée.
+    /// `None` tant qu'aucune session n'a été mesurée.
+    pub tracking_start: Option<WallTime>
+    /// Un jour sans session n'a pas de ligne.
+    pub days: Vec<DayTotal>
+    /// Le temps de chaque jeu, jour par jour, du plus joué au moins joué ; un jeu
+    /// sans temps actif ce jour-là n'y est pas.
+    pub day_games: Vec<DayGame>
+    pub today_games: Vec<GameTotal>
+    pub week_games: Vec<GameTotal>
+    /// Temps de la semaine d'avant, arrêté au même jour et à la même heure (FR-012) ;
+    /// `None` si le suivi n'a pas commencé dès son premier jour.
+    pub previous: Option<Previous>
+    /// Les sessions encore ouvertes, quel que soit leur jour : celle d'une partie
+    /// commencée avant la semaine y est aussi.
+    pub open: Vec<OpenSession>
+}
+
+/// Ce que la colonne de droite de l'Historique montre à côté de la période.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(tag: "kind", rename_all: "snake_case")
+pub enum HistoryDetail {
+    /// Les sessions de ce jour : vues Semaine et Mois.
+    Day { day: Day }
+    /// Les jeux les plus joués de la période : vue Année.
+    Games
+}
+
+/// Une période de l'Historique.
+@derive(Eq, Show, std.Json)
+pub struct HistoryPeriod {
+    pub period: Period
+    /// Début du suivi : les jours d'avant ne sont pas « rien joué » mais « pas
+    /// encore suivi ».
+    pub tracking_start: Option<WallTime>
+    /// Les jours avec du temps de jeu, du plus ancien au plus récent.
+    pub days: Vec<DayTotal>
+    /// Avec `HistoryDetail.Games` : les jeux joués, du plus joué au moins joué.
+    pub games: Vec<GameTotal>
+    /// Avec `HistoryDetail.Day` : les sessions de ce jour.
+    pub sessions: Vec<DaySession>
+    pub previous: Option<Previous>
+    pub open: Vec<OpenSession>
+}
+
+/// Une session de la liste d'un jour.
+@derive(Eq, Show, std.Json)
+pub struct DaySession {
+    pub id: SessionId
+    /// Le jeu pour les stats (la cible d'une fusion, s'il y en a une).
+    pub game: GameId
+    pub name: str
+    /// L'instant où elle a commencé : ce qui la désigne dans l'état en direct.
+    pub started_at: Timestamp
+    /// Heures murales de début et de fin, à l'heure locale de la session.
+    pub started: WallTime
+    pub ended: WallTime
+    pub active_ms: i64
+    /// Encore en cours : sa fin et son temps sont ceux du dernier point de contrôle.
+    pub is_open: bool
+    /// `None` : aucun à nommer.
+    pub friends: Option<SessionFriends>
+}
+
+/// Les amis qu'une session nomme : ceux vus dans la partie, sinon ceux restés sur le
+/// jeu pendant au moins la moitié du temps actif (research.md, R2).
+@derive(Eq, Show, std.Json)
+pub struct SessionFriends {
+    /// Le même pour tous.
+    pub tie: Tie
+    /// Du plus présent au moins présent, jamais vide.
+    pub names: Vec<str>
+}
+
+/// Un jeu de la bibliothèque.
+@derive(Eq, Show, std.Json)
+pub struct LibraryGame {
+    pub id: GameId
+    pub name: str
+    /// Temps actif de toutes ses sessions comptées.
+    pub active_ms: i64
+    /// Sa dernière session, `None` s'il n'en a aucune.
+    pub last_session: Option<LastSession>
+    /// Temps importé des launchers, à part (FR-032).
+    pub before_tracking_ms: i64
+    /// Les jeux fusionnés dans celui-ci : la recherche les trouve aussi par leur nom.
+    pub absorbed: Vec<AbsorbedGame>
+}
+
+/// Un jeu fusionné dans un autre : « Séparer » le vise par son identifiant et le
+/// nomme par son nom à lui, pas celui du jeu qui l'a absorbé.
+@derive(Eq, Show, std.Json)
+pub struct AbsorbedGame { pub id: GameId, pub name: str }
+
+/// Début d'une dernière session : l'instant ordonne les sessions, même jouées sous
+/// deux fuseaux ; l'heure murale est ce que l'écran écrit.
+@derive(Copy, Eq, Ord, Show, std.Json)
+pub struct LastSession { pub at: Timestamp, pub wall: WallTime }
+
+/// Tout ce que la fiche d'un jeu montre.
+@derive(Eq, Show, std.Json)
+pub struct GameDetail {
+    pub id: GameId
+    pub name: str
+    /// Les launchers qui le connaissent, le sien et ceux des jeux fusionnés dans le
+    /// sien, dans l'ordre de `LAUNCHERS`.
+    pub launchers: Vec<Launcher>
+    /// Temps actif de ses sessions comptées.
+    pub active_ms: i64
+    /// Temps pendant lequel il est resté ouvert, pauses comprises (« Jeu ouvert »).
+    pub launched_ms: i64
+    /// Temps importé de chaque launcher, à part (FR-032).
+    pub before_tracking: Vec<PriorTime>
+    /// Temps actif de chaque jour joué, du plus ancien au plus récent.
+    pub days: Vec<DayTotal>
+    /// Ses sessions, de la plus récente à la plus ancienne.
+    pub sessions: Vec<GameSession>
+    /// Les amis vus dans ses sessions, ceux avec qui on y a le plus joué d'abord.
+    pub friends: Vec<GameFriend>
+    /// Les jeux fusionnés dans le sien, qu'on peut en séparer (FR-025).
+    pub absorbed: Vec<AbsorbedGame>
+    /// Il a au moins un programme suivi : « Ce n'est pas un jeu » a de quoi écarter.
+    /// Un jeu connu de son seul launcher n'en a pas ; c'est « Supprimer le jeu » qui
+    /// s'applique.
+    pub has_programs: bool
+    /// Un autre jeu existe : « Fusionner » a une cible.
+    pub has_other_game: bool
+}
+
+/// Temps compté par un launcher avant le début du suivi.
+@derive(Copy, Eq, Show, std.Json)
+pub struct PriorTime { pub launcher: Launcher, pub total_ms: i64 }
+
+/// Une session de la fiche.
+@derive(Eq, Show, std.Json)
+pub struct GameSession {
+    pub id: SessionId
+    pub started_at: Timestamp
+    /// Heures murales de début et de fin, à l'heure locale de la session.
+    pub started: WallTime
+    pub ended: WallTime
+    pub active_ms: i64
+    pub launched_ms: i64
+    /// Encore en cours : sa fin et ses durées sont celles du dernier point de contrôle.
+    pub is_open: bool
+    /// `None` : aucun à nommer.
+    pub friends: Option<SessionFriends>
+}
+
+/// Un ami, sur toutes les sessions d'un jeu.
+@derive(Eq, Show, std.Json)
+pub struct GameFriend {
+    pub name: str
+    /// Sessions où il a été vu dans le même salon ou sur le même serveur.
+    pub sessions: u32
+    pub together_ms: i64
+    /// Temps passé sur le jeu au même moment sans qu'on puisse trancher.
+    pub possible_ms: i64
+}
+
+/// Un programme non reconnu et ce que l'agent en a observé.
+@derive(Eq, Show, std.Json)
+pub struct UnrecognizedProgram {
+    pub id: ProgramId
+    /// Le nom de l'exécutable, tel que l'agent l'affiche.
+    pub name: str
+    /// Temps actif de ses sessions : ce que « C'est un jeu » ajoute aux statistiques.
+    pub observed_ms: i64
+    /// Nombre de fois où il a été vu tourner : ses sessions.
+    pub sightings: u32
+    /// Le jour local de sa première session.
+    pub first_seen: Day
+}
+
+/// Un programme écarté : seul son nom est gardé, pour ne plus le proposer et pour le
+/// lister (FR-024).
+@derive(Eq, Show, std.Json)
+pub struct DismissedProgram { pub id: ProgramId, pub name: str }
+
+/// Teinte et chroma OKLCH d'une jaquette qui a une couleur.
+@derive(Copy, Eq, Show, std.Json)
+pub struct CoverTint {
+    /// Teinte en degrés, de 0 (compris) à 360 (exclu).
+    pub hue: f64
+    /// Chroma, au moins 0,04 : en dessous, la jaquette est neutre.
+    pub chroma: f64
+}
+
+/// La jaquette d'un jeu : son fichier dans `covers/`, et sa teinte si elle en a une.
+@derive(Eq, Show, std.Json)
+pub struct Cover { pub game: GameId, pub file: str, pub tint: Option<CoverTint> }
+
+/// Ce que l'écran Réglages lit.
+@derive(Copy, Eq, Show, std.Json)
+pub struct SettingsState {
+    pub internet_access: bool
+    pub dismissed: u32
+    /// Il y a quelque chose à effacer.
+    pub has_data: bool
+    /// Il y a quelque chose à exporter.
+    pub has_export: bool
+}
+
+/// Les deux formats de l'export (contracts/export.md).
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum ExportFormat {
+    /// Les sessions et les temps d'avant le suivi, et les amis s'il y en a.
+    Csv
+    /// Un fichier.
+    Json
+}
+
+/// Un fichier d'export, que l'interface écrit où l'utilisateur l'a demandé.
+@derive(Eq, Show, std.Json)
+pub struct ExportFile { pub name: str, pub text: str }
+
+/// Une lecture. `now` est l'heure murale de l'interface, qui arrête la période en cours.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(tag: "kind", rename_all: "snake_case")
+pub enum Query {
+    Week { week: Period, now: WallTime }
+    History { period: Period, now: WallTime, detail: HistoryDetail }
+    Library
+    Game { game: GameId }
+    Unrecognized
+    Dismissed
+    Program { program: ProgramId }
+    Covers
+    Settings
+    Export { format: ExportFormat }
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(tag: "kind", rename_all: "snake_case")
+pub enum Answer {
+    Week { stats: WeekStats }
+    History { history: HistoryPeriod }
+    Library { games: Vec<LibraryGame> }
+    /// `None` : le jeu n'existe pas, ou attend d'être effacé.
+    Game { detail: Option<GameDetail> }
+    Unrecognized { programs: Vec<UnrecognizedProgram> }
+    Dismissed { programs: Vec<DismissedProgram> }
+    /// `None` : le programme n'existe plus. Un programme qui attend d'être écarté l'est déjà.
+    Program { state: Option<ProgramState> }
+    Covers { covers: Vec<Cover> }
+    Settings { settings: SettingsState }
+    Export { files: Vec<ExportFile> }
+}

@@ -1,0 +1,250 @@
+/// Le message qui flotte en bas à gauche du contenu (design-system.md, « Message ») : ce
+/// qui se montre, ce qui attend et quand il s'en va. Il ne lit pas l'heure : l'appelant
+/// donne l'horloge monotone, en millisecondes, et rappelle `tick` à `next_change`.
+///
+/// Un message qui défait porte un bouton. Seul un message de son sujet le remplace : celui
+/// d'un autre sujet attend qu'il s'en aille, pour que rien ne fasse perdre une annulation
+/// encore possible. Les messages qui attendent passent chacun à leur tour, dans l'ordre
+/// d'arrivée ; un message qui défait n'attend pas.
+namespace tdj.ui.logic
+
+/// Ce dont parle un message : un écran retire le sien sans connaître son texte.
+@derive(Copy, Eq, Show)
+pub enum Subject {
+    InternetAccess
+    /// Ce qui vient d'être décidé des programmes non reconnus.
+    Programs
+    /// Un programme écarté proposé de nouveau, ou resté écarté.
+    Dismissed
+    /// Ce qui vient d'être corrigé d'un jeu ou de ses sessions.
+    Game
+    Export
+    Wipe
+    Update
+}
+
+/// Ce que défait le bouton d'un message.
+@derive(Copy, Eq, Show)
+pub enum UndoScope {
+    /// « Annuler ».
+    One
+    /// Plusieurs actions dans le délai : « Tout annuler ».
+    All
+}
+
+pub fn Texts.undo_scope(t: Texts, scope: UndoScope) -> str {
+    match scope {
+        .One => t.message_undo()
+        .All => t.message_undo_all()
+    }
+}
+
+/// Ce qu'un écran demande à la zone de message.
+@derive(Eq, Show)
+pub enum Notice {
+    Show(Message)
+    /// Retire le message de ce sujet, affiché ou en attente : ce qu'il disait n'est plus
+    /// vrai.
+    Withdraw(Subject)
+    /// Montre ce texte à la place de tout message affiché ou en attente : après « Tout
+    /// effacer », ce qu'ils disaient ou défaisaient n'existe plus.
+    Supersede { subject: Subject, text: str }
+}
+
+@derive(Eq, Show)
+pub struct Message {
+    pub subject: Subject
+    pub text: str
+    pub undo: Option<UndoScope> = .None
+}
+
+/// Ce que la zone dit à l'écran du sujet.
+@derive(Copy, Eq, Show)
+pub enum MessageEvent {
+    /// Le bouton du message, ou Ctrl+Z pendant qu'il est affiché.
+    Undo(Subject)
+    /// Le message s'en va de lui-même : délai écoulé, ou remplacé par celui d'un autre
+    /// sujet. Retiré ou défait, l'écran le sait déjà.
+    Ended(Subject)
+    /// Remplacé par celui de « Tout effacer ».
+    Superseded(Subject)
+}
+
+pub fn MessageEvent.subject(e: MessageEvent) -> Subject {
+    match e {
+        .Undo(subject) | .Ended(subject) | .Superseded(subject) => subject
+    }
+}
+
+pub struct MessageArea {
+    /// La durée de la sortie.
+    exit_ms: i64
+    shown: Option<Shown> = .None
+    /// Dans l'ordre d'arrivée, un par sujet.
+    waiting: Vec<Message> = []
+    hovered: bool = false
+    /// Le focus est sur le bouton du message.
+    focused: bool = false
+    window_active: bool
+}
+
+@derive(Eq, Show)
+pub struct Shown {
+    pub message: Message
+    /// Le début de l'entrée ; un message du même sujet qui le remplace ne la rejoue pas.
+    pub appeared_ms: i64
+    pub phase: Phase
+}
+
+@derive(Copy, Eq, Show)
+pub enum Phase {
+    /// Le pointeur ou le focus est dessus, ou la fenêtre est inactive.
+    Paused { left_ms: i64 }
+    Running { until_ms: i64 }
+    Leaving { since_ms: i64 }
+}
+
+pub fn MessageArea.new(exit_ms: i64, window_active: bool) -> MessageArea { .{ exit_ms, window_active } }
+
+pub fn MessageArea.notice(mut a: MessageArea, move notice: Notice, now_ms: i64) -> Vec<MessageEvent> {
+    let events = a.tick(now_ms)
+    match move notice {
+        .Show(message) =>
+            if a.must_wait(message) {
+                if a.waiting.find_index({ m => m.subject == message.subject }) is .Some(i) {
+                    a.waiting[i] = message
+                } else {
+                    a.waiting.push(message)
+                }
+            } else {
+                events.append_move(a.show(move message, now_ms))
+            }
+        .Withdraw(subject) => {
+            a.waiting.retain { m => m.subject != subject }
+            if a.message() is .Some(shown) && shown.subject == subject { a.leave(now_ms) }
+        }
+        .Supersede { subject, text } => {
+            if a.message() is .Some(shown) && shown.subject != subject {
+                events.push(.Superseded(shown.subject))
+            }
+            for m in a.waiting { if m.subject != subject { events.push(.Superseded(m.subject)) } }
+            a.waiting.clear()
+            a.shown = .None
+            events.append_move(a.show(.{ subject, text }, now_ms))
+        }
+    }
+    events
+}
+
+/// Sans bouton, il passe après un message qui défait d'un autre sujet, et après ceux qui
+/// attendaient déjà.
+fn MessageArea.must_wait(a: MessageArea, message: Message) -> bool {
+    if message.undo is .Some(_) { return false }
+    if a.message() is .Some(shown) {
+        shown.subject != message.subject && (shown.undo is .Some(_) || !a.waiting.is_empty())
+    } else {
+        !a.waiting.is_empty()
+    }
+}
+
+fn MessageArea.show(mut a: MessageArea, move message: Message, now_ms: i64) -> Vec<MessageEvent> {
+    // Plus ancien, celui de ce sujet qui attendait ne dit plus vrai.
+    a.waiting.retain { m => m.subject != message.subject }
+    let events: Vec<MessageEvent> = []
+    let appeared_ms = now_ms
+    if a.shown is .Some(old) && !(old.phase is .Leaving { .. }) {
+        if old.message.subject == message.subject {
+            appeared_ms = old.appeared_ms
+        } else {
+            events.push(.Ended(old.message.subject))
+        }
+    }
+    let phase: Phase = .Paused { left_ms: tdj.UNDO_DELAY_MS }
+    a.shown = .Some(.{ message, appeared_ms, phase })
+    a.pause_or_resume(now_ms)
+    events
+}
+
+/// « Annuler », ou Ctrl+Z : l'écran du sujet défait, le message s'en va.
+pub fn MessageArea.undo(mut a: MessageArea, now_ms: i64) -> Vec<MessageEvent> {
+    let events = a.tick(now_ms)
+    if a.message() is .Some(shown) && shown.undo is .Some(_) {
+        events.push(.Undo(shown.subject))
+        a.leave(now_ms)
+    }
+    events
+}
+
+/// Le message affiché, sauf pendant sa sortie.
+pub fn MessageArea.message(a: MessageArea) -> Option<view Message> from { a } {
+    if a.shown is .Some(shown) {
+        if shown.phase is .Leaving { .. } { .None } else { .Some(shown.message) }
+    } else {
+        .None
+    }
+}
+
+/// Ce qui se dessine, sortie comprise.
+pub fn MessageArea.shown(a: MessageArea) -> Option<view Shown> from { a } {
+    if a.shown is .Some(shown) { .Some(shown) } else { .None }
+}
+
+pub fn MessageArea.set_hovered(mut a: MessageArea, hovered: bool, now_ms: i64) {
+    a.hovered = hovered
+    a.pause_or_resume(now_ms)
+}
+
+pub fn MessageArea.set_focused(mut a: MessageArea, focused: bool, now_ms: i64) {
+    a.focused = focused
+    a.pause_or_resume(now_ms)
+}
+
+pub fn MessageArea.set_window_active(mut a: MessageArea, active: bool, now_ms: i64) {
+    a.window_active = active
+    a.pause_or_resume(now_ms)
+}
+
+fn MessageArea.pause_or_resume(mut a: MessageArea, now_ms: i64) {
+    let paused = a.hovered || a.focused || !a.window_active
+    let .Some(shown) = a.shown() else { return }
+    match shown.phase {
+        .Running { until_ms } => if paused { a.enter(.Paused { left_ms: std.num.max(until_ms - now_ms, 0) }) }
+        .Paused { left_ms } => if !paused { a.enter(.Running { until_ms: now_ms + left_ms }) }
+        .Leaving { .. } => ()
+    }
+}
+
+fn MessageArea.leave(mut a: MessageArea, now_ms: i64) { a.enter(.Leaving { since_ms: now_ms }) }
+
+fn MessageArea.enter(mut a: MessageArea, phase: Phase) {
+    if a.shown is .Some(shown) {
+        a.shown = .Some(.{ message: shown.message.clone(), appeared_ms: shown.appeared_ms, phase })
+    }
+}
+
+/// Fait passer le temps : la fin du délai, puis celle de la sortie, où le suivant se montre.
+pub fn MessageArea.tick(mut a: MessageArea, now_ms: i64) -> Vec<MessageEvent> {
+    let .Some(due_ms) = a.next_change() else { return [] }
+    if now_ms < due_ms { return [] }
+    if a.message() is .Some(shown) {
+        let events: Vec<MessageEvent> = [.Ended(shown.subject)]
+        a.leave(now_ms)
+        return events
+    }
+    a.shown = .None
+    // L'élément disparu, rien ne dira que le pointeur ou le focus en est sorti : le message
+    // suivant doit partir en comptant.
+    a.hovered = false
+    a.focused = false
+    if a.waiting.is_empty() { [] } else { a.show(a.waiting.remove(0) ?? return [], now_ms) }
+}
+
+/// Quand rappeler `tick` ; `None` si rien ne court.
+pub fn MessageArea.next_change(a: MessageArea) -> Option<i64> {
+    let .Some(shown) = a.shown() else { return .None }
+    match shown.phase {
+        .Paused { .. } => .None
+        .Running { until_ms } => .Some(until_ms)
+        .Leaving { since_ms } => .Some(since_ms + a.exit_ms)
+    }
+}

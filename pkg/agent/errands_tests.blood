@@ -1,0 +1,84 @@
+namespace tdj.agent
+
+layer NoUpdate: tdj.update.Updater {
+    fn fetch() -> Option<str> fails { tdj.net.Error } { .Some("9.9.9") }
+    fn waiting() -> Option<str> { .None }
+    fn apply(_version: str, _restart: tdj.update.Restart) fails { std.sys.IoError } {}
+}
+
+test "errands are done apart and answered in the mailbox" {
+    provide { Real, NoRelay, NoUpdate, Extras.None, std.tasks.PoolTasks } {
+        let mailbox: std.sync.Channel<Message> = std.sync.Channel.unbounded()
+        defer mailbox.release()
+        let errands: std.sync.Channel<Errand> = std.sync.Channel.unbounded()
+        defer errands.release()
+        let answers = mailbox.sink()
+        defer answers.release()
+        scope {
+            let worker = fork { run_errands(errands, answers) }
+            let _ = errands.send(.Release(.{ etag: .None }))
+            let _ = errands.send(.Download)
+            errands.close()
+            worker.join_ok()
+        }
+        assert mailbox.try_recv() is .Ok(.Release(.Ok(.NoRelease)))
+        assert mailbox.try_recv() is .Ok(.Downloaded(.Ok(.Some("9.9.9"))))
+        assert mailbox.try_recv() is .Err(_)
+    }
+}
+
+/// Un envoi qui dure jusqu'à `finish`.
+service Sending { fn finish() }
+
+layer LongSending: Sending, Extras {
+    let sent: std.sync.Latch = std.sync.Latch.new(1)
+
+    fn finish() { sent.count_down() }
+    fn bind_patience_ms() -> i64 { 0 }
+    fn follows_friends() -> bool { true }
+    fn started() {}
+    fn due(_online: bool) -> Option<ExtraWork> { .None }
+    fn work(_database: Option<Vec<u8>>) { sent.wait() }
+    fn restart(_idle: bool) -> bool { false }
+    fn stopped() {}
+}
+
+test "a friends reading does not wait for a long sending" {
+    provide { Real, NoRelay, NoUpdate, LongSending, std.tasks.PoolTasks } {
+        let mailbox: std.sync.Channel<Message> = std.sync.Channel.unbounded()
+        defer mailbox.release()
+        let long: std.sync.Channel<Errand> = std.sync.Channel.unbounded()
+        defer long.release()
+        let readings: std.sync.Channel<Errand> = std.sync.Channel.unbounded()
+        defer readings.release()
+        let errands = ErrandSink.of(long, readings)
+        defer errands.release()
+        let answers = mailbox.sink()
+        defer answers.release()
+        let first = scope {
+            let worker = fork { run_errands(long, answers) }
+            let reader = fork { run_errands(readings, answers) }
+            errands.send(.Extra(.None))
+            errands.send(.Friends(std.sys.command("")))
+            let first = mailbox.recv_timeout(5_000_000_000)
+            Sending.finish()
+            long.close()
+            readings.close()
+            worker.join_ok()
+            reader.join_ok()
+            first
+        }
+        assert first is .Ok(.Friends(.None))
+        assert mailbox.try_recv() is .Ok(.Extra)
+    }
+}
+
+test "the gate opens and closes internet access for a request under way" {
+    provide { Gate.Live } {
+        assert !tdj.net.Internet.allowed()
+        Gate.open(true)
+        assert tdj.net.Internet.allowed()
+        Gate.open(false)
+        assert !tdj.net.Internet.allowed()
+    }
+}

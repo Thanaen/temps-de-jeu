@@ -1,0 +1,58 @@
+/// La saisie du champ de recherche.
+namespace tdj.ui.kit.tests
+
+const FIELD: [str; 3] = ["root", "search", "field"]
+
+fn draw_search(s: Scenario, mut v: ui.View<Act>) {
+    v.stack("root", ui.Box.fill()) { mut v =>
+        tdj.ui.kit.search_field(mut v, s.kit, "search", s.search, "Rechercher un jeu", .Fixed(220.0), { move event => Act.Search(move event) }) { mut v =>
+            v.on_key(.Down, ui.Mods {}, Act.Did("bas"))
+        }
+        tdj.ui.kit.overlays(mut v, s.kit)
+    }
+}
+
+test "typing fills the field and escape empties it" {
+    let b = Bench.open(draw_search)
+    b.key(.Tab)
+    assert b.focused(FIELD)
+    b.type("lune ")
+    assert b.s.search.typed() == "lune"
+    b.key(.Escape)
+    assert b.s.search.is_empty() && b.focused(FIELD)
+}
+
+test "the cross empties the field, keeps the focus and is not a tab stop" {
+    let b = Bench.open(draw_search)
+    assert !b.shows(["root", "search", "clear"])
+    b.key(.Tab)
+    b.type("lune")
+    b.click(["root", "search", "clear"])
+    assert b.s.search.is_empty() && b.focused(FIELD)
+    b.type("a")
+    b.key(.Tab)
+    assert !b.focused(["root", "search", "clear"]) && !b.focused(["root", "search"])
+}
+
+test "a click in the frame focuses the field" {
+    let b = Bench.open(draw_search)
+    let frame = b.rect(["root", "search"])
+    b.press(frame.x + 15.0, frame.y + 16.0)
+    assert b.focused(FIELD)
+}
+
+test "the keys a screen takes come before the field" {
+    let b = Bench.open(draw_search)
+    b.key(.Tab)
+    b.key(.Down)
+    assert b.s.did == ["bas"]
+}
+
+test "focusing from the keyboard shortcut selects the text" {
+    let b = Bench.open(draw_search)
+    b.key(.Tab)
+    b.type("lune")
+    b.act(.FocusSearch)
+    b.type("mars")
+    assert b.s.search.typed() == "mars"
+}

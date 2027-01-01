@@ -1,0 +1,282 @@
+/// Catalogue Steam sur les fichiers de `tests/fixtures/steam/`.
+namespace tdj.launchers
+
+priv const APPS: [str; 4] = ["Software", "Valve", "Steam", "apps"]
+
+/// Une installation de Steam sous `dir` : la racine porte Hades et des outils de Steam, une
+/// seconde bibliothèque porte Elden Ring et Factorio en cours de téléchargement, une
+/// troisième n'existe plus.
+priv struct SteamTree { root: str, library: str }
+
+priv fn SteamTree.new(dir: str) -> SteamTree needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    let tree = SteamTree { root: tdj.join_path(dir, "Steam"), library: tdj.join_path(dir, "SteamLibrary") }
+    for id in [228_980u32, 1_493_710, 1_628_350, 1_145_360] { copy_manifest(id, tree.root)? }
+    for id in [1_245_620u32, 427_520] { copy_manifest(id, tree.library)? }
+    let entries = ""
+    let libraries = [tree.root.clone(), tree.library.clone(), tdj.join_path(dir, "Débranché")]
+    for i in 0..libraries.len() {
+        let path = libraries[i].replace("\\", "\\\\")
+        entries.push("\t\"$i\"\n\t{\n\t\t\"path\"\t\t\"$path\"\n\t}\n")
+    }
+    write_file(tree.folders_file(), "\"libraryfolders\"\n{\n$entries}\n")?
+    tree
+}
+
+priv fn copy_manifest(id: u32, library: str) needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    copy_fixture("steam/appmanifest_$id.acf", tdj.join_path(library, "steamapps/appmanifest_$id.acf"))?
+}
+
+priv fn SteamTree.folders_file(tree: SteamTree) -> str { tdj.join_path(tree.root, "steamapps/libraryfolders.vdf") }
+
+priv fn game_dir(library: str, name: str) -> str { tdj.join_path(tdj.join_path(tdj.join_path(library, "steamapps"), "common"), name) }
+
+/// 76561198000000001 − 76561197960265728 : le dossier du compte.
+priv fn SteamTree.local_config(tree: SteamTree) -> str {
+    tdj.join_path(tree.root, "userdata/39734273/config/localconfig.vdf")
+}
+
+priv fn SteamTree.add_account(tree: SteamTree) needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    copy_fixture("steam/loginusers.vdf", tdj.join_path(tree.root, "config/loginusers.vdf"))?
+    copy_fixture("steam/localconfig.vdf", tree.local_config())?
+}
+
+test "installed games across libraries" {
+    provide { TestMachine } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let tree = SteamTree.new(dir.path())?
+        let steam = Steam { roots: [tree.root.clone(), tdj.join_path(tree.root, "absent")] }
+        // Ni les outils de Steam, ni Factorio en cours de téléchargement, ni la bibliothèque
+        // débranchée.
+        assert steam.installed_games()? == [
+            installed(.Steam, "1145360", "Hades", [game_dir(tree.root, "Hades")], []),
+            installed(.Steam, "1245620", "ELDEN RING", [game_dir(tree.library, "ELDEN RING")], []),
+        ]
+    }
+}
+
+test "a game titled like proton is not a tool" {
+    let names = [
+        "Proton 3.16 Beta",
+        "Proton 9.0 (Beta)",
+        "Proton 11.0 (ARM64)",
+        "Proton Experimental",
+        "Proton Hotfix",
+        "Proton Next",
+        "Proton EasyAntiCheat Runtime",
+        "Proton BattlEye Runtime",
+        "Proton Voice Files",
+        "Steam Linux Runtime 4.0",
+        "Proton Pulse",
+        "Proton & Electron",
+        "Protonwar",
+    ]
+    let found: Vec<str> = []
+    for name in names {
+        let manifest = "\"AppState\" { \"appid\" \"9000001\" \"name\" \"$name\" \"StateFlags\" \"4\" \"installdir\" \"x\" }"
+        if steam_game("steamapps", vdf_at(manifest, [])? ?? []) is .Some(game) { found.push(game.name) }
+    }
+    assert found == ["Proton Pulse", "Proton & Electron", "Protonwar"]
+}
+
+test "legacy library folders are read" {
+    provide { TestMachine } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let tree = SteamTree.new(dir.path())?
+        let library = tree.library.replace("\\", "\\\\")
+        let legacy = "\"LibraryFolders\"\n{\n\t\"TimeNextStatsReport\"\t\"1700000000\"\n\t\"1\"\t\"$library\"\n}\n"
+        write_file(tree.folders_file(), legacy)?
+        assert Steam { roots: [tree.root.clone()] }.installed_games()?.len() == 2
+    }
+}
+
+test "a damaged library file still lists the root" {
+    provide { TestMachine } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let tree = SteamTree.new(dir.path())?
+        write_file(tree.folders_file(), "")?
+        let games = Steam { roots: [tree.root.clone()] }.installed_games()?
+        assert dirs_of(games) == [game_dir(tree.root, "Hades")]
+    }
+}
+
+test "the same root twice lists each game once" {
+    provide { TestMachine } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let tree = SteamTree.new(dir.path())?
+        let steam = Steam { roots: [tree.root.clone(), tdj.join_path(tree.root, "../Steam")] }
+        assert steam.installed_games()?.len() == 2
+    }
+}
+
+/// `~/.steam/steam` est souvent un lien : les dossiers rendus sont ceux que Steam écrit,
+/// réels, comme le chemin d'un processus en cours.
+test "a linked root gives real install dirs" {
+    provide { TestMachine } {
+        // Sous Windows, créer un lien demande un droit que la session n'a pas toujours.
+        if std.os.target() is .Windows { return }
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let tree = SteamTree.new(dir.path())?
+        let link = tdj.join_path(dir.path(), "lien")
+        std.sys.Fs.symlink(tree.root, link)?
+        let games = Steam { roots: [link] }.installed_games()?
+        assert games[0].install_dirs == [game_dir(tree.root, "Hades")]
+    }
+}
+
+test "absent steam is not an error to report" {
+    provide { TestMachine } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let steam = Steam { roots: [tdj.join_path(dir.path(), "Steam")] }
+        assert is_not_installed(try steam.installed_games())
+        assert is_not_installed(try steam.prior_playtime())
+    }
+}
+
+test "prior playtime of the most recent account" {
+    provide { TestMachine } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let tree = SteamTree.new(dir.path())?
+        tree.add_account()?
+        // Le compte secondaire n'est pas lu.
+        write_file(tdj.join_path(tree.root, "userdata/39734274/config/localconfig.vdf"), "\"UserLocalConfigStore\"\n{\n}\n")?
+        // Une ancienne installation sans compte, vue en premier, ne cache pas celle qui sert.
+        let stale = tdj.join_path(dir.path(), "Ancien")
+        std.sys.Fs.make_dir_all(tdj.join_path(stale, "steamapps"))?
+
+        let times = Steam { roots: [stale, tree.root.clone()] }.prior_playtime()?
+        times.sort_by_key { time => time.external_id.clone() }
+        // Proton (outil, temps nul) et une appli sans `Playtime` n'y sont pas.
+        assert times == [
+            tdj.PriorPlaytime { launcher: .Steam, external_id: "1145360", total_ms: 5826 * 60_000 },
+            tdj.PriorPlaytime { launcher: .Steam, external_id: "1245620", total_ms: 9314 * 60_000 },
+        ]
+    }
+}
+
+test "a local config cut short after the apps still gives their times" {
+    provide { TestMachine } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let tree = SteamTree.new(dir.path())?
+        tree.add_account()?
+        let text = fixture("steam/localconfig.vdf")?
+        let end = text.rfind("}")?
+        write_file(tree.local_config(), "${text[..end]}\t\"friends\"\n\t{\n\t\t\"1\"")?
+        let ids = ids_of(Steam { roots: [tree.root.clone()] }.prior_playtime()?)
+        ids.sort()
+        assert ids == ["1145360", "1245620"]
+    }
+}
+
+/// Du catalogue au classement : l'exécutable d'un jeu de la bibliothèque est reconnu sous le
+/// nom que Steam lui donne.
+test "catalog feeds the classifier" {
+    provide { TestMachine } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let tree = SteamTree.new(dir.path())?
+        let games = Steam { roots: [tree.root.clone()] }.installed_games()?
+        let exe = tdj.join_path(tree.library, "steamapps/common/ELDEN RING/Game/eldenring.exe")
+        let process = tdj.ProcessInfo { runs_under_wine: true, ..tdj.process(1, exe) }
+        assert tdj.classify(process, games, tdj.Lists.embedded()) == .Game(tdj.Title {
+            name: "ELDEN RING"
+            source: .Launcher(.Steam)
+            external_id: "1245620"
+        })
+    }
+}
+
+test "library folders in both formats" {
+    provide { TestMachine } {
+        for (file, want) in [
+            ("windows/libraryfolders.vdf", [r"C:\Program Files (x86)\Steam", r"D:\SteamLibrary"]),
+            ("linux/libraryfolders.vdf", ["/home/player/.local/share/Steam", "/mnt/games/SteamLibrary"]),
+            ("legacy-libraryfolders.vdf", [r"D:\SteamLibrary", r"E:\Jeux\Steam"]),
+        ] {
+            assert library_paths(read_vdf(fixture_path("steam/$file"))?) == want
+        }
+    }
+}
+
+test "a hand edited backslash is read as is" {
+    let folders = vdf_at("\"libraryfolders\"\n{\n\t\"1\"\t\"D:\\SteamLibrary\"\n}\n", [])? ?? []
+    assert library_paths(folders) == [r"D:\SteamLibrary"]
+}
+
+test "manifests without the fields are not games" {
+    let state = vdf_at("\"AppState\" { \"appid\" \"1\" \"name\" \"x\" \"StateFlags\" \"4\" }", [])? ?? []
+    assert steam_game("steamapps", state) == .None
+}
+
+test "software sold on steam is not a game" {
+    let state = vdf_at(
+        "\"AppState\" { \"appid\" \"431960\" \"name\" \"Wallpaper Engine\" \"installdir\" \"wallpaper_engine\" \"StateFlags\" \"4\" }",
+        [],
+    )? ?? []
+    assert steam_game("steamapps", state) == .None
+}
+
+test "an absurd playtime does not overflow" {
+    let apps = vdf_at("\"apps\" { \"10\" { \"Playtime\" \"18446744073709551615\" } }", [])? ?? []
+    assert playtimes(apps)[0].total_ms > 9_000_000_000_000_000_000
+}
+
+/// Les applis de `text`, chacune avec son temps, telles que le survol les trouve ; une
+/// erreur si le texte est illisible.
+priv fn app_times(text: str) -> Option<Vec<(str, str)>> fails { std.Malformed } {
+    let .Some(apps) = vdf_at(text, APPS)? else { return .None }
+    let times: Vec<(str, str)> = []
+    for app in apps {
+        if app.value is .Object(fields) {
+            times.push((app.key.clone(), (vdf_text(fields, "Playtime") ?? "").to_owned()))
+        }
+    }
+    .Some(times)
+}
+
+test "the apps are found around comments, bare text and escaped braces" {
+    let text = """
+        // en-tête
+        "UserLocalConfigStore"
+        {
+            "friends" { "1" "a { b \\" } c" "n" { "x" "}" } }
+            software { Valve { Steam { "Apps" { "10" { "Playtime" "3" } } } } }
+        }
+        """
+    assert app_times(text)? == .Some([("10", "3")])
+}
+
+test "a path that leads nowhere has no apps" {
+    assert app_times("\"UserLocalConfigStore\"\n{\n}\n")? == .None
+    assert app_times("\"Root\" { \"Software\" \"x\" }")? == .None
+}
+
+test "the first of two keys counts, whatever their case" {
+    let twice = "\"apps\" { \"1\" { \"Playtime\" \"1\" } } \"Apps\" { \"2\" { \"Playtime\" \"2\" } }"
+    assert app_times("\"Root\" { \"Software\" { \"Valve\" { \"Steam\" { $twice } } } }")? == .Some([("1", "1")])
+}
+
+test "a text cut before or inside the apps is an error" {
+    for text in [
+        "\"Root\" { \"Software\" { \"Valve\" { \"Steam\" { \"apps\" { \"10\" {",
+        "\"Root\" { \"friends\" { \"a\" \"b",
+        "\"Root\" { \"a\" \"b\\",
+        "",
+    ] {
+        assert (try app_times(text)).is_err()
+    }
+}
+
+test "a text broken outside the apps still gives them" {
+    let apps = "\"Software\" { \"Valve\" { \"Steam\" { \"apps\" { \"10\" { \"Playtime\" \"3\" } } } } }"
+    // Une clé sans valeur avant, puis après les applis.
+    assert app_times("\"Root\" { \"friends\" { \"a\" } $apps }")? == .Some([("10", "3")])
+    assert app_times("\"Root\" { $apps \"friends\" { \"a\" } }")? == .Some([("10", "3")])
+}

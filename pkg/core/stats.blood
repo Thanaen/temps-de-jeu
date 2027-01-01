@@ -1,0 +1,131 @@
+/// Les périodes de l'Historique et leur comparaison à la période d'avant (FR-012).
+///
+/// Une période passée se compare à toute la période d'avant. La période en cours se
+/// compare à la période d'avant arrêtée au même jour et à la même heure : des deux
+/// côtés, seul le temps joué avant cet instant compte. La base fait la somme
+/// (`Baseline` lui dit quoi sommer, `Previous` la rend) ; l'écart vient de
+/// `Previous.gap`, et l'interface l'écrit en mots.
+namespace tdj
+
+/// En dessous, deux périodes ont « autant » de temps (design-system.md, section 5).
+priv const SAME_BELOW_MS: i64 = 60_000
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum PeriodKind { Week, Month, Year }
+
+/// Une semaine, un mois ou une année du calendrier local.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Period { pub kind: PeriodKind, pub first: Day, pub last: Day }
+
+/// Ce à quoi une période se compare : la période d'avant, entière, ou arrêtée à
+/// `until` si la période comparée est en cours.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Baseline { pub period: Period, pub until: Option<WallTime> }
+
+/// Le temps de la période d'avant, et ce qui a été sommé.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Previous { pub baseline: Baseline, pub total_ms: i64 }
+
+/// L'écart d'une période avec celle d'avant.
+@derive(Copy, Eq, Show)
+pub enum Compare { Same, More { ms: i64 }, Less { ms: i64 } }
+
+/// Un écart, et la période d'avant qui le nomme à l'écran.
+@derive(Copy, Eq, Show)
+pub struct Gap { pub compare: Compare, pub against: Baseline }
+
+/// La semaine qui contient `day`, selon le premier jour que donne l'OS (FR-054).
+pub fn Period.week(day: Day, first_weekday: std.time.Weekday) -> Period {
+    let back = (std.time.weekday(day.date()).index() - first_weekday.index()).rem_floor(7)
+    let first = day.plus(-back)
+    .{ kind: .Week, first, last: first.plus(6) }
+}
+
+/// La période de genre `kind` qui contient `day`. `first_weekday` ne sert qu'aux
+/// semaines.
+pub fn Period.containing(kind: PeriodKind, day: Day, first_weekday: std.time.Weekday) -> Period {
+    let date = day.date()
+    match kind {
+        .Week => Period.week(day, first_weekday)
+        .Month => {
+            let first = Day.of(.{ day: 1, ..date })
+            .{ kind, first, last: first.plus_months(1).plus(-1) }
+        }
+        .Year => {
+            let first = Day.of(.{ month: 1, day: 1, ..date })
+            .{ kind, first, last: first.plus_months(12).plus(-1) }
+        }
+    }
+}
+
+pub fn Period.contains(p: Period, day: Day) -> bool { p.first <= day && day <= p.last }
+
+/// Le même jour, `n` périodes plus tard (plus tôt si `n` est négatif) ; le 31 devient
+/// le dernier jour d'un mois plus court, le 29 février le 28.
+pub fn PeriodKind.shift(kind: PeriodKind, day: Day, n: i64) -> Day {
+    match kind {
+        .Week => day.plus(7 * n)
+        .Month => day.plus_months(n)
+        .Year => day.plus_months(12 * n)
+    }
+}
+
+/// La période juste avant, du même genre.
+pub fn Period.previous(p: Period) -> Period {
+    .{ kind: p.kind, first: p.kind.shift(p.first, -1), last: p.first.plus(-1) }
+}
+
+/// Ce à quoi comparer la période, vue à `now` : `None` tant que rien n'a été mesuré,
+/// ou si la période d'avant n'a pas été suivie dès son premier jour, car ses jours
+/// d'avant le suivi compteraient pour zéro, alors que zéro veut dire « rien joué ».
+pub fn Period.baseline(p: Period, now: WallTime, tracking_start: Option<WallTime>) -> Option<Baseline> {
+    let .Some(start) = tracking_start else { return .None }
+    let period = p.previous()
+    if start.day() > period.first { return .None }
+    let until: Option<WallTime> = if p.contains(now.day()) {
+        .Some(WallTime.of(p.kind.shift(now.day(), -1), now.seconds_of_day()))
+    } else {
+        .None
+    }
+    .Some(.{ period, until })
+}
+
+/// La période comparée est en cours : la période d'avant est arrêtée.
+pub fn Baseline.is_stage(b: Baseline) -> bool { b.until is .Some(_) }
+
+/// L'écart de `current_ms`, le temps de la période comparée, avec celle d'avant.
+pub fn Previous.gap(p: Previous, current_ms: i64) -> Option<Gap> {
+    if Compare.of(current_ms, p.total_ms) is .Some(compare) {
+        .Some(.{ compare, against: p.baseline })
+    } else {
+        .None
+    }
+}
+
+/// Rien à dire quand les deux périodes sont à zéro ; « autant » sous une minute
+/// d'écart.
+pub fn Compare.of(current_ms: i64, previous_ms: i64) -> Option<Compare> {
+    let gap = current_ms - previous_ms
+    if current_ms == 0 && previous_ms == 0 {
+        .None
+    } else if -SAME_BELOW_MS < gap && gap < SAME_BELOW_MS {
+        .Some(.Same)
+    } else if gap > 0 {
+        .Some(.More { ms: gap })
+    } else {
+        .Some(.Less { ms: -gap })
+    }
+}
+
+priv fn std.time.Weekday.index(w: std.time.Weekday) -> i64 {
+    match w {
+        .Mon => 0
+        .Tue => 1
+        .Wed => 2
+        .Thu => 3
+        .Fri => 4
+        .Sat => 5
+        .Sun => 6
+    }
+}

@@ -1,0 +1,325 @@
+/// La liaison avec l'agent sur le socket local (contracts/ipc.md).
+///
+/// Une connexion reste ouverte et reçoit l'état en direct (`follow`) ; chaque lecture et
+/// chaque commande passe par la sienne (`Agent.Live`). Un `connect` et une attente gardent
+/// leur fil : `follow`, `run_orders` et `run_reads` ont chacun un `std.sys.Thread`.
+namespace tdj.ui.logic
+
+/// Temps laissé à un agent qu'on vient de lancer pour ouvrir son socket (research.md R2).
+pub const LAUNCH_WAIT_MS: i64 = 2_000
+/// L'agent sert les commandes entre deux sondages.
+const REPLY_WAIT_MS: i64 = 2_000
+/// « Tout effacer » récrit la base entière : une réponse tardive dirait « rien n'a été
+/// effacé » d'un effacement fait. Un export la lit entière.
+const WHOLE_BASE_WAIT_MS: i64 = 30_000
+const QUIT_WAIT_MS: i64 = 1_000
+
+@derive(Eq)
+pub enum LinkError {
+    /// Le lancement de l'agent a échoué.
+    Launch(std.sys.IoError)
+    /// Personne ne répond, même après le lancement.
+    Unreachable(std.sys.IoError)
+    /// La connexion s'est faite, mais l'agent ne s'est pas présenté.
+    Handshake
+    /// Il faut redémarrer l'app ; l'agent, lui, continue de suivre.
+    ProtocolMismatch { protocol: u32, app_version: str }
+    /// L'agent a fermé la connexion, ou n'a pas répondu à temps.
+    NoReply
+}
+
+/// Pour le journal.
+fn LinkError.text(e: LinkError) -> str {
+    match e {
+        .Launch(error) => "lancement de l'agent : $error"
+        .Unreachable(error) => "agent injoignable : $error"
+        .Handshake => "l'agent ne s'est pas présenté"
+        .ProtocolMismatch { protocol, app_version } =>
+            "agent $app_version au protocole $protocol, interface au protocole ${tdj.PROTOCOL_VERSION}"
+        .NoReply => "pas de réponse de l'agent"
+    }
+}
+
+fn log(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("temps-de-jeu : $text") }
+
+/// Les agents à qui une commande peut partir.
+@derive(Copy, Eq)
+enum Versions {
+    /// Seulement ceux du même protocole.
+    Same
+    /// Tous : `quit` garde sa forme d'une version à l'autre.
+    Any
+}
+
+/// Par le socket `endpoint`.
+pub layer Agent.Live(endpoint: tdj.platform.Endpoint): Agent needs { tdj.platform.Link, std.sys.Stdio } {
+    // Une erreur qui dure n'est écrite qu'une fois, pas à chaque seconde.
+    let reported: Mutex<Option<str>> = Mutex.new(.None)
+
+    fn read(query: tdj.Query) -> Option<tdj.Answer> {
+        let wait_ms = if query is .Export { .. } { WHOLE_BASE_WAIT_MS } else { REPLY_WAIT_MS }
+        let failure = match try exchange(endpoint, .Read { request_id: 1, query }, .Same, wait_ms) {
+            .Ok(.Answer { answer, .. }) => {
+                reported.with { mut last => last = .None }
+                return .Some(answer)
+            }
+            .Ok(reply) => "refus de l'agent (${refusal(reply)})"
+            .Err(error) => error.text()
+        }
+        let is_new = reported.with { mut last =>
+            let changed = last != .Some(failure.clone())
+            last = .Some(failure.clone())
+            changed
+        }
+        if is_new { log("lecture de la base : $failure") }
+        .None
+    }
+
+    fn send(message: tdj.UiMessage) -> Option<tdj.Outcome> {
+        let wait_ms = if message is .WipeAll { .. } { WHOLE_BASE_WAIT_MS } else { REPLY_WAIT_MS }
+        match try exchange(endpoint, message, .Same, wait_ms) {
+            .Ok(.Result { result }) => {
+                let outcome = result.outcome()
+                if outcome is .Some(.Failed { code }) { log("${what(message)} : refus de l'agent ($code)") }
+                outcome
+            }
+            .Ok(_) => .None
+            .Err(error) => {
+                log("${what(message)} : ${error.text()}")
+                .None
+            }
+        }
+    }
+}
+
+fn refusal(reply: tdj.AgentMessage) -> str {
+    if reply is .Result { result } && result.outcome() is .Some(.Failed { code }) { "$code" } else { "réponse inattendue" }
+}
+
+/// La demande, dans le journal.
+fn what(message: tdj.UiMessage) -> str {
+    match message {
+        .Hello { .. } => "présentation"
+        .Read { .. } => "lecture"
+        .MarkNotGame { .. } | .MarkGame { .. } => "décision"
+        .RenameGame { .. } => "renommage"
+        .MergeGames { .. } => "fusion"
+        .SplitGame { .. } => "séparation"
+        .DeleteSession { .. } => "suppression de la session"
+        .DeleteGame { .. } => "suppression du jeu"
+        .Undo { .. } => "annulation"
+        .RestoreDismissed { .. } => "programme proposé de nouveau"
+        .WipeAll { .. } => "tout effacer"
+        .SetSetting { .. } => "réglage"
+        .RefreshMetadata { .. } => "fiche du jeu"
+        .InstallUpdate { .. } => "mise à jour"
+        .Quit { .. } => "arrêt du suivi"
+    }
+}
+
+/// Envoie `message` sur une connexion à part et attend `Result` ou `Answer`. L'état en
+/// direct peut passer avant.
+fn exchange(
+    e: tdj.platform.Endpoint, message: tdj.UiMessage, versions: Versions, wait_ms: i64,
+) -> tdj.AgentMessage needs { tdj.platform.Link } fails { LinkError } {
+    let deadline_ms = tdj.mono_ms() + wait_ms
+    let connection = connect(e)?
+    defer connection.close()
+    greet(mut connection, versions, deadline_ms)?
+    if (try connection.send(tdj.encode(message))) is .Err(_) { fail .NoReply }
+    loop {
+        let .Got(line) = connection.read_line(left(deadline_ms)) else { fail .NoReply }
+        match try tdj.decode_agent(line) {
+            .Ok(.Live { .. } | .DataChanged | .Hello { .. }) => ()
+            .Ok(reply) => return reply
+            .Err(_) => fail .NoReply
+        }
+    }
+}
+
+/// `std.sys.Unix` ne passe pas d'un fil à l'autre : donné ici, tout ce fichier peut servir
+/// depuis un `std.sys.Thread`.
+fn connect(e: tdj.platform.Endpoint) -> tdj.platform.Connection needs { tdj.platform.Link } fails { LinkError } {
+    let opened = provide { std.sys.Unix.Live } { try tdj.platform.connect(e) }
+    match move opened {
+        .Ok(connection) => move connection
+        .Err(error) => fail .Unreachable(error)
+    }
+}
+
+/// `hello` d'abord, des deux côtés.
+fn greet(
+    mut c: tdj.platform.Connection, versions: Versions, deadline_ms: i64,
+) needs { tdj.platform.Link } fails { LinkError } {
+    let hello: tdj.UiMessage = .Hello { protocol: tdj.PROTOCOL_VERSION, app_version: tdj.VERSION }
+    if (try c.send(tdj.encode(hello))) is .Err(_) { fail .Handshake }
+    let .Got(line) = c.read_line(left(deadline_ms)) else { fail .Handshake }
+    let .Ok(.Hello { protocol, app_version }) = try tdj.decode_agent(line) else { fail .Handshake }
+    if versions == .Same && protocol != tdj.PROTOCOL_VERSION {
+        fail .ProtocolMismatch { protocol, app_version: app_version.clone() }
+    }
+}
+
+fn left(deadline_ms: i64) -> u64 needs { std.sys.Clock } { std.num.max(deadline_ms - tdj.mono_ms(), 0).to_u64() }
+
+/// « Quitter et arrêter le suivi » : attend la réponse, car partir sans elle pourrait couper
+/// la commande en route (tubes nommés sous Windows). La fermeture du socket vaut réponse, et
+/// un agent d'un autre protocole accepte encore `quit`.
+pub fn stop_agent(e: tdj.platform.Endpoint) -> bool needs { tdj.platform.Link, std.sys.Stdio } {
+    match try exchange(e, .Quit { request_id: 1 }, .Any, QUIT_WAIT_MS) {
+        .Ok(_) | .Err(.NoReply) => true
+        .Err(error) => {
+            log("arrêt du suivi : ${error.text()}")
+            false
+        }
+    }
+}
+
+/// Lance l'agent de cette app (research.md R2) : `{ => try launch_agent() }` pour `follow` et
+/// `wake_agent`.
+pub fn launch_agent() needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    tdj.platform.spawn_detached(tdj.platform.app_executable()?, [tdj.platform.AGENT_ARG])?
+}
+
+/// Rejoint l'agent, en le lançant s'il ne répond pas, puis le laisse : une interface lancée
+/// alors qu'une autre tient la fenêtre relance ainsi le suivi arrêté (FR-016).
+pub fn wake_agent(
+    e: tdj.platform.Endpoint, launch: || -> std.Result<(), std.sys.IoError>,
+) needs { tdj.platform.Link, std.sys.Stdio } {
+    match try connect_or_launch(e, launch, LAUNCH_WAIT_MS) {
+        .Ok(connection) => connection.close()
+        .Err(error) => log(error.text())
+    }
+}
+
+/// Une connexion où l'agent s'est présenté.
+fn connect_or_launch(
+    e: tdj.platform.Endpoint, launch: || -> std.Result<(), std.sys.IoError>, wait_ms: i64,
+) -> tdj.platform.Connection needs { tdj.platform.Link } fails { LinkError } {
+    let connection = match try connect(e) {
+        .Ok(connection) => move connection
+        .Err(_) => {
+            if launch() is .Err(error) { fail .Launch(error) }
+            connect_within(e, wait_ms, 50)?
+        }
+    }
+    errdefer connection.close()
+    greet(mut connection, .Same, tdj.mono_ms() + REPLY_WAIT_MS)?
+    move connection
+}
+
+/// Réessaie toutes les `every_ms` : l'autre processus n'a pas encore ouvert son socket.
+fn connect_within(
+    e: tdj.platform.Endpoint, wait_ms: i64, every_ms: i64,
+) -> tdj.platform.Connection needs { tdj.platform.Link } fails { LinkError } {
+    let deadline_ms = tdj.mono_ms() + wait_ms
+    loop {
+        match try connect(e) {
+            .Ok(connection) => return move connection
+            .Err(error) => if tdj.mono_ms() >= deadline_ms { fail error }
+        }
+        std.sys.Clock.sleep(std.time.millis(every_ms))
+    }
+}
+
+/// Intervalle entre deux tentatives après une perte : il double de `first_ms` à `max_ms`, et
+/// repart de `first_ms` après une liaison qui a tenu au moins `max_ms`.
+@derive(Copy, Eq, Show)
+pub struct Retry { pub first_ms: i64 = 1_000, pub max_ms: i64 = 10_000 }
+
+/// Ce qui arrête un fil depuis un autre : chacun a sa part, à rendre par `release`.
+pub linear struct Stop { priv flag: std.sync.Shared<std.sync.WaitFlag> }
+
+pub fn Stop.new() -> Stop { .{ flag: std.sync.Shared.new(std.sync.WaitFlag.new()) } }
+
+pub fn Stop.share(s: Stop) -> Stop { .{ flag: s.flag.share() } }
+
+pub fn Stop.now(s: Stop) { s.flag.with { flag => flag.notify_all() } }
+
+pub fn Stop.release(move s: Stop) {
+    let Stop { flag } = move s
+    std.sync.Shared.release(move flag)
+}
+
+fn Stop.is_asked(s: Stop) -> bool { s.flag.with { flag => flag.is_set() } }
+
+/// Attend au plus `ms` ; vrai si l'arrêt a été demandé.
+fn Stop.wait(s: Stop, ms: i64) -> bool { s.flag.with { flag => flag.wait_timeout(ms.to_u64() * 1_000_000) } }
+
+/// Rejoint l'agent, en le lançant s'il ne répond pas, et poste son état dans `events`
+/// jusqu'à `stop`, ou jusqu'à un agent d'un autre protocole. `posted` réveille la fenêtre.
+///
+/// Une perte n'est postée qu'une fois : les tentatives suivantes restent silencieuses et ne
+/// relancent pas l'agent. La reconnexion poste `DataChanged`, car il a pu écrire pendant la
+/// coupure.
+pub fn follow(
+    e: tdj.platform.Endpoint, launch: || -> std.Result<(), std.sys.IoError>, events: std.sync.Sink<FeedEvent>, posted: || -> (), stop: Stop,
+    retry: Retry = .{},
+) needs { tdj.platform.Link, std.sys.Stdio } {
+    let linked = try connect_or_launch(e, launch, LAUNCH_WAIT_MS)
+    let lost = false
+    let delay_ms = retry.first_ms
+    loop {
+        match move linked {
+            .Ok(connection) => {
+                defer connection.close()
+                if lost { post(events, .DataChanged, posted) }
+                let linked_ms = tdj.mono_ms()
+                forward(mut connection, events, posted, stop)
+                // Un agent qui accepte puis ferme aussitôt (il s'arrête) ne remet pas
+                // l'intervalle à sa plus courte valeur.
+                if tdj.mono_ms() - linked_ms >= retry.max_ms { delay_ms = retry.first_ms }
+                lost = true
+            }
+            .Err(error) => {
+                let is_other = error is .ProtocolMismatch { .. }
+                if is_other || !lost {
+                    log(error.text())
+                    post(events, .Closed { loss: if is_other { .ProtocolMismatch } else { .AgentGone } }, posted)
+                }
+                if is_other { return }
+                lost = true
+            }
+        }
+        if stop.wait(delay_ms) { return }
+        delay_ms = std.num.min(delay_ms * 2, retry.max_ms)
+        linked = try join_agent(e)
+    }
+}
+
+fn join_agent(e: tdj.platform.Endpoint) -> tdj.platform.Connection needs { tdj.platform.Link } fails { LinkError } {
+    let connection = connect(e)?
+    errdefer connection.close()
+    greet(mut connection, .Same, tdj.mono_ms() + REPLY_WAIT_MS)?
+    move connection
+}
+
+/// Lit l'agent jusqu'à la fermeture du socket, postée en dernier. Un message illisible est
+/// ignoré : l'agent n'est pas arrêté pour autant.
+fn forward(
+    mut c: tdj.platform.Connection, events: std.sync.Sink<FeedEvent>, posted: || -> (), stop: Stop,
+) needs { tdj.platform.Link, std.sys.Stdio } {
+    loop {
+        if stop.is_asked() { return }
+        match c.read_line(STOP_CHECK_MS) {
+            .Idle => ()
+            .Closed => {
+                post(events, .Closed { loss: .AgentGone }, posted)
+                return
+            }
+            .Got(line) => match try tdj.decode_agent(line) {
+                .Ok(message) => if FeedEvent.of(message) is .Some(event) { post(events, event.clone(), posted) }
+                .Err(error) => log("message de l'agent illisible : $error")
+            }
+        }
+    }
+}
+
+/// Au plus tard, `stop` est vu après ce temps.
+const STOP_CHECK_MS: u64 = 500
+
+/// Plus personne n'écoute quand la fenêtre se ferme : `stop` suit.
+fn post(events: std.sync.Sink<FeedEvent>, move event: FeedEvent, posted: || -> ()) {
+    let _ = events.send(event)
+    posted()
+}

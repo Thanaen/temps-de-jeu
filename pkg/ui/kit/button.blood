@@ -1,0 +1,110 @@
+/// Boutons secondaires (design-system.md, section 4) : 32 px de haut, contour
+/// `border_strong`, texte de 13 px en 500. Entrée et Espace y deviennent un clic.
+namespace tdj.ui.kit
+
+@derive(Copy, Eq, Show)
+pub enum Look {
+    Secondary
+    /// Sans fond ni contour au repos, comme le crayon de la fiche d'un jeu.
+    Ghost
+    /// Ce qui supprime : texte `danger`, sans fond au repos. Désactivé, il reprend le texte
+    /// du bouton secondaire : le rouge à 45 % serait le texte le plus pâle de l'écran.
+    Danger
+}
+
+@derive(Copy, Eq, Show)
+pub enum Press {
+    Ready
+    /// Ce qu'il a ouvert (un menu, un sélecteur de fichiers) est encore là : il reste
+    /// enfoncé, et l'infobulle ne vient pas le couvrir.
+    Open
+    /// À 45 % d'opacité, sans clic, hors de l'ordre de tabulation.
+    Disabled
+}
+
+pub struct Button {
+    pub label: str
+    /// Le nom lu, s'il doit être plus précis que le texte : « Exporter en CSV ».
+    pub aria: str = ""
+    pub icon: Option<Icon> = .None
+    pub look: Look = .Secondary
+    pub press: Press = .Ready
+}
+
+/// Un bouton carré qui ne montre qu'une icône : `label` est son infobulle, et son nom lu
+/// sauf si `aria` en donne un plus précis (DESIGN.md, règle 21).
+pub struct IconButton {
+    pub icon: Icon
+    pub label: str
+    pub aria: str = ""
+    pub look: Look = .Secondary
+    pub press: Press = .Ready
+}
+
+const DISABLED_OPACITY: f32 = 0.45
+/// Le moteur compte le contour dans la marge.
+const BUTTON_PAD: f32 = tdj.ui.theme.S3 + 1.0
+pub const ICON_SIZE: f32 = 16.0
+
+pub fn button<Msg: Carries>(mut v: ui.View<Msg>, k: Kit, key: str, b: Button, move msg: Msg) {
+    let ink = button_ink(k.colors, b.look, b.press)
+    let frame = v.style(ui.Style { pad: ui.Insets.xy(BUTTON_PAD, 0.0), ..button_style(k.colors, b.look, b.press) })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(tdj.ui.theme.SIZE_CONTROL_HEIGHT), gap: tdj.ui.theme.S2, align: .Center, style: frame }) { mut v =>
+        press_target(mut v, b.press, spoken(b.label, b.aria), move msg)
+        if b.icon is .Some(shape) { icon(mut v, "icon", shape, ICON_SIZE, ink) }
+        text(mut v, "label", b.label, font(tdj.ui.theme.TYPE_SMALL, .Medium), ink)
+        v.decorative()
+    }
+}
+
+/// La largeur d'un bouton sans icône.
+fn button_width<Msg>(mut v: ui.View<Msg>, label: str) -> f32 {
+    v.measure_text(label, font(tdj.ui.theme.TYPE_SMALL, .Medium)).ceil() + 2.0 * BUTTON_PAD
+}
+
+pub fn icon_button<Msg: Carries>(mut v: ui.View<Msg>, k: Kit, key: str, b: IconButton, move msg: Msg) {
+    let side: ui.Sizing = .Fixed(tdj.ui.theme.SIZE_CONTROL_HEIGHT)
+    let frame = v.style(button_style(k.colors, b.look, b.press))
+    v.row(key, ui.Box { w: side, h: side, align: .Center, justify: .Center, style: frame }) { mut v =>
+        press_target(mut v, b.press, spoken(b.label, b.aria), move msg)
+        icon(mut v, "icon", b.icon, ICON_SIZE, button_ink(k.colors, b.look, b.press))
+    }
+    if b.press is .Open { note(mut v, .MenuTrigger) } else { tip(mut v, b.label) }
+}
+
+fn spoken(label: str, aria: str) -> str { if aria.is_empty() { label.clone() } else { aria.clone() } }
+
+/// Le clic du conteneur ouvert, ou son état désactivé.
+fn press_target<Msg>(mut v: ui.View<Msg>, press: Press, name: str, move msg: Msg) {
+    match press {
+        .Ready => v.on_click(move msg)
+        .Open => { v.on_click(move msg); v.describe(ui.EXPANDED, "") }
+        .Disabled => v.describe(ui.DISABLED, "")
+    }
+    v.describe_label(name)
+}
+
+fn button_ink(colors: tdj.ui.theme.Colors, look: Look, press: Press) -> ui.Color {
+    if press is .Disabled { return faded(colors, colors.text_primary) }
+    if look is .Danger { colors.danger } else { colors.text_primary }
+}
+
+/// Une opacité du moteur se mélange en lumière linéaire, donc plus claire que la maquette.
+fn faded(colors: tdj.ui.theme.Colors, color: ui.Color) -> ui.Color { ui.Color.over_srgb(colors.bg_app, color, DISABLED_OPACITY) }
+
+fn button_style(colors: tdj.ui.theme.Colors, look: Look, press: Press) -> ui.Style {
+    let clear = ui.Color.clear()
+    let rest = match look {
+        .Secondary => if press is .Disabled { faded(colors, colors.bg_raised) } else { colors.bg_raised }
+        .Ghost | .Danger => clear
+    }
+    let edge = if press is .Disabled { faded(colors, colors.border_strong) } else { colors.border_strong }
+    let outlined = !(look is .Ghost) || press is .Open
+    ui.Style {
+        radius: tdj.ui.theme.RADIUS_MD
+        border_w: 1.0
+        border: .Some(if outlined { edge } else { clear })
+        bg: .Some(if press is .Open { colors.bg_hover } else { rest })
+        hover_bg: if press is .Disabled { .None } else { .Some(colors.bg_hover) }
+    }
+}

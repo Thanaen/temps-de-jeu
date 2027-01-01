@@ -1,0 +1,9 @@
+/// Un espace de travail à part de celui de l'app : Vercel ne construit que ce dossier.
+Workspace {
+    toolchain: "0.0.28"
+    members: ["."]
+    grants: [
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+    ]
+}

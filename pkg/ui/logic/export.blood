@@ -1,0 +1,109 @@
+/// « Exporter l'historique » (FR-031, contracts/export.md) : l'agent donne les fichiers,
+/// l'interface les écrit dans le dossier choisi. Un fichier déjà là n'est jamais remplacé.
+namespace tdj.ui.logic
+
+/// La fin d'un export.
+@derive(Eq, Show)
+pub enum Exported {
+    /// Combien de fichiers ont été écrits.
+    Csv { folder: str, files: u64 }
+    Json { folder: str, file: str }
+    Failed { folder: str }
+    /// Plus aucun jeu quand l'export a été lu : tout effacé entre-temps.
+    Nothing
+    Unreadable
+}
+
+pub fn Texts.exported(t: Texts, exported: Exported) -> str {
+    match exported {
+        .Csv { folder, files } => t.settings_export_done_csv(folder_name(folder), files)
+        .Json { folder, file } => t.settings_export_done_json(folder_name(folder), file)
+        .Failed { folder } => t.settings_export_failed(folder_name(folder))
+        .Nothing => t.settings_export_nothing()
+        .Unreadable => t.settings_export_unreadable()
+    }
+}
+
+fn export(format: tdj.ExportFormat, move folder: str) -> Exported needs { Agent, std.sys.Fs, std.sys.Stdio } {
+    let .Some(.Export { files }) = Agent.read(.Export { format }) else { return .Unreadable }
+    if files.is_empty() { return .Nothing }
+    match try write_new(folder, files) {
+        .Ok(names) => match format {
+            .Csv => .Csv { folder, files: names.len() }
+            .Json => .Json { folder, file: names[0].clone() }
+        }
+        .Err(error) => {
+            log("export dans $folder : $error")
+            .Failed { folder }
+        }
+    }
+}
+
+/// Le nom du dossier tel que le sélecteur le montre, coupé par la fin pour que le message
+/// tienne en deux lignes ; la racine d'un disque n'a pas de nom, elle garde son chemin.
+fn folder_name(folder: str) -> str {
+    let name = std.path.file_name_in(std.path.host_flavor(), folder) ?? folder.clone()
+    cut_end(name, FOLDER_NAME_MAX)
+}
+
+const FOLDER_NAME_MAX: u64 = 32
+const MAX_NUMBER: u64 = 999
+
+/// Si l'un des noms est pris, tous prennent le numéro suivant : les fichiers d'un même
+/// export restent ensemble. Un échec retire ce que cet export a créé.
+fn write_new(folder: str, files: Vec<tdj.ExportFile>) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    for number in 1..MAX_NUMBER {
+        let names = [numbered(f.name, number) for f in files]
+        match try write_all(folder, files, names) {
+            .Ok(_) => return names
+            // Un nom pris : le numéro suivant.
+            .Err(error) => if error.kind != .Exists { fail error }
+        }
+    }
+    write_all(folder, files, [numbered(f.name, MAX_NUMBER) for f in files])?
+    [numbered(f.name, MAX_NUMBER) for f in files]
+}
+
+fn write_all(folder: str, files: Vec<tdj.ExportFile>, names: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let created: Vec<str> = []
+    errdefer { for path in created { let _ = try std.sys.Fs.remove(path) } }
+    for i in 0..files.len() {
+        let path = tdj.join_path(folder, names[i])
+        let fd = std.sys.Fs.open(path, .CreateNew)?
+        defer { std.sys.Fs.close_quiet(move fd) }
+        created.push(path)
+        std.sys.Fs.write_all(fd, std.bytes.of_str(files[i].text))?
+        // Certaines erreurs d'écriture n'arrivent qu'ici (disque plein, partage réseau) :
+        // sans elles, le message dirait exporté un fichier tronqué.
+        std.sys.Fs.sync(fd, .Stable)?
+    }
+}
+
+/// `temps-de-jeu.json`, puis `temps-de-jeu (2).json`…
+fn numbered(name: str, number: u64) -> str {
+    if number == 1 { return name.clone() }
+    let dot = std.text.rfind(name, ".") ?? name.len()
+    "${name[..dot]} ($number)${name[dot..]}"
+}
+
+/// Sous Linux sans portail, le sélecteur ne s'ouvre pas : l'export va dans les
+/// téléchargements, sinon dans le dossier personnel. Ailleurs, le sélecteur du système ne
+/// manque pas : son échec reste un échec.
+pub fn picked_without_picker() -> Picked needs { std.sys.Env, std.sys.Fs } {
+    if std.os.target() != .Linux { return .NoPicker }
+    let .Some(home) = tdj.platform.env_var("HOME") else { return .NoPicker }
+    let config = tdj.platform.env_var("XDG_CONFIG_HOME") ?? tdj.join_path(home, ".config")
+    let dirs = std.sys.Fs.read_text(tdj.join_path(config, "user-dirs.dirs")) ?? ""
+    .Folder(downloads(dirs, home) ?? home)
+}
+
+/// `XDG_DOWNLOAD_DIR="$HOME/Téléchargements"` : un chemin absolu, ou sous `$HOME`.
+fn downloads(user_dirs: str, home: str) -> Option<str> {
+    for line in user_dirs.split("\n") {
+        let quoted = std.text.strip_prefix(std.text.trim(line), "XDG_DOWNLOAD_DIR=") ?? continue
+        let path = std.text.trim_matches(quoted, "\"")
+        if path.starts_with("$$HOME") { return .Some("$home${path[5..]}") }
+        if path.starts_with("/") { return .Some(path) }
+    }
+    .None
+}

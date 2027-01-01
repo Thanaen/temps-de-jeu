@@ -1,0 +1,144 @@
+/// Frontières avec le système (contracts/platform.md).
+///
+/// Le cœur ne connaît que ces services. `tdj.platform` donne à chacun sa couche
+/// `Live` par OS ; les tests fournissent les couches factices de `testing.blood`.
+namespace tdj
+
+/// Ce qu'on sait d'un processus du compte courant : rien de plus que ce qu'affiche
+/// un gestionnaire de tâches (FR-041, principe IV).
+@derive(Eq, Show)
+pub struct ProcessInfo {
+    pub pid: u32
+    pub parent_pid: Option<u32>
+    /// Chemin de l'exécutable sur le système hôte. Pour un processus Wine ou
+    /// Proton, celui de l'exécutable Windows, pas celui de `wine64-preloader`.
+    pub exe_path: str
+    /// Heure de création du processus, quand le système la donne : elle date le
+    /// début réel d'une session (FR-005) mieux que le sondage.
+    pub started_at: Option<Timestamp>
+    /// Linux seulement : identifiant porté par la ligne de commande du `reaper`
+    /// de Steam dont descend le processus, jeu natif ou Proton (FR-057).
+    pub steam_app_id: Option<u32>
+    pub runs_under_wine: bool
+}
+
+pub shareable service Processes {
+    /// Processus du compte courant uniquement (FR-055).
+    fn snapshot() -> Vec<ProcessInfo>
+}
+
+@derive(Eq, Show)
+pub enum Front {
+    Process(u32)
+    /// Le premier plan n'est pas un processus du compte, ou rien n'a le focus.
+    Other
+    /// L'environnement ne permet pas de le savoir : mesure dégradée (FR-056).
+    Unknown
+    /// Wayland (research.md R5) : une fenêtre Wayland native a le focus, ou aucune.
+    /// Les clients de XWayland, dont voici les pids, ne l'ont donc pas ; pour les
+    /// autres programmes, on ne sait pas (FR-056).
+    NativeWayland { xwayland_clients: Vec<u32> }
+}
+
+/// Le programme de ces processus a-t-il le premier plan ? `None` quand on ne peut
+/// pas le savoir.
+pub fn Front.holds(f: Front, pids: [u32]) -> Option<bool> {
+    match f {
+        .Process(front) => .Some(pids.any(|pid| pid == front))
+        .Other => .Some(false)
+        .Unknown => .None
+        .NativeWayland { xwayland_clients } =>
+            if pids.any(|pid| xwayland_clients.contains(pid)) { .Some(false) } else { .None }
+    }
+}
+
+/// La source voit ce programme : au premier plan, ou client de XWayland. S'il
+/// n'était pas client plus tôt, il n'avait pas encore de fenêtre : un jeu XWayland
+/// qui démarre (research.md R5).
+pub fn Front.shows(f: Front, pids: [u32]) -> bool {
+    match f {
+        .Process(front) => pids.any(|pid| pid == front)
+        .NativeWayland { xwayland_clients } => pids.any(|pid| xwayland_clients.contains(pid))
+        .Other | .Unknown => false
+    }
+}
+
+pub shareable service Foreground {
+    fn current() -> Front
+    /// Indice de classement (research.md R8) : la fenêtre au premier plan couvre
+    /// son écran. `None` quand on ne peut pas le savoir sans autorisation.
+    fn is_fullscreen(pid: u32) -> Option<bool>
+}
+
+@derive(Copy, Eq, Show)
+pub enum LastInput {
+    At(Timestamp)
+    /// Mesure refusée ou impossible : mesure dégradée (FR-056).
+    Unavailable
+}
+
+pub shareable service Activity {
+    /// Dernière action au clavier, à la souris ou à la manette (FR-050, FR-051).
+    /// Ne lit jamais ce qui a été tapé (FR-042).
+    ///
+    /// Une même action peut revenir avec une heure qui tremble d'un appel à
+    /// l'autre : le suivi ne voit une nouvelle action qu'au-delà d'`ACTION_JITTER_MS`.
+    fn last_input() -> LastInput
+    /// Ouvre ou ferme l'écoute des manettes, seulement pendant qu'un jeu tourne.
+    fn set_gamepads_enabled(enabled: bool)
+}
+
+@derive(Copy, Eq, Show)
+pub enum PowerEvent { Suspending, Resumed }
+
+pub shareable service Power {
+    /// Événements reçus depuis le dernier appel, aucun si l'OS refuse l'abonnement :
+    /// le cœur détecte aussi les sauts d'horloge (research.md R9).
+    fn drain() -> Vec<PowerEvent>
+}
+
+/// État du démarrage automatique. Sa forme texte est celle du protocole.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum AutostartState { Enabled, DisabledByUser, NotRegistered }
+
+pub shareable service Autostart {
+    fn register() -> () fails { std.sys.IoError }
+    /// FR-016 : l'app signale une désactivation, elle ne la défait jamais.
+    fn state() -> AutostartState
+}
+
+/// Format des heures d'horloge choisi dans le système : « 20:12 » ou « 8:12 PM »
+/// (design-system.md §5).
+@derive(Copy, Eq, Show)
+pub enum HourCycle { H24, H12 }
+
+/// D'après un modèle d'heure Unicode (macOS) ou Windows : `h` ou `K` pour 12
+/// heures, `H` ou `k` pour 24. Le texte entre apostrophes est littéral. `None`
+/// sans heure dans le modèle.
+pub fn HourCycle.of_pattern(pattern: str) -> Option<HourCycle> {
+    let quoted = false
+    for i in 0..pattern.len() {
+        match pattern.byte(i) {
+            '\'' => { quoted = !quoted }
+            'h' | 'K' => if !quoted { return .Some(.H12) }
+            'H' | 'k' => if !quoted { return .Some(.H24) }
+            _ => ()
+        }
+    }
+    .None
+}
+
+@derive(Eq, Show)
+pub struct RegionalSettings {
+    /// Code BCP 47 de la langue de l'OS.
+    pub language: str = "en-US"
+    /// Premier jour de la semaine (FR-054).
+    pub first_weekday: std.time.Weekday = .Mon
+    pub hour_cycle: HourCycle = .H24
+    pub reduce_motion: bool = false
+}
+
+pub shareable service Regional {
+    fn current() -> RegionalSettings
+}

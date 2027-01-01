@@ -1,0 +1,187 @@
+namespace tdj.store
+
+priv fn friend(external_id: str, name: str, tie: tdj.Tie) -> tdj.Friend {
+    .{ external_id: external_id.clone(), name: name.clone(), tie }
+}
+
+/// Un relevé d'une minute où le jeu dit où est le joueur.
+priv fn placed(session: tdj.SessionId, move friends: Vec<tdj.Friend>) needs { sql.Db } fails { sql.Error } {
+    add_friends(session, .{ app: 1, placed: true, friends }, MINUTE)?
+}
+
+/// La dernière session du jeu : pour Astérie, celle du vendredi 4 décembre.
+priv fn latest(game: tdj.GameId) -> tdj.SessionId needs { sql.Db } fails { sql.Error } { sheet(game)?.sessions[0].id }
+
+/// Les amis que nomme la dernière session du jeu.
+priv fn named_last(game: tdj.GameId) -> Option<tdj.SessionFriends> needs { sql.Db } fails { sql.Error } { sheet(game)?.sessions[0].friends.clone() }
+
+priv fn together(move names: Vec<str>) -> Option<tdj.SessionFriends> { .Some(.{ tie: .Together, names }) }
+
+priv fn placed_ms(session: tdj.SessionId) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT placed_ms FROM session WHERE id = ${session.id}".scalar()?
+}
+
+priv fn friday() -> Vec<tdj.DaySession> needs { sql.Db } fails { sql.Error } {
+    history_period(this_week(), wall("2026-12-04", 23, 0), .Day { day: day("2026-12-04") })?.sessions
+}
+
+test "readings add up on the session and on the game" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        let session = latest(h.asterie)?
+        placed(session, [friend("9", "Ada", .Together), friend("7", "Noé", .Possible)])?
+        placed(session, [friend("9", "Ada", .Together)])?
+        placed(session, [friend("9", "Ada", .Together)])?
+        let detail = sheet(h.asterie)?
+        // Noé, vu une minute sans qu'on puisse trancher, n'y est pas nommé.
+        assert detail.sessions[0].friends == together(["Ada"])
+        assert detail.sessions[1].friends == .None
+        assert detail.friends == [
+            tdj.GameFriend { name: "Ada", sessions: 1, together_ms: 3 * MINUTE, possible_ms: 0 }
+            tdj.GameFriend { name: "Noé", sessions: 0, together_ms: 0, possible_ms: MINUTE }
+        ]
+        let sessions = friday()?
+        assert [s.name.clone() for s in sessions] == ["Orbite basse", "Astérie"]
+        assert sessions[0].friends == .None
+        assert sessions[1].friends == together(["Ada"])
+    }
+}
+
+test "a game that never says where the player is stays unknown" {
+    provide { Fresh, Ready } {
+        let session = latest(known_history()?.asterie)?
+        // Jamais demandé, puis demandé sans réponse, puis placé.
+        assert placed_ms(session)? == .None
+        add_friends(session, .{ app: 1, placed: false, friends: [] }, MINUTE)?
+        assert placed_ms(session)? == .Some(0)
+        placed(session, [])?
+        assert placed_ms(session)? == .Some(MINUTE)
+    }
+}
+
+test "a friend keeps their last known name" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        let session = latest(h.asterie)?
+        for (seen, shown) in [("[unknown]", "9"), ("Ada", "Ada"), ("", "Ada"), ("Ada L.", "Ada L.")] {
+            placed(session, [friend("9", seen, .Together)])?
+            assert named_last(h.asterie)? == together([shown.clone()])
+        }
+        assert count("friend")? == 1
+    }
+}
+
+test "an erased session takes its friends away after the undo delay" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        let now = tdj.Timestamp { ms: SATURDAY }
+        let session = latest(h.asterie)?
+        placed(session, [friend("9", "Ada", .Together)])?
+        let erasure = delete_session(session, now)?
+        assert sheet(h.asterie)?.friends.is_empty()
+        assert undo_erasure(erasure)?
+        assert sheet(h.asterie)?.friends.len() == 1
+
+        let _ = delete_session(session, now)?
+        let _ = purge_expired(tdj.purge_deadline(now))?
+        assert (count("session_friend")?, count("friend")?) == (0, 0)
+        // Un relevé demandé avant l'effacement arrive après.
+        placed(session, [friend("9", "Ada", .Together)])?
+        assert count("friend")? == 0
+    }
+}
+
+test "a relaunch brings its friends to the session it joins" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        let program = find_or_create_program("exe", "exe", .Some(h.orbite))?.id
+        let first = past_session(program, SATURDAY + HOUR, 0, 10 * MINUTE, 10 * MINUTE)?
+        placed(first, [friend("9", "Ada", .Together)])?
+        let last = past_session(program, SATURDAY + HOUR + 11 * MINUTE, 0, 30 * MINUTE, 30 * MINUTE)?
+        placed(last, [friend("9", "Ada", .Together), friend("7", "Noé", .Together)])?
+        coalesce_sessions_after(last)?
+
+        let detail = sheet(h.orbite)?
+        assert detail.sessions[0].id == last
+        assert detail.sessions[0].friends == together(["Ada", "Noé"])
+        assert (detail.friends[0].together_ms, detail.friends[0].sessions) == (2 * MINUTE, 1)
+        assert placed_ms(last)? == .Some(2 * MINUTE)
+    }
+}
+
+/// Sur une session comme sur le jeu, l'ami le plus présent passe d'abord, puis l'ordre des noms
+/// à temps égal ; sur le jeu, à temps ensemble égal, le temps « possible » départage, et un ami
+/// seulement « possible » vient après ceux vus ensemble.
+test "friends come most present first then by name" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        let session = latest(h.asterie)?
+        placed(session, [friend("3", "Zoé", .Together), friend("2", "Bob", .Together), friend("1", "Ada", .Together)])?
+        placed(session, [friend("3", "Zoé", .Together), friend("4", "Chloé", .Possible)])?
+        placed(session, [friend("4", "Chloé", .Possible), friend("2", "Bob", .Possible)])?
+        assert named_last(h.asterie)? == together(["Zoé", "Ada", "Bob"])
+        // Bob, une minute ensemble comme Ada, a aussi une minute « possible ».
+        assert [f.name.clone() for f in sheet(h.asterie)?.friends] == ["Zoé", "Bob", "Ada", "Chloé"]
+        assert friday()?[1].friends == together(["Zoé", "Ada", "Bob"])
+    }
+}
+
+/// We Were Here, 31/12/2026 : Steam ne place personne une fois la partie lancée, alors que
+/// l'ami est sur le jeu du début à la fin. La session le nomme sans dire « ensemble » ; un ami
+/// de passage n'y est pas.
+test "a session names the friends on the game when it places nobody" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        let session = latest(h.asterie)?
+        let active_ms = sheet(h.asterie)?.sessions[0].active_ms
+        let ada = friend("9", "Ada", .Possible)
+        let zoe = friend("3", "Zoé", .Together)
+        add_friends(session, .{ app: 1, placed: false, friends: [ada.clone(), friend("7", "Noé", .Possible)] }, active_ms / 2 - MINUTE)?
+        assert named_last(h.asterie)? == .None
+        add_friends(session, .{ app: 1, placed: false, friends: [ada] }, MINUTE)?
+        assert named_last(h.asterie)? == .Some(.{ tie: .Possible, names: ["Ada"] })
+        // Un autre vu dans la partie : lui seul est nommé, même devenu plus présent qu'Ada.
+        for elapsed in [MINUTE, active_ms] {
+            add_friends(session, .{ app: 1, placed: false, friends: [zoe.clone()] }, elapsed)?
+            assert named_last(h.asterie)? == together(["Zoé"])
+        }
+    }
+}
+
+/// Un jeu fusionné dans un autre répond aussi pour lui, dans les deux sens.
+test "merged games share their steam ids" {
+    provide { Fresh, Ready } {
+        let one = game_for_title(steam_title("Prologue", "111"), .{ ms: 0 })?
+        let two = game_for_title(steam_title("Épilogue", "222"), .{ ms: 0 })?
+        assert steam_apps(one)? == [111]
+        merge_into(one, two)?
+        for game in [one, two] {
+            let apps = steam_apps(game)?
+            apps.sort()
+            assert apps == [111, 222]
+        }
+    }
+}
+
+/// Un relevé sans temps joué dit que Steam a répondu, et ne garde personne.
+test "a reading without played time keeps no friend" {
+    provide { Fresh, Ready } {
+        let session = latest(known_history()?.asterie)?
+        add_friends(session, .{ app: 1, placed: true, friends: [friend("9", "Ada", .Together)] }, 0)?
+        assert (placed_ms(session)?, count("friend")?) == (.Some(0), 0)
+    }
+}
+
+/// Le temps sert à juger l'essai, l'identité ne quitte jamais la machine.
+test "the copy sent away keeps times but no identity" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        placed(latest(h.asterie)?, [friend("76561190000000009", "Adalovelace", .Together)])?
+        let copy = anonymous_copy()?
+        for trace in ["Adalovelace", "76561190000000009"] { assert !has_bytes(copy, trace) }
+        assert count("friend")? == 1
+        provide { sql.sqlite.OpenBytes(move copy, .{}) } {
+            assert sheet(h.asterie)?.friends == [tdj.GameFriend { name: "ami 1", sessions: 1, together_ms: MINUTE, possible_ms: 0 }]
+        }
+    }
+}

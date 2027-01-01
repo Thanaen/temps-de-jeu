@@ -1,0 +1,31 @@
+/// L'attente du fil principal sous Linux : la sonnerie et la connexion D-Bus de l'icône. `poll`
+/// est appelé directement : dans une tâche, `std.sys.Poll.wait` se réveille chaque seconde pour
+/// voir si elle est annulée.
+namespace tdj.platform
+
+/// `EFD_CLOEXEC | EFD_NONBLOCK`.
+const EVENT_FLAGS: i32 = 0x80800
+
+fn linux_bell() -> u64 needs { Linux } fails { std.sys.IoError } {
+    if !(std.os.target() is .Linux) { return 0 }
+    let event = Linux.event(0, EVENT_FLAGS) catch { std.os.Errno { code } => fail std.sys.io_of(code, "") }
+    event.to_u64()
+}
+
+/// Seul un compteur plein refuserait, et il sonne déjà.
+fn linux_ring(event: u64) needs { Linux } {
+    if std.os.target() is .Linux { let _written: Option<i64> = try Linux.write(event.to_i32(), [1, 0, 0, 0, 0, 0, 0, 0]) }
+}
+
+fn linux_wait(event: u64, icon: Option<i32>, ms: i64) needs { Linux } {
+    if !(std.os.target() is .Linux) { return }
+    // `poll` ignore un descripteur négatif.
+    let watched = [
+        std.os.PollFd { fd: event.to_i32(), events: std.os.POLLIN, revents: 0 },
+        std.os.PollFd { fd: icon ?? -1, events: std.os.POLLIN, revents: 0 },
+    ]
+    let _ready: Option<i32> = try Linux.poll(mut watched, 2, ms.to_i32())
+    // Lue, la sonnerie est servie. Muette, la lecture est refusée aussitôt.
+    let count = [0u8; 8]
+    let _read: Option<i64> = try Linux.read(event.to_i32(), mut count)
+}

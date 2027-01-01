@@ -1,0 +1,168 @@
+/// Le téléchargement d'une version et son installation (FR-038, research.md R15).
+namespace tdj.update
+
+/// Ce que Velopack relance une fois la version installée.
+@derive(Copy, Eq, Show)
+pub enum Restart {
+    /// Le suivi seul, comme à l'ouverture de session.
+    Agent
+    /// La fenêtre, qui relance le suivi.
+    Window
+}
+
+pub shareable service Updater {
+    /// Télécharge la dernière version et rend son numéro ; `None` si la liste des
+    /// paquets n'en a pas de plus récente que l'app. Bloquant.
+    fn fetch() -> Option<str> fails { tdj.net.Error }
+    /// La version déjà téléchargée, prête à installer.
+    fn waiting() -> Option<str>
+    /// Lance l'installation de `version`, déjà téléchargée. Velopack attend l'arrêt de
+    /// ce processus, 60 s au plus : il doit s'arrêter aussitôt.
+    fn apply(version: str, restart: Restart) fails { std.sys.IoError }
+}
+
+/// `installed` vaut `None` pour une copie que Velopack n'a pas posée : rien ne s'y
+/// télécharge ni ne s'y installe.
+pub layer Updater.Velopack(installed: Option<Installed>): Updater
+    needs { tdj.net.Relay, std.sys.Fs, std.sys.Process } {
+    fn fetch() -> Option<str> fails { tdj.net.Error } {
+        if installed is .Some(app) { fetch_latest(app)? } else { .None }
+    }
+
+    fn waiting() -> Option<str> {
+        if installed is .Some(app) { find_waiting(app) } else { .None }
+    }
+
+    fn apply(version: str, restart: Restart) fails { std.sys.IoError } {
+        let .Some(app) = installed else { fail std.sys.io(.Invalid, "copie non installée") }
+        launch_updater(app, version, restart)?
+    }
+}
+
+/// `releases.<canal>.json`, qu'écrit `vpk`.
+@derive(std.Json) @std.Json(rename_all: "PascalCase")
+priv struct Feed {
+    assets: Vec<Asset>
+}
+
+@derive(std.Json) @std.Json(rename_all: "PascalCase")
+priv struct Asset {
+    package_id: str
+    version: str
+    r#type: str
+    file_name: str
+    @std.Json(rename: "SHA256") sha256: str
+    size: u64
+}
+
+/// Le paquet le plus récent de cette app, s'il l'est plus que la copie. Un paquet
+/// différentiel n'est pas pris : le paquet complet suffit. L'identifiant est comparé,
+/// sinon une copie d'essai (`RELEASE_PACK_ID`) deviendrait la vraie app.
+priv fn latest(feed: Feed, app: Installed) -> Option<(str, Asset)> {
+    let best: Option<(str, Asset)> = .None
+    let above = app.version
+    for asset in feed.assets {
+        if asset.package_id != app.id || asset.r#type != "Full" { continue }
+        if Version.parse(asset.version) is .Some(version) && version.released && version > above {
+            above = version
+            best = .Some(("${version.major}.${version.minor}.${version.patch}", asset.clone()))
+        }
+    }
+    best
+}
+
+priv const PACKAGE_SUFFIX: str = "-full.nupkg"
+
+/// Le nom que `vpk` donne à un paquet, canal compris ou non selon les cas : l'app le
+/// fixe, pour retrouver la version sans ouvrir le paquet.
+priv fn package_name(app: Installed, version: str) -> str { "${app.id}-$version$PACKAGE_SUFFIX" }
+
+priv fn fetch_latest(app: Installed) -> Option<str>
+    needs { tdj.net.Relay, std.sys.Fs } fails { tdj.net.Error } {
+    let listed = tdj.net.Relay.feed(app.channel)?
+    let feed = try { std.json.decode<Feed>(listed)? } catch { err => fail .Body { detail: std.text.show(err) } }
+    let .Some((version, asset)) = latest(feed, app) else { return .None }
+    try { keep_package(app, package_name(app, version), asset)? } catch {
+        std.sys.IoError { kind, path } => fail .Write { detail: "$path : ${std.text.show(kind)}" }
+        _ => ?
+    }
+    .Some(version)
+}
+
+/// Télécharge `asset` sous le nom `name`, sauf s'il l'est déjà, et ne garde que lui.
+priv fn keep_package(app: Installed, name: str, asset: Asset)
+    needs { tdj.net.Relay, std.sys.Fs } fails { tdj.net.Error, std.sys.IoError } {
+    let package = std.path.join(app.packages, name)
+    if std.sys.Fs.exists(package)? { return }
+    std.sys.Fs.make_dir_all(app.packages)?
+    let partial = "$package.partial"
+    tdj.net.Relay.download(asset.file_name, partial)?
+    let bytes = std.sys.Fs.read(partial)?
+    if !announced(bytes, asset) {
+        std.sys.Fs.remove(partial)?
+        fail .Digest
+    }
+    if std.os.target() is .Windows { renew_updater(app, bytes) }
+    std.sys.Fs.rename(partial, package)?
+    for entry in std.sys.Fs.list(app.packages)? {
+        if entry.name != name && (entry.name.ends_with(".nupkg") || entry.name.ends_with(".partial")) {
+            // Un paquet de trop ne prend que de la place.
+            let _removed: Option<()> = try std.sys.Fs.remove(std.path.join(app.packages, entry.name))
+        }
+    }
+}
+
+priv fn announced(bytes: [u8], asset: Asset) -> bool {
+    bytes.len() == asset.size && std.enc.hex_32(std.crypto.sha256(bytes)) == asset.sha256.lower()
+}
+
+/// Chaque paquet Windows apporte l'`Update.exe` de sa version de Velopack, qui sait
+/// l'installer. S'il ne s'extrait pas, l'actuel s'en charge.
+priv fn renew_updater(app: Installed, package: [u8]) needs { std.sys.Fs } {
+    let _renewed: Option<()> = try {
+        let archive = zip.Archive.from_bytes(package)?
+        for entry in archive.entries() {
+            if entry.path.ends_with("Squirrel.exe") {
+                std.sys.Fs.write_atomic(app.updater, archive.bytes(entry.path, zip.Options {})?)?
+            }
+        }
+    }
+}
+
+priv fn find_waiting(app: Installed) -> Option<str> needs { std.sys.Fs } {
+    let listed: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(app.packages)
+    let prefix = "${app.id}-"
+    for entry in listed ?? [] {
+        let rest = entry.name.strip_prefix(prefix) ?? continue
+        let text = rest.strip_suffix(PACKAGE_SUFFIX) ?? continue
+        if Version.parse(text) is .Some(version) && version.released && version > app.version { return .Some(text.clone()) }
+    }
+    .None
+}
+
+/// Le programme de mise à jour part du dossier qui le contient : dans celui de l'app,
+/// il en empêcherait le remplacement.
+priv fn launch_updater(app: Installed, version: str, restart: Restart)
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let package = std.path.join(app.packages, package_name(app, version))
+    if !std.sys.Fs.exists(package)? { fail std.sys.io(.NotFound, package) }
+    let args: Vec<str> = [
+        "apply", "--package", package, "--waitPid", "${std.sys.Process.pid()}", "--silent"
+        "--root", app.root.clone(), "--packageDir", app.packages.clone()
+    ]
+    match restart {
+        .Agent => args.append_move(["--", "--agent"])
+        .Window => ()
+    }
+    let command = std.sys.Command { args, cwd: std.path.parent(app.updater) ?? app.root, ..std.sys.command(app.updater) }
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, detached: true, ..std.sys.SpawnOptions.piped() }
+    let child = std.sys.spawn_io(command, options)?
+    match std.sys.IoChild.detach(move child) {
+        .Ok(_) => ()
+        .Err(refused) => {
+            let std.sys.IoDetachError { child, error } = move refused
+            std.sys.IoChild.abort(move child)
+            fail error
+        }
+    }
+}

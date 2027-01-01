@@ -1,0 +1,238 @@
+/// Le socket local entre l'agent et l'interface (contracts/ipc.md, research.md R12) :
+/// un message par ligne.
+///
+/// Il est aussi le verrou d'instance unique : celui de l'agent, et celui de la fenêtre
+/// principale (`Endpoint.window`). Seul le compte courant peut s'y connecter, depuis
+/// cette machine.
+///
+/// Le transport est un tube nommé sous Windows (`ipc_windows.blood`), un socket Unix
+/// ailleurs (`ipc_unix.blood`). Ce fichier fait ce qui leur est commun : les adresses et
+/// le découpage en lignes.
+///
+/// Sous Windows, `accept` et `read_line` gardent leur fil le temps de l'attente. Un serveur
+/// ou un lecteur va donc sur un `std.sys.Thread` à lui : sur `std.tasks.PoolTasks`, autant
+/// d'attentes que de cœurs bloquent toutes les autres tâches.
+namespace tdj.platform
+
+/// Remplace l'adresse du socket : un chemin de fichier, ou `\\.\pipe\<nom>` sous Windows.
+pub const ENDPOINT_ENV: str = "TDJ_IPC_ENDPOINT"
+
+/// Longueur maximale d'une ligne, fin de ligne comprise. Un correspondant qui la dépasse ne
+/// parle pas le protocole.
+pub const MAX_LINE: u64 = 16_777_216
+
+/// La même limite pour ce qu'un serveur répond à qui s'y connecte : l'export de tout l'historique
+/// tient en une réponse.
+pub const MAX_ANSWER: u64 = 268_435_456
+
+@derive(Eq, Show)
+pub struct Endpoint { pub name: str }
+
+/// L'adresse de l'agent : `TDJ_IPC_ENDPOINT` s'il est défini, sinon celle de
+/// contracts/ipc.md. `NotFound` hors de Windows, quand il n'y a ni dossier d'exécution
+/// ni dossier de données.
+pub fn Endpoint.agent() -> Endpoint needs { std.sys.Env } fails { NotFound } {
+    if env_var(ENDPOINT_ENV) is .Some(name) { return .{ name: name.clone() } }
+    if std.os.target() is .Windows { return .{ name: pipe_name(std.sys.Env.var("USERNAME") ?? "") } }
+    let runtime: Option<str> = if std.os.target() is .Linux { env_var("XDG_RUNTIME_DIR") } else { .None }
+    .{ name: tdj.join_path(runtime ?? data_dir()?, "temps-de-jeu.sock") }
+}
+
+/// L'adresse de la fenêtre principale, à côté de celle de l'agent.
+pub fn Endpoint.window() -> Endpoint needs { std.sys.Env } fails { NotFound } {
+    let agent = Endpoint.agent()?
+    .{ name: window_name(std.path.host_flavor(), agent.name) }
+}
+
+/// `-fenetre` s'ajoute au nom, avant l'extension d'un fichier. Un tube nommé n'a pas
+/// d'extension, même avec un point dans son nom.
+fn window_name(flavor: std.path.PathFlavor, agent: str) -> str {
+    if flavor is .Posix && std.path.extension_view_in(flavor, agent) is .Some(extension) {
+        return "${agent[..agent.len() - extension.len() - 1]}-fenetre.$extension"
+    }
+    "$agent-fenetre"
+}
+
+fn pipe_name(user: str) -> str {
+    let name = r"\\.\pipe\temps-de-jeu-"
+    for c in user.chars() {
+        if is_name_char(c) { name.push_char(c) } else { name.push("_") }
+    }
+    name
+}
+
+fn is_name_char(c: std.text.Char) -> bool {
+    let code: u32 = c
+    code == '-' || code == '_' || (code >= '0' && code <= '9') || (code >= 'A' && code <= 'Z') || (code >= 'a' && code <= 'z')
+}
+
+@derive(Eq)
+pub enum BindError {
+    /// Un autre processus tient déjà ce socket.
+    AlreadyHeld
+    Io(std.sys.IoError)
+}
+
+/// Ce qu'une lecture donne.
+@derive(Eq, Show)
+pub enum Line {
+    /// Une ligne, sans sa fin de ligne.
+    Got(str)
+    /// Rien dans le délai : la connexion tient toujours.
+    Idle
+    /// L'autre côté a fermé, ou a envoyé autre chose que des lignes de texte de moins de
+    /// `MAX_LINE` octets, ou `MAX_ANSWER` d'un serveur.
+    Closed
+}
+
+/// Ce que le transport rend quand il lit : des octets ajoutés au tampon, rien dans le
+/// délai, ou la fin.
+@derive(Copy, Eq, Show)
+enum Read { Some, Idle, Closed }
+
+/// Le socket lié.
+pub linear struct Server {
+    /// Sous Windows.
+    priv pipe: PipeListener = PipeListener {}
+    /// Ailleurs.
+    priv socket: Option<SocketListener> = .None
+}
+
+/// Une connexion, côté agent ou côté interface.
+pub linear struct Connection {
+    priv stream: Stream
+    priv inbox: Inbox = Inbox {}
+}
+
+linear enum Stream { Pipe(Pipe), Socket(std.os.Fd) }
+
+/// Se lie au socket. `AlreadyHeld` si un autre processus tient la place et répond.
+pub fn Server.bind(e: Endpoint) -> Server needs { Ipc } fails { BindError } {
+    if std.os.target() is .Windows { return .{ pipe: PipeListener.bind(e.name)? } }
+    .{ socket: .Some(SocketListener.bind(e.name)?) }
+}
+
+/// La prochaine connexion, ou `None` si le délai passe. Un échec revient aussitôt, et peut durer
+/// (plus de descripteur libre) : à l'appelant d'attendre avant de réessayer.
+pub fn Server.accept(mut s: Server, timeout_ms: u64) -> Option<Connection> needs { Link } fails { std.sys.IoError } {
+    if std.os.target() is .Windows {
+        let .Some(pipe) = s.pipe.accept(timeout_ms)? else { return .None }
+        return .Some(Connection { stream: .Pipe(pipe) })
+    }
+    if s.socket is .Some(listener) {
+        let .Some(fd) = listener.accept(timeout_ms)? else { return .None }
+        return .Some(Connection { stream: .Socket(move fd) })
+    }
+    .None
+}
+
+/// Rend la place : un autre processus peut se lier.
+pub fn Server.close(move s: Server) needs { Link } {
+    let Server { pipe, socket } = move s
+    pipe.close()
+    if move socket is .Some(listener) { SocketListener.close(move listener) }
+}
+
+pub fn connect(e: Endpoint) -> Connection needs { Ipc } fails { std.sys.IoError } {
+    .{
+        stream: if std.os.target() is .Windows { .Pipe(Pipe.connect(e.name)?) } else { .Socket(socket_connect(e.name)?) }
+        inbox: Inbox { limit: MAX_ANSWER }
+    }
+}
+
+/// Envoie `line`, sa fin de ligne en plus si elle n'y est pas (`tdj.encode` la met).
+pub fn Connection.send(mut c: Connection, line: str) needs { Link } fails { std.sys.IoError } { c.stream.write(line)? }
+
+/// De quoi envoyer sur une connexion depuis un autre fil que celui qui la lit. La
+/// connexion se ferme quand elle et son `Sender` le sont.
+pub linear struct Sender { priv stream: Stream }
+
+/// Un seul par connexion, et plus de `Connection.send` ensuite : deux envois simultanés
+/// mélangeraient leurs lignes.
+pub fn Connection.sender(c: Connection) -> Sender needs { Link } fails { std.sys.IoError } {
+    match c.stream {
+        .Pipe(pipe) => .{ stream: .Pipe(pipe.duplicate()?) }
+        .Socket(fd) => .{ stream: .Socket(socket_duplicate(fd)?) }
+    }
+}
+
+pub fn Sender.send(mut s: Sender, line: str) needs { Link } fails { std.sys.IoError } { s.stream.write(line)? }
+
+pub fn Sender.close(move s: Sender) needs { Link } {
+    let Sender { stream } = move s
+    Stream.close(move stream)
+}
+
+fn Stream.write(s: Stream, line: str) needs { Link } fails { std.sys.IoError } {
+    s.write_bytes(line)?
+    if !line.ends_with("\n") { s.write_bytes("\n")? }
+}
+
+fn Stream.write_bytes(s: Stream, bytes: [u8]) needs { Link } fails { std.sys.IoError } {
+    match s {
+        .Pipe(pipe) => pipe.write(bytes)?
+        .Socket(fd) => socket_write(fd, bytes)?
+    }
+}
+
+fn Stream.close(move s: Stream) needs { Link } {
+    match move s {
+        .Pipe(pipe) => pipe.close()
+        .Socket(fd) => socket_close(move fd)
+    }
+}
+
+pub fn Connection.read_line(mut c: Connection, timeout_ms: u64) -> Line needs { Link } {
+    let deadline = std.sys.Clock.now() + timeout_ms * 1_000_000
+    loop {
+        match c.inbox.next() {
+            .Idle => ()
+            line => return line
+        }
+        let left_ms = (deadline.saturating_sub(std.sys.Clock.now()) + 999_999) / 1_000_000
+        let read = match c.stream {
+            .Pipe(pipe) => pipe.read(mut c.inbox.pending, left_ms)
+            .Socket(fd) => socket_read(fd, mut c.inbox.pending, left_ms)
+        }
+        match read {
+            .Some => ()
+            .Idle => return .Idle
+            .Closed => return .Closed
+        }
+    }
+}
+
+pub fn Connection.close(move c: Connection) needs { Link } {
+    let Connection { stream, inbox: _ } = move c
+    Stream.close(move stream)
+}
+
+/// Les octets reçus, découpés en lignes.
+struct Inbox {
+    limit: u64 = MAX_LINE
+    pending: Vec<u8> = []
+    /// Début de la ligne en cours dans `pending`.
+    start: u64 = 0
+    /// Jusqu'où la fin de ligne a été cherchée : une longue réponse arrivée en morceaux
+    /// n'est parcourue qu'une fois.
+    scanned: u64 = 0
+}
+
+/// La prochaine ligne complète, `Idle` s'il manque sa fin.
+fn Inbox.next(mut i: Inbox) -> Line {
+    let end = i.scanned
+    while end < i.pending.len() && i.pending[end] != '\n' { end += 1 }
+    if end - i.start >= i.limit { return .Closed }
+    if end == i.pending.len() {
+        i.pending.consume(i.start)
+        i.start = 0
+        i.scanned = i.pending.len()
+        return .Idle
+    }
+    let line: Option<str> = try std.text.from_utf8_slice(i.pending[i.start..end])
+    i.start = end + 1
+    i.scanned = i.start
+    // Tout est lu : la mémoire d'un long export est rendue.
+    if i.start == i.pending.len() { i = Inbox { limit: i.limit } }
+    if line is .Some(text) { .Got(text.clone()) } else { .Closed }
+}

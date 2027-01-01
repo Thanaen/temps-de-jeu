@@ -1,0 +1,223 @@
+/// Les Réglages.
+namespace tdj.ui.logic
+
+pub fn Texts.settings_internet(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Accès à Internet"
+        .En => "Internet access"
+    }
+}
+
+pub fn Texts.settings_internet_use(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Sert à récupérer les jaquettes et les noms officiels, sans les redemander une fois reçus, et à trouver et télécharger les mises à jour. Accès coupé, suivi et statistiques fonctionnent comme avant\u{a0}; les jaquettes et noms déjà reçus restent, les nouveaux jeux n’en reçoivent pas et aucune mise à jour n’est signalée."
+        .En => "Used to fetch covers and official names, without asking for them again once received, and to find and download updates. With access off, tracking and statistics work as before; covers and names already received are kept, new games don’t get any, and no update is shown."
+    }
+}
+
+/// FR-034 : ce que voient les services interrogés.
+pub fn Texts.settings_internet_privacy(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Aucune requête ne contient de temps de jeu ni d’identifiant personnel\u{a0}; les demandes de jaquettes et de noms ne contiennent que de quoi identifier le jeu. Toutes passent par le relais de Temps de Jeu\u{a0}: Steam et GOG ne voient pas l’adresse IP de cet ordinateur. GitHub la voit seulement quand une mise à jour se télécharge, sans rien savoir des jeux. Le relais voit cette adresse et le jeu demandé, sans rien en garder\u{a0}; son hébergeur garde les deux au plus un jour dans ses journaux techniques."
+        .En => "No request contains play time or any personal identifier; requests for covers and names contain only what identifies the game. All requests go through the Temps de Jeu relay, so Steam and GOG never see this computer’s IP address. GitHub sees it only when an update is downloaded, and learns nothing about games. The relay sees that address and the requested game but keeps nothing; its host keeps both in its technical logs for at most a day."
+    }
+}
+
+pub fn Texts.settings_internet_still_on(t: Texts) -> str {
+    match t.lang {
+        .Fr => "L’accès à Internet est resté actif\u{a0}: le changement n’a pas pu être enregistré."
+        .En => "Internet access is still on: the change couldn’t be saved."
+    }
+}
+
+pub fn Texts.settings_internet_still_off(t: Texts) -> str {
+    match t.lang {
+        .Fr => "L’accès à Internet est resté coupé\u{a0}: le changement n’a pas pu être enregistré."
+        .En => "Internet access is still off: the change couldn’t be saved."
+    }
+}
+
+pub fn Texts.settings_export(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Exporter l’historique"
+        .En => "Export history"
+    }
+}
+
+pub fn Texts.settings_export_use(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Toutes les sessions (jeu, début, fin, temps de jeu, jeu ouvert) et les temps d’avant le suivi."
+        .En => "All sessions (game, start, end, play time, game open) and time from before tracking."
+    }
+}
+
+pub fn Texts.settings_export_nothing(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Rien à exporter pour l’instant."
+        .En => "Nothing to export yet."
+    }
+}
+
+pub fn Texts.settings_export_csv_aria(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Exporter l’historique en CSV"
+        .En => "Export history as CSV"
+    }
+}
+
+pub fn Texts.settings_export_json_aria(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Exporter l’historique en JSON"
+        .En => "Export history as JSON"
+    }
+}
+
+/// Le bouton du sélecteur de dossier du système.
+pub fn Texts.settings_export_pick(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Exporter ici"
+        .En => "Export here"
+    }
+}
+
+pub fn Texts.settings_export_done_json(t: Texts, folder: str, file: str) -> str {
+    match t.lang {
+        .Fr => "Historique exporté dans ${folder}\u{a0}: ${file}."
+        .En => "History exported to $folder: ${file}."
+    }
+}
+
+pub fn Texts.settings_export_done_csv(t: Texts, folder: str, count: u64) -> str {
+    match t.lang {
+        .Fr => "Historique exporté dans ${folder}\u{a0}: ${count}\u{a0}fichiers CSV."
+        .En => "History exported to $folder: $count CSV files."
+    }
+}
+
+pub fn Texts.settings_export_failed(t: Texts, folder: str) -> str {
+    match t.lang {
+        .Fr => "L’historique n’a pas pu être écrit dans ${folder}\u{a0}: rien n’a été exporté."
+        .En => "The history couldn’t be written to $folder: nothing was exported."
+    }
+}
+
+pub fn Texts.settings_export_unreadable(t: Texts) -> str {
+    match t.lang {
+        .Fr => "L’historique n’a pas pu être lu\u{a0}: rien n’a été exporté."
+        .En => "The history couldn’t be read: nothing was exported."
+    }
+}
+
+pub fn Texts.settings_export_no_picker(t: Texts) -> str {
+    match t.lang {
+        .Fr => "La fenêtre de choix du dossier n’a pas pu s’ouvrir\u{a0}: rien n’a été exporté."
+        .En => "The folder picker couldn’t open: nothing was exported."
+    }
+}
+
+pub fn Texts.settings_wipe(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Effacer toutes les données"
+        .En => "Erase all data"
+    }
+}
+
+pub fn Texts.settings_wipe_what(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Jeux et historique, temps d’avant le suivi, corrections, programmes non reconnus et écartés."
+        .En => "Games and history, time from before tracking, corrections, unrecognized and dismissed programs."
+    }
+}
+
+pub fn Texts.settings_wipe_kept(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Les réglages sont conservés."
+        .En => "Settings are kept."
+    }
+}
+
+pub fn Texts.settings_wipe_nothing(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Rien à effacer pour l’instant."
+        .En => "Nothing to erase yet."
+    }
+}
+
+pub fn Texts.settings_wipe_button(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Tout effacer…"
+        .En => "Erase all…"
+    }
+}
+
+/// La seule fenêtre de confirmation de l'app (FR-026).
+pub fn Texts.wipe_title(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Effacer toutes les données\u{a0}?"
+        .En => "Erase all data?"
+    }
+}
+
+pub fn Texts.wipe_what(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Seront effacés\u{a0}: tous les jeux avec leur historique (temps d’avant le suivi compris) et leurs corrections, les programmes non reconnus et la liste des programmes écartés."
+        .En => "This erases every game with its history (including time from before tracking) and its corrections, plus unrecognized programs and the list of dismissed programs."
+    }
+}
+
+pub fn Texts.wipe_kept(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Les réglages sont conservés. Le suivi continue\u{a0}; la session d’un jeu en cours repart de zéro."
+        .En => "Settings are kept. Tracking continues; a running game’s session restarts from zero."
+    }
+}
+
+pub fn Texts.wipe_final(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Cet effacement est définitif."
+        .En => "This can’t be undone."
+    }
+}
+
+pub fn Texts.wipe_cancel(t: Texts) -> str { match t.lang { .Fr => "Annuler", .En => "Cancel" } }
+pub fn Texts.wipe_confirm(t: Texts) -> str { match t.lang { .Fr => "Tout effacer", .En => "Erase all" } }
+
+pub fn Texts.wipe_done(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Toutes les données ont été effacées."
+        .En => "All data has been erased."
+    }
+}
+
+pub fn Texts.wipe_refused(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Rien n’a été effacé\u{a0}: la demande n’a pas pu être enregistrée."
+        .En => "Nothing was erased: the request couldn’t be saved."
+    }
+}
+
+pub fn Texts.settings_dismissed(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Les programmes marqués «\u{a0}Ce n’est pas un jeu\u{a0}»."
+        .En => "Programs marked “Not a game”."
+    }
+}
+
+pub fn Texts.settings_dismissed_none(t: Texts) -> str { match t.lang { .Fr => "Aucun", .En => "None" } }
+
+/// `count` : le texte du lien, `dismissed_programs`.
+pub fn Texts.settings_dismissed_aria(t: Texts, count: str) -> str {
+    match t.lang {
+        .Fr => "Programmes écartés\u{a0}: $count"
+        .En => "Dismissed programs: $count"
+    }
+}
+
+pub fn Texts.dismissed_programs(t: Texts, n: u64) -> str {
+    match (t.lang, t.plural(n)) {
+        (.Fr, .One) => "${t.number(n)}\u{a0}programme"
+        (.Fr, .Other) => "${t.number(n)}\u{a0}programmes"
+        (.En, .One) => "${t.number(n)}\u{a0}program"
+        (.En, .Other) => "${t.number(n)}\u{a0}programs"
+    }
+}

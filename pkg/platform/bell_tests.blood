@@ -1,0 +1,51 @@
+namespace tdj.platform
+
+test "a wait ends at its delay or as soon as another thread rings" {
+    provide { Native, std.sys.Threads.Live } {
+        let bell = Bell.new()?
+        let start = tdj.mono_ms()
+        bell.wait(.None, 50)
+        assert tdj.mono_ms() - start >= 40
+
+        // Sonnée avant l'attente, elle ne se perd pas.
+        bell.ring()
+        start = tdj.mono_ms()
+        bell.wait(.None, 5_000)
+        assert tdj.mono_ms() - start < 1_000
+
+        let ringing = match std.sys.Thread.spawn(bell, { move bell => bell.ring() }) {
+            .Ok(thread) => move thread
+            .Err(refused) => fail refused.error
+        }
+        bell.wait(.None, 5_000)
+        assert tdj.mono_ms() - start < 2_000
+        ringing.join()
+
+        // Servie une fois, elle ne sonne plus.
+        start = tdj.mono_ms()
+        bell.wait(.None, 50)
+        assert tdj.mono_ms() - start >= 40
+    }
+}
+
+/// Un réveil par seconde tant que dure l'attente, et l'agent au repos coûterait quatre fois plus.
+@target(os: "linux")
+test "a wait inside a task does not wake on its own" {
+    provide { Native } {
+        let bell = Bell.new()?
+        provide { std.tasks.PoolTasks } { scope {
+            let before = voluntary_switches()?
+            bell.wait(.None, 2_500)
+            assert voluntary_switches()? - before < 3
+        } }
+    }
+}
+
+/// Les fois où le fil principal a rendu la main pour attendre.
+priv fn voluntary_switches() -> i64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let status = std.sys.Fs.read_text("/proc/thread-self/status")?
+    for line in status.lines() {
+        if (try line.strip_prefix("voluntary_ctxt_switches:")) is .Ok(count) { return count.trim().parse_i64() ?? 0 }
+    }
+    0
+}

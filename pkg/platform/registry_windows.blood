@@ -1,0 +1,50 @@
+/// Les valeurs du registre que l'app lit et écrit, sous `HKEY_CURRENT_USER`.
+namespace tdj.platform
+
+const CURRENT_USER: u64 = 0xFFFF_FFFF_8000_0001
+const RRF_RT_REG_SZ: u32 = 0x2
+const RRF_RT_ANY: u32 = 0xFFFF
+const REG_SZ: u32 = 1
+const ERROR_MORE_DATA: i32 = 234
+
+/// Les octets d'une valeur, `None` si elle manque ou ne se lit pas.
+fn registry_bytes(key: str, name: str, kinds: u32 = RRF_RT_ANY) -> Option<Vec<u8>> needs { Win32 } {
+    if !(std.os.target() is .Windows) { return .None }
+    let bytes: Vec<u8> = Vec.filled(512, 0)
+    loop {
+        let size = bytes.len().to_u32()
+        match Win32.registry_get(CURRENT_USER, wide(key), wide(name), kinds, 0, mut bytes, mut size) {
+            0 => {
+                bytes.truncate(size.to_u64())
+                return .Some(bytes)
+            }
+            ERROR_MORE_DATA => bytes = Vec.filled(size.to_u64(), 0)
+            _ => return .None
+        }
+    }
+}
+
+fn registry_text(key: str, name: str) -> Option<str> needs { Win32 } {
+    let bytes = registry_bytes(key, name, RRF_RT_REG_SZ)?
+    .Some(narrow([std.bytes.load_u16_le(bytes, i * 2) for i in 0..bytes.len() / 2]))
+}
+
+fn registry_number(key: str, name: str) -> Option<u32> needs { Win32 } {
+    let bytes = registry_bytes(key, name)?
+    if bytes.len() == 4 { .Some(std.bytes.load_u32_le(bytes, 0)) } else { .None }
+}
+
+/// Crée la clé si elle manque.
+fn registry_write(key: str, name: str, text: str) needs { Win32 } fails { std.sys.IoError } {
+    let bytes: Vec<u8> = []
+    for unit in wide(text) { bytes.push_u16_le(unit) }
+    check_registry(Win32.registry_set(CURRENT_USER, wide(key), wide(name), REG_SZ, bytes, bytes.len().to_u32()), key)?
+}
+
+fn registry_remove(key: str, name: str) needs { Win32 } fails { std.sys.IoError } {
+    check_registry(Win32.registry_delete(CURRENT_USER, wide(key), wide(name)), key)?
+}
+
+fn check_registry(status: i32, key: str) fails { std.sys.IoError } {
+    if status != 0 { fail windows_error_of(status.to_u32(), "HKCU\\$key") }
+}

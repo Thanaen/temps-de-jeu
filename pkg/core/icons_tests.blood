@@ -1,0 +1,219 @@
+/// Les fichiers d'icône livrés dans `assets/icons` sont ceux que donne le logo
+/// (`logo.blood`). Après un changement du logo, les réécrire :
+/// `TDJ_ECRIRE_ICONES=1 blood test pkg/core`.
+namespace tdj
+
+priv enum IconFile {
+    Png(Render)
+    /// Windows : une image par taille, la ressource 1 de l'exécutable.
+    Ico(Vec<Render>)
+    /// macOS : chaque image avec son type (`icp4` 16 pt, `ic11` 16 pt @2x…).
+    Icns(Vec<(str, Render)>)
+    Svg
+}
+
+/// Tailles de l'icône Windows : petites icônes et barre des tâches de 100 à 250 %, grandes
+/// icônes de l'Explorateur.
+priv const ICO_SIZES: Vec<u32> = [16, 20, 24, 32, 40, 48, 64, 256]
+/// Tailles du thème `hicolor` sous Linux.
+priv const HICOLOR_SIZES: Vec<u32> = [16, 22, 24, 32, 48, 64, 128, 256]
+
+priv fn mac(points: u32, pixels: u32) -> Render { .{ points, pixels, grid: .MacOs } }
+
+/// Chaque fichier livré, par son chemin sous `assets/icons`.
+priv fn delivered_icons() -> Vec<(str, IconFile)> {
+    let files: Vec<(str, IconFile)> = [
+        ("windows/temps-de-jeu.ico", .Ico([Render.full(size) for size in ICO_SIZES]))
+        ("macos/temps-de-jeu.icns", .Icns([
+            ("icp4", mac(16, 16))
+            ("ic11", mac(16, 32))
+            ("icp5", mac(32, 32))
+            ("ic12", mac(32, 64))
+            ("ic07", mac(128, 128))
+            ("ic13", mac(128, 256))
+            ("ic08", mac(256, 256))
+            ("ic14", mac(256, 512))
+            ("ic09", mac(512, 512))
+            ("ic10", mac(512, 1024))
+        ]))
+        ("linux/hicolor/scalable/apps/temps-de-jeu.svg", .Svg)
+    ]
+    for size in HICOLOR_SIZES {
+        files.push(("linux/hicolor/${size}x$size/apps/temps-de-jeu.png", .Png(Render.full(size))))
+    }
+    files
+}
+
+priv fn png(render: Render) -> Vec<u8> fails { image.Error } {
+    image.png_encode(.{ w: render.pixels, h: render.pixels, pixels: render.rgba() })?
+}
+
+priv fn encode_icon(file: IconFile) -> Vec<u8> fails { image.Error } {
+    match file {
+        .Png(render) => png(render)?
+        .Ico(renders) => ico(renders)?
+        .Icns(renders) => icns(renders)?
+        .Svg => std.bytes.of_str(svg())
+    }
+}
+
+/// Le logo en SVG, pour les tailles libres (icône `scalable` sous Linux) : le dessin de 256
+/// pixels.
+priv fn svg() -> str {
+    let s = Render.full(256).shape()
+    let c = svg_number(s.side / 2.0)
+    let accent = svg_color(ACCENT)
+    let out = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">"#
+    push_svg_square(mut out, s, 0.0)
+    out.push(" fill=\"${svg_color(TILE)}\"/>")
+    if s.edge is .Some(edge) {
+        push_svg_square(mut out, s, edge / 2.0)
+        out.push(" fill=\"none\" stroke=\"${svg_color(EDGE)}\" stroke-width=\"${svg_number(edge)}\"/>")
+    }
+    out.push("<circle cx=\"$c\" cy=\"$c\" r=\"${svg_number(s.ring_radius)}\" fill=\"none\"")
+    out.push(" stroke=\"${svg_color(INK)}\" stroke-width=\"${svg_number(s.stroke)}\"/>")
+    let from = toward_two_o_clock(s.center(), s.hand.start)
+    let to = toward_two_o_clock(s.center(), s.hand.length)
+    out.push("<line x1=\"${two_decimals(from.x)}\" y1=\"${two_decimals(from.y)}\"")
+    out.push(" x2=\"${two_decimals(to.x)}\" y2=\"${two_decimals(to.y)}\" stroke=\"$accent\"")
+    out.push(" stroke-width=\"${svg_number(s.hand.width)}\" stroke-linecap=\"round\"/>")
+    if s.hand.hub is .Some(hub) {
+        out.push("<circle cx=\"$c\" cy=\"$c\" r=\"${two_decimals(hub)}\" fill=\"$accent\"/>")
+    }
+    out.push("</svg>\n")
+    out
+}
+
+/// Le début d'un `<rect>` qui suit la tuile, `inset` pixels à l'intérieur de son bord.
+priv fn push_svg_square(mut out: str, s: LogoShape, inset: f32) {
+    let at = svg_number(s.tile_inset + inset)
+    let side = svg_number(s.side - 2.0 * (s.tile_inset + inset))
+    out.push("<rect x=\"$at\" y=\"$at\" width=\"$side\" height=\"$side\" rx=\"${svg_number(s.tile_radius - inset)}\"")
+}
+
+priv fn svg_number(x: f32) -> str {
+    let out = ""
+    out.push_f64_shortest_compact(x.to_f64())
+    out
+}
+
+priv fn two_decimals(x: f32) -> str { std.text.fmt_f32_fixed(x, 2) }
+
+priv fn svg_color(color: [u8; 4]) -> str {
+    let out = "#"
+    for c in 0..3 { out.push_hex_u64_upper(color[c].to_u64(), 2) }
+    out
+}
+
+/// `count` octets de `value`, du plus faible au plus fort.
+priv fn push_le(mut out: Vec<u8>, value: u64, count: u64) {
+    for i in 0..count { out.push((value >> (i * 8)).to_u8()) }
+}
+
+priv fn push_be32(mut out: Vec<u8>, value: u64) {
+    for i in 0..4 { out.push((value >> (24 - i * 8)).to_u8()) }
+}
+
+/// En-tête, répertoire, puis une image PNG par taille (Windows Vista et après). Une taille
+/// de 256 s'écrit 0.
+priv fn ico(renders: [Render]) -> Vec<u8> fails { image.Error } {
+    let out: Vec<u8> = []
+    push_le(mut out, 0, 2)
+    push_le(mut out, 1, 2)
+    push_le(mut out, renders.len(), 2)
+    let images: Vec<u8> = []
+    for render in renders {
+        let png = png(render)?
+        for _ in 0..2 { push_le(mut out, render.pixels.to_u64(), 1) }
+        push_le(mut out, 0, 2)
+        push_le(mut out, 1, 2)
+        push_le(mut out, 32, 2)
+        push_le(mut out, png.len(), 4)
+        push_le(mut out, 6 + 16 * renders.len() + images.len(), 4)
+        images.append_move(move png)
+    }
+    out.append_move(move images)
+    out
+}
+
+/// `icns`, longueur totale, puis chaque image : type, longueur, PNG.
+priv fn icns(renders: [(str, Render)]) -> Vec<u8> fails { image.Error } {
+    let body: Vec<u8> = []
+    for (kind, render) in renders {
+        let png = png(render)?
+        body.push_bytes(kind)
+        push_be32(mut body, png.len() + 8)
+        body.append_move(move png)
+    }
+    let out: Vec<u8> = []
+    out.push_bytes("icns")
+    push_be32(mut out, body.len() + 8)
+    out.append_move(move body)
+    out
+}
+
+/// Ce que montre un fichier, sans dépendre de l'encodeur PNG.
+@derive(Eq)
+priv enum Part {
+    /// Champs d'en-tête, hors longueurs et décalages.
+    Header(Vec<u8>)
+    Picture { w: u32, h: u32, rgba: Vec<u8> }
+    /// Texte (SVG), aux fins de ligne près.
+    Text(str)
+}
+
+priv fn picture_part(bytes: [u8]) -> Part fails { image.Error } {
+    let decoded = image.decode(bytes, image.Caps.default())?
+    .Picture { w: decoded.w, h: decoded.h, rgba: decoded.pixels }
+}
+
+priv fn icon_parts(bytes: [u8]) -> Vec<Part> fails { image.Error, std.Malformed } {
+    let parts: Vec<Part> = []
+    if bytes.starts_with(b"icns") {
+        if be32(bytes, 4) != bytes.len() { fail std.Malformed { at: 4 } }
+        let from: u64 = 8
+        while from < bytes.len() {
+            let size = be32(bytes, from + 4)
+            parts.push(.Header(bytes[from..from + 4].to_vec()))
+            parts.push(picture_part(bytes[from + 8..from + size])?)
+            from += size
+        }
+    } else if bytes.starts_with(b"\x00\x00\x01\x00") {
+        parts.push(.Header(bytes[0..6].to_vec()))
+        for i in 0..bytes[4].to_u64() {
+            let entry = 6 + 16 * i
+            let at = le32(bytes, entry + 12)
+            parts.push(.Header(bytes[entry..entry + 8].to_vec()))
+            parts.push(picture_part(bytes[at..at + le32(bytes, entry + 8)])?)
+        }
+    } else if bytes.starts_with(b"\x89PNG") {
+        parts.push(picture_part(bytes)?)
+    } else {
+        parts.push(.Text(std.text.from_utf8_slice(bytes)?.replace("\r\n", "\n")))
+    }
+    parts
+}
+
+priv fn le32(bytes: [u8], at: u64) -> u64 {
+    let value: u64 = 0
+    for i in 0..4 { value = value << 8 | bytes[at + 3 - i].to_u64() }
+    value
+}
+
+priv fn be32(bytes: [u8], at: u64) -> u64 {
+    let value: u64 = 0
+    for i in 0..4 { value = value << 8 | bytes[at + i].to_u64() }
+    value
+}
+
+test "the delivered icons are the logo" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let rewrite = std.sys.Env.var("TDJ_ECRIRE_ICONES") is .Some(_)
+        for (name, file) in delivered_icons() {
+            let path = "assets/icons/$name"
+            let expected = encode_icon(file)?
+            if rewrite { std.sys.Fs.write(path, expected)? }
+            assert icon_parts(std.sys.Fs.read(path)?)? == icon_parts(expected)?
+        }
+    }
+}

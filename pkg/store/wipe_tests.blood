@@ -1,0 +1,69 @@
+namespace tdj.store
+
+test "nothing but settings and app state survives" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        // Un programme écarté, un non reconnu, un temps d'avant le suivi, une jaquette, un ami,
+        // une session ouverte et un jeu en attente d'effacement.
+        let _ = find_or_create_program("blender.exe", "Blender", .None)?
+        let _ = sql"INSERT INTO program (identity, display_name, state) VALUES ('outil', 'Outil', 'dismissed')".exec()?
+        let _ = sql"INSERT INTO prior_time (game_id, launcher, total_ms, imported_at) VALUES (${h.asterie.id}, 'steam', ${40 * HOUR}, 0)".exec()?
+        let _ = set_metadata(h.asterie, .{ official_name: .Some("Astérie"), cover: .Some(.{ file: "1-0.jpg", tint: .None }) }, .{ ms: 0 })?
+        let session = sheet(h.asterie)?.sessions[0].id
+        add_friends(session, .{ app: 1, placed: true, friends: [.{ external_id: "9", name: "Ada", tie: .Together }] }, MINUTE)?
+        let _ = sql"UPDATE game SET purge_after = ${SATURDAY + HOUR} WHERE id = ${h.prototype.id}".exec()?
+        let _ = sql"UPDATE session SET is_open = 1 WHERE id = (SELECT MAX(id) FROM session)".exec()?
+        set_internet_access(false)?
+        set_app_state("prior_time_pending", "steam")?
+        assert has_data()?
+
+        wipe_all(.{ ms: SATURDAY })?
+        scrub()?
+
+        let tables = sql.column<str>(sql"SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")?
+        assert tables.len() == 10
+        assert [t.clone() for t in tables if count(t)? > 0] == ["setting", "app_state"]
+        assert !internet_access()?
+        // FR-032 : pas d'import après l'effacement, même en attente.
+        assert prior_time_to_read()? == .None
+        assert !has_data()?
+        assert next_purge_at()? == .None
+    }
+}
+
+/// « Il ne reste sur la machine aucune donnée » (US 7, scénario 3) : ni dans la base, même ce
+/// qui avait été renommé ou effacé avant, ni dans son journal.
+test "erased names are gone from the files" {
+    provide { Machine } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let names = ["Orbite basse", "c:/secret/ancien.exe", "Astérie"]
+        provide { sql.sqlite.Open(tdj.join_path(dir.path(), "t.db"), options()), Ready } {
+            let h = known_history()?
+            let _ = sql"UPDATE game SET detected_name = 'Nom remplace' WHERE id = ${h.orbite.id}".exec()?
+            let _ = find_or_create_program("c:/secret/ancien.exe", "Ancien", .None)?
+            let _ = sql"DELETE FROM program WHERE identity = 'c:/secret/ancien.exe'".exec()?
+            assert names_in_files(dir.path(), names)?.contains("t.db-wal : Astérie")
+            wipe_all(.{ ms: 0 })?
+            scrub()?
+            assert names_in_files(dir.path(), names)?.is_empty()
+        }
+        assert names_in_files(dir.path(), names)?.is_empty()
+    }
+}
+
+/// Ceux des `names` que les fichiers du dossier contiennent encore.
+priv fn names_in_files(dir: str, names: [str]) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found: Vec<str> = []
+    for entry in std.sys.Fs.list(dir)? {
+        let bytes = std.sys.Fs.read(tdj.join_path(dir, entry.name))?
+        for name in names {
+            if has_bytes(bytes, name) { found.push("${entry.name} : $name") }
+        }
+    }
+    found
+}
+
+test "a new base has nothing to erase" {
+    provide { Fresh, Ready } { assert !has_data()? }
+}

@@ -1,0 +1,125 @@
+/// Infobulle (design-system.md, section 4) : sous l'élément à 4 px, à 8 px au moins des
+/// bords de la fenêtre, donc sans recouvrir ni le contrôle survolé ni le texte voisin. Elle
+/// apparaît et disparaît d'un coup.
+namespace tdj.ui.kit
+
+@derive(Copy, Eq, Show)
+pub enum TipPlace {
+    /// Sous l'élément, bord gauche sur bord gauche.
+    Start
+    /// Sous l'élément, bord droit sur bord droit : un contrôle collé à la marge.
+    End
+    /// À côté du menu qui contient l'élément, à la hauteur de celui-ci, pour ne pas cacher
+    /// les entrées suivantes.
+    Beside
+}
+
+@derive(Eq)
+pub struct Tip {
+    owner: ui.Id
+    anchor: ui.Rect
+    text: str
+    place: TipPlace
+}
+
+enum TipState {
+    Hidden
+    Waiting(Tip)
+    Shown(Tip)
+}
+
+/// L'infobulle de la fenêtre : une seule à la fois.
+struct Tips {
+    state: TipState = .Hidden
+    /// Distingue l'attente en cours d'une attente abandonnée, dont le délai court encore.
+    turn: u64 = 0
+}
+
+const TIP_GAP: f32 = 4.0
+const TIP_BESIDE_GAP: f32 = 8.0
+const TIP_MARGIN: f32 = 8.0
+const TIP_MAX_WIDTH: f32 = 360.0
+/// Le texte est posé à 8 px de la bordure de 1 px.
+const TIP_PAD: ui.Insets = ui.Insets { left: 9.0, top: 5.0, right: 9.0, bottom: 5.0 }
+
+/// Rend le numéro d'une attente qui commence. Une infobulle déjà ouverte change de texte sur
+/// place, sans délai.
+fn Tips.follow(mut t: Tips, tip: Option<Tip>) -> Option<u64> {
+    let .Some(next) = tip else { t.state = .Hidden; return .None }
+    if t.owner() == .Some(next.owner) {
+        t.state = if t.state is .Shown(_) { .Shown(next.clone()) } else { .Waiting(next.clone()) }
+        return .None
+    }
+    t.turn += 1
+    t.state = .Waiting(next.clone())
+    .Some(t.turn)
+}
+
+fn Tips.due(mut t: Tips, turn: u64) {
+    if turn == t.turn && t.state is .Waiting(tip) { t.state = .Shown(tip.clone()) }
+}
+
+fn Tips.owner(t: Tips) -> Option<ui.Id> {
+    match t.state {
+        .Hidden => .None
+        .Waiting(tip) | .Shown(tip) => .Some(tip.owner)
+    }
+}
+
+/// Donne une infobulle à l'élément qui vient d'être fermé, qu'il se clique ou non.
+pub fn tip<Msg>(mut v: ui.View<Msg>, text: str, place: TipPlace = .Start) {
+    note(mut v, match place { .Start => .TipStart, .End => .TipEnd, .Beside => .TipBeside }, text)
+}
+
+/// Une infobulle qui ne s'ouvre que si l'élément est plus étroit que `width`, la largeur de
+/// son texte entier.
+fn tip_when_cut<Msg>(mut v: ui.View<Msg>, text: str, place: TipPlace, width: f32) {
+    note(mut v, if place is .Beside { .TipBeside } else { .TipStart }, text, width)
+}
+
+fn draw_tip<Msg>(mut v: ui.View<Msg>, k: Kit) {
+    let .Shown(tip) = k.tips.state else { return }
+    let words = font(tdj.ui.theme.TYPE_SMALL)
+    let frame = TIP_PAD.left + TIP_PAD.right
+    let natural = v.measure_text(tip.text, words) + 1.0
+    let width = std.num.min(natural + frame, TIP_MAX_WIDTH)
+    let lines = std.f32.ceil(natural / (width - frame))
+    let height = lines * words.line_height + TIP_PAD.top + TIP_PAD.bottom
+    let window = ui.Size { w: v.width(), h: v.height() }
+    let (x, y) = tip_origin(tip.anchor, tip.place, ui.Size { w: width, h: height }, window)
+    floating(mut v, "tip", x, y) { mut v =>
+        let panel = v.style(panel_style(k.colors, tdj.ui.theme.RADIUS_MD, TIP_PAD))
+        v.col("panel", ui.Box { w: .Fixed(width), style: panel }) { mut v =>
+            v.decorative()
+            text(mut v, "text", tip.text, words, k.colors.text_primary)
+        }
+    }
+}
+
+fn tip_origin(anchor: ui.Rect, place: TipPlace, size: ui.Size, window: ui.Size) -> (f32, f32) {
+    let x = match place {
+        .Start => held(anchor.x, window.w - TIP_MARGIN - size.w)
+        .End => held(anchor.x + anchor.w - size.w, window.w - TIP_MARGIN - size.w)
+        .Beside => beside_left(anchor.x - MENU_FRAME, anchor.w + 2.0 * MENU_FRAME, size.w, window.w)
+    }
+    let y = match place {
+        .Start | .End => tip_top(anchor.y + anchor.h, anchor.y, size.h, window.h)
+        .Beside => held(anchor.y, window.h - TIP_MARGIN - size.h)
+    }
+    (x, y)
+}
+
+/// `value` sans dépasser `high`, la marge de la fenêtre l'emportant.
+fn held(value: f32, high: f32) -> f32 { std.num.max(std.num.min(value, high), TIP_MARGIN) }
+
+/// À gauche du menu, à 8 px ; à droite s'il manque de place.
+fn beside_left(menu_x: f32, menu_w: f32, width: f32, window: f32) -> f32 {
+    let left = menu_x - TIP_BESIDE_GAP - width
+    if left >= TIP_MARGIN { left } else { std.num.min(menu_x + menu_w + TIP_BESIDE_GAP, window - TIP_MARGIN - width) }
+}
+
+/// Sous l'élément ; au-dessus si le bas sortait de la marge de la fenêtre.
+fn tip_top(floor: f32, element: f32, height: f32, window: f32) -> f32 {
+    let below = floor + TIP_GAP
+    if below + height > window - TIP_MARGIN { element - TIP_GAP - height } else { below }
+}

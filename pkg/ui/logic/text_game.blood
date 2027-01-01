@@ -1,0 +1,216 @@
+/// La fiche d'un jeu : ses temps, ses sessions, ses amis.
+namespace tdj.ui.logic
+
+pub fn Texts.game_play_time(t: Texts) -> str { match t.lang { .Fr => "Temps de jeu", .En => "Play time" } }
+
+pub fn Texts.game_play_time_tip(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Temps actif\u{a0}: jeu au premier plan, avec une action dans les 5\u{a0}dernières minutes."
+        .En => "Active time: game in the foreground, with input in the last 5 minutes."
+    }
+}
+
+pub fn Texts.game_play_time_tip_degraded(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Temps actif\u{a0}: le jeu tourne, avec une action dans les 5\u{a0}dernières minutes. Ce système n’indique pas quelle fenêtre est au premier plan."
+        .En => "Active time: game running, with input in the last 5 minutes. This system does not report which window is in the foreground."
+    }
+}
+
+pub fn Texts.game_sessions(t: Texts) -> str { match t.lang { .Fr | .En => "Sessions" } }
+
+pub fn Texts.game_average(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Session moyenne"
+        .En => "Average session"
+    }
+}
+
+pub fn Texts.game_open(t: Texts) -> str { match t.lang { .Fr => "Jeu ouvert", .En => "Game open" } }
+
+pub fn Texts.game_open_tip(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Temps pendant lequel le jeu est resté ouvert, pauses comprises."
+        .En => "Time the game stayed open, breaks included."
+    }
+}
+
+pub fn Texts.game_before(t: Texts, launcher: str) -> str {
+    match t.lang {
+        .Fr => "Avant le suivi ($launcher)"
+        .En => "Before tracking ($launcher)"
+    }
+}
+
+pub fn Texts.game_before_tip(t: Texts, launcher: str) -> str {
+    match t.lang {
+        .Fr => "Temps compté par $launcher avant le début du suivi."
+        .En => "Time counted by $launcher before tracking started."
+    }
+}
+
+pub fn Texts.game_no_session(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Aucune session depuis le début du suivi. Les prochaines apparaîtront ici."
+        .En => "No sessions since tracking started. New ones will appear here."
+    }
+}
+
+pub fn Texts.game_chart_weeks(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Temps de jeu par semaine"
+        .En => "Play time per week"
+    }
+}
+
+pub fn Texts.game_chart_days(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Temps de jeu par jour cette semaine"
+        .En => "Play time per day this week"
+    }
+}
+
+pub fn Texts.game_group_label(t: Texts) -> str { match t.lang { .Fr => "Regrouper par", .En => "Group by" } }
+pub fn Texts.game_group_days(t: Texts) -> str { match t.lang { .Fr => "Jours", .En => "Days" } }
+pub fn Texts.game_group_weeks(t: Texts) -> str { match t.lang { .Fr => "Semaines", .En => "Weeks" } }
+pub fn Texts.game_ongoing(t: Texts) -> str { match t.lang { .Fr => "en cours", .En => "ongoing" } }
+
+pub fn Texts.game_since(t: Texts, date: str) -> str {
+    match t.lang {
+        .Fr => "suivi depuis le $date"
+        .En => "tracked since $date"
+    }
+}
+
+/// `when` vient de `day_phrase`.
+pub fn Texts.game_last(t: Texts, when: str) -> str {
+    match t.lang {
+        .Fr => "dernière session $when"
+        .En => "last session $when"
+    }
+}
+
+/// `when` vient de `day_phrase`.
+pub fn Texts.game_one_session(t: Texts, when: str) -> str {
+    match t.lang {
+        .Fr => "une session, $when"
+        .En => "one session, $when"
+    }
+}
+
+pub fn Texts.session_day(t: Texts, weekday: str, date: str) -> str {
+    match t.lang {
+        .Fr => "$weekday $date"
+        .En => "$weekday, $date"
+    }
+}
+
+pub fn Texts.session_aria(t: Texts, day: str, started: tdj.WallTime, ended: tdj.WallTime, active_ms: i64) -> str {
+    match t.lang {
+        .Fr => "$day, de ${t.clock_time(started)} à ${t.clock_time(ended)}\u{a0}: ${t.duration_spoken(active_ms)}"
+        .En => "$day, ${t.clock_time(started)} to ${t.clock_time(ended)}: ${t.duration_spoken(active_ms)}"
+    }
+}
+
+pub fn Texts.session_aria_ongoing(t: Texts, day: str, started: tdj.WallTime, active_ms: i64) -> str {
+    match t.lang {
+        .Fr => "$day, depuis ${t.clock_time(started)}, en cours\u{a0}: ${t.duration_spoken(active_ms)}"
+        .En => "$day, since ${t.clock_time(started)}, ongoing: ${t.duration_spoken(active_ms)}"
+    }
+}
+
+pub fn Texts.session_with(t: Texts, names: str) -> str {
+    match t.lang {
+        .Fr => "avec $names"
+        .En => "with $names"
+    }
+}
+
+/// Au-delà de trois amis ; leurs noms sont dans l'infobulle.
+pub fn Texts.session_with_friends(t: Texts, n: u64) -> str {
+    match (t.lang, t.plural(n)) {
+        (.Fr, .One) => "avec ${t.number(n)}\u{a0}ami"
+        (.Fr, .Other) => "avec ${t.number(n)}\u{a0}amis"
+        (.En, .One) => "with ${t.number(n)} friend"
+        (.En, .Other) => "with ${t.number(n)} friends"
+    }
+}
+
+/// Rien ne dit s'ils étaient dans la partie.
+pub fn Texts.session_also_playing(t: Texts, names: str) -> str {
+    match t.lang {
+        .Fr => "aussi en jeu\u{a0}: $names"
+        .En => "also playing: $names"
+    }
+}
+
+pub fn Texts.session_also_playing_friends(t: Texts, n: u64) -> str {
+    match (t.lang, t.plural(n)) {
+        (.Fr, .One) => "aussi en jeu\u{a0}: ${t.number(n)}\u{a0}ami"
+        (.Fr, .Other) => "aussi en jeu\u{a0}: ${t.number(n)}\u{a0}amis"
+        (.En, .One) => "also playing: ${t.number(n)} friend"
+        (.En, .Other) => "also playing: ${t.number(n)} friends"
+    }
+}
+
+/// `session` : la ligne telle qu'elle se lit ; `friends` : ses amis.
+pub fn Texts.session_with_aria(t: Texts, session: str, friends: str) -> str { match t.lang { .Fr | .En => "$session, $friends" } }
+
+pub fn Texts.game_all_sessions(t: Texts, n: u64) -> str {
+    match (t.lang, t.plural(n)) {
+        (.Fr, .One) => "La session"
+        (.Fr, .Other) => "Les ${t.number(n)}\u{a0}sessions"
+        (.En, .One) => "The session"
+        (.En, .Other) => "All ${t.number(n)} sessions"
+    }
+}
+
+pub fn Texts.game_more_sessions(t: Texts, n: u64) -> str {
+    match (t.lang, t.plural(n)) {
+        (.Fr, .One) => "${t.number(n)}\u{a0}session de plus"
+        (.Fr, .Other) => "${t.number(n)}\u{a0}sessions de plus"
+        (.En, .One) => "${t.number(n)} more session"
+        (.En, .Other) => "${t.number(n)} more sessions"
+    }
+}
+
+pub fn Texts.game_friends(t: Texts) -> str { match t.lang { .Fr => "Amis", .En => "Friends" } }
+
+pub fn Texts.friend_sessions(t: Texts, n: u64) -> str {
+    match (t.lang, t.plural(n)) {
+        (.Fr, .One) => "${t.number(n)}\u{a0}session ensemble"
+        (.Fr, .Other) => "${t.number(n)}\u{a0}sessions ensemble"
+        (.En, .One) => "${t.number(n)} session together"
+        (.En, .Other) => "${t.number(n)} sessions together"
+    }
+}
+
+pub fn Texts.game_all_friends(t: Texts, n: u64) -> str {
+    match (t.lang, t.plural(n)) {
+        (.Fr, .One) => "L’ami"
+        (.Fr, .Other) => "Les ${t.number(n)}\u{a0}amis"
+        (.En, .One) => "The friend"
+        (.En, .Other) => "All ${t.number(n)} friends"
+    }
+}
+
+pub fn Texts.friend_possible(t: Texts) -> str {
+    match t.lang {
+        .Fr => "sur le jeu en même temps"
+        .En => "playing at the same time"
+    }
+}
+
+pub fn Texts.friend_possible_tip(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Le jeu ne dit pas si vous étiez dans la même partie."
+        .En => "The game doesn’t say whether you were in the same match."
+    }
+}
+
+pub fn Texts.friend_aria(t: Texts, name: str, detail: str, duration: str) -> str {
+    match t.lang {
+        .Fr => "$name, ${detail}\u{a0}: $duration"
+        .En => "$name, $detail: $duration"
+    }
+}

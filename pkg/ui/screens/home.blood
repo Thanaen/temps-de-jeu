@@ -1,0 +1,59 @@
+/// L'accueil (FR-010) : combien de temps joué aujourd'hui et cette semaine, et à quoi, sans
+/// rien demander.
+///
+/// À gauche, le temps du jour, ses jeux et le graphique de la semaine. À droite, le temps de la
+/// semaine avec son écart en mots, et les jeux les plus joués, ou le bloc « Tout est prêt » tant
+/// que rien n'a été mesuré.
+namespace tdj.ui.home
+
+pub struct Model {
+    /// La semaine en cours. Son écart « à ce stade » avance avec l'heure : elle se relit à chaque
+    /// minute, donc aussi à minuit et le lundi.
+    reading: tdj.ui.logic.Reading = tdj.ui.logic.Reading.new()
+    listing: tdj.ui.logic.Listing = .Top
+}
+
+@derive(Copy)
+pub enum Msg {
+    /// Déplie ou replie les jeux les plus joués.
+    Toggle
+}
+
+pub fn Model.new(cx: tdj.ui.Context) -> Model { .{} }
+
+pub fn update(mut m: Model, move msg: Msg, mut cx: tdj.ui.Context, mut k: tdj.ui.kit.Kit, mut cmds: ui.Cmds<tdj.ui.Msg>) {
+    match msg {
+        .Toggle => match m.listing {
+            .Top => m.listing = .All
+            .All => {
+                m.listing = .Top
+                // La liste se replie : la page revient pour que le bouton reste visible.
+                k.scroll_to(page_area(), 0.0)
+            }
+        }
+    }
+}
+
+pub fn enter(mut m: Model, from: tdj.ui.logic.Screen, mut cx: tdj.ui.Context, mut k: tdj.ui.kit.Kit, mut cmds: ui.Cmds<tdj.ui.Msg>) -> Option<ui.Id> {
+    refresh(mut m, mut cx, mut k)
+    k.scroll_to(page_area(), 0.0)
+    .None
+}
+
+pub fn refresh(mut m: Model, mut cx: tdj.ui.Context, mut k: tdj.ui.kit.Kit) {
+    let week = tdj.Period.week(cx.today(), cx.first_weekday)
+    cx.ask(m.reading.ask(.Week { week, now: tdj.ui.logic.to_minute(cx.wall) }, cx.version()))
+}
+
+pub fn answered(mut m: Model, move read: tdj.ui.logic.Reread, mut cx: tdj.ui.Context, mut k: tdj.ui.kit.Kit, mut cmds: ui.Cmds<tdj.ui.Msg>) {
+    let _ = m.reading.receive(read.ask, read.answer)
+}
+
+/// Ce que l'écran montre à cet instant, avant la première réponse compris.
+fn Model.view(m: Model, cx: tdj.ui.Context) -> tdj.ui.logic.HomeView {
+    let today = cx.today()
+    let week = tdj.Period.week(today, cx.first_weekday)
+    if m.reading.answer() is .Some(.Week { stats }) && stats.week == week { .compose(stats, cx.live(), today) } else { .unread(week, cx.live(), today) }
+}
+
+fn page_area() -> ui.Id { tdj.ui.kit.area_id(tdj.ui.screen_id([]), "scroll") }

@@ -1,0 +1,86 @@
+/// Catalogues lus dans le registre, sur les exports `.reg` de `tests/fixtures/`.
+namespace tdj.launchers
+
+test "gog games but not their extras" {
+    provide { TestMachine } {
+        provide { RegFile(reg_keys(fixture("gog/games.reg")?)) } {
+            assert gog_games() == [installed(
+                .Gog,
+                "1207658924",
+                "Planète Lointaine",
+                [r"D:\GOG Games\Planete Lointaine"],
+                [r"D:\GOG Games\Planete Lointaine\bin\planete.exe"],
+            )]
+        }
+    }
+}
+
+test "battlenet games by their blizzard id" {
+    provide { TestMachine } {
+        provide { RegFile(reg_keys(fixture("battlenet/uninstall.reg")?)) } {
+            assert battlenet_games() == [
+                installed(.BattleNet, "fenris", "Diablo IV", [r"C:\Program Files (x86)\Diablo IV"], []),
+                installed(.BattleNet, "wow", "World of Warcraft", [r"C:\Program Files (x86)\World of Warcraft"], []),
+            ]
+        }
+    }
+}
+
+test "ea app games and not those of steam" {
+    provide { TestMachine } {
+        provide { RegFile(reg_keys(fixture("ea/uninstall.reg")?)) } {
+            assert ea_games() == [installed(
+                .Ea,
+                "{6A0C1D2E-0000-4C3B-9A8E-1F2E3D4C5B6A}",
+                "Course Lointaine",
+                [r"C:\Program Files\EA Games\Course Lointaine"],
+                [],
+            )]
+        }
+    }
+}
+
+test "ubisoft games named by their uninstall entry or their folder" {
+    provide { TestMachine } {
+        provide { RegFile(reg_keys(fixture("ubisoft/installs.reg")?)) } {
+            assert ubisoft_games() == [
+                installed(
+                    .Ubisoft,
+                    "4311",
+                    "Les Rives d'Argent",
+                    ["C:/Program Files (x86)/Ubisoft/Ubisoft Game Launcher/games/Les Rives d'Argent"],
+                    [],
+                ),
+                installed(.Ubisoft, "5595", "Cap Horizon", ["D:/Ubisoft/Cap Horizon"], []),
+            ]
+        }
+    }
+}
+
+test "a game seen in two views of the registry counts once" {
+    let export = r#"
+        [HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\wow]
+        "DisplayName"="World of Warcraft"
+        "InstallLocation"="C:\\Games\\World of Warcraft"
+        "UninstallString"="\"C:\\ProgramData\\Battle.net\\Agent\\Blizzard Uninstaller.exe\" --uid=wow"
+
+        [HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Uninstall\WOW]
+        "DisplayName"="World of Warcraft (copie)"
+        "InstallLocation"="D:\\Ailleurs"
+        "UninstallString"="\"C:\\ProgramData\\Battle.net\\Agent\\Blizzard Uninstaller.exe\" --uid=wow"
+        "#
+    provide { RegFile(reg_keys(export)) } {
+        assert battlenet_games() == [
+            installed(.BattleNet, "wow", "World of Warcraft", [r"C:\Games\World of Warcraft"], []),
+        ]
+    }
+}
+
+test "steam installed where the registry says" {
+    let export = r#"
+        [HKEY_CURRENT_USER\Software\Valve\Steam]
+        "SteamPath"="d:/jeux/steam/"
+        "#
+    provide { RegFile(reg_keys(export)) } { assert registered_steam_root() == .Some("d:/jeux/steam") }
+    provide { RegFile([]) } { assert registered_steam_root() == .None }
+}

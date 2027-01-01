@@ -1,0 +1,210 @@
+/// Ce qui a été demandé à l'agent et qui se défait, et ce que les messages en disent.
+namespace tdj.ui.logic
+
+/// Un jeu ou un programme tel que les messages le nomment.
+@derive(Eq, Show)
+pub struct Named<K> { pub id: K, pub name: str }
+
+/// Une action écrite.
+@derive(Eq, Show)
+pub enum Change {
+    /// `game` : le jeu de la fiche d'où elle a été supprimée.
+    SessionDeleted { session: tdj.SessionId, game: tdj.GameId }
+    /// `playing` : il tournait, sa session en cours repart de zéro.
+    GameDeleted { game: Named<tdj.GameId>, playing: bool }
+    /// « Ce n'est pas un jeu », sur la fiche.
+    NotGame { game: Named<tdj.GameId> }
+    /// `source` a rejoint `target`.
+    Merged { source: Named<tdj.GameId>, target: Named<tdj.GameId> }
+    /// `game` est séparé de `target`, qui l'avait absorbé.
+    Split { game: Named<tdj.GameId>, target: Named<tdj.GameId> }
+    /// « Ce n'est pas un jeu », sur un programme non reconnu.
+    ProgramDismissed { program: Named<tdj.ProgramId> }
+}
+
+/// Ce que plusieurs actions ont en commun, pour les compter ensemble.
+@derive(Copy, Eq)
+enum Kind { Sessions, Deleted, DeletedPlaying, NotGames, Merges, Splits, Programs, Mixed }
+
+fn Change.kind(c: Change) -> Kind {
+    match c {
+        .SessionDeleted { .. } => .Sessions
+        .GameDeleted { playing, .. } => if playing { .DeletedPlaying } else { .Deleted }
+        .NotGame { .. } => .NotGames
+        .Merged { .. } => .Merges
+        .Split { .. } => .Splits
+        .ProgramDismissed { .. } => .Programs
+    }
+}
+
+/// Un jeu qui tourne parmi d'autres supprimés change la phrase de tous : il ne sera pas
+/// « de nouveau suivi s'il est relancé », sa session repart de zéro.
+fn kind_of(changes: Vec<Change>) -> Kind {
+    let kinds = [c.kind() for c in changes]
+    let common = kinds[0]
+    for kind in kinds {
+        if kind == common { continue }
+        let deletions = (kind == .Deleted && common == .DeletedPlaying) || (kind == .DeletedPlaying && common == .Deleted)
+        if !deletions { return .Mixed }
+        common = .DeletedPlaying
+    }
+    common
+}
+
+/// Ce que dit le message d'une seule action, avec ou sans bouton.
+fn Texts.change_done(t: Texts, change: Change) -> str {
+    match change {
+        .SessionDeleted { .. } => t.session_deleted()
+        .GameDeleted { game, playing } =>
+            if playing { t.game_deleted_playing(message_cut(game.name)) } else { t.game_deleted(message_cut(game.name)) }
+        .NotGame { game } => t.game_dismissed(message_cut(game.name))
+        .Merged { source, target } => t.game_merged(message_cut(source.name), message_cut(target.name))
+        .Split { game, target } => t.game_split_done(message_cut(game.name), message_cut(target.name))
+        .ProgramDismissed { program } => t.program_dismissed(middle_cut(program.name))
+    }
+}
+
+/// Ce que dit le message qui défait : l'action, un compte de leur sorte, ou
+/// « 3 modifications effectuées. » pour un mélange.
+fn Texts.all_done(t: Texts, changes: Vec<Change>) -> str {
+    let n = changes.len()
+    if n == 1 { return t.change_done(changes[0]) }
+    match kind_of(changes) {
+        .Sessions => t.sessions_deleted(n)
+        .Deleted => t.games_deleted(n)
+        .DeletedPlaying => t.games_deleted_playing(n)
+        .NotGames => t.games_dismissed(n)
+        .Merges => t.games_merged(n)
+        .Splits => t.games_split(n)
+        .Programs => t.programs_dismissed(n)
+        .Mixed => t.changes_done(n)
+    }
+}
+
+/// Défaites à la demande, elles sont restées en place.
+fn Texts.not_undone(t: Texts, changes: Vec<Change>) -> str {
+    let n = changes.len()
+    if n == 1 {
+        return match changes[0] {
+            .SessionDeleted { .. } => t.session_still_deleted()
+            .GameDeleted { game, .. } => t.game_still_deleted(message_cut(game.name))
+            .NotGame { game } => t.game_still_dismissed(message_cut(game.name))
+            .Merged { source, target } => t.game_still_merged(message_cut(source.name), message_cut(target.name))
+            .Split { game, target } => t.game_still_split(message_cut(game.name), message_cut(target.name))
+            .ProgramDismissed { program } => t.program_still_dismissed(middle_cut(program.name))
+        }
+    }
+    match kind_of(changes) {
+        .Sessions => t.sessions_still_deleted(n)
+        .Deleted | .DeletedPlaying => t.games_still_deleted(n)
+        .NotGames => t.games_still_dismissed(n)
+        .Merges => t.games_still_merged(n)
+        .Splits => t.games_still_split(n)
+        .Programs => t.programs_still_dismissed(n)
+        .Mixed => t.changes_not_undone(n)
+    }
+}
+
+/// Comment l'agent défait une action : son jeton, ou la commande inverse (contracts/ipc.md :
+/// ni une fusion ni une séparation n'ont de jeton).
+@derive(Eq, Show)
+pub enum Reverse {
+    Token(str)
+    Split { game: tdj.GameId }
+    Merge { source: tdj.GameId, target: tdj.GameId }
+}
+
+/// Une action que l'agent peut défaire jusqu'à `until`.
+@derive(Eq, Show)
+pub struct Reversible {
+    pub change: Change
+    pub reverse: Reverse
+    pub until: tdj.Timestamp
+}
+
+fn Reverse.message(r: Reverse) -> tdj.UiMessage {
+    match r {
+        .Token(token) => .Undo { request_id: 1, undo_token: token.clone() }
+        .Split { game } => .SplitGame { request_id: 1, game_id: game }
+        .Merge { source, target } => .MergeGames { request_id: 1, source_id: source, target_id: target }
+    }
+}
+
+/// Le bouton d'un message, pressé à `at` : ce que l'agent peut encore défaire, et la page à
+/// relire ensuite.
+@derive(Eq, Show)
+pub struct Undoing {
+    pub subject: Subject
+    /// De la plus ancienne à la plus récente.
+    pub offers: Vec<Reversible>
+    pub at: tdj.Timestamp
+    pub page: Option<Ask>
+}
+
+/// Ce que la base disait après chaque annulation ; une action qu'elle ne pouvait pas lire
+/// n'est ni d'un côté ni de l'autre.
+@derive(Eq, Show)
+pub struct Undone {
+    pub subject: Subject
+    pub back: Vec<Change>
+    pub still: Vec<Change>
+    pub page: Option<Reread>
+}
+
+/// Une page relue après une commande, même sans `data_changed` : l'agent a pu écrire avant
+/// de le publier. Pas de réponse : base absente ou illisible, rien à en conclure.
+@derive(Eq, Show)
+pub struct Reread { pub ask: Ask, pub answer: Option<tdj.Answer> }
+
+fn Ask.reread(ask: Ask) -> Reread needs { Agent } { .{ ask, answer: Agent.read(ask.query) } }
+
+/// Défait les actions du message.
+///
+/// Les jetons partent d'abord, du plus ancien au plus récent : le premier à échoir part le
+/// premier. L'échéance se lit au clic. Les actions se reprennent ensuite de la plus récente
+/// à la plus ancienne : une fusion ou une séparation part alors, et chaque action se relit
+/// une fois défaite la plus récente, dans la base telle qu'elle l'avait trouvée (une session
+/// supprimée sur une fiche fusionnée ensuite ne s'y relit qu'après la séparation).
+fn Undoing.run(move u: Undoing) -> Undone needs { Agent } {
+    for offer in u.offers {
+        if offer.reverse is .Token(_) && u.at < offer.until { let _ = Agent.send(offer.reverse.message()) }
+    }
+    let back: Vec<Change> = []
+    let still: Vec<Change> = []
+    for i in 0..u.offers.len() {
+        let offer = u.offers[u.offers.len() - 1 - i]
+        if !(offer.reverse is .Token(_)) && u.at < offer.until { let _ = Agent.send(offer.reverse.message()) }
+        match offer.change.is_back() {
+            .Some(true) => back.push(offer.change.clone())
+            .Some(false) => still.push(offer.change.clone())
+            .None => ()
+        }
+    }
+    back.reverse()
+    still.reverse()
+    let page: Option<Reread> = if u.page is .Some(ask) { .Some(ask.reread()) } else { .None }
+    .{ subject: u.subject, back, still, page }
+}
+
+/// La base le montre de nouveau comme avant ; `None` si elle est illisible.
+fn Change.is_back(c: Change) -> Option<bool> needs { Agent } {
+    match c {
+        .SessionDeleted { session, game } =>
+            if read_game(game)? is .Some(detail) { .Some(detail.sessions.any { s => s.id == session }) } else { .Some(false) }
+        .GameDeleted { game, .. } | .NotGame { game } => .Some(read_game(game.id)? is .Some(_))
+        .Merged { source, .. } => .Some(read_game(source.id)? is .Some(_))
+        .Split { game, target } =>
+            if read_game(target.id)? is .Some(detail) { .Some(detail.absorbed.any { a => a.id == game.id }) } else { .Some(false) }
+        .ProgramDismissed { program } =>
+            if Agent.read(.Unrecognized)? is .Unrecognized { programs } {
+                .Some(programs.any { p => p.id == program.id })
+            } else {
+                .None
+            }
+    }
+}
+
+/// `Some(None)` : le jeu n'existe plus.
+fn read_game(game: tdj.GameId) -> Option<Option<tdj.GameDetail>> needs { Agent } {
+    if Agent.read(.Game { game })? is .Game { detail } { .Some(detail.clone()) } else { .None }
+}

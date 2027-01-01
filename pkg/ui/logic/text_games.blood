@@ -1,0 +1,92 @@
+/// L'onglet Jeux (FR-013).
+namespace tdj.ui.logic
+
+pub fn Texts.games_count(t: Texts, n: u64) -> str {
+    match (t.lang, t.plural(n)) {
+        (.Fr, .One) => "${t.number(n)}\u{a0}jeu"
+        (.Fr, .Other) => "${t.number(n)}\u{a0}jeux"
+        (.En, .One) => "${t.number(n)}\u{a0}game"
+        (.En, .Other) => "${t.number(n)}\u{a0}games"
+    }
+}
+
+pub fn Texts.games_sort_label(t: Texts) -> str { match t.lang { .Fr => "Trier par", .En => "Sort by" } }
+pub fn Texts.games_sort_time(t: Texts) -> str { match t.lang { .Fr => "Temps de jeu", .En => "Play time" } }
+
+pub fn Texts.games_sort_last(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Dernière session"
+        .En => "Last session"
+    }
+}
+
+pub fn Texts.games_column_game(t: Texts) -> str { match t.lang { .Fr => "Jeu", .En => "Game" } }
+
+pub fn Texts.games_empty(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Aucun jeu pour l’instant. Le premier jeu reconnu apparaîtra ici. Aucun réglage nécessaire."
+        .En => "No games yet. The first recognized game will appear here. No setup needed."
+    }
+}
+
+pub fn Texts.games_never(t: Texts) -> str { match t.lang { .Fr => "aucune", .En => "None" } }
+
+/// Le temps importé des launchers, à part (FR-032).
+pub fn Texts.games_before(t: Texts, duration: str) -> str {
+    match t.lang {
+        .Fr => "$duration avant le suivi"
+        .En => "$duration before tracking"
+    }
+}
+
+pub fn Texts.games_row_aria(t: Texts, name: str, active_ms: i64, last: str) -> str {
+    match t.lang {
+        .Fr => "$name, ${t.duration_spoken(active_ms)}, dernière session\u{a0}: $last"
+        .En => "$name, ${t.duration_spoken(active_ms)}, last session: $last"
+    }
+}
+
+pub fn Texts.games_row_aria_before(t: Texts, name: str, active_ms: i64, last: str, before: str) -> str {
+    match t.lang {
+        .Fr => "$name, ${t.duration_spoken(active_ms)}, dernière session\u{a0}: $last, $before avant le suivi"
+        .En => "$name, ${t.duration_spoken(active_ms)}, last session: $last, $before before tracking"
+    }
+}
+
+pub fn Texts.games_search_label(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Rechercher un jeu"
+        .En => "Search games"
+    }
+}
+
+/// « Effacer » est réservé aux données.
+pub fn Texts.search_clear(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Vider la recherche"
+        .En => "Clear search"
+    }
+}
+
+/// `total` vient de `games_count`, déjà accordé.
+pub fn Texts.games_found(t: Texts, shown: str, total: str) -> str {
+    match t.lang {
+        .Fr => "$shown sur $total"
+        .En => "$shown of $total"
+    }
+}
+
+/// `query` arrive coupée (`search_echo`).
+pub fn Texts.games_no_match(t: Texts, query: str) -> str {
+    match t.lang {
+        .Fr => "Aucun jeu ne correspond à «\u{a0}${query}\u{a0}»."
+        .En => "No games match \"$query\"."
+    }
+}
+
+pub fn Texts.games_show_all(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Afficher tous les jeux"
+        .En => "Show all games"
+    }
+}

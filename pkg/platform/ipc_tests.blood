@@ -1,0 +1,238 @@
+namespace tdj.platform
+
+/// Une adresse de test, que rien d'autre n'utilise.
+fn scratch_endpoint(dir: str, name: str) -> Endpoint needs { std.sys.Process } {
+    if std.os.target() is .Windows { return .{ name: "\\\\.\\pipe\\tdj-test-${std.sys.Process.pid()}-$name" } }
+    .{ name: "$dir/run/$name.sock" }
+}
+
+test "the window socket sits next to the agent one" {
+    assert window_name(.Windows, r"\\.\pipe\temps-de-jeu-joueur") == r"\\.\pipe\temps-de-jeu-joueur-fenetre"
+    assert window_name(.Windows, r"\\.\pipe\temps-de-jeu-jean.dupont") == r"\\.\pipe\temps-de-jeu-jean.dupont-fenetre"
+    assert window_name(.Posix, "/run/user/1000/temps-de-jeu.sock") == "/run/user/1000/temps-de-jeu-fenetre.sock"
+    assert window_name(.Posix, "/tmp/agent") == "/tmp/agent-fenetre"
+}
+
+test "the default endpoint is per user" {
+    let session = std.sys.EnvMap.from([("USERNAME", "Élise D."), ("LOCALAPPDATA", "/local"), ("HOME", "/home/a")])?
+    provide { std.sys.Env.Fixed(session) } {
+        let expected = match std.os.target() {
+            .Windows => r"\\.\pipe\temps-de-jeu-_lise_D_"
+            .MacOs => "/home/a/Library/Application Support/Temps de Jeu/temps-de-jeu.sock"
+            .Linux | .Wasm => "/home/a/.local/share/temps-de-jeu/temps-de-jeu.sock"
+        }
+        assert Endpoint.agent()? == Endpoint { name: expected }
+    }
+}
+
+test "the endpoint can be replaced" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([(ENDPOINT_ENV, "essai")])?) } {
+        assert Endpoint.agent()? == Endpoint { name: "essai" }
+        assert Endpoint.window()? == Endpoint { name: "essai-fenetre" }
+    }
+}
+
+test "lines cross the socket both ways" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let endpoint = scratch_endpoint(dir.path(), "lines")
+        let server = Server.bind(endpoint)?
+        defer server.close()
+        let window = connect(endpoint)?
+        errdefer window.close()
+        let agent = server.accept(2_000)? ?? fail NotFound {}
+        defer agent.close()
+
+        window.send("premier\n")?
+        window.send("deuxième")?
+        assert agent.read_line(2_000) == .Got("premier")
+        assert agent.read_line(2_000) == .Got("deuxième")
+        agent.send("réponse")?
+        assert window.read_line(2_000) == .Got("réponse")
+
+        // Rien à lire n'est pas une fin.
+        assert agent.read_line(20) == .Idle
+        window.send("après")?
+        assert agent.read_line(2_000) == .Got("après")
+
+        // Ce qui est arrivé avant la fermeture se lit encore.
+        window.send("adieu")?
+        window.close()
+        assert agent.read_line(2_000) == .Got("adieu")
+        assert agent.read_line(2_000) == .Closed
+    }
+}
+
+test "a second server sees the first" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let endpoint = scratch_endpoint(dir.path(), "single")
+        {
+            let first = Server.bind(endpoint)?
+            defer first.close()
+            match try Server.bind(endpoint) {
+                .Ok(second) => { second.close(); std.test.fail_msg("deux serveurs sur la même adresse") }
+                .Err(error) => { assert error == .AlreadyHeld }
+            }
+            // L'essai du second n'a pas pris la place d'un vrai client.
+            let _ = drop_connection(first.accept(50)?)
+            connect(endpoint)?.close()
+            assert drop_connection(first.accept(2_000)?)
+        }
+        // Le premier parti, la place est libre.
+        Server.bind(endpoint)?.close()
+    }
+}
+
+/// Ferme une connexion reçue, et dit s'il y en avait une.
+fn drop_connection(move accepted: Option<Connection>) -> bool needs { Link } {
+    match move accepted {
+        .Some(connection) => { connection.close(); true }
+        .None => false
+    }
+}
+
+test "what a client sent before leaving is still read" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let endpoint = scratch_endpoint(dir.path(), "gone")
+        let server = Server.bind(endpoint)?
+        defer server.close()
+        send_and_leave(endpoint, "au revoir")?
+        let agent = server.accept(2_000)? ?? fail NotFound {}
+        defer agent.close()
+        assert agent.read_line(2_000) == .Got("au revoir")
+        assert agent.read_line(2_000) == .Closed
+    }
+}
+
+fn send_and_leave(e: Endpoint, line: str) needs { Ipc } fails { std.sys.IoError } {
+    let window = connect(e)?
+    defer window.close()
+    window.send(line)?
+}
+
+test "without a client the server goes on" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let endpoint = scratch_endpoint(dir.path(), "idle")
+        let server = Server.bind(endpoint)?
+        defer server.close()
+        assert !drop_connection(server.accept(20)?)
+        assert !drop_connection(server.accept(0)?)
+        let window = connect(endpoint)?
+        defer window.close()
+        assert drop_connection(server.accept(2_000)?)
+    }
+}
+
+test "nobody answers without a server" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        match try connect(scratch_endpoint(dir.path(), "absent")) {
+            .Ok(connection) => { connection.close(); std.test.fail_msg("personne ne sert cette adresse") }
+            .Err(error) => { assert error.kind is .NotFound }
+        }
+    }
+}
+
+test "bytes are cut into lines wherever they were split" {
+    let inbox = Inbox { pending: std.bytes.of_str("un\ndeux\ntr") }
+    assert inbox.next() == .Got("un")
+    assert inbox.next() == .Got("deux")
+    assert inbox.next() == .Idle
+    inbox.pending.append_move(std.bytes.of_str("ois\n"))
+    assert inbox.next() == .Got("trois")
+    assert inbox.next() == .Idle
+    assert inbox.pending.is_empty()
+}
+
+test "bytes that are not text end the connection" {
+    let inbox = Inbox { pending: [0xFF, 0xFE, '\n'] }
+    assert inbox.next() == .Closed
+}
+
+test "a line without end ends the connection" {
+    let inbox = Inbox { pending: Vec.filled(MAX_LINE - 1, 'a') }
+    assert inbox.next() == .Idle
+    inbox.pending.push('a')
+    assert inbox.next() == .Closed
+}
+
+/// Tout l'historique passe en une réponse de l'agent ; personne ne lui en envoie autant.
+test "only a server may send a line past the ordinary limit" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let endpoint = scratch_endpoint(dir.path(), "limits")
+        let server = Server.bind(endpoint)?
+        defer server.close()
+        let window = connect(endpoint)?
+        defer window.close()
+        let agent = server.accept(2_000)? ?? fail NotFound {}
+        defer agent.close()
+        assert window.inbox.limit == MAX_ANSWER
+        assert agent.inbox.limit == MAX_LINE
+    }
+}
+
+test "a thread sends while another reads" {
+    provide { Native, std.sys.Threads.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let endpoint = scratch_endpoint(dir.path(), "duplex")
+        let server = Server.bind(endpoint)?
+        defer server.close()
+        let window = connect(endpoint)?
+        defer window.close()
+        let agent = server.accept(2_000)? ?? fail NotFound {}
+        defer agent.close()
+        // Bien plus que les tampons du système : l'envoi n'avance que si l'autre côté lit.
+        let long = "x".repeat(1_000_000)
+        let sent = match std.sys.Thread.spawn((window.sender()?, long.clone()), { move work =>
+            let (sender, line) = move work
+            defer sender.close()
+            (try sender.send(line)) is .Ok(_)
+        }) {
+            .Ok(thread) => move thread
+            .Err(refused) => {
+                let std.sys.Thread.SpawnError { arg, error } = move refused
+                let (sender, _) = move arg
+                sender.close()
+                fail error
+            }
+        }
+        let received = agent.read_line(10_000)
+        assert std.sys.Thread.join(move sent)
+        assert received == .Got(long)
+        agent.send("reçu")?
+        assert window.read_line(2_000) == .Got("reçu")
+    }
+}
+
+test "a thread waits for connections" {
+    provide { Native, std.sys.Threads.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let endpoint = scratch_endpoint(dir.path(), "thread")
+        let serving = match std.sys.Thread.spawn(Server.bind(endpoint)?, { move server =>
+            defer server.close()
+            drop_connection(server.accept(10_000) catch { std.sys.IoError { .. } => .None })
+        }) {
+            .Ok(thread) => move thread
+            .Err(refused) => {
+                let std.sys.Thread.SpawnError { arg, error } = move refused
+                arg.close()
+                fail error
+            }
+        }
+        let sent: Option<()> = try send_and_leave(endpoint, "bonjour")
+        assert std.sys.Thread.join(move serving)
+        assert sent is .Some(_)
+    }
+}

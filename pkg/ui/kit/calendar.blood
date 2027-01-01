@@ -1,0 +1,132 @@
+/// Le calendrier d'un mois (design-system.md, section 4) : une case par jour, teintée selon le
+/// temps joué, puis son échelle.
+///
+/// Un seul arrêt de tabulation, sur le jour choisi ; les flèches passent d'une case à l'autre
+/// (DESIGN.md, règle 10).
+namespace tdj.ui.kit
+
+const CELL: f32 = 44.0
+const DAY_GAP: f32 = tdj.ui.theme.S2
+const WEEK_GAP: f32 = 10.0
+/// Le trait d'accent sous la case d'aujourd'hui, et ce qui l'en sépare.
+const DAY_MARK: f32 = 2.0
+const DAY_MARK_GAP: f32 = 5.0
+/// Du bord d'une case à son numéro, contour compris.
+const DAY_INSET: f32 = tdj.ui.theme.S2
+const SWATCH: f32 = 16.0
+const DAYS: [ui.GridTrack; 7] = [.Fr { n: 1.0 }; 7]
+
+/// `blanks` : les cases vides avant le premier jour. `pick` et `step` : ce qu'envoient le choix
+/// d'un jour, et une flèche, en nombre de cases.
+pub fn calendar<Msg>(
+    mut v: ui.View<Msg>, k: Kit, key: str, view: tdj.ui.logic.HistoryView, blanks: i64, pick: |tdj.Day| -> Msg, step: |i64| -> Msg,
+) {
+    let first = view.period.first
+    v.col(key, ui.Box { gap: tdj.ui.theme.S2 }) { mut v =>
+        v.grid("weekdays", ui.Box { gap: DAY_GAP }, DAYS) { mut v =>
+            for i in 0..7i64 {
+                v.col("weekday-$i", ui.Box { pad: ui.Insets { left: DAY_INSET, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    text(mut v, "name", k.texts.weekday_short(first.plus(i - blanks)), font(tdj.ui.theme.TYPE_CAPTION), k.colors.text_tertiary)
+                }
+            }
+        }
+        v.grid("days", ui.Box { gap: DAY_GAP }, DAYS) { mut v =>
+            v.describe_label(k.texts.history_calendar(k.texts.month_year(first)))
+            for i in 0..blanks { v.spacer("blank-$i", .Fill, .Fixed(CELL)) }
+            for slot in view.slots {
+                // L'espace entre deux semaines est plus grand que celui entre deux jours.
+                v.col("day-${slot.day.date().day.to_u64()}", ui.Box { h: .Fixed(CELL + WEEK_GAP - DAY_GAP) }) { mut v =>
+                    v.describe_label(k.texts.calendar_day(slot, view, .Spoken))
+                    if slot.active_ms is .Some(active_ms) {
+                        v.on_click(pick(slot.day))
+                        v.describe(if slot.selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                        if slot.selected {
+                            v.on_key(.Left, ui.Mods {}, step(-1))
+                            v.on_key(.Right, ui.Mods {}, step(1))
+                            v.on_key(.Up, ui.Mods {}, step(-7))
+                            v.on_key(.Down, ui.Mods {}, step(7))
+                        }
+                        measured_day(mut v, k, slot, view.heat(active_ms))
+                    } else {
+                        v.col("cell", ui.Box { h: .Fixed(CELL), pad: ui.Insets.all(DAY_INSET) }) { mut v => day_number(mut v, slot, k.colors.text_tertiary) }
+                    }
+                }
+                if slot.active_ms is .Some(_) {
+                    note(mut v, if slot.selected { .GroupActive } else { .GroupOther })
+                    tip(mut v, k.texts.calendar_day(slot, view, .Written))
+                }
+            }
+        }
+    }
+}
+
+/// La case d'un jour mesuré. Celle du jour choisi a 2 px de `text_primary` puis 1 px de fond
+/// autour de sa teinte.
+fn measured_day<Msg>(mut v: ui.View<Msg>, k: Kit, slot: tdj.ui.logic.Slot, level: i64) {
+    let day = v.scope_id()
+    let fill = k.colors.heat(level)
+    let ink = ink_on(fill, k.colors)
+    let border = if slot.selected { 2.0 } else if level == 0 { 1.0 } else { 0.0 }
+    let cell = v.style(ui.Style {
+        focus_for: day
+        radius: tdj.ui.theme.RADIUS_MD
+        border_w: border
+        border: .Some(if slot.selected { k.colors.text_primary } else { k.colors.border_subtle })
+        bg: .Some(if slot.selected { k.colors.bg_app } else { fill })
+        pad: ui.Insets.all(if slot.selected { border + 1.0 } else { DAY_INSET })
+    })
+    v.col("cell", ui.Box { h: .Fixed(CELL), style: cell }) { mut v =>
+        if slot.selected {
+            let inside = v.style(ui.Style { bg: .Some(fill), radius: tdj.ui.theme.RADIUS_MD - 3.0, pad: ui.Insets.all(DAY_INSET - 3.0) })
+            v.col("fill", ui.Box { h: .Fill, style: inside }) { mut v => day_number(mut v, slot, ink) }
+        } else {
+            day_number(mut v, slot, ink)
+        }
+    }
+    if slot.current {
+        v.spacer("mark-gap", .Fixed(0.0), .Fixed(DAY_MARK_GAP))
+        v.rect("mark", ui.Box { h: .Fixed(DAY_MARK), style: v.style(ui.Style { bg: .Some(k.colors.accent), radius: 1.0 }) })
+        v.decorative()
+    }
+}
+
+fn day_number<Msg>(mut v: ui.View<Msg>, slot: tdj.ui.logic.Slot, ink: ui.Color) {
+    let weight: Weight = if slot.active_ms is .Some(_) && (slot.selected || slot.current) { .Semibold } else { .Medium }
+    text(mut v, "number", "${slot.day.date().day.to_u64()}", leaded(font(tdj.ui.theme.TYPE_CAPTION, weight), 1.0), ink)
+    v.decorative()
+}
+
+/// Celle des deux couleurs, texte ou fond, qui se lit le mieux sur `background`.
+fn ink_on(background: ui.Color, colors: tdj.ui.theme.Colors) -> ui.Color {
+    if contrast(colors.text_primary, background) >= contrast(colors.bg_app, background) { colors.text_primary } else { colors.bg_app }
+}
+
+/// Le contraste de WCAG ; les couleurs du moteur sont déjà linéaires.
+fn contrast(a: ui.Color, b: ui.Color) -> f32 {
+    let (x, y) = (luminance(a), luminance(b))
+    (std.num.max(x, y) + 0.05) / (std.num.min(x, y) + 0.05)
+}
+
+fn luminance(c: ui.Color) -> f32 { 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b }
+
+/// « Moins » à « Plus », les cinq teintes entre les deux.
+pub fn calendar_scale<Msg>(mut v: ui.View<Msg>, k: Kit, key: str) {
+    let words = font(tdj.ui.theme.TYPE_CAPTION)
+    v.row(key, ui.Box { gap: tdj.ui.theme.S2, align: .Center, justify: .End }) { mut v =>
+        v.describe_image(k.texts.history_scale())
+        text(mut v, "less", k.texts.history_less(), words, k.colors.text_tertiary)
+        v.decorative()
+        for level in 0..5i64 {
+            let swatch = v.style(ui.Style {
+                bg: .Some(k.colors.heat(level))
+                radius: tdj.ui.theme.RADIUS_SM + 1.0
+                border_w: if level == 0 { 1.0 } else { 0.0 }
+                border: .Some(k.colors.border_subtle)
+            })
+            v.rect("level-$level", ui.Box { w: .Fixed(SWATCH), h: .Fixed(SWATCH), style: swatch })
+            v.decorative()
+        }
+        text(mut v, "more", k.texts.history_more(), words, k.colors.text_tertiary)
+        v.decorative()
+    }
+}

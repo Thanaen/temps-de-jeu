@@ -1,0 +1,56 @@
+/// Entrées « Programmes et fonctionnalités » du registre, que Battle.net, l'app EA et
+/// Ubisoft Connect remplissent pour leurs jeux (research.md R7).
+namespace tdj.launchers
+
+priv struct UninstallRoot { hive: Hive, path: str }
+
+priv const UNINSTALL_ROOTS: [UninstallRoot; 3] = [
+    UninstallRoot { hive: .LocalMachine, path: r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall" },
+    UninstallRoot { hive: .LocalMachine, path: r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall" },
+    UninstallRoot { hive: .CurrentUser, path: r"Software\Microsoft\Windows\CurrentVersion\Uninstall" },
+]
+
+struct UninstallEntry {
+    /// Nom de la sous-clé.
+    key: str
+    name: str
+    location: Option<str>
+    publisher: str
+    command: str
+}
+
+/// Les entrées qui ont un nom. Une clé présente sous deux vues du registre n'est rendue
+/// qu'une fois, avec la première.
+fn uninstall_entries() -> Vec<UninstallEntry> needs { Registry } {
+    let entries: Vec<UninstallEntry> = []
+    let seen: Set<str> = []
+    for root in UNINSTALL_ROOTS {
+        for key in Registry.subkeys(root.hive, root.path) {
+            let path = "${root.path}\\$key"
+            let .Some(name) = display_name(root.hive, path) else { continue }
+            if !seen.insert(key.lower()) { continue }
+            let location = Registry.string(root.hive, path, "InstallLocation") ?? ""
+            entries.push(UninstallEntry {
+                key: key.clone()
+                name
+                location: installer_path(location)
+                publisher: Registry.string(root.hive, path, "Publisher") ?? ""
+                command: Registry.string(root.hive, path, "UninstallString") ?? ""
+            })
+        }
+    }
+    entries
+}
+
+/// Le nom affiché de l'entrée `key`, cherchée sous chaque vue du registre.
+fn uninstall_name(key: str) -> Option<str> needs { Registry } {
+    for root in UNINSTALL_ROOTS {
+        if display_name(root.hive, "${root.path}\\$key") is .Some(name) { return .Some(name) }
+    }
+    .None
+}
+
+priv fn display_name(hive: Hive, path: str) -> Option<str> needs { Registry } {
+    let name = Registry.string(hive, path, "DisplayName")?.trim()
+    if name.is_empty() { .None } else { .Some(name) }
+}

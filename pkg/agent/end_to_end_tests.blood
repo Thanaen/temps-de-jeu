@@ -1,0 +1,140 @@
+/// L'agent de bout en bout dans le monde simulé (T038) : un scénario de plusieurs minutes, puis
+/// ce que la base en garde.
+namespace tdj.agent
+
+@derive(Eq, Show, sql.Row)
+priv struct Row {
+    program: str
+    detection: str
+    origin_game: Option<i64>
+    started_at: i64
+    ended_at: i64
+    active_ms: i64
+    launched_ms: i64
+    is_open: bool
+}
+
+priv fn rows() -> Vec<Row> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT p.display_name AS program, s.detection, s.origin_game_id AS origin_game, s.started_at, s.ended_at,
+               s.active_ms, s.launched_ms, s.is_open
+        FROM session s JOIN program p ON p.id = s.program_id ORDER BY s.started_at, s.id
+    """.query_as()?
+}
+
+/// À quinze secondes près : un sondage voit un changement avec retard.
+priv fn near(ms: i64, seconds: i64) -> bool { (ms - seconds * 1000).abs() <= 15_000 }
+
+priv fn at_second(second: i64, move event: tdj.WorldEvent) needs { tdj.World } { tdj.World.at(second * 1000, event) }
+
+test "three games an unrecognized program and a fullscreen browser" {
+    provide { Fakes, tdj.store.Ready } {
+        Shop.install(.{ launcher: .Steam, external_id: "504230", name: "Celeste", install_dirs: ["C:/steamapps/common/Celeste"], executables: [] })
+        put("C:/Jeux/inconnu/UnityPlayer.dll")?
+        // Celeste (Steam) de 0 à 600 s, au premier plan d'abord.
+        at_second(0, .Start(.{ steam_app_id: .Some(504_230), ..tdj.process(1, "C:/steamapps/common/Celeste/Celeste.exe") }))
+        at_second(0, .Front(.Process(1)))
+        // Un navigateur ouvert depuis le début.
+        at_second(0, .Start(tdj.process(5, "C:/Program Files/Google/Chrome/chrome.exe")))
+        // Un programme Unity que personne ne connaît.
+        at_second(100, .Start(tdj.process(4, "C:/Jeux/inconnu/jeu.exe")))
+        // Hades (catalogue embarqué), au premier plan de 300 à 700 s.
+        at_second(120, .Start(tdj.process(2, "C:/Jeux/Hades/Hades.exe")))
+        at_second(300, .Front(.Process(2)))
+        // RetroArch (émulateur).
+        at_second(400, .Start(tdj.process(3, "C:/Emu/RetroArch.exe")))
+        at_second(600, .Stop(1))
+        at_second(700, .Stop(2))
+        at_second(700, .Front(.Process(3)))
+        at_second(800, .Front(.Process(4)))
+        at_second(900, .Stop(4))
+        at_second(900, .Front(.Process(3)))
+        at_second(1000, .Stop(3))
+        // Le navigateur en plein écran, au premier plan, plus de deux minutes.
+        at_second(1000, .Front(.Process(5)))
+        at_second(1000, .Fullscreen { pid: 5, value: .Some(true) })
+        at_second(1400, .Stop(5))
+
+        tdj.World.advance(0)
+        let agent = Agent.start()?
+        let left = 1_450_000i64
+        while left > 0 {
+            left -= agent.step()
+            assert !agent.name().lower().contains("chrome")
+        }
+
+        let rows = rows()?
+        assert [row.program.clone() for row in rows] == ["Celeste", "jeu", "Hades", "RetroArch"]
+        assert !rows.any({ row => row.is_open })
+        let (celeste, unity, hades, retroarch) = (rows[0].clone(), rows[1].clone(), rows[2].clone(), rows[3].clone())
+        assert celeste.detection == "launcher:steam"
+        // Au premier plan jusqu'à ce que Hades le prenne, à 300 s.
+        assert near(celeste.launched_ms, 600) && near(celeste.active_ms, 300)
+        assert hades.detection == "catalog"
+        assert near(hades.launched_ms, 580) && near(hades.active_ms, 400)
+        assert retroarch.detection == "emulator"
+        assert near(retroarch.launched_ms, 600) && near(retroarch.active_ms, 200)
+        // Non reconnu : suivi à part, sans jeu d'origine, donc hors des stats.
+        assert unity.detection == "heuristic" && unity.origin_game is .None
+        assert near(unity.launched_ms, 800) && near(unity.active_ms, 100)
+        assert celeste.origin_game is .Some(_) && hades.origin_game is .Some(_) && retroarch.origin_game is .Some(_)
+        assert count("game")? == 3
+        // Le navigateur n'a laissé aucune trace : ni programme, ni session.
+        assert count("program")? == 4
+        // Les stats du jour ne comptent que les trois jeux.
+        let live = agent.live()
+        assert live.today_active_ms == celeste.active_ms + hades.active_ms + retroarch.active_ms
+        assert live.unrecognized_pending == 1
+    }
+}
+
+test "a crash loses less than a minute and the next agent starts clean" {
+    provide { Fakes, tdj.store.Ready } {
+        start_games()
+        tdj.World.apply(.Stop(2))
+        let agent = Agent.start()?
+        agent.play(170)
+        let at_crash = rows()?
+        assert at_crash.len() == 1 && at_crash[0].is_open
+        // Les points de contrôle tiennent la session à moins d'une minute du vrai.
+        assert at_crash[0].launched_ms >= 170_000 - 60_000 - 10_000
+
+        // L'agent meurt sans rien clore ; le jeu, lui, continue.
+        tdj.World.advance(30_000)
+        let next = Agent.start()?
+        let closed = rows()?
+        assert closed == [Row { is_open: false, ..at_crash[0].clone() }]
+
+        // Le jeu tourne encore : une nouvelle session s'ouvre, pour le même jeu.
+        next.play(40)
+        let both = rows()?
+        assert both.len() == 2 && both[1].is_open
+        assert both[1].started_at > both[0].ended_at
+        assert both[0].origin_game == both[1].origin_game
+        assert count("game")? == 1
+
+        next.stop()
+        assert !rows()?.any({ row => row.is_open })
+    }
+}
+
+/// Le jeu se ferme et se relance une minute plus tard (mise à jour, plantage) : une seule
+/// session à sa clôture (#110). Relancé 3 minutes après, il en ouvre une nouvelle.
+test "only a relaunch within two minutes continues the session" {
+    provide { Fakes, tdj.store.Ready } {
+        for (pid, from, until) in [(1u32, 0i64, 300i64), (2, 360, 600), (3, 780, 900)] {
+            at_second(from, .Start(tdj.process(pid, "C:/Jeux/Hades/Hades.exe")))
+            at_second(from, .Front(.Process(pid)))
+            at_second(until, .Stop(pid))
+        }
+        tdj.World.advance(0)
+        let agent = Agent.start()?
+        agent.play(960)
+        let rows = rows()?
+        assert rows.len() == 2 && !rows.any({ row => row.is_open })
+        // La première couvre la coupure, sans la compter.
+        assert near(rows[0].ended_at - rows[0].started_at, 600)
+        assert near(rows[0].launched_ms, 540) && near(rows[0].active_ms, 540)
+        assert near(rows[1].launched_ms, 120)
+    }
+}

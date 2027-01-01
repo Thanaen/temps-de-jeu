@@ -1,10 +1,11 @@
 <!--
 Sync Impact Report
-- Version : 1.0.0 → 1.0.1 (clarification)
+- Version : 1.0.1 → 1.1.0 (contrainte technique remplacée)
 - Principes : aucun changement
-- Sections : Flux de travail (spec-kit pour les fonctionnalités, issue et PR pour le reste)
+- Sections : Contraintes techniques (Blood et Blood UI remplacent Rust et GPUI ; `menubar` pour la zone de notification ; C seulement aux frontières avec l'OS)
 - Templates : aucun à modifier
-- TODO : aucun
+- Documents alignés : AGENTS.md, README.md, DESIGN.md, docs/, plan.md, research.md, contracts/
+- TODO : mesurer le budget du principe IV sur une heure de jeu avant la prochaine version (docs/perf/README.md)
 -->
 
 # Constitution de Temps de Jeu
@@ -51,7 +52,9 @@ L'app est un outil de mesure de soi : elle constate et analyse. Elle ne limite p
 
 ## Contraintes techniques
 
-- Langage : Rust stable. Interface : GPUI. Les éléments que GPUI ne fournit pas (icône de zone de notification, par exemple) passent par les interfaces natives de l'OS, jamais par une webview.
+- Langage : Blood, à la version que fixe `workspace.blood`. Interface : Blood UI, sans webview.
+- Ce que Blood fournit passe avant une bibliothèque tierce. La zone de notification vient du paquet `menubar` tant que la bibliothèque standard n'en a pas.
+- Le C ne sert qu'aux frontières avec l'OS, quand Blood ne peut pas appeler une interface directement.
 - Stockage local embarqué, sans serveur.
 - Le cœur de détection et de comptage est indépendant de l'interface : il se teste sans fenêtre et tourne sans elle.
 - Le code spécifique à chaque OS est isolé derrière une interface commune.
@@ -68,4 +71,4 @@ L'app est un outil de mesure de soi : elle constate et analyse. Elle ne limite p
 
 Cette constitution prime sur les autres pratiques du projet. Toute modification passe par une mise à jour de ce fichier avec incrément de version (MAJEUR : principe retiré ou redéfini ; MINEUR : principe ou section ajouté ; CORRECTIF : clarification) et un rapport d'impact en tête de fichier. Chaque revue de code vérifie la conformité aux principes.
 
-**Version** : 1.0.1 | **Ratifiée** : 2026-12-05 | **Dernière modification** : 2026-12-21
+**Version** : 1.1.0 | **Ratifiée** : 2026-12-05 | **Dernière modification** : 2026-12-31

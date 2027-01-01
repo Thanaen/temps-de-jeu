@@ -1,0 +1,14 @@
+namespace tdj
+
+test "app id of a process launched by Steam (FR-057)" {
+    provide { std.sys.SystemFs } {
+        let fixture = std.text.from_utf8(std.sys.Fs.read("tests/fixtures/steam/reaper-cmdline.txt")?)?
+        assert steam_app_id_from_cmdline([line.clone() for line in fixture.lines()]) == .Some(1_245_620)
+    }
+    assert steam_app_id_from_cmdline(["reaper", "AppId=1"]) is .None
+    assert steam_app_id_from_cmdline(["reaper", "SteamLaunch"]) is .None
+    assert steam_app_id_from_cmdline(["reaper", "SteamLaunch", "--", "AppId=1"]) is .None
+    assert steam_app_id("1145360") == .Some(1_145_360)
+    assert steam_app_id("0") is .None
+    assert steam_app_id("x") is .None
+}

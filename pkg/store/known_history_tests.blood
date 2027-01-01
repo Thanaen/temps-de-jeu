@@ -1,0 +1,81 @@
+/// Un historique connu, partagé par les tests des lectures : trois jeux, sur deux semaines.
+namespace tdj.store
+
+const HOUR: i64 = 3_600_000
+const MINUTE: i64 = 60_000
+/// Le samedi 5 décembre 2026 à minuit, en UTC.
+const SATURDAY: i64 = 1_796_428_800_000
+
+/// Une base vide en mémoire, à passer à `provide` avant `Ready`.
+layer Fresh = { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory }
+
+/// La vraie machine, pour les tests qui écrivent des fichiers dans un dossier provisoire.
+layer Machine = { std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live }
+
+@derive(Copy)
+struct Known { asterie: tdj.GameId, orbite: tdj.GameId, prototype: tdj.GameId }
+
+/// Semaine du lundi 30 novembre : Astérie 1 h le lundi et 2 h le vendredi, Orbite basse 1 h
+/// le vendredi, le prototype 30 min le jeudi. Semaine d'avant : Astérie 3 h le mardi 24, 1 h
+/// le samedi 28.
+fn known_history() -> Known needs { sql.Db } fails { sql.Error, UnknownProgram } {
+    let known = Known {
+        asterie: game_for_title(steam_title("Astérie", "1"), .{ ms: 0 })?
+        orbite: game_for_title(steam_title("Orbite basse", "2"), .{ ms: 0 })?
+        prototype: game_for_title(steam_title("Prototype Lumen", "3"), .{ ms: 0 })?
+    }
+    play(known.asterie, -5 * 24 * HOUR + 21 * HOUR, 0, HOUR)?
+    play(known.asterie, -24 * HOUR + 20 * HOUR, 0, 2 * HOUR)?
+    play(known.orbite, -24 * HOUR + 18 * HOUR, 0, HOUR)?
+    play(known.prototype, -2 * 24 * HOUR + 10 * HOUR, 0, HOUR / 2)?
+    play(known.asterie, -11 * 24 * HOUR + 22 * HOUR, 0, 3 * HOUR)?
+    play(known.asterie, -7 * 24 * HOUR + 9 * HOUR, 0, HOUR)?
+    known
+}
+
+fn titled(name: str, source: tdj.SourceKind, external_id: str) -> tdj.Title {
+    .{ name: name.clone(), source, external_id: external_id.clone() }
+}
+
+fn steam_title(name: str, external_id: str) -> tdj.Title { titled(name, .Launcher(.Steam), external_id) }
+
+/// Une session de `active_ms` sans pause, qui a commencé `SATURDAY + offset_ms`.
+fn play(game: tdj.GameId, offset_ms: i64, utc_offset_min: i64, active_ms: i64) needs { sql.Db } fails { sql.Error, UnknownProgram } {
+    let program = find_or_create_program("exe-${game.id}", "exe", .Some(game))?.id
+    let _ = past_session(program, SATURDAY + offset_ms, utc_offset_min, active_ms, active_ms)?
+}
+
+/// Une session close, restée ouverte `length_ms`.
+fn past_session(program: tdj.ProgramId, at_ms: i64, utc_offset_min: i64, active_ms: i64, length_ms: i64) -> tdj.SessionId needs { sql.Db } fails { sql.Error, UnknownProgram } {
+    let id = open_session(.{ program, started_at: .{ ms: at_ms }, utc_offset_min, detection: .Catalog, precision: .Full })?
+    let _ = sql"""
+        UPDATE session SET active_ms = $active_ms, launched_ms = $length_ms, ended_at = started_at + $length_ms, is_open = 0
+        WHERE id = ${id.id}
+    """.exec()?
+    id
+}
+
+fn count(table: str) -> i64 needs { sql.Db } fails { sql.Error } { sql.frag("SELECT COUNT(*) FROM $table").scalar()? }
+
+fn day(text: str) -> tdj.Day { tdj.Day.parse(text) ?? tdj.Day { number: 0 } }
+
+/// L'heure murale `AAAA-MM-JJ` à `hours` heures et `minutes` minutes.
+fn wall(date: str, hours: i64, minutes: i64) -> tdj.WallTime { .of(day(date), hours * 3600 + minutes * 60) }
+
+fn this_week() -> tdj.Period { .week(day("2026-12-05"), .Mon) }
+
+fn friday_evening() -> tdj.WallTime { wall("2026-12-04", 20, 30) }
+
+fn merge_into(source: tdj.GameId, target: tdj.GameId) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE game SET merged_into = ${target.id} WHERE id = ${source.id}".exec()?
+}
+
+fn erase_game(game: tdj.GameId) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE game SET purge_after = 9 WHERE id = ${game.id}".exec()?
+}
+
+fn erase_day(date: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE session SET purge_after = 9 WHERE local_date = $date".exec()?
+}
+
+fn has_bytes(bytes: [u8], text: str) -> bool { std.bytes.find(bytes, 0, bytes.len, std.bytes.of_str(text)) < bytes.len }

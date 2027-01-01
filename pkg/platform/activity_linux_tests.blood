@@ -1,0 +1,177 @@
+namespace tdj.platform
+
+fn close_activity(move a: LinuxActivity) needs { Native } { close_linux_activity(Mutex.new(move a)) }
+
+fn input_ms(input: tdj.LastInput) -> i64 { if input is .At(at) { at.ms } else { 0 } }
+
+/// Sous X11, l'inactivité suit les actions (ici, la remise à zéro que les jeux SDL font
+/// toutes les 30 s).
+@target(os: "linux")
+test "idle time from the X server" {
+    provide { Native } {
+        let server = match move private_x()? { .Some(server) => move server, .None => return }
+        defer server.stop()
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("DISPLAY", server.address.clone()), ("XDG_SESSION_TYPE", "x11")])?) } {
+            let activity = LinuxActivity.new()
+            defer close_activity(move activity)
+            let before = input_ms(activity.last_input())
+            assert before > 0 && before <= tdj.now().ms
+            assert activity.source == .X11
+
+            assert soon({ => tdj.now().ms - input_ms(activity.last_input()) >= 60 })
+            let client = TestClient.open(server.address)?
+            defer client.close()
+            client.do(FORCE_SCREEN_SAVER, 0, [])
+            assert input_ms(activity.last_input()) > before + 30
+        }
+    }
+}
+
+fn u32_body(value: u32) -> Vec<u8> { wayland_words([value]).into_vec() }
+
+/// Lit l'inactivité une fois, dans la session décrite.
+fn idle_in(session: std.sys.EnvMap) -> (IdleSource, i64) needs { Native } {
+    provide { std.sys.Env.Fixed(session.clone()) } {
+        let activity = LinuxActivity.new()
+        defer close_activity(move activity)
+        let input = activity.last_input()
+        (activity.source, if input is .At(at) { tdj.now().ms - at.ms } else { -1 })
+    }
+}
+
+/// Hors X11 et sans `ext-idle-notify-v1` : Mutter, puis KDE, puis rien.
+@target(os: "linux")
+test "idle time from GNOME then KDE" {
+    provide { Native, std.tasks.PoolTasks } {
+        let bus = match move private_bus()? { .Some(bus) => move bus, .None => return }
+        defer bus.stop()
+        let address = bus.address.clone()
+        let session = std.sys.EnvMap.from([("DBUS_SESSION_BUS_ADDRESS", address.clone())])?
+        assert idle_in(session) == (IdleSource.Missing, -1)
+
+        let ready: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+        let done: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+        scope {
+            defer done.store(true, .SeqCst)
+            let kde = fork { serve_fake(address, SCREEN_SAVER.name, [.{ method: "GetSessionIdleTime", signature: "u", body: u32_body(7_000) }], ready, done) }
+            wait_for(ready, 1)
+            let (source, idle) = idle_in(session)
+            assert source == .ScreenSaver
+            assert idle >= 7_000 && idle < 8_000
+
+            let mutter = fork { serve_fake(address, MUTTER.name, [.{ method: "GetIdletime", signature: "t", body: wayland_words([42_000, 0]).into_vec() }], ready, done) }
+            wait_for(ready, 2)
+            let (first, longer) = idle_in(session)
+            assert first == .Mutter
+            assert longer >= 42_000 && longer < 43_000
+            done.store(true, .SeqCst)
+            kde.join_ok()
+            mutter.join_ok()
+        }
+    }
+}
+
+/// Un compositeur réduit à ce que l'app en demande. Il envoie à la notification chaque
+/// annonce de `announces` (0 : inactivité, 1 : reprise), et s'arrête quand le canal ferme.
+fn serve_compositor(listener: std.os.Fd, version: u32, announces: std.sync.Channel<u32>) needs { Ipc, std.test.Asserts } {
+    let fd = std.sys.Unix.accept(listener) ?? return
+    let wire = Wire { fd: move fd }
+    defer wire.close()
+    let notification: u32 = 0
+    loop {
+        match announces.try_recv() {
+            .Ok(opcode) => { assert notification != 0; assert wire.send(wayland_request(notification, opcode, [])) }
+            .Err(.Empty) => ()
+            .Err(.Closed) => return
+        }
+        let request = match wire.next(5, wayland_length) {
+            .Message(request) => request
+            .Nothing => continue
+            .Closed => return
+        }
+        match (u32_at(request, 0) ?? 0, wayland_opcode(request)) {
+            (WL_DISPLAY, 1) => for (name, interface, offered) in [(7u32, "wl_seat", 9u32), (9, "ext_idle_notifier_v1", version)] {
+                let arguments = wayland_words([name, interface.len().to_u32() + 1])
+                arguments.push_str(interface)
+                arguments.push_byte(0)
+                pad(mut arguments, 4)
+                arguments.push_u32_le(offered)
+                assert wire.send(wayland_request(WL_REGISTRY, 0, arguments))
+            }
+            // `wl_display.sync` : le rappel répond quand tout ce qui précède est traité.
+            (WL_DISPLAY, 0) => assert wire.send(wayland_request(u32_at(request, 8) ?? 0, 0, wayland_words([1])))
+            // `get_input_idle_notification`, qui ignore les inhibitions.
+            (NOTIFIER, opcode) => {
+                assert opcode == 2
+                assert [u32_at(request, 12), u32_at(request, 16)] == [.Some(10_000), .Some(SEAT)]
+                notification = u32_at(request, 8) ?? 0
+            }
+            (WL_REGISTRY, _) => {
+                let bound = WaylandGlobal.decode(request)
+                assert bound is .Some(_)
+                if bound is .Some(global) {
+                    let wanted: (u32, u32) = if global.interface == "wl_seat" { (7, 1) } else { (9, 2) }
+                    assert (global.name, global.version) == wanted
+                }
+            }
+            _ => std.test.fail_msg("requête inattendue")
+        }
+    }
+}
+
+@target(os: "linux")
+test "idle notices from the Wayland compositor" {
+    provide { Native, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let session = std.sys.EnvMap.from([("XDG_SESSION_TYPE", "wayland"), ("XDG_RUNTIME_DIR", dir.path().clone()), ("WAYLAND_DISPLAY", "wayland-7")])?
+        let listener = std.sys.Unix.listen("${dir.path()}/wayland-7", 4)?
+        defer std.sys.Net.close_quiet(move listener)
+        let announces: std.sync.Channel<u32> = std.sync.Channel.new(0)
+        defer std.sync.Channel.release(move announces)
+        scope {
+            defer announces.close()
+            let compositor = fork { serve_compositor(listener, 2, announces) }
+            provide { std.sys.Env.Fixed(session) } {
+                let activity = LinuxActivity.new()
+                defer close_activity(move activity)
+                // La personne agit : sa dernière action est maintenant.
+                assert tdj.now().ms - input_ms(activity.last_input()) < 1_000
+                assert activity.source == .Wayland
+
+                assert announces.send(0) is .Ok(_)
+                assert soon({ => tdj.now().ms - input_ms(activity.last_input()) >= 10_000 })
+                let idle = input_ms(activity.last_input())
+                assert tdj.now().ms - idle < 11_000
+                let asked = tdj.now().ms
+                assert soon({ => tdj.now().ms > asked + 50 })
+                assert input_ms(activity.last_input()) == idle
+
+                assert announces.send(1) is .Ok(_)
+                assert soon({ => tdj.now().ms - input_ms(activity.last_input()) < 1_000 })
+            }
+            announces.close()
+            compositor.join_ok()
+        }
+    }
+}
+
+@target(os: "linux")
+test "the first idle notifier version is not enough" {
+    provide { Native, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let path = "${dir.path()}/wayland-8"
+        let session = std.sys.EnvMap.from([("XDG_SESSION_TYPE", "wayland"), ("WAYLAND_DISPLAY", path.clone())])?
+        let listener = std.sys.Unix.listen(path, 4)?
+        defer std.sys.Net.close_quiet(move listener)
+        let announces: std.sync.Channel<u32> = std.sync.Channel.new(0)
+        defer std.sync.Channel.release(move announces)
+        scope {
+            defer announces.close()
+            let compositor = fork { serve_compositor(listener, 1, announces) }
+            assert idle_in(session) == (IdleSource.Missing, -1)
+            compositor.join_ok()
+        }
+    }
+}

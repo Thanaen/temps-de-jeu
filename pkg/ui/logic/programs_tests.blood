@@ -1,0 +1,526 @@
+namespace tdj.ui.logic
+
+const TERRA_DISMISSED: str = "TerraNova.x86_64 ne sera plus proposé. Temps observé effacé."
+const TERRA_GAME: str = "TerraNova.x86_64 est maintenant un jeu. Temps observé ajouté aux statistiques."
+const BLENDER_DISMISSED: str = "blender.exe ne sera plus proposé. Temps observé effacé."
+const BLENDER_GAME: str = "blender.exe est maintenant un jeu. Temps observé ajouté aux statistiques."
+const TERRA_REFUSED: str = "TerraNova.x86_64 est resté dans la liste~: la décision n’a pas pu être enregistrée."
+const BLENDER_REFUSED: str = "blender.exe est resté dans la liste~: la décision n’a pas pu être enregistrée."
+const TERRA_STILL_DISMISSED: str = "TerraNova.x86_64 est resté écarté~: l’annulation n’a pas abouti."
+
+const BOTH: [str; 2] = ["TerraNova.x86_64", "blender.exe"]
+
+fn Window.decide(mut w: Window, program: tdj.ProgramId, decision: Decision) needs { Agent, std.sys.Fs, std.sys.Stdio } {
+    w.react(w.unrecognized.decide(program, decision))
+}
+
+fn on_program(program: tdj.ProgramId, decision: Decision, moved: Moved = .Always) -> Option<Focus> {
+    .Some(.{ spot: .Decision { program, decision }, moved })
+}
+
+fn undo_tokens(asked: Vec<tdj.UiMessage>) -> Vec<str> {
+    let tokens: Vec<str> = []
+    for message in asked { if message is .Undo { undo_token, .. } { tokens.push(undo_token.clone()) } }
+    tokens
+}
+
+test "not a game takes the row away and offers to undo" {
+    provide { TestAgent(two_programs()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Unrecognized)
+        assert w.waiting() == BOTH
+        w.decide(TERRA, .NotGame)
+        assert Script.asked() == [.MarkNotGame { request_id: 1, target: tdj.NotGameTarget.of(.Program(TERRA)) }]
+        assert w.waiting() == ["blender.exe"]
+        assert w.message() == TERRA_DISMISSED
+        assert w.button() == "Annuler"
+        // Le focus passe à la ligne suivante, sur le même bouton.
+        assert w.focus == on_program(BLENDER, .NotGame)
+    }
+}
+
+test "undo brings the program back and takes the focus to it" {
+    provide { TestAgent(two_programs()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Unrecognized)
+        w.decide(TERRA, .NotGame)
+        w.undo()
+        assert undo_tokens(Script.asked()) == ["u-1"]
+        assert w.waiting() == BOTH
+        assert w.message() == ""
+        assert w.focus == on_program(TERRA, .NotGame, .IfLostOrInList)
+    }
+}
+
+test "nothing is undone once the message has left" {
+    provide { TestAgent(two_programs()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Unrecognized)
+        w.decide(BLENDER, .NotGame)
+        w.wait(8_000)
+        assert w.message() == ""
+        w.undo()
+        assert undo_tokens(Script.asked()) == []
+        assert w.waiting() == ["TerraNova.x86_64"]
+    }
+}
+
+test "undo all takes back every dismissal in the delay" {
+    provide { TestAgent(two_programs()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Unrecognized)
+        w.decide(BLENDER, .NotGame)
+        // La dernière ligne partie, le focus revient à la précédente.
+        assert w.focus == on_program(TERRA, .NotGame)
+        w.wait(2_000)
+        w.decide(TERRA, .NotGame)
+        assert w.waiting() == []
+        assert w.focus == .Some(.{ spot: .Back })
+        assert w.message() == "2~programmes ne seront plus proposés. Temps observé effacé."
+        assert w.button() == "Tout annuler"
+        w.wait(5_000)
+        w.undo()
+        assert w.waiting() == BOTH
+        assert w.message() == ""
+        assert w.focus == on_program(TERRA, .NotGame, .IfLostOrInList)
+    }
+}
+
+test "undo all offers only the dismissals still in their delay" {
+    provide { TestAgent(two_programs()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Unrecognized)
+        w.decide(BLENDER, .NotGame)
+        w.wait(5_000)
+        w.decide(TERRA, .NotGame)
+        assert w.button() == "Tout annuler"
+        w.wait(5_000)
+        assert w.message() == TERRA_DISMISSED
+        assert w.button() == "Annuler"
+        w.undo()
+        assert undo_tokens(Script.asked()) == ["u-2"]
+        assert w.waiting() == ["TerraNova.x86_64"]
+        assert w.message() == ""
+    }
+}
+
+test "an expired undo is withdrawn even while the message is paused" {
+    provide { TestAgent(two_programs()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Unrecognized)
+        w.decide(TERRA, .NotGame)
+        w.area.set_window_active(false, w.now_ms)
+        w.wait(5_000)
+        assert w.button() == "Annuler"
+        w.wait(3_000)
+        assert w.message() == ""
+        w.undo()
+        assert undo_tokens(Script.asked()) == []
+        assert w.waiting() == ["blender.exe"]
+    }
+}
+
+test "it is a game applies at once without undo" {
+    provide { TestAgent(two_programs()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Unrecognized)
+        w.decide(BLENDER, .Game)
+        assert w.waiting() == ["TerraNova.x86_64"]
+        assert w.message() == BLENDER_GAME
+        assert w.button() == ""
+        assert w.focus == on_program(TERRA, .Game)
+    }
+}
+
+test "a second click on the same row asks nothing" {
+    provide { TestAgent(two_programs()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Unrecognized)
+        w.is_holding = true
+        w.decide(TERRA, .Game)
+        w.decide(TERRA, .Game)
+        assert w.held.len() == 1
+        assert w.waiting() == ["blender.exe"]
+    }
+}
+
+test "a game marked during an undo waits for it" {
+    provide { TestAgent(two_programs()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Unrecognized)
+        w.decide(TERRA, .NotGame)
+        w.decide(BLENDER, .Game)
+        assert w.message() == TERRA_DISMISSED
+        assert w.button() == "Annuler"
+        w.wait(8_120)
+        assert w.message() == BLENDER_GAME
+    }
+}
+
+test "a refusal during an undo waits for it" {
+    provide { TestAgent(two_programs()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Unrecognized)
+        w.decide(TERRA, .NotGame)
+        Script.answer(.Refuse)
+        w.decide(BLENDER, .Game)
+        assert w.waiting() == ["blender.exe"]
+        assert w.message() == TERRA_DISMISSED
+        assert w.button() == "Annuler"
+        Script.answer(.Apply)
+        w.undo()
+        assert w.waiting() == BOTH
+        assert w.message() == BLENDER_REFUSED
+    }
+}
+
+test "a failed undo does not hide a newer offer" {
+    provide { TestAgent(two_programs()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Unrecognized)
+        w.decide(TERRA, .NotGame)
+        w.is_holding = true
+        w.undo()
+        w.decide(BLENDER, .NotGame)
+        Script.answer_to("annulation", .Refuse)
+        w.answer_held()
+        w.answer_held()
+        assert w.message() == BLENDER_DISMISSED
+        assert w.button() == "Annuler"
+        Script.answer_to("annulation", .Apply)
+        w.undo()
+        w.answer_held()
+        assert w.waiting() == ["blender.exe"]
+        w.wait(EXIT_MS)
+        assert w.message() == TERRA_STILL_DISMISSED
+    }
+}
+
+test "a confirmation waits for a refusal" {
+    provide { TestAgent(two_programs()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Unrecognized)
+        Script.answer(.Refuse)
+        w.decide(TERRA, .Game)
+        Script.answer(.Apply)
+        w.decide(BLENDER, .Game)
+        assert w.waiting() == ["TerraNova.x86_64"]
+        assert w.told_during(20_000) == [TERRA_REFUSED, BLENDER_GAME]
+    }
+}
+
+test "a decision refused or unanswered brings the row back and says so" {
+    let ways: Vec<Answering> = [.Refuse, .Silent]
+    for how in ways {
+        provide { TestAgent(two_programs()), std.sys.SystemFs, std.sys.SystemStdio } {
+            let w = Window.open(.Unrecognized)
+            Script.answer(how)
+            w.decide(TERRA, .NotGame)
+            assert w.waiting() == BOTH
+            assert w.message() == TERRA_REFUSED
+            assert w.button() == ""
+        }
+    }
+}
+
+test "a late write withdraws the refusal" {
+    provide { TestAgent(two_programs()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Unrecognized)
+        Script.answer(.Silent)
+        w.decide(TERRA, .Game)
+        assert w.message() == TERRA_REFUSED
+        Script.write(.MarkGame { request_id: 1, program_id: TERRA, game_id: .None })
+        w.refresh()
+        assert w.waiting() == ["blender.exe"]
+        assert w.message() == ""
+    }
+}
+
+test "a refusal on a program dismissed meanwhile says what was kept" {
+    provide { TestAgent(two_programs()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Unrecognized)
+        Script.write(.MarkNotGame { request_id: 1, target: tdj.NotGameTarget.of(.Program(TERRA)) })
+        // Son délai d'annulation passé, il est dans la liste des écartés.
+        w.wait(8_000)
+        Script.answer(.Refuse)
+        w.decide(TERRA, .Game)
+        assert w.waiting() == ["blender.exe"]
+        assert w.message() == TERRA_DISMISSED
+        assert w.button() == ""
+    }
+}
+
+test "a decision always says what the base kept" {
+    // Refusée ou sans réponse, le programme pourtant devenu un jeu, ou écarté, entre-temps.
+    let kept: [(tdj.UiMessage, str); 2] = [
+        (.MarkGame { request_id: 1, program_id: TERRA, game_id: .None }, TERRA_GAME)
+        (.MarkNotGame { request_id: 1, target: tdj.NotGameTarget.of(.Program(TERRA)) }, TERRA_DISMISSED)
+    ]
+    for (write, told) in kept {
+        for how in [Answering.Refuse, .Silent] {
+            for asked in DECISIONS {
+                provide { TestAgent(two_programs()), std.sys.SystemFs, std.sys.SystemStdio } {
+                    let w = Window.open(.Unrecognized)
+                    Script.write(write)
+                    Script.answer(how)
+                    w.decide(TERRA, asked)
+                    assert w.waiting() == ["blender.exe"] && w.message() == told && w.button() == ""
+                }
+            }
+        }
+    }
+}
+
+test "a refusal is told even when the base cannot be read" {
+    provide { TestAgent(two_programs()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Unrecognized)
+        Script.answer(.RefuseThenUnreadable)
+        w.decide(TERRA, .Game)
+        assert w.message() == TERRA_REFUSED
+    }
+}
+
+test "a decision written without an answer is told without undo" {
+    provide { TestAgent(two_programs()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Unrecognized)
+        Script.answer(.ApplyUnanswered)
+        w.decide(TERRA, .NotGame)
+        assert w.message() == TERRA_DISMISSED
+        assert w.button() == ""
+    }
+}
+
+test "an unreadable base does not turn a decision into a refusal" {
+    provide { TestAgent(two_programs()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Unrecognized)
+        Script.answer(.ApplyThenUnreadable)
+        w.decide(TERRA, .NotGame)
+        assert w.message() == TERRA_DISMISSED
+        assert w.button() == "Annuler"
+    }
+}
+
+test "a decision is told when only the program cannot be read again" {
+    provide { TestAgent(two_programs()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Unrecognized)
+        let _asked = w.unrecognized.decide(TERRA, .Game)
+        let .Some(.Unrecognized { programs }) = Agent.read(.Unrecognized) else { assert false; return }
+        let answer: tdj.Answer = .Unrecognized { programs: [p.clone() for p in programs if p.id != TERRA] }
+        let page: Reread = .{ ask: w.unrecognized.page(), answer: .Some(answer) }
+        let program: Named<tdj.ProgramId> = .{ id: TERRA, name: "TerraNova.x86_64" }
+        w.receive(.Decided(.{ program, decision: .Game, outcome: .Some(.Done { undo: .None }), page, state: .None }))
+        assert w.waiting() == ["blender.exe"] && w.message() == TERRA_GAME
+    }
+}
+
+test "an undo the agent refuses says so" {
+    provide { TestAgent(two_programs()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Unrecognized)
+        w.decide(TERRA, .NotGame)
+        Script.answer(.Refuse)
+        w.undo()
+        assert w.waiting() == ["blender.exe"]
+        assert w.message() == TERRA_STILL_DISMISSED
+    }
+}
+
+test "an undo without answer that went through says nothing" {
+    provide { TestAgent(two_programs()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Unrecognized)
+        w.decide(TERRA, .NotGame)
+        Script.answer(.ApplyUnanswered)
+        w.undo()
+        assert w.waiting() == BOTH
+        assert w.message() == ""
+    }
+}
+
+test "every failure waiting behind a message is told" {
+    let start = two_programs()
+    start.programs.push(.{ id: .{ id: 3 }, name: "zeta.exe" })
+    provide { TestAgent(start), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Unrecognized)
+        w.decide(TERRA, .NotGame)
+        w.is_holding = true
+        w.undo()
+        w.decide(.{ id: 3 }, .NotGame)
+        w.decide(BLENDER, .Game)
+        Script.answer_to("annulation", .Refuse)
+        w.answer_held()
+        w.answer_held()
+        Script.answer(.Refuse)
+        w.answer_held()
+        assert w.told_during(30_000) == [
+            "zeta.exe ne sera plus proposé. Temps observé effacé."
+            TERRA_STILL_DISMISSED
+            BLENDER_REFUSED
+        ]
+        assert w.waiting() == ["blender.exe"]
+    }
+}
+
+test "a refusal is not told while the program is decided again" {
+    provide { TestAgent(two_programs()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Unrecognized)
+        w.decide(TERRA, .NotGame)
+        Script.answer(.Refuse)
+        w.decide(BLENDER, .Game)
+        Script.answer(.Apply)
+        w.is_holding = true
+        w.decide(BLENDER, .Game)
+        assert w.waiting() == []
+        w.wait(8_120)
+        assert w.message() == ""
+        w.answer_held()
+        assert w.message() == BLENDER_GAME
+    }
+}
+
+/// Trois programmes écartés pour de bon.
+fn three_dismissed() -> Base {
+    let away: Place = .Away { until: .{ ms: 0 } }
+    .{ programs: [
+        .{ id: .{ id: 1 }, name: "obs64.exe", place: away }
+        .{ id: .{ id: 2 }, name: "TerraNova.x86_64", place: away }
+        .{ id: .{ id: 3 }, name: "Discord.exe", place: away }
+    ] }
+}
+
+const OBS: tdj.ProgramId = .{ id: 1 }
+const TERRA_AWAY: tdj.ProgramId = .{ id: 2 }
+const DISCORD: tdj.ProgramId = .{ id: 3 }
+
+fn restored(name: str) -> str { "$name sera de nouveau proposé à son prochain lancement." }
+fn restore_refused(name: str) -> str { "$name est resté écarté~: la demande n’a pas pu être enregistrée." }
+
+fn Window.restore(mut w: Window, program: tdj.ProgramId) needs { Agent, std.sys.Fs, std.sys.Stdio } {
+    w.react(w.dismissed.restore(program))
+}
+
+test "suggest again takes the row away and says when it comes back" {
+    provide { TestAgent(three_dismissed()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Dismissed)
+        assert w.away() == ["Discord.exe", "obs64.exe", "TerraNova.x86_64"]
+        assert FR.dismissed_count(w.settings.dismissed()) == "3\u{a0}programmes"
+        w.restore(OBS)
+        assert Script.asked() == [.RestoreDismissed { request_id: 1, program_id: OBS }]
+        assert w.away() == ["Discord.exe", "TerraNova.x86_64"]
+        assert w.message() == restored("obs64.exe")
+        // Rien ne se défait.
+        assert w.button() == ""
+        assert w.focus == .Some(.{ spot: .Restore(TERRA_AWAY) })
+        w.undo()
+        assert Script.asked().len() == 1
+        w.refresh()
+        assert FR.dismissed_count(w.settings.dismissed()) == "2\u{a0}programmes"
+    }
+}
+
+test "the focus follows the list down to the back link" {
+    provide { TestAgent(three_dismissed()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Dismissed)
+        w.restore(TERRA_AWAY)
+        assert w.focus == .Some(.{ spot: .Restore(OBS) })
+        w.restore(OBS)
+        w.restore(DISCORD)
+        assert w.away() == []
+        assert w.focus == .Some(.{ spot: .Back })
+        assert w.message() == restored("Discord.exe")
+        w.refresh()
+        assert FR.dismissed_count(w.settings.dismissed()) == "Aucun"
+    }
+}
+
+test "a second click suggests only one program" {
+    provide { TestAgent(three_dismissed()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Dismissed)
+        w.is_holding = true
+        w.restore(OBS)
+        w.restore(OBS)
+        assert w.held.len() == 1
+    }
+}
+
+test "a request refused or unanswered brings the row back and says so" {
+    let ways: Vec<Answering> = [.Refuse, .Silent]
+    for how in ways {
+        provide { TestAgent(three_dismissed()), std.sys.SystemFs, std.sys.SystemStdio } {
+            let w = Window.open(.Dismissed)
+            Script.answer(how)
+            w.restore(OBS)
+            assert w.away().len() == 3
+            assert w.message() == restore_refused("obs64.exe")
+            assert w.button() == ""
+        }
+    }
+}
+
+test "a request written late withdraws its refusal" {
+    provide { TestAgent(three_dismissed()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Dismissed)
+        Script.answer(.Silent)
+        w.restore(OBS)
+        Script.write(.RestoreDismissed { request_id: 1, program_id: OBS })
+        w.refresh()
+        assert w.away() == ["Discord.exe", "TerraNova.x86_64"]
+        assert w.message() == ""
+    }
+}
+
+test "a confirmation waits for every refusal" {
+    provide { TestAgent(three_dismissed()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Dismissed)
+        Script.answer(.Refuse)
+        w.restore(OBS)
+        Script.answer(.Apply)
+        w.restore(TERRA_AWAY)
+        Script.answer(.Refuse)
+        w.restore(DISCORD)
+        assert w.away() == ["Discord.exe", "obs64.exe"]
+        assert w.told_during(30_000) == [
+            restore_refused("obs64.exe")
+            restore_refused("Discord.exe")
+            restored("TerraNova.x86_64")
+        ]
+    }
+}
+
+test "the same refusal is not told twice" {
+    provide { TestAgent(three_dismissed()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Dismissed)
+        Script.answer(.Refuse)
+        w.restore(OBS)
+        w.wait(4_000)
+        w.restore(OBS)
+        assert w.message() == restore_refused("obs64.exe")
+        w.wait(4_000)
+        assert w.message() == ""
+        assert w.told_during(10_000) == []
+    }
+}
+
+test "the message waits for an undo still offered" {
+    let start = three_dismissed()
+    start.programs.push(.{ id: .{ id: 4 }, name: "zeta.exe" })
+    provide { TestAgent(start), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Unrecognized)
+        w.decide(.{ id: 4 }, .NotGame)
+        w.show(.Dismissed)
+        w.restore(OBS)
+        assert w.message() == "zeta.exe ne sera plus proposé. Temps observé effacé."
+        assert w.button() == "Annuler"
+        w.wait(8_120)
+        assert w.message() == restored("obs64.exe")
+    }
+}
+
+test "a refusal no longer true gives way" {
+    provide { TestAgent(three_dismissed()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Dismissed)
+        Script.answer(.Refuse)
+        w.restore(OBS)
+        Script.answer(.Apply)
+        w.is_holding = true
+        w.restore(OBS)
+        assert w.away() == ["Discord.exe", "TerraNova.x86_64"]
+        assert w.message() == restore_refused("obs64.exe")
+        w.answer_held()
+        assert w.message() == restored("obs64.exe")
+    }
+}
+
+test "the screens sit under their tab" {
+    assert Screen.Unrecognized.tab() == .Games
+    assert Screen.Dismissed.tab() == .Settings
+    assert Screen.Game { game: ORBITE, back: .History }.tab() == .History
+    let names: Vec<str> = [FR.tab(tab) for tab in NAV]
+    assert names == ["Accueil", "Historique", "Jeux"]
+}

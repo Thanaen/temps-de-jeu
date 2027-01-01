@@ -1,0 +1,642 @@
+/// La fiche d'un jeu, ses menus et le focus. Ce que
+/// deviennent les corrections est essayé dans `tdj.ui.logic`.
+namespace tdj.ui.tests
+
+const ASTERIE: i64 = 1
+const ORBITE: i64 = 2
+const COEUR: i64 = 3
+/// Les sessions d'Astérie, de la plus récente à la plus ancienne.
+const LAST: i64 = 13
+const MIDDLE: i64 = 12
+const FIRST: i64 = 11
+/// Passé lui, un second clic en est un autre.
+const DOUBLE_CLICK: i64 = 500
+
+/// Trois jeux, dont Astérie en trois sessions ; Orbite basse est le plus joué.
+fn library_of_three() -> Book {
+    .{
+        games: [.{ id: ASTERIE, name: "Astérie" }, .{ id: ORBITE, name: "Orbite basse" }, .{ id: COEUR, name: "Cœur de pierre" }]
+        sessions: [
+            session(1, on("2026-11-02", "20:00", ORBITE, 300)), session(2, on("2026-11-10", "20:00", COEUR, 90))
+            session(FIRST, on("2026-11-20", "21:10", ASTERIE, 60)), session(MIDDLE, on("2026-12-01", "20:00", ASTERIE, 45))
+            session(LAST, on("2026-12-04", "20:40", ASTERIE, 30)),
+        ]
+    }
+}
+
+fn Book.absorb(mut b: Book, game: i64) { for i in 0..b.games.len() { if b.games[i].id == game { b.games[i].into = .Some(ASTERIE) } } }
+
+/// Des jeux de plus, joués 5 minutes chacun, du numéro 100 en montant.
+fn Book.add(mut b: Book, names: [str], into: Option<i64> = .None) {
+    for i in 0..names.len() {
+        let id = 100 + i.to_i64()
+        b.games.push(.{ id, name: names[i].clone(), into })
+        b.sessions.push(session(id, on("2026-11-01", "20:00", id, 5)))
+    }
+}
+
+/// La fiche d'Astérie, ouverte depuis Jeux.
+fn sheet_of(move book: Book, width: f32 = 1080.0, height: f32 = 760.0) -> Bench needs { std.sys.Clock, tdj.World } {
+    let b = Bench.open(.{ now: saturday_evening(), book: .Some(move book) }, width, height)
+    b.act(.Open(.Tab(.Games)))
+    b.act(.Open(.Game { game: .{ id: ASTERIE }, back: .Games }))
+    b
+}
+
+fn in_sheet(path: [str]) -> ui.Id {
+    let id = tdj.ui.kit.area_id(at([]), "game").child("center").child("page")
+    for key in path { id = id.child(key) }
+    id
+}
+
+fn pencil() -> ui.Id { in_sheet(["top", "header", "column", "title", "buttons", "rename"]) }
+fn more() -> ui.Id { in_sheet(["top", "header", "column", "title", "buttons", "more"]) }
+fn name_field() -> ui.Id { in_sheet(["top", "header", "column", "title", "name", "rename", "field"]) }
+fn session_line(id: i64) -> ui.Id { in_sheet(["columns", "sessions", "list", "rows", "session-$id"]) }
+fn session_more(id: i64) -> ui.Id { session_line(id).child("row").child("end").child("more") }
+fn panel() -> ui.Id { tdj.ui.kit.id_of(["root", "menu", "at", "panel"]) }
+/// L'entrée du menu au rang `i`, filets et titre compris.
+fn entry(i: u64) -> ui.Id { panel().child("entries").child("item-$i") }
+fn merge_field() -> ui.Id { panel().child("merge").child("search").child("field") }
+fn merge_row(game: i64) -> ui.Id { tdj.ui.kit.area_id(panel().child("merge").child("games"), "list").child("game-$game") }
+
+fn Bench.name_typed(b: Bench) -> str { if b.app.model.game.floating is .Rename(field) { field.value.clone() } else { "" } }
+fn Bench.message(b: Bench) -> str { if b.app.kit.messages.area.message() is .Some(m) { m.text.replace("\u{a0}", "~") } else { "" } }
+fn Bench.sessions_shown(b: Bench) -> Vec<i64> { [id for id in [LAST, MIDDLE, FIRST] if b.shows(session_line(id))] }
+
+/// Les libellés du menu, dans l'ordre.
+fn Bench.entries(b: Bench) -> Vec<str> {
+    let texts: Vec<str> = []
+    for i in 0..12u64 { if b.shows(entry(i)) { texts.push(b.text_in(entry(i).child("label"))) } }
+    texts
+}
+
+test "the correct menu lists rename merge not a game then delete" {
+    provide { tdj.World.Test } {
+        let b = sheet_of(library_of_three())
+        assert !b.shows(panel())
+        b.click(more())
+        assert b.entries() == ["Renommer", "Fusionner avec…", "Ce n’est pas un jeu", "Supprimer le jeu"]
+    }
+}
+
+test "the menu hangs under its button" {
+    provide { tdj.World.Test } {
+        let b = sheet_of(library_of_three())
+        for trigger in [more(), session_more(MIDDLE)] {
+            b.click(trigger)
+            let (button, menu) = (b.rect(trigger), b.rect(panel()))
+            assert menu.y == button.y + button.h + 4.0
+            assert menu.x + menu.w == button.x + button.w
+            b.key(.Escape)
+        }
+    }
+}
+
+test "the menu opens from the keyboard and escape returns to its button" {
+    provide { tdj.World.Test } {
+        let b = sheet_of(library_of_three())
+        assert b.tab_to(more())
+        b.key(.Enter)
+        assert b.is_focused(entry(0))
+        b.key(.Down)
+        assert b.is_focused(entry(1))
+        b.key(.End)
+        // Un filet sépare « Supprimer le jeu ».
+        assert b.is_focused(entry(4))
+        b.key(.Down)
+        assert b.is_focused(entry(0))
+        b.key(.Up)
+        assert b.is_focused(entry(4))
+        b.key(.Escape)
+        assert !b.shows(panel()) && b.is_focused(more())
+        for shift in [false, true] {
+            b.key(.Enter)
+            assert b.shows(panel())
+            if shift { b.shift_tab() } else { b.key(.Tab) }
+            assert !b.shows(panel()) && b.is_focused(more())
+        }
+        // « Fusionner avec… » aussi.
+        b.key(.Enter)
+        b.key(.Down)
+        b.key(.Enter)
+        assert b.is_focused(merge_field())
+        b.key(.Tab)
+        assert !b.shows(panel()) && b.is_focused(more())
+        assert b.orders == []
+    }
+}
+
+test "a click outside closes the menu" {
+    provide { tdj.World.Test } {
+        let b = sheet_of(library_of_three())
+        b.click(more())
+        b.wait(DOUBLE_CLICK)
+        b.click(in_sheet(["top", "header", "column", "title", "name"]))
+        assert !b.shows(panel()) && b.orders == []
+    }
+}
+
+test "the button that opened a menu closes it" {
+    provide { tdj.World.Test } {
+        let b = sheet_of(library_of_three())
+        b.click(more())
+        b.wait(DOUBLE_CLICK)
+        b.click(more())
+        assert !b.shows(panel())
+        b.click(session_more(LAST))
+        assert b.entries() == ["Supprimer la session"]
+        b.wait(DOUBLE_CLICK)
+        b.click(session_more(LAST))
+        assert !b.shows(panel()) && b.is_focused(session_more(LAST))
+        assert b.orders == []
+    }
+}
+
+test "renaming replaces the selected name and gives the focus back to the pencil" {
+    provide { tdj.World.Test, std.sys.SystemFs, std.sys.SystemStdio } {
+        let b = sheet_of(library_of_three())
+        b.click(more())
+        b.key(.Enter)
+        assert b.is_focused(name_field()) && b.name_typed() == "Astérie"
+        assert !b.shows(panel())
+        b.type("  Astéroïde ")
+        b.key(.Enter)
+        assert !b.shows(name_field()) && b.reads("Astéroïde")
+        assert b.is_focused(pencil())
+        b.obey()
+        assert b.reads("Astéroïde") && b.message() == ""
+        assert b.received() == [.RenameGame { request_id: 1, game_id: .{ id: ASTERIE }, name: "Astéroïde" }]
+    }
+}
+
+test "an empty or unchanged name keeps the old one" {
+    provide { tdj.World.Test } {
+        let b = sheet_of(library_of_three())
+        b.click(pencil())
+        b.key(.Backspace)
+        assert b.name_typed() == ""
+        b.key(.Enter)
+        assert b.reads("Astérie")
+        b.click(pencil())
+        b.key(.Enter)
+        b.click(pencil())
+        b.type("Autre chose")
+        b.key(.Escape)
+        assert !b.shows(name_field()) && b.reads("Astérie")
+        assert b.is_focused(pencil())
+        assert b.orders == []
+    }
+}
+
+test "leaving the name field keeps what was typed" {
+    provide { tdj.World.Test } {
+        let b = sheet_of(library_of_three())
+        b.click(pencil())
+        b.type("Astéroïde")
+        b.key(.Tab)
+        assert !b.shows(name_field()) && b.reads("Astéroïde")
+        assert b.orders.len() == 1
+    }
+}
+
+test "renaming moves nothing below" {
+    provide { tdj.World.Test } {
+        let b = sheet_of(library_of_three())
+        let meta = in_sheet(["top", "header", "column", "title", "name", "meta"])
+        let before = b.rect(meta)
+        let name = b.rect(in_sheet(["top", "header", "column", "title", "name", "text"]))
+        b.click(pencil())
+        assert b.rect(meta) == before
+        let field = b.rect(name_field())
+        let label = b.rect(in_sheet(["top", "header", "column", "title", "name", "rename", "label"]))
+        assert field.h == 36.0 && field.y == name.y - 2.0 && field.y + field.h < before.y
+        assert label.y + label.h + 4.0 == field.y
+    }
+}
+
+test "merging picks a game with the arrows and opens its sheet" {
+    provide { tdj.World.Test, std.sys.SystemFs, std.sys.SystemStdio } {
+        let b = sheet_of(library_of_three())
+        b.click(more())
+        b.click(entry(1))
+        assert b.is_focused(merge_field())
+        assert !b.shows(merge_row(ASTERIE))
+        assert b.rect(merge_row(ORBITE)).y < b.rect(merge_row(COEUR)).y
+        b.key(.Down)
+        b.key(.Enter)
+        b.obey()
+        assert screen(b) == .Game { game: .{ id: COEUR }, back: .Games }
+        assert b.reads("Cœur de pierre")
+        assert b.message() == "Astérie fusionné avec Cœur de pierre."
+        b.with_ctrl(.Char { ch: 'z' })
+        b.obey()
+        assert b.message() == ""
+        assert b.received()[1] == .SplitGame { request_id: 1, game_id: .{ id: ASTERIE } }
+    }
+}
+
+test "merging filters as you type and a double click merges once" {
+    provide { tdj.World.Test, std.sys.SystemFs, std.sys.SystemStdio } {
+        let b = sheet_of(library_of_three())
+        b.click(more())
+        b.click(entry(1))
+        b.type("orb")
+        assert b.shows(merge_row(ORBITE)) && !b.shows(merge_row(COEUR))
+        b.double_click(merge_row(ORBITE))
+        assert b.orders.len() == 1
+        b.obey()
+        assert screen(b) == .Game { game: .{ id: ORBITE }, back: .Games }
+    }
+}
+
+test "the merge picker draws only the rows in view" {
+    provide { tdj.World.Test } {
+        let book = library_of_three()
+        book.add(["Jeu ${i + 10}" for i in 0..60u64])
+        let b = sheet_of(move book)
+        b.click(more())
+        b.click(entry(1))
+        let shown = [i for i in 100i64..160 if b.shows(merge_row(i))]
+        assert !shown.is_empty() && shown.len() < 12
+        assert !b.shows(merge_row(159))
+        // Orbite basse et Cœur de pierre, plus joués, viennent avant.
+        for _ in 0..61u64 { b.key(.Down) }
+        assert b.shows(merge_row(159))
+        b.key(.Enter)
+        assert b.orders.len() == 1
+        assert b.orders[0] is .Correct { correction: .Merge { target, .. }, .. } && target.id.id == 159
+    }
+}
+
+test "merge rows span the list whatever the name" {
+    provide { tdj.World.Test } {
+        let book = library_of_three()
+        book.add(["Les Chroniques interminables du royaume oublié et de ses sept couronnes perdues dans les sables"])
+        let b = sheet_of(move book)
+        b.click(more())
+        b.click(entry(1))
+        let list = b.rect(tdj.ui.kit.area_id(panel().child("merge").child("games"), "list"))
+        for game in [ORBITE, COEUR, 100] {
+            let row = b.rect(merge_row(game))
+            assert (row.x, row.w) == (list.x, list.w)
+            let time = b.rect(merge_row(game).child("time"))
+            assert time.x + time.w == row.x + row.w - tdj.ui.theme.S2
+        }
+    }
+}
+
+test "escape in the merge picker clears then closes" {
+    provide { tdj.World.Test } {
+        let b = sheet_of(library_of_three())
+        b.click(more())
+        b.click(entry(1))
+        b.type("zzz")
+        assert !b.shows(merge_row(ORBITE)) && !b.shows(merge_row(COEUR))
+        b.key(.Escape)
+        assert b.shows(merge_row(ORBITE)) && b.shows(merge_row(COEUR))
+        b.key(.Escape)
+        assert !b.shows(panel()) && b.is_focused(more())
+    }
+}
+
+test "splitting gives an absorbed game back and the focus to the menu button" {
+    provide { tdj.World.Test, std.sys.SystemFs, std.sys.SystemStdio } {
+        let book = library_of_three()
+        book.absorb(COEUR)
+        let b = sheet_of(move book)
+        b.click(more())
+        assert b.entries() == ["Renommer", "Fusionner avec…", "Séparer Cœur de pierre", "Ce n’est pas un jeu", "Supprimer le jeu"]
+        b.click(entry(2))
+        b.obey()
+        assert b.message() == "Cœur de pierre et Astérie sont de nouveau séparés."
+        assert b.is_focused(more())
+        b.click(more())
+        assert b.entries().len() == 4
+    }
+}
+
+test "more than three absorbed games are split from a list" {
+    provide { tdj.World.Test } {
+        let book = library_of_three()
+        book.add(["Un", "Deux", "Trois", "Quatre"], .Some(ASTERIE))
+        let b = sheet_of(move book)
+        b.click(more())
+        assert b.entries()[2] == "Séparer…"
+        b.click(entry(2))
+        assert b.entries() == ["Un", "Deux", "Trois", "Quatre"]
+        assert b.is_focused(entry(1))
+        b.key(.Escape)
+        assert !b.shows(panel()) && b.is_focused(more())
+    }
+}
+
+test "panel titles line up with the icons below" {
+    provide { tdj.World.Test } {
+        let book = library_of_three()
+        book.add(["Un", "Deux", "Trois", "Quatre"], .Some(ASTERIE))
+        let b = sheet_of(move book)
+        b.click(more())
+        b.click(entry(2))
+        assert b.rect(panel().child("entries").child("title-0").child("title")).x == b.rect(entry(1).child("icon")).x
+        b.key(.Escape)
+        b.click(more())
+        b.click(entry(1))
+        assert b.rect(panel().child("merge").child("head").child("title")).x == b.rect(merge_row(ORBITE).child("cover")).x
+    }
+}
+
+test "a menu tooltip sits beside the menu at the height of its entry" {
+    provide { tdj.World.Test } {
+        let book = library_of_three()
+        book.add(["Chroniques d’Alderia : L’Héritage des Sept Couronnes, Édition Définitive"], .Some(ASTERIE))
+        let b = sheet_of(move book)
+        for i in [2u64, 3, 5] {
+            b.click(more())
+            b.hover(entry(i).child("label"))
+            b.wait(1000)
+            let tip = b.rect(tdj.ui.kit.id_of(["root", "tip", "panel"]))
+            assert tip.w > 0.0
+            assert std.f32.abs(tip.x + tip.w + 8.0 - b.rect(panel()).x) < 0.01
+            assert tip.y == b.rect(entry(i)).y
+            b.key(.Escape)
+        }
+    }
+}
+
+test "deleted sessions leave with the focus on a neighbour and come back" {
+    provide { tdj.World.Test, std.sys.SystemFs, std.sys.SystemStdio } {
+        let b = sheet_of(library_of_three())
+        assert b.tab_to(session_more(MIDDLE))
+        b.key(.Enter)
+        assert b.is_focused(entry(0))
+        b.key(.Enter)
+        assert b.sessions_shown() == [LAST, FIRST]
+        assert b.is_focused(session_more(FIRST))
+        b.obey()
+        assert b.message() == "Session supprimée." && b.reads("Annuler")
+        // La dernière : le focus remonte à la précédente.
+        b.key(.Enter)
+        b.key(.Enter)
+        b.obey()
+        assert b.sessions_shown() == [LAST]
+        assert b.is_focused(session_more(LAST))
+        assert b.message() == "2~sessions supprimées." && b.reads("Tout annuler")
+        b.with_ctrl(.Char { ch: 'z' })
+        b.obey()
+        assert b.sessions_shown() == [LAST, MIDDLE, FIRST]
+        assert b.message() == "" && b.is_focused(session_more(LAST))
+    }
+}
+
+test "undo from the message button focuses the restored session" {
+    provide { tdj.World.Test, std.sys.SystemFs, std.sys.SystemStdio } {
+        let b = sheet_of(library_of_three())
+        b.delete_session(MIDDLE)
+        assert b.tab_to(undo_button())
+        b.key(.Enter)
+        b.obey()
+        assert b.sessions_shown() == [LAST, MIDDLE, FIRST]
+        assert b.is_focused(session_more(MIDDLE))
+    }
+}
+
+test "a refusal while an undo is offered keeps the focus on it" {
+    provide { tdj.World.Test, std.sys.SystemFs, std.sys.SystemStdio } {
+        let b = sheet_of(library_of_three())
+        b.delete_session(LAST)
+        b.refuse()
+        b.click(session_more(MIDDLE))
+        b.click(entry(0))
+        assert b.tab_to(undo_button())
+        assert b.sessions_shown() == [FIRST]
+        b.obey()
+        assert b.sessions_shown() == [MIDDLE, FIRST]
+        assert b.message() == "Session supprimée." && b.is_focused(undo_button())
+    }
+}
+
+test "the undo key works from the rename field" {
+    provide { tdj.World.Test, std.sys.SystemFs, std.sys.SystemStdio } {
+        let b = sheet_of(library_of_three())
+        b.delete_session(LAST)
+        b.click(pencil())
+        b.type("Astéroïde")
+        b.with_ctrl(.Char { ch: 'z' })
+        b.obey()
+        assert b.sessions_shown() == [LAST, MIDDLE, FIRST]
+        assert b.name_typed() == "Astéroïde"
+    }
+}
+
+test "a double click decides once" {
+    provide { tdj.World.Test } {
+        let b = sheet_of(library_of_three())
+        b.double_click(more())
+        assert b.shows(panel())
+        b.key(.Escape)
+        b.double_click(session_more(LAST))
+        assert b.shows(panel())
+        b.double_click(entry(0))
+        assert b.orders.len() == 1
+        assert b.sessions_shown() == [MIDDLE, FIRST]
+        assert !b.shows(panel()) && !b.shows(name_field())
+    }
+}
+
+test "an expired undo gives the focus to the correct button" {
+    provide { tdj.World.Test, std.sys.SystemFs, std.sys.SystemStdio } {
+        let b = sheet_of(library_of_three())
+        b.click(session_more(LAST))
+        b.click(entry(0))
+        b.obey()
+        assert b.tab_to(undo_button())
+        b.wait(9000)
+        assert !b.shows(undo_button()) && b.is_focused(more())
+    }
+}
+
+test "an open session has no actions" {
+    provide { tdj.World.Test } {
+        let book = library_of_three()
+        book.sessions[4].played = Played { is_open: true, ..book.sessions[4].played }
+        let b = sheet_of(move book)
+        assert b.shows(session_line(LAST)) && !b.shows(session_more(LAST))
+        assert b.shows(session_more(MIDDLE))
+    }
+}
+
+test "a menu on a session gone elsewhere closes" {
+    provide { tdj.World.Test } {
+        let b = sheet_of(library_of_three())
+        b.click(session_more(LAST))
+        let book = library_of_three()
+        book.sessions[4].is_gone = true
+        b.base.book = .Some(move book)
+        b.data_changed()
+        assert !b.shows(panel())
+        assert b.sessions_shown() == [MIDDLE, FIRST]
+        assert b.is_focused(more())
+    }
+}
+
+test "a game that leaves gives the focus to the row that takes its place" {
+    provide { tdj.World.Test, std.sys.SystemFs, std.sys.SystemStdio } {
+        // Puis « Ce n'est pas un jeu », avant « Supprimer le jeu ».
+        for action in [4u64, 2] {
+            let b = sheet_of(library_of_three())
+            b.click(more())
+            b.click(entry(action))
+            b.obey()
+            b.data_changed()
+            assert screen(b) == .Tab(.Games)
+            // Du plus joué au moins joué, Astérie était la deuxième.
+            assert !b.shows(row(ASTERIE)) && b.is_focused(row(COEUR))
+            assert b.reads("Annuler")
+            b.with_ctrl(.Char { ch: 'z' })
+            b.obey()
+            b.data_changed()
+            assert b.shows(row(ASTERIE)) && b.message() == ""
+        }
+    }
+}
+
+test "without a row to land on the focus goes to the tab" {
+    provide { tdj.World.Test, std.sys.SystemFs, std.sys.SystemStdio } {
+        let b = sheet_of(.{ games: [.{ id: ASTERIE, name: "Astérie" }], sessions: [session(FIRST, on("2026-12-01", "20:00", ASTERIE, 60))] })
+        b.click(more())
+        // Seul, il n'a pas de jeu avec qui fusionner.
+        assert b.entries() == ["Renommer", "Ce n’est pas un jeu", "Supprimer le jeu"]
+        b.click(entry(3))
+        b.obey()
+        b.data_changed()
+        assert screen(b) == .Tab(.Games)
+        assert b.is_focused(tdj.ui.tab_id(.Games))
+    }
+}
+
+test "back at home the focus goes to the tab" {
+    provide { tdj.World.Test, std.sys.SystemFs, std.sys.SystemStdio } {
+        let b = sheet_of(library_of_three())
+        b.act(.Open(.Tab(.Home)))
+        b.act(.Open(.Game { game: .{ id: ORBITE }, back: .Home }))
+        b.click(more())
+        b.click(entry(4))
+        b.obey()
+        assert screen(b) == .Tab(.Home)
+        assert b.is_focused(tdj.ui.tab_id(.Home))
+    }
+}
+
+test "a refused game deletion stays on the sheet" {
+    provide { tdj.World.Test, std.sys.SystemFs, std.sys.SystemStdio } {
+        let b = sheet_of(library_of_three())
+        b.refuse()
+        b.click(more())
+        b.click(entry(4))
+        b.obey()
+        assert screen(b) == .Game { game: .{ id: ASTERIE }, back: .Games }
+        assert b.message() == "Astérie n’a pas été supprimé~: la demande n’a pas pu être enregistrée."
+        assert b.is_focused(more())
+    }
+}
+
+test "the undo of a game keeps the focus on the unrecognized screen" {
+    provide { tdj.World.Test, std.sys.SystemFs, std.sys.SystemStdio } {
+        let book = library_of_three()
+        book.programs = [.{ id: 1, name: "TerraNova.x86_64", minutes: 50 }]
+        let b = sheet_of(move book)
+        b.click(more())
+        b.click(entry(4))
+        b.obey()
+        b.act(.Open(.Unrecognized))
+        assert b.tab_to(undo_button())
+        b.data_changed()
+        assert b.is_focused(undo_button())
+        b.key(.Enter)
+        b.obey()
+        assert !b.shows(undo_button()) && !b.is_focused(undo_button())
+        assert b.received()[1] is .Undo { .. }
+    }
+}
+
+test "the friends block follows the sessions" {
+    provide { tdj.World.Test, std.sys.SystemFs, std.sys.SystemStdio } {
+        let book = library_of_three()
+        book.sessions[4].friends = .Some(.{ tie: .Together, names: ["Ada"] })
+        book.games[0].friends = [.{ name: "Ada", sessions: 1, together_ms: 60_000, possible_ms: 0 }]
+        let b = sheet_of(move book)
+        assert b.shows(in_sheet(["columns", "left", "friends"]))
+        assert b.text_in(session_line(LAST)).contains("Ada")
+        let alone = library_of_three()
+        b.base.book = .Some(move alone)
+        b.data_changed()
+        assert !b.shows(in_sheet(["columns", "left", "friends"]))
+    }
+}
+
+test "friends seen in passing are named on no session, and the list unfolds" {
+    provide { tdj.World.Test } {
+        let book = library_of_three()
+        book.games[0].friends = [.{ name: "Ami $n", sessions: 0, together_ms: 0, possible_ms: 60_000 } for n in 1..8i64]
+        let b = sheet_of(move book)
+        assert !b.text_in(session_line(LAST)).contains("Ami")
+        let friends = in_sheet(["columns", "left", "friends"])
+        assert b.text_in(friends).contains("Ami 5") && !b.text_in(friends).contains("Ami 6")
+        assert b.tab_to(friends.child("list").child("expander"))
+        b.key(.Enter)
+        assert b.text_in(friends).contains("Ami 7")
+    }
+}
+
+fn undo_button() -> ui.Id { tdj.ui.kit.undo_button(.Game) }
+
+fn Bench.hover(mut b: Bench, id: ui.Id) needs { std.sys.Clock } {
+    let r = b.rect(id)
+    b.input(.Move { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 })
+}
+
+/// Le second clic tombe au même endroit, quoi que le premier ait ouvert ou fermé.
+fn Bench.double_click(mut b: Bench, id: ui.Id) needs { std.sys.Clock } {
+    let r = b.rect(id)
+    let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    b.click(id)
+    b.input(.Down { x, y })
+    b.input(.Up { x, y })
+}
+
+fn Bench.delete_session(mut b: Bench, id: i64) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    b.click(session_more(id))
+    b.click(entry(0))
+    b.obey()
+}
+
+fn Bench.refuse(mut b: Bench) { if b.base.book is .Some(book) { b.base.book = .Some(Book { refuses: true, ..book.clone() }) } }
+
+test "a focus the pointer led to shows no ring until a key" {
+    provide { tdj.World.Test, std.sys.SystemFs, std.sys.SystemStdio } {
+        let b = sheet_of(library_of_three())
+        b.delete_session(LAST)
+        assert b.is_focused(session_more(MIDDLE)) && !b.has_ring()
+        b.key(.Tab)
+        assert b.has_ring()
+        b.click(more())
+        b.key(.Escape)
+        assert b.is_focused(more()) && b.has_ring()
+    }
+}
+
+test "the keyboard shows where it is on every stop" {
+    provide { tdj.World.Test } {
+        let b = sheet_of(library_of_three())
+        for _ in 0..12u64 {
+            b.key(.Tab)
+            assert b.has_ring()
+        }
+        b.click(tdj.ui.tab_id(.Settings))
+        for _ in 0..8u64 {
+            b.key(.Tab)
+            assert b.has_ring()
+        }
+    }
+}

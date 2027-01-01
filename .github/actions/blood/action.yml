@@ -1,0 +1,78 @@
+name: Blood
+description: Pose le compilateur Blood de `workspace.blood`, ce dont `ui` a besoin, et les dépendances de `package.lock`.
+inputs:
+  cache:
+    description: >-
+      `false` là où un agent travaille ensuite : le cache s'enregistre en fin de
+      job, et la CI reprendrait un compilateur que l'agent a pu modifier.
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - name: Clang, wgpu-native et bibliothèques de fenêtre (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      run: bash scripts/setup-blood-linux.sh
+
+    # v0.0.28. À changer avec `toolchain` dans workspace.blood.
+    - name: Compilateur (Linux x86_64, macOS)
+      if: runner.os != 'Windows' && !(runner.os == 'Linux' && runner.arch == 'ARM64')
+      uses: anomalyco/blood/.github/actions/setup-blood@c3b7430d145ebedb7248e0b92a86780d14c8c211
+      with:
+        cache: ${{ inputs.cache }}
+
+    # L'action de Blood refuse Linux ARM64, que son installeur accepte.
+    - name: Compilateur (Linux ARM64)
+      if: runner.os == 'Linux' && runner.arch == 'ARM64'
+      shell: bash
+      env:
+        BLOOD_COMMIT: c3b7430d145ebedb7248e0b92a86780d14c8c211
+        INSTALLER_SHA256: 29e42b571c5a519500dd65a94a285d20ade25f9a953f78c935f139309b526251
+      run: |
+        set -euo pipefail
+        version=$(sed -nE 's/.*toolchain: "([0-9.]+)".*/\1/p' workspace.blood)
+        installer=$RUNNER_TEMP/install-blood.sh
+        curl -fsSL --proto '=https' -o "$installer" "https://raw.githubusercontent.com/anomalyco/blood/$BLOOD_COMMIT/tools/install/install.sh"
+        echo "$INSTALLER_SHA256  $installer" | sha256sum --check --quiet
+        sh "$installer" --root "$HOME/.blood" --version "$version"
+        echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+    # Le LLVM de l'image change sans prévenir, et Clang 23.1.0 à 23.1.6 compile mal
+    # certaines boucles : la version est celle des essais Windows de Blood.
+    # Git 2.56 refuse le `GIT_CONFIG_GLOBAL=NUL` que Blood lui passe
+    # (anomalyco/blood#13129) : un MinGit plus ancien passe devant.
+    - name: Compilateur (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        BLOOD_COMMIT: c3b7430d145ebedb7248e0b92a86780d14c8c211
+        INSTALLER_SHA256: f61a2ef0cac6a53b01fede3aec66e14a67085d99371b6b1c7f7e8d3a12a784af
+        LLVM_SHA256: 749d22f565fcd5718dbed06512572d0e5353b502c03fe1f7f17ee8b8aca21a47
+        MINGIT_SHA256: 6f672aebe9e488a246efd6875f9197dbc0d9a40100e218acc3877cba2b206c45
+      run: |
+        $ErrorActionPreference = 'Stop'
+        function Get-Checked($url, $path, $sha256) {
+          Invoke-WebRequest $url -OutFile $path
+          if ((Get-FileHash $path -Algorithm SHA256).Hash -ne $sha256) { throw "Empreinte inattendue : $url" }
+        }
+        $version = [regex]::Match((Get-Content -Raw workspace.blood), 'toolchain: "([0-9.]+)"').Groups[1].Value
+        $tools = Join-Path $env:RUNNER_TEMP 'blood-tools'
+        $llvm = 'clang+llvm-21.1.8-x86_64-pc-windows-msvc'
+        New-Item -ItemType Directory -Force $tools | Out-Null
+        Get-Checked 'https://github.com/git-for-windows/git/releases/download/v2.50.1.windows.1/MinGit-2.50.1-64-bit.zip' "$tools\mingit.zip" $env:MINGIT_SHA256
+        Expand-Archive "$tools\mingit.zip" "$tools\mingit"
+        Get-Checked "https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/$([uri]::EscapeDataString($llvm)).tar.xz" "$tools\llvm.tar.xz" $env:LLVM_SHA256
+        New-Item -ItemType Directory -Force "$tools\llvm" | Out-Null
+        & C:\Windows\System32\tar.exe -xf "$tools\llvm.tar.xz" --strip-components=1 -C "$tools\llvm"
+        if ($LASTEXITCODE -ne 0) { throw 'Archive de LLVM illisible' }
+        Get-Checked "https://raw.githubusercontent.com/anomalyco/blood/$env:BLOOD_COMMIT/tools/install/install.ps1" "$tools\install.ps1" $env:INSTALLER_SHA256
+        & "$tools\install.ps1" -Version $version -InstallRoot "$tools\blood" -NoPathUpdate
+        "$tools\blood\bin", "$tools\mingit\cmd", "$tools\llvm\bin" | Add-Content $env:GITHUB_PATH
+
+    - name: Dépendances
+      shell: bash
+      run: |
+        # Le tar de Git Bash ne sait pas ouvrir les archives des bibliothèques C.
+        if [ "$RUNNER_OS" = Windows ]; then PATH="/c/Windows/System32:$PATH"; fi
+        blood --version
+        blood pkg fetch

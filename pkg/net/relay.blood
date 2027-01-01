@@ -1,0 +1,72 @@
+/// Le relais du projet (contracts/proxy.md), tel que l'agent s'en sert.
+namespace tdj.net
+
+@derive(Eq, Show)
+pub enum Release {
+    /// Rien de neuf depuis la réponse qui portait cet `ETag`.
+    NotModified
+    Latest { tag: str, etag: Option<str> }
+    NoRelease
+}
+
+/// Chaque opération est bloquante et relit [[Internet]] avant de partir.
+pub shareable service Relay {
+    fn game(shop: Shop, id: str) -> Game fails { Error }
+    /// La dernière version publiée (FR-038). `etag` est celui de la réponse
+    /// précédente ; rien d'autre ne distingue la requête.
+    fn latest_release(etag: Option<str>) -> Release fails { Error }
+    /// La liste des paquets du canal (`win`, `linux`…), en JSON.
+    fn feed(channel: str) -> str fails { Error }
+    /// Écrit le paquet `name` dans le fichier `to`, et s'arrête en route si l'accès
+    /// à Internet est coupé. L'appelant vérifie l'empreinte.
+    fn download(name: str, to: str) fails { Error }
+}
+
+/// `base` finit par `/`.
+pub layer Relay.Live(base: str): Relay needs { http.Client, Internet, std.sys.Fs } {
+    fn game(shop: Shop, id: str) -> Game fails { Error } { fetch_game(base, shop, id)? }
+
+    fn latest_release(etag: Option<str>) -> Release fails { Error } { fetch_release(base, etag)? }
+
+    fn feed(channel: str) -> str fails { Error } { fetch_feed(base, channel)? }
+
+    fn download(name: str, to: str) fails { Error } { fetch_package(base, name, to)? }
+}
+
+/// Les réponses JSON du relais font quelques dizaines d'octets.
+priv const JSON_LIMIT: u64 = 64 * 1024
+
+priv const ACCEPT_JSON: (str, str) = ("Accept", "application/json")
+
+/// Une réponse du relais tient en 30 s, connexion comprise. Une redirection n'est
+/// jamais suivie : elle mènerait peut-être chez une boutique avec l'adresse IP de
+/// l'ordinateur (FR-034).
+priv const ANSWER: http.ClientTimeout = http.ClientTimeout {
+    connect_ms: 30_000
+    headers_ms: 30_000
+    total_ms: 30_000
+    idle_ms: 30_000
+}
+
+priv fn decode<T: std.Json>(answer: http.ClientResponse) -> T fails { Error } {
+    try { answer.json<T>()? } catch { err => fail failure(err) }
+}
+
+@derive(std.Json)
+priv struct PublishedTag {
+    tag: Option<str>
+}
+
+priv fn fetch_release(relay: str, etag: Option<str>) -> Release needs { http.Client, Internet } fails { Error } {
+    let headers: Vec<(str, str)> = [ACCEPT_JSON]
+    if etag is .Some(known) { headers.push(("If-None-Match", known.clone())) }
+    let answer = call(request(.Get, "${relay}v1/release/latest", headers, ANSWER)?, JSON_LIMIT)?
+    match answer.status {
+        304 => .NotModified
+        200 => match decode<PublishedTag>(answer)?.tag {
+            .Some(tag) => .Latest { tag, etag: answer.header("ETag") }
+            .None => .NoRelease
+        }
+        code => fail .Status { code }
+    }
+}

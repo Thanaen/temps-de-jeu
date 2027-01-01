@@ -1,0 +1,137 @@
+/// « Fusionner avec… » : les autres jeux, du plus joué au moins joué, et une recherche. Le
+/// focus reste dans le champ : les flèches y déplacent le jeu mis en avant, Entrée le choisit.
+namespace tdj.ui.game
+
+struct MergePicker {
+    games: tdj.ui.logic.Library
+    search: tdj.ui.kit.Search = tdj.ui.kit.Search {}
+    active: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum Step { Next, Previous }
+
+const MERGE_WIDTH: f32 = 312.0
+const MERGE_ROW: f32 = 44.0
+const MERGE_VISIBLE_ROWS: u64 = 6
+const MERGE_COVER: f32 = 24.0
+/// Le titre, les jaquettes et la loupe du champ commencent au même endroit.
+const MERGE_INSET: f32 = 11.0
+/// Le contour du panneau et sa marge.
+const MERGE_FRAME: f32 = 1.0 + tdj.ui.theme.S2
+
+fn Model.open_merge(mut m: Model) {
+    let .Some(.Library { games }) = m.library.answer() else { return }
+    let others = tdj.ui.logic.Library.new()
+    others.receive([g.clone() for g in games if m.sheet.game() != .Some(g.id)])
+    m.floating = .Merge(MergePicker { games: move others })
+}
+
+fn Model.search(mut m: Model, move event: tdj.ui.kit.SearchEvent, mut k: tdj.ui.kit.Kit, mut cmds: ui.Cmds<tdj.ui.Msg>) {
+    let .Merge(shown) = m.floating else { return }
+    let picker = shown.clone()
+    picker.search.on(move event, mut cmds)
+    picker.games.search(picker.search.typed())
+    picker.active = 0
+    m.floating = .Merge(move picker)
+    k.scroll_to(merge_list(), 0.0)
+}
+
+fn Model.step(mut m: Model, step: Step, mut k: tdj.ui.kit.Kit) {
+    let .Merge(picker) = m.floating else { return }
+    let last = std.u64.saturating_sub(picker.games.len(), 1)
+    let active = match step {
+        .Next => std.num.min(picker.active + 1, last)
+        .Previous => std.u64.saturating_sub(picker.active, 1)
+    }
+    m.floating = .Merge(MergePicker { active, ..picker.clone() })
+    k.reveal_row(merge_list(), active, MERGE_ROW)
+}
+
+fn MergePicker.chosen(p: MergePicker) -> Option<tdj.ui.logic.Named<tdj.GameId>> {
+    let game = p.games.row(p.active)?
+    .Some(.{ id: game.id, name: game.name })
+}
+
+fn MergePicker.named(p: MergePicker, game: tdj.GameId) -> Option<tdj.ui.logic.Named<tdj.GameId>> {
+    let found = p.games.row(p.games.row_of(game)?)?
+    .Some(.{ id: found.id, name: found.name })
+}
+
+fn merge_list() -> ui.Id { tdj.ui.kit.area_id(tdj.ui.kit.id_of(["root", MENU, "at", "panel", "merge", "games"]), "list") }
+
+fn draw_merge(p: MergePicker, source: str, k: tdj.ui.kit.Kit, mut v: ui.View<tdj.ui.Msg>) {
+    let t = k.texts
+    let words = tdj.ui.kit.font(tdj.ui.theme.TYPE_CAPTION)
+    let title = t.game_merge_title(source)
+    let inner = MERGE_WIDTH - 2.0 * MERGE_FRAME
+    let head = tdj.ui.theme.S1 + wrapped_height(mut v, title, words, inner - MERGE_INSET - tdj.ui.theme.S2) + words.line_height
+    let list = if p.games.len() == 0 {
+        let none = t.library_no_match(p.games)
+        wrapped_height(mut v, none, tdj.ui.kit.font(tdj.ui.theme.TYPE_SMALL), inner - 2.0 * tdj.ui.theme.S2) + 2.0 * tdj.ui.theme.S2
+    } else {
+        MERGE_ROW * std.num.min(p.games.len(), MERGE_VISIBLE_ROWS).to_f32()
+    }
+    let height = 2.0 * MERGE_FRAME + head + tdj.ui.theme.S2 + tdj.ui.theme.SIZE_CONTROL_HEIGHT + tdj.ui.theme.S2 + list
+    let size = ui.Size { w: MERGE_WIDTH, h: height.ceil() }
+    tdj.ui.kit.dropdown(mut v, k, MENU, t.game_merge_aria(source), size, .Game(.CloseMenu)) { mut v =>
+        v.col("merge", ui.Box { pad: ui.Insets.all(MERGE_FRAME), gap: tdj.ui.theme.S2 }) { mut v =>
+            v.col("head", ui.Box { pad: ui.Insets { left: MERGE_INSET, top: tdj.ui.theme.S1, right: tdj.ui.theme.S2, bottom: 0.0 } }) { mut v =>
+                tdj.ui.kit.text(mut v, "title", title, words, k.colors.text_secondary)
+                tdj.ui.kit.text(mut v, "caption", t.game_merge_caption(), words, k.colors.text_tertiary)
+            }
+            merge_search(p.search, k, mut v)
+            merge_games(p, k, list, mut v)
+        }
+    }
+}
+
+fn wrapped_height(mut v: ui.View<tdj.ui.Msg>, words: str, font: ui.Font, width: f32) -> f32 {
+    std.f32.ceil((v.measure_text(words, font) + 1.0) / width) * font.line_height
+}
+
+fn merge_search(search: tdj.ui.kit.Search, k: tdj.ui.kit.Kit, mut v: ui.View<tdj.ui.Msg>) {
+    tdj.ui.kit.search_field(mut v, k, "search", search, k.texts.games_search_label(), .Fill, { move event => tdj.ui.Msg.Game(.Search(move event)) }) { mut v =>
+        tdj.ui.kit.focus_on_open(mut v)
+        v.on_key(.Down, ui.Mods {}, .Game(.Step(.Next)))
+        v.on_key(.Up, ui.Mods {}, .Game(.Step(.Previous)))
+        v.on_key(.Enter, ui.Mods {}, .Game(.MergeActive))
+        v.on_key(.Tab, ui.Mods {}, .Game(.CloseMenu))
+        v.on_key(.Tab, ui.Mods { shift: true }, .Game(.CloseMenu))
+        // Avec une saisie, Échap la vide.
+        if search.is_empty() { v.on_key(.Escape, ui.Mods {}, .Game(.CloseMenu)) }
+    }
+}
+
+fn merge_games(p: MergePicker, k: tdj.ui.kit.Kit, height: f32, mut v: ui.View<tdj.ui.Msg>) {
+    let count = p.games.len()
+    if count == 0 {
+        v.col("none", ui.Box { pad: ui.Insets.all(tdj.ui.theme.S2) }) { mut v => tdj.ui.kit.small(mut v, "text", k.texts.library_no_match(p.games), k.colors.text_secondary) }
+        return
+    }
+    // La barre de défilement ne couvre pas les durées.
+    let right = if count > MERGE_VISIBLE_ROWS { tdj.ui.theme.SIZE_SCROLLBAR_HIT } else { tdj.ui.theme.S2 }
+    v.col("games", ui.Box { h: .Fixed(height) }) { mut v =>
+        tdj.ui.kit.scroll_list(mut v, k, "list", k.texts.merge_list(), count, MERGE_ROW) { mut v, i =>
+            if p.games.row(i) is .Some(game) { merge_row(mut v, k, game, i == p.active, right) }
+        }
+    }
+}
+
+fn merge_row(mut v: ui.View<tdj.ui.Msg>, k: tdj.ui.kit.Kit, game: tdj.LibraryGame, is_active: bool, right: f32) {
+    let row = v.style(ui.Style {
+        pad: ui.Insets { left: MERGE_INSET, top: 0.0, right, bottom: 0.0 }
+        radius: tdj.ui.theme.RADIUS_MD
+        bg: if is_active { .Some(k.colors.bg_hover) } else { .None }
+        hover_bg: .Some(k.colors.bg_hover)
+        transition: .Snap
+    })
+    v.row("game-${game.id.id}", ui.Box { h: .Fixed(MERGE_ROW), gap: tdj.ui.theme.S3, align: .Center, style: row }) { mut v =>
+        v.on_click(.Game(.MergeInto(game.id)))
+        v.describe_label(game.name)
+        v.describe(if is_active { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        tdj.ui.kit.cover(mut v, k, "cover", game.id, game.name, MERGE_COVER)
+        tdj.ui.kit.name(mut v, "name", game.name, tdj.ui.kit.font(tdj.ui.theme.TYPE_SMALL, .Medium), k.colors.text_primary)
+        tdj.ui.kit.duration(mut v, k, "time", game.active_ms, .Line { size: tdj.ui.theme.TYPE_SMALL, ink: k.colors.text_primary, weight: .Regular })
+    }
+}

@@ -1,0 +1,38 @@
+/// Où l'app range ses données (contracts/platform.md, research.md R3).
+namespace tdj.platform
+
+/// Remplace le dossier de données : tests, mesures.
+pub const DATA_DIR_ENV: str = "TDJ_DATA_DIR"
+pub const DATABASE_FILE: str = "temps-de-jeu.db"
+
+/// Une variable d'environnement renseignée : une valeur vide compte pour absente.
+pub fn env_var(name: str) -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var(name) is .Some(value) && !value.is_empty() { .Some(value.clone()) } else { .None }
+}
+
+/// `TDJ_DATA_DIR` s'il est défini, sinon `%LOCALAPPDATA%\Temps de Jeu`,
+/// `~/Library/Application Support/Temps de Jeu` ou `$XDG_DATA_HOME/temps-de-jeu`.
+/// `NotFound` quand l'environnement ne nomme aucun de ces dossiers.
+pub fn data_dir() -> str needs { std.sys.Env } fails { NotFound } {
+    if env_var(DATA_DIR_ENV) is .Some(dir) { return dir.clone() }
+    match std.os.target() {
+        .Windows => tdj.join_path(env_var("LOCALAPPDATA") ?? fail NotFound {}, "Temps de Jeu")
+        .MacOs => tdj.join_path(home()?, "Library/Application Support/Temps de Jeu")
+        .Linux | .Wasm => {
+            // La norme XDG veut ignorer un chemin relatif.
+            if env_var("XDG_DATA_HOME") is .Some(dir) && dir.starts_with("/") { return tdj.join_path(dir, "temps-de-jeu") }
+            tdj.join_path(home()?, ".local/share/temps-de-jeu")
+        }
+    }
+}
+
+/// Le dossier de données est remplacé : la base n'est pas celle de l'utilisateur, et
+/// rien ne doit s'inscrire dans sa session.
+pub fn data_dir_overridden() -> bool needs { std.sys.Env } { env_var(DATA_DIR_ENV) is .Some(_) }
+
+pub fn database_path() -> str needs { std.sys.Env } fails { NotFound } { tdj.join_path(data_dir()?, DATABASE_FILE) }
+
+/// Les jaquettes, à côté de la base : l'agent y écrit, l'interface y lit.
+pub fn covers_dir() -> str needs { std.sys.Env } fails { NotFound } { tdj.join_path(data_dir()?, "covers") }
+
+fn home() -> str needs { std.sys.Env } fails { NotFound } { env_var("HOME") ?? fail NotFound {} }

@@ -1,0 +1,71 @@
+/// Une lecture tenue à jour (contracts/ipc.md) : l'interface ne garde de la base que la
+/// dernière réponse de l'agent.
+namespace tdj.ui.logic
+
+/// Une demande : la question, et la version des données (`Feed.data_version`) pour qui elle
+/// a été posée. Deux demandes égales ont la même réponse.
+@derive(Copy, Eq, Show)
+pub struct Ask { pub query: tdj.Query, pub version: u64 }
+
+/// La dernière réponse et la demande en route.
+///
+/// Un `data_changed` reçu pendant une lecture change la version : la réponse en route ne
+/// vaut plus rien, et `ask` rend tout de suite une nouvelle demande. Une lecture ratée
+/// laisse ce qu'on avait, et se redemande au prochain `ask`.
+@derive(Eq, Show)
+pub struct Reading {
+    held: Option<Held> = .None
+    asking: Option<Ask> = .None
+}
+
+@derive(Eq, Show)
+struct Held { ask: Ask, answer: tdj.Answer }
+
+pub fn Reading.new() -> Reading { .{} }
+
+/// La demande à envoyer à l'agent ; `None` si sa réponse est déjà là, ou en route. À
+/// appeler quand l'écran s'ouvre et à chaque événement du flux, qui réessaie ainsi une
+/// lecture ratée une fois par seconde.
+pub fn Reading.ask(mut r: Reading, query: tdj.Query, version: u64) -> Option<Ask> {
+    let ask: Ask = .{ query, version }
+    if r.asking == .Some(ask) { return .None }
+    if r.held is .Some(held) && held.ask == ask {
+        // Revenue à ce qu'elle tient : la réponse en route n'intéresse plus.
+        r.asking = .None
+        return .None
+    }
+    r.asking = .Some(ask)
+    .Some(ask)
+}
+
+/// La réponse à `ask` ; `None` si la lecture a échoué. Rend faux si rien n'a changé.
+pub fn Reading.receive(mut r: Reading, ask: Ask, move answer: Option<tdj.Answer>) -> bool {
+    if r.asking != .Some(ask) { return false }
+    r.asking = .None
+    match move answer {
+        .Some(received) => {
+            r.held = .Some(.{ ask, answer: received })
+            true
+        }
+        .None => false
+    }
+}
+
+/// Prend ce qu'une commande vient de relire. La réponse en route, plus ancienne, ne vaut
+/// plus rien ; si les données ont changé depuis `ask`, le prochain `ask` redemande.
+pub fn Reading.adopt(mut r: Reading, ask: Ask, move answer: tdj.Answer) {
+    r = .{ held: .Some(.{ ask, answer }), asking: .None }
+}
+
+/// La dernière réponse, même si une plus récente est en route.
+pub fn Reading.answer(r: Reading) -> Option<view tdj.Answer> from { r } {
+    if r.held is .Some(held) { .Some(held.answer) } else { .None }
+}
+
+/// Le jeu lu ; `None` aussi s'il n'existe plus.
+pub fn Reading.game(r: Reading) -> Option<view tdj.GameDetail> from { r } {
+    if r.held is .Some(held) && held.answer is .Game { detail: .Some(detail) } { .Some(detail) } else { .None }
+}
+
+/// Une demande attend sa réponse.
+pub fn Reading.is_asking(r: Reading) -> bool { r.asking is .Some(_) }

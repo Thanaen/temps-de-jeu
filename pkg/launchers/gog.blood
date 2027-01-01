@@ -1,0 +1,51 @@
+/// Catalogue GOG (research.md R7) : GOG Galaxy et les installeurs hors ligne inscrivent
+/// chaque jeu sous `HKLM\SOFTWARE\WOW6432Node\GOG.com\Games\<id>` (`gameName`, `path`,
+/// `exe`). Un contenu additionnel y renvoie à son jeu par `dependsOn`. Le temps déjà joué
+/// est dans la base de GOG Galaxy (FR-032).
+namespace tdj.launchers
+
+priv const GOG_GAMES: str = r"SOFTWARE\WOW6432Node\GOG.com\Games"
+
+/// Sous `%ProgramData%`.
+const GALAXY_DATABASE: str = r"GOG.com\Galaxy\storage\galaxy-2.0.db"
+
+fn gog_games() -> Vec<tdj.InstalledGame> needs { Registry } {
+    let games: Vec<tdj.InstalledGame> = []
+    for key in Registry.subkeys(.LocalMachine, GOG_GAMES) {
+        if gog_value(key, "dependsOn").is_some() { continue }
+        let .Some(name) = gog_value(key, "gameName") else { continue }
+        let .Some(install) = installer_path(gog_value(key, "path") ?? "") else { continue }
+        games.push(tdj.InstalledGame {
+            launcher: .Gog
+            external_id: gog_value(key, "gameID") ?? key.clone()
+            name
+            install_dirs: [install]
+            executables: just(installer_path(gog_value(key, "exe") ?? ""))
+        })
+    }
+    games
+}
+
+priv fn gog_value(key: str, name: str) -> Option<str> needs { Registry } {
+    let value = Registry.string(.LocalMachine, "$GOG_GAMES\\$key", name)?.trim()
+    if value.is_empty() { .None } else { .Some(value) }
+}
+
+/// Temps des jeux GOG dans la base de GOG Galaxy, tous comptes de la machine réunis.
+/// Galaxy y compte aussi les jeux des autres boutiques qu'on lui a reliées (`steam_…`,
+/// `epic_…`) : seuls ceux de GOG (`gog_<id>`) sont gardés, les autres viennent de leur
+/// propre launcher.
+fn galaxy_playtime(database: str) -> Vec<tdj.PriorPlaytime> needs { std.sys.Clock, std.sys.Fs } fails { CatalogError } {
+    if !is_file(database) { fail .NotInstalled }
+    let rows = query_copy(
+        database,
+        r"SELECT SUBSTR(releaseKey, 5), SUM(minutesInGame) FROM GameTimes WHERE releaseKey LIKE 'gog\_%' ESCAPE '\' GROUP BY releaseKey HAVING SUM(minutesInGame) > 0 ORDER BY releaseKey",
+    )?
+    let times: Vec<tdj.PriorPlaytime> = []
+    for i in 0..rows.rows.len() {
+        let .Some(id) = text_cell(rows, i, 0) else { continue }
+        let .Some(total_ms) = known_ms(number_cell(rows, i, 1) ?? 0.0, 60_000.0) else { continue }
+        times.push(tdj.PriorPlaytime { launcher: .Gog, external_id: id, total_ms })
+    }
+    times
+}

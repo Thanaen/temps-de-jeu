@@ -1,0 +1,201 @@
+/// Jaquettes enregistrées à la largeur où l'interface les montre
+/// (`tdj.store.COVER_SAVED_WIDTH`, docs/perf/jaquettes.md), car elle décode chaque image en
+/// entier et la garde tant qu'elle tourne ; et leur teinte (#115), pour la couleur de chaque
+/// jeu dans les barres de l'accueil.
+namespace tdj.agent
+
+/// Au-delà, ce n'est pas une jaquette : l'image est gardée telle quelle plutôt que décodée par
+/// l'agent, dont la mémoire reste petite (SC-006). 8 Mi de pixels font 32 Mio une fois décodés.
+const MAX_SIDE: u32 = 8192
+priv const MAX_PIXELS: u64 = 8 * 1024 * 1024
+
+/// Qualité JPEG de la jaquette réduite : sans perte visible à cette taille.
+priv const JPEG_QUALITY: u32 = 85
+
+/// Une jaquette prête à enregistrer.
+@derive(Eq, Show)
+struct Fitted {
+    cover: tdj.net.Cover
+    /// `None` pour une jaquette neutre, illisible, démesurée ou animée : l'interface leur donne
+    /// une teinte de repli.
+    tint: Option<tdj.CoverTint> = .None
+    /// La jaquette était trop large et a été refaite.
+    shrunk: bool = false
+}
+
+/// Réduit la jaquette à la largeur enregistrée et lit sa teinte. Une jaquette plus étroite,
+/// animée, démesurée ou illisible est gardée telle quelle.
+///
+/// Une jaquette WebP opaque devient un JPEG : le seul encodeur WebP disponible est sans perte
+/// et ferait grossir le fichier.
+fn fit_cover(move cover: tdj.net.Cover) -> Fitted {
+    let .Some(size) = Size.of(cover) else { return .{ cover } }
+    let .Ok(picture) = try image.decode(cover.bytes, CAPS) else { return .{ cover } }
+    if !size.wide() { return .{ tint: tdj.CoverTint.of_rgba(picture.pixels), cover } }
+    let .Ok(small) = try shrunk(picture, size, cover.format) else {
+        return .{ tint: tdj.CoverTint.of_rgba(picture.pixels), cover }
+    }
+    .{ tint: tdj.CoverTint.of_rgba(small.picture.pixels), cover: small.cover, shrunk: true }
+}
+
+/// Vrai si `fit_cover` réduirait la jaquette. Ne lit que ses en-têtes.
+fn too_wide(cover: tdj.net.Cover) -> bool { if Size.of(cover) is .Some(size) { size.wide() } else { false } }
+
+priv const CAPS: image.Caps = image.Caps { max_pixels: MAX_PIXELS }
+
+/// Ce que disent les en-têtes d'une image fixe et de taille raisonnable.
+@derive(Copy)
+priv struct Size { w: u32, h: u32, turn: Turn }
+
+priv fn Size.of(cover: tdj.net.Cover) -> Option<Size> {
+    // Une jaquette animée le reste : réduite, elle serait figée.
+    if cover.format == .WebP && animated(cover.bytes) { return .None }
+    let .Ok(header) = try image.inspect(cover.bytes, CAPS) else { return .None }
+    if header.w > MAX_SIDE || header.h > MAX_SIDE { return .None }
+    .Some(.{ w: header.w, h: header.h, turn: Turn.of(cover) })
+}
+
+/// Largeur une fois l'image tournée.
+priv fn Size.shown_width(s: Size) -> u32 { if s.turn.swaps() { s.h } else { s.w } }
+
+priv fn Size.wide(s: Size) -> bool { s.shown_width() > tdj.store.COVER_SAVED_WIDTH }
+
+priv fn animated(webp: [u8]) -> bool { webp.len() > 20 && webp[12..16] == b"VP8X" && webp[20] & 2 != 0 }
+
+priv struct Small { picture: image.Image, cover: tdj.net.Cover }
+
+/// Réduit, puis tourne comme le fait l'interface : le nouveau fichier ne garde pas les EXIF.
+priv fn shrunk(picture: view image.Image, size: Size, format: tdj.net.ImageFormat) -> Small fails { image.Error } {
+    let width = tdj.store.COVER_SAVED_WIDTH
+    let shown_height = if size.turn.swaps() { size.w } else { size.h }
+    let height = std.num.max(1, (shown_height * width + size.shown_width() / 2) / size.shown_width())
+    let (w, h) = if size.turn.swaps() { (height, width) } else { (width, height) }
+    let small = size.turn.apply(image.resample(picture, w, h, .Lanczos)?)
+    // Un canal alpha tout opaque compte pour rien : le WebP sans perte ferait grossir une photo.
+    let opaque = opaque(small.pixels)
+    let cover: tdj.net.Cover = match format {
+        .Jpeg => .{ format, bytes: image.jpeg_encode(small, JPEG_QUALITY)? }
+        .Png => .{ format, bytes: image.png_encode(small)? }
+        .WebP if opaque => .{ format: .Jpeg, bytes: image.jpeg_encode(small, JPEG_QUALITY)? }
+        .WebP => .{ format, bytes: image.webp_encode(small)? }
+    }
+    .{ picture: small, cover }
+}
+
+priv fn opaque(rgba: [u8]) -> bool {
+    for i in 0..rgba.len() / 4 { if rgba[i * 4 + 3] != 255 { return false } }
+    true
+}
+
+/// L'orientation EXIF, dans l'ordre de ses valeurs 1 à 8.
+@derive(Copy, Eq, Show)
+enum Turn { None, FlipH, Half, FlipV, Transpose, Right, Transverse, Left }
+
+/// La largeur et la hauteur s'échangent.
+priv fn Turn.swaps(t: Turn) -> bool {
+    match t {
+        .None | .FlipH | .Half | .FlipV => false
+        .Transpose | .Right | .Transverse | .Left => true
+    }
+}
+
+fn Turn.apply(t: Turn, move source: image.Image) -> image.Image {
+    if t == .None { return source }
+    let (w, h) = if t.swaps() { (source.h, source.w) } else { (source.w, source.h) }
+    let pixels: Vec<u8> = Vec.with_capacity(source.pixels.len())
+    let (right, bottom) = (source.w - 1, source.h - 1)
+    for y in 0..h {
+        for x in 0..w {
+            let (from_x, from_y) = match t {
+                .None => (x, y)
+                .FlipH => (right - x, y)
+                .Half => (right - x, bottom - y)
+                .FlipV => (x, bottom - y)
+                .Transpose => (y, x)
+                .Right => (y, bottom - x)
+                .Transverse => (right - y, bottom - x)
+                .Left => (right - y, x)
+            }
+            let at = (from_y.to_u64() * source.w.to_u64() + from_x.to_u64()) * 4
+            pixels.push_bytes(source.pixels[at..at + 4])
+        }
+    }
+    .{ w, h, pixels }
+}
+
+fn Turn.of(cover: tdj.net.Cover) -> Turn {
+    let exif = match cover.format {
+        .Jpeg => jpeg_exif(cover.bytes)
+        .Png => png_exif(cover.bytes)
+        .WebP => webp_exif(cover.bytes)
+    }
+    let .Some(exif) = exif else { return .None }
+    match orientation(exif) ?? 1 {
+        2 => .FlipH
+        3 => .Half
+        4 => .FlipV
+        5 => .Transpose
+        6 => .Right
+        7 => .Transverse
+        8 => .Left
+        _ => .None
+    }
+}
+
+/// Le bloc EXIF, dans un segment APP1 avant l'image.
+priv fn jpeg_exif(bytes: [u8]) -> Option<[u8]> from { bytes } {
+    let at: u64 = 2
+    while at + 4 <= bytes.len() && bytes[at] == 0xff && bytes[at + 1] != 0xda {
+        let end = at + 2 + std.bytes.load_u16_be(bytes, at + 2).to_u64()
+        if end > bytes.len() { return .None }
+        if bytes[at + 1] == 0xe1 && end >= at + 10 && bytes[at + 4..at + 10] == b"Exif\0\0" { return .Some(bytes[at + 10..end]) }
+        at = end
+    }
+    .None
+}
+
+priv fn png_exif(bytes: [u8]) -> Option<[u8]> from { bytes } {
+    let at: u64 = 8
+    while at + 12 <= bytes.len() {
+        let end = at + 8 + std.bytes.load_u32_be(bytes, at).to_u64()
+        if end + 4 > bytes.len() { return .None }
+        if bytes[at + 4..at + 8] == b"eXIf" { return .Some(bytes[at + 8..end]) }
+        at = end + 4
+    }
+    .None
+}
+
+priv fn webp_exif(bytes: [u8]) -> Option<[u8]> from { bytes } {
+    let at: u64 = 12
+    while at + 8 <= bytes.len() {
+        let len = std.bytes.load_u32_le(bytes, at + 4).to_u64()
+        let end = at + 8 + len
+        if end > bytes.len() { return .None }
+        if bytes[at..at + 4] == b"EXIF" {
+            // Certains outils y recopient l'en-tête du segment JPEG.
+            let start = if len >= 6 && bytes[at + 8..at + 14] == b"Exif\0\0" { at + 14 } else { at + 8 }
+            return .Some(bytes[start..end])
+        }
+        at = end + len % 2
+    }
+    .None
+}
+
+/// La valeur de l'étiquette 0x0112 du premier répertoire TIFF.
+priv fn orientation(exif: [u8]) -> Option<u16> {
+    if exif.len() < 8 { return .None }
+    let little = exif[0..2] == b"II"
+    if !little && exif[0..2] != b"MM" { return .None }
+    let directory = (if little { std.bytes.load_u32_le(exif, 4) } else { std.bytes.load_u32_be(exif, 4) }).to_u64()
+    if directory + 2 > exif.len() { return .None }
+    for i in 0..short(exif, directory, little).to_u64() {
+        let entry = directory + 2 + i * 12
+        if entry + 12 > exif.len() { return .None }
+        if short(exif, entry, little) == 0x0112 { return .Some(short(exif, entry + 8, little)) }
+    }
+    .None
+}
+
+priv fn short(exif: [u8], at: u64, little: bool) -> u16 {
+    if little { std.bytes.load_u16_le(exif, at) } else { std.bytes.load_u16_be(exif, at) }
+}

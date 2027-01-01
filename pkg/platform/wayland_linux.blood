@@ -1,0 +1,123 @@
+/// L'inactivité selon le compositeur Wayland (research.md R6) : `ext-idle-notify-v1`
+/// version 2, dont la notification « entrée seule » ignore les inhibitions. Un jeu empêche
+/// toujours la mise en veille de l'écran : la version 1 ne verrait jamais d'inactivité
+/// pendant une partie.
+namespace tdj.platform
+
+/// Délai après lequel le compositeur annonce l'inactivité. La dernière action en est
+/// datée, à partir du sondage qui lit l'annonce (5 s de retard au plus) : loin du seuil de
+/// 5 min.
+const NOTIFY_TIMEOUT_MS: i64 = 10_000
+
+// Nos objets, dans l'ordre où la connexion les crée.
+const WL_DISPLAY: u32 = 1
+const WL_REGISTRY: u32 = 2
+const LISTED: u32 = 3
+const NOTIFIER: u32 = 4
+const SEAT: u32 = 5
+const NOTIFICATION: u32 = 6
+const SETTLED: u32 = 7
+
+linear struct WaylandIdle { wire: Wire, notice: IdleNotice = IdleNotice { timeout_ms: NOTIFY_TIMEOUT_MS } }
+
+/// 0 pour une longueur qui ne tient pas l'en-tête.
+fn wayland_length(received: [u8]) -> Option<u64> {
+    let length = (u32_at(received, 4)? >> 16).to_u64()
+    .Some(if length < 8 { 0 } else { length })
+}
+
+fn wayland_request(object: u32, opcode: u32, arguments: [u8]) -> std.bytes.Bytes {
+    let message = std.bytes.Bytes.new()
+    message.push_u32_le(object)
+    message.push_u32_le((8 + arguments.len()).to_u32() << 16 | opcode)
+    message.push_bytes(arguments)
+    message
+}
+
+fn wayland_words(words: [u32]) -> std.bytes.Bytes {
+    let arguments = std.bytes.Bytes.new()
+    for word in words { arguments.push_u32_le(word) }
+    arguments
+}
+
+/// Une interface qu'offre le compositeur.
+struct WaylandGlobal { name: u32, interface: str, version: u32 }
+
+fn WaylandGlobal.decode(message: [u8]) -> Option<WaylandGlobal> {
+    let length = u32_at(message, 12)?.to_u64()
+    if length == 0 || 16 + length > message.len() { return .None }
+    .Some(.{
+        name: u32_at(message, 8)?
+        interface: std.text.from_utf8_lossy(message[16..16 + length - 1])
+        version: u32_at(message, 16 + padded(length))?
+    })
+}
+
+fn WaylandGlobal.bind(g: WaylandGlobal, version: u32, object: u32) -> std.bytes.Bytes {
+    let arguments = wayland_words([g.name, g.interface.len().to_u32() + 1])
+    arguments.push_str(g.interface)
+    arguments.push_byte(0)
+    pad(mut arguments, 4)
+    arguments.push_u32_le(version)
+    arguments.push_u32_le(object)
+    wayland_request(WL_REGISTRY, 0, arguments)
+}
+
+/// `None` si le compositeur n'a pas cette notification.
+fn WaylandIdle.open() -> Option<WaylandIdle> needs { Native } {
+    let display = env_var("WAYLAND_DISPLAY")?
+    let path = if display.starts_with("/") { display } else { tdj.join_path(env_var("XDG_RUNTIME_DIR")?, display) }
+    let wayland = match move Wire.open(path) { .Some(wire) => WaylandIdle { wire: move wire }, .None => return .None }
+    if wayland.subscribe() { return .Some(move wayland) }
+    wayland.close()
+    .None
+}
+
+fn WaylandIdle.close(move w: WaylandIdle) needs { Link } {
+    let WaylandIdle { wire, notice: _ } = move w
+    wire.close()
+}
+
+fn WaylandIdle.subscribe(mut w: WaylandIdle) -> bool needs { Ipc } {
+    if !w.wire.send(wayland_request(WL_DISPLAY, 1, wayland_words([WL_REGISTRY]))) { return false }
+    let .Some(globals) = w.round_trip(LISTED) else { return false }
+    let .Some(notifier) = globals.find({ global => global.interface == "ext_idle_notifier_v1" && global.version >= 2 }) else { return false }
+    let .Some(seat) = globals.find({ global => global.interface == "wl_seat" }) else { return false }
+    let ask = wayland_request(NOTIFIER, 2, wayland_words([NOTIFICATION, NOTIFY_TIMEOUT_MS.to_u32(), SEAT]))
+    for request in [notifier.bind(2, NOTIFIER), seat.bind(1, SEAT), ask] { if !w.wire.send(request) { return false } }
+    w.round_trip(SETTLED) is .Some(_)
+}
+
+/// Attend que le compositeur ait traité tout ce qui précède, et rend les interfaces qu'il a
+/// annoncées entre-temps. `None` s'il refuse une requête, ou ne répond pas.
+fn WaylandIdle.round_trip(mut w: WaylandIdle, callback: u32) -> Option<Vec<WaylandGlobal>> needs { Ipc } {
+    if !w.wire.send(wayland_request(WL_DISPLAY, 0, wayland_words([callback]))) { return .None }
+    let globals: Vec<WaylandGlobal> = []
+    loop {
+        let message = w.wire.answer(wayland_length)?
+        let object = u32_at(message, 0)?
+        if object == callback { return .Some(globals) }
+        if object == WL_REGISTRY && wayland_opcode(message) == 0 { globals.push(WaylandGlobal.decode(message)?) }
+        if is_wayland_error(message) { return .None }
+    }
+}
+
+fn wayland_opcode(message: [u8]) -> u16 { std.bytes.load_u16_le(message, 4) }
+
+fn is_wayland_error(message: [u8]) -> bool { u32_at(message, 0) == .Some(WL_DISPLAY) && wayland_opcode(message) == 0 }
+
+/// Lit sans attendre les annonces reçues depuis le sondage précédent, dans l'ordre : une
+/// reprise suivie d'une nouvelle inactivité date celle-ci de nouveau.
+fn WaylandIdle.last_input(mut w: WaylandIdle, now: tdj.Timestamp) -> Option<tdj.Timestamp> needs { Ipc } {
+    loop {
+        match w.wire.next(0, wayland_length) {
+            .Message(message) => {
+                if is_wayland_error(message) { return .None }
+                if u32_at(message, 0) != .Some(NOTIFICATION) { continue }
+                if wayland_opcode(message) == 0 { w.notice.idled(now) } else { w.notice.resumed() }
+            }
+            .Nothing => return .Some(w.notice.last_input(now))
+            .Closed => return .None
+        }
+    }
+}

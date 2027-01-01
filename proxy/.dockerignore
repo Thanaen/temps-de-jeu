@@ -1,0 +1,6 @@
+*
+!workspace.blood
+!package.blood
+!package.lock
+!*.blood
+*_tests.blood

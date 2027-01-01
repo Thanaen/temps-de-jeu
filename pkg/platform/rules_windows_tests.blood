@@ -1,0 +1,126 @@
+namespace tdj.platform
+
+fn at(ms: i64) -> tdj.Timestamp { .{ ms } }
+
+test "the last input stays put until the next one" {
+    let keyboard = KeyboardInput {}
+    assert keyboard.at(4_000, 10_000, at(1_000_000)) == at(994_000)
+    // Le compteur avance par pas de 15,6 ms, l'heure murale au plus fin : la même action
+    // garde la même heure.
+    assert keyboard.at(4_000, 15_016, at(1_005_003)) == at(994_000)
+    assert keyboard.at(15_000, 15_016, at(1_005_003)) == at(1_004_987)
+}
+
+test "an input read just after the counter is now" {
+    let keyboard = KeyboardInput {}
+    assert keyboard.at(10_016, 10_000, at(1_000_000)) == at(1_000_000)
+}
+
+test "the input counter wraps around" {
+    let keyboard = KeyboardInput {}
+    assert keyboard.at(std.u32.MAX - 499, 500, at(1_000_000)) == at(999_000)
+}
+
+test "a gamepad acts when its state changes" {
+    let one = Packets { slots: [.Some(10), .None, .None, .None] }
+    let pressed = Packets { slots: [.Some(11), .None, .None, .None] }
+    let two = Packets { slots: [.Some(11), .Some(1), .None, .None] }
+    assert !gamepad_moved(one, one)
+    assert gamepad_moved(one, pressed)
+    // Une manette qui se branche ; une qui se débranche ne compte pas.
+    assert gamepad_moved(pressed, two)
+    assert !gamepad_moved(two, pressed)
+}
+
+test "fullscreen is a window covering its monitor" {
+    let monitor = ScreenRect { left: 1920, top: 0, right: 3840, bottom: 1080 }
+    assert monitor.covers(monitor)
+    assert !ScreenRect { left: 1920, top: 0, right: 3840, bottom: 1040 }.covers(monitor)
+    assert !ScreenRect { left: 0, top: 0, right: 1920, bottom: 1080 }.covers(monitor)
+}
+
+test "startup disabled by the task manager" {
+    assert startup_approved([])
+    assert startup_approved([2, 0, 0, 0])
+    assert startup_approved([6, 0, 0, 0])
+    assert !startup_approved([3, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8])
+    assert !startup_approved([7])
+}
+
+test "the run command quotes the path" {
+    assert run_command(r"C:\Program Files\Temps de Jeu\temps-de-jeu.exe", ["--agent"]) == r#""C:\Program Files\Temps de Jeu\temps-de-jeu.exe" --agent"#
+}
+
+test "windows first day of the week" {
+    assert first_weekday(0) is .Mon
+    assert first_weekday(5) is .Sat
+    assert first_weekday(6) is .Sun
+    assert first_weekday(99) is .Mon
+}
+
+test "the display language is the first preferred" {
+    assert first_language(wide("en-US\0fr-FR\0")) == .Some("en-US")
+    assert first_language([0, 0]) == .None
+    assert first_language([]) == .None
+}
+
+test "elevated games launched by our processes" {
+    // Explorateur (10) → launcher (20) → jeu élevé (30) → son sous-processus élevé (40),
+    // listé avant lui ; dwm (60) a pour parent winlogon (50), lui-même enfant d'un smss
+    // mort (2).
+    let ours = [Lineage { pid: 10, parent: 1, started_at: .Some(at(100)) }, Lineage { pid: 20, parent: 10, started_at: .Some(at(200)) }]
+    let hidden = [
+        Lineage { pid: 40, parent: 30, started_at: .Some(at(400)) }
+        Lineage { pid: 30, parent: 20, started_at: .Some(at(300)) }
+        Lineage { pid: 50, parent: 2, started_at: .Some(at(50)) }
+        Lineage { pid: 60, parent: 50, started_at: .Some(at(60)) }
+    ]
+    assert adopted(ours, hidden) == [30, 40]
+}
+
+test "a reused parent pid adopts nothing" {
+    // Un de nos processus reprend le pid du smss mort, parent de winlogon : il est né
+    // après lui.
+    let reused = [Lineage { pid: 2, parent: 10, started_at: .Some(at(900)) }]
+    let hidden = [Lineage { pid: 50, parent: 2, started_at: .Some(at(50)) }, Lineage { pid: 60, parent: 50, started_at: .Some(at(60)) }]
+    assert adopted(reused, hidden).is_empty()
+}
+
+test "an unknown creation time adopts nothing" {
+    let launcher = Lineage { pid: 20, parent: 10, started_at: .Some(at(200)) }
+    let game = Lineage { pid: 30, parent: 20, started_at: .Some(at(300)) }
+    assert adopted([launcher], [game]) == [30]
+    assert adopted([Lineage { started_at: .None, ..launcher }], [game]).is_empty()
+    assert adopted([launcher], [Lineage { started_at: .None, ..game }]).is_empty()
+}
+
+test "process creation time" {
+    // 2023-11-14 22:13:20 UTC.
+    let ticks: u64 = 133_444_736_000_000_000
+    let created = FileTime { low: (ticks & 0xFFFF_FFFF).to_u32(), high: (ticks >> 32).to_u32() }
+    assert created.timestamp() == .Some(at(1_700_000_000_000))
+    assert FileTime {}.timestamp() == .None
+}
+
+test "a security identifier is written as windows does" {
+    assert sid_text([1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 32, 2, 0, 0]) == "S-1-5-32-544"
+}
+
+test "power events" {
+    assert power_event(4) is .Some(.Suspending)
+    assert power_event(18) is .Some(.Resumed)
+    assert power_event(7) is .None
+}
+
+test "only a plain steam app has an id" {
+    assert GameInfo { game: 1_867_240 }.app() == .Some(1_867_240)
+    assert GameInfo {}.app() == .None
+    // Raccourci ajouté à la main.
+    assert GameInfo { game: 0x8000_0000_0200_0000 }.app() == .None
+}
+
+test "steam says where a player is" {
+    assert !GameInfo { game: 440 }.place().is_known()
+    assert GameInfo { lobby: 9 }.place() == tdj.Place { lobby: .Some(9) }
+    assert GameInfo { ip: 1, port: 27_015 }.place() == tdj.Place { server: .Some(.{ ip: 1, port: 27_015 }) }
+}

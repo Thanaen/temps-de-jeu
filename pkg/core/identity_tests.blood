@@ -1,0 +1,68 @@
+namespace tdj
+
+test "names compare without case marks or punctuation" {
+    assert normalize_name("ELDEN RING™") == "elden ring"
+    assert normalize_name("Elden Ring") == "elden ring"
+    assert normalize_name("The Witcher® 3: Wild Hunt") == "the witcher 3 wild hunt"
+    assert normalize_name("Baldur's Gate 3") == "baldurs gate 3"
+    assert normalize_name("  osu!  ") == "osu"
+    assert normalize_name("Pokémon") == "pokémon"
+    assert normalize_name("™ !!!") == ""
+}
+
+test "identity prefers the Steam id except for excluded tools" {
+    let lists = Lists.embedded()
+    let game = ProcessInfo {
+        steam_app_id: .Some(1145360)
+        ..process(1, "/home/a/.steam/steamapps/common/Hades/Hades.exe")
+    }
+    assert program_identity(game, lists) == "steam:1145360"
+    let reaper = ProcessInfo {
+        steam_app_id: .Some(1145360)
+        ..process(2, "/home/a/.steam/steam/ubuntu12_32/reaper")
+    }
+    assert program_identity(reaper, lists) == "/home/a/.steam/steam/ubuntu12_32/reaper"
+}
+
+test "identity normalizes paths per OS" {
+    let lists = Lists.embedded()
+    assert program_identity(process(1, r"C:\Games\Hades\Hades.exe"), lists) == "c:/games/hades/hades.exe"
+    assert program_identity(process(1, "/Applications/Hades.app/Contents/MacOS/Hades"), lists)
+        == "/applications/hades.app"
+    assert program_identity(process(1, "/home/a/Games/Factorio/bin/x64/factorio"), lists)
+        == "/home/a/Games/Factorio/bin/x64/factorio"
+}
+
+priv fn known(id: i64, name: str, kind: SourceKind, external_id: str) -> KnownGame {
+    KnownGame {
+        id: .{ id }
+        name: name.clone()
+        sources: [.{ kind, external_id: external_id.clone() }]
+    }
+}
+
+priv fn title(name: str, source: SourceKind, external_id: str) -> Title {
+    Title { name: name.clone(), source, external_id: external_id.clone() }
+}
+
+test "the same title is found by source id then by name" {
+    let games: Vec<KnownGame> = [
+        known(1, "ELDEN RING", .Launcher(.Steam), "1245620"),
+        known(2, "Hades", .Catalog, "hades"),
+    ]
+    assert find_game(title("Elden Ring (renamed)", .Launcher(.Steam), "1245620"), games) == .Some(.{ id: 1 })
+    assert find_game(title("Elden Ring", .Catalog, "elden-ring"), games) == .Some(.{ id: 1 })
+    assert find_game(title("Hades", .Launcher(.Epic), "Min"), games) == .Some(.{ id: 2 })
+    assert find_game(title("Hades II", .Launcher(.Steam), "1145350"), games) == .None
+}
+
+test "a source keeps its homonyms apart" {
+    let games: Vec<KnownGame> = [known(1, "Prey", .Launcher(.Steam), "480490")]
+    assert find_game(title("Prey", .Launcher(.Steam), "3970"), games) == .None
+    assert find_game(title("™", .Catalog, "x"), games) == .None
+}
+
+test "detection follows the source" {
+    assert title("Hades", .Launcher(.Epic), "Min").detection() == .Launcher(.Epic)
+    assert title("RetroArch", .Emulator, "retroarch").detection() == .Emulator
+}

@@ -1,0 +1,31 @@
+namespace tdj.ui
+
+const HEIGHT: f64 = 228.0
+
+fn metrics(frame: [f32; 4], visible: [f32; 4], scale: f32, flags: u32) -> ui.DisplayMetrics {
+    ui.DisplayMetrics { frame: std.simd.f32x4.from_array(frame), visible: std.simd.f32x4.from_array(visible), scale, flags, ..ui.DisplayMetrics.zero() }
+}
+
+test "a second windows screen keeps its origin in pixels" {
+    // 1920 × 1080 pixels à 150 %, à droite d'un écran de 2560 pixels.
+    let screen = Screen.of(metrics([2560.0, 0.0, 1280.0, 720.0], [2560.0, 0.0, 1280.0, 672.0], 1.5, ui.DISPLAY_TOP_LEFT_ORIGIN))
+    let icon = tdj.platform.Rect { x: 4000.0 / 1.5, y: 1020.0 / 1.5, width: 24.0, height: 24.0 }
+    let place = screen.place(.Some(.Desktop(icon)), HEIGHT)
+    let middle = 2560.0 + (4000.0 - 2560.0) / 1.5 + 12.0
+    assert (place.x + tdj.ui.logic.POPOVER_WIDTH / 2.0 - middle).abs() < 0.01
+    assert place.is_above
+    assert screen.origin(place, HEIGHT) == ui.app.Point { x: place.x.to_f32(), y: place.y.to_f32() }
+}
+
+test "a mac screen counts from the bottom, its menu bar left out" {
+    let screen = Screen.of(metrics([0.0, 0.0, 1440.0, 900.0], [0.0, 70.0, 1440.0, 805.0], 2.0, 0))
+    let place = screen.place(.Some(.OnDisplay { display: 1, icon: .{ x: 1000.0, y: 0.0, width: 24.0, height: 24.0 } }), HEIGHT)
+    assert place == .{ x: 856.0, y: 33.0, is_above: false }
+    assert screen.origin(place, HEIGHT) == ui.app.Point { x: 856.0, y: 900.0 - 33.0 - 228.0 }
+}
+
+test "an unknown screen still holds the popover" {
+    let screen = Screen.unknown()
+    let place = screen.place(.None, HEIGHT)
+    assert place.x + tdj.ui.logic.POPOVER_WIDTH <= screen.visible.width && place.y >= 0.0
+}

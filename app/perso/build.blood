@@ -1,0 +1,5 @@
+namespace temps_de_jeu.perso
+
+/// Le numéro du build, que la CI écrit ici avant de compiler (`scripts/set-version.sh`). À
+/// zéro, un build local : il ne se met pas à jour et n'envoie rien.
+pub const BUILD: u64 = 0

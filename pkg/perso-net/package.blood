@@ -1,0 +1,11 @@
+/// Le dépôt GitHub privé du build perso (docs/perso.md). Paquet à part : le build public
+/// n'en dépend pas, donc ne peut rien en appeler.
+Package {
+    name: "tdj.perso_net"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    test_caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "tdj.net", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

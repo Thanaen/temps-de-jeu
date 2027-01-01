@@ -1,0 +1,130 @@
+/// Les requêtes vers l'amont.
+namespace tdj.relay
+
+priv const USER_AGENT: str = "temps-de-jeu-proxy (+https://github.com/Thanaen/temps-de-jeu)"
+
+/// Une réponse plus longue que ça n'est pas une fiche de jeu.
+priv const JSON_LIMIT: u64 = 4 * 1024 * 1024
+/// Une jaquette de 300 × 450 pèse quelques dizaines de Kio.
+priv const IMAGE_LIMIT: u64 = 8 * 1024 * 1024
+
+/// Une réponse entière, redirections comprises.
+priv const TIMEOUT_NS: u64 = 10_000_000_000
+
+/// Requêtes en cours vers l'amont, par instance.
+priv const SEATS: u64 = 16
+
+/// Décompresse les réponses de l'amont, sans dépasser la plus grande limite ; [[fetch]]
+/// applique la sienne.
+priv const GZIP: http.DecompressConfig = http.DecompressConfig {
+    max_bytes: IMAGE_LIMIT
+    encodings: http.ContentEncodings { gzip: true, zstd: false, deflate: false }
+}
+
+/// Les places vers l'amont.
+pub shareable service Seats {
+    /// Attend une place jusqu'à l'instant monotone `until_ns` ; `false` s'il n'y en a pas eu.
+    fn take(until_ns: u64) -> bool
+    fn leave()
+}
+
+pub layer Seats.Live: Seats needs { std.sys.Clock } {
+    let free: std.sync.Semaphore = std.sync.Semaphore.new(SEATS)
+
+    fn take(until_ns: u64) -> bool {
+        free.acquire_timeout(1, std.time.nanos(until_ns.saturating_sub(std.sys.Clock.now())))
+    }
+
+    fn leave() { free.release(1) }
+}
+
+priv struct Ask {
+    url: str
+    accept: str
+    /// Taille maximale du corps.
+    limit: u64
+    /// Redirections suivies, et seulement vers un hôte d'images permis.
+    hops: u32 = 0
+}
+
+@derive(Eq, Show)
+priv enum Fetched {
+    /// Le corps d'une réponse 200.
+    Body(Vec<u8>)
+    /// Une redirection non suivie, vers cette adresse absolue si l'amont en donne une.
+    Moved(Option<str>)
+    Status(u16)
+}
+
+@derive(Copy, Eq, Show)
+priv enum Failure {
+    /// Pas de place à temps.
+    Busy
+    /// L'amont n'a pas répondu à temps.
+    Silent
+    TooLarge
+    Unexpected
+}
+
+/// Une requête vers l'amont, construite de zéro : rien de la requête de l'app (adresse,
+/// en-têtes) n'y passe. Elle attend d'abord une place jusqu'à `seat_by`, et la rend dès la
+/// réponse lue.
+priv fn fetch(ask: Ask, seat_by: u64) -> Fetched needs { http.Client, Seats, std.sys.Clock } fails { Failure } {
+    if !Seats.take(seat_by) { fail .Busy }
+    defer Seats.leave()
+    let until = std.sys.Clock.now() + TIMEOUT_NS
+    loop (url = ask.url.clone(), hops = ask.hops) {
+        let fetched = fetch_once(url, ask, until)?
+        if hops > 0 && fetched is .Moved(.Some(next)) && allowed_image(next) { continue(next.clone(), hops - 1) }
+        break fetched
+    }
+}
+
+priv fn fetch_once(url: str, ask: Ask, until: u64) -> Fetched needs { http.Client, std.sys.Clock } fails { Failure } {
+    let left_ms = until.saturating_sub(std.sys.Clock.now()) / 1_000_000
+    // Zéro voudrait dire « sans limite ».
+    if left_ms == 0 { fail .Silent }
+    let timeout = http.ClientTimeout { connect_ms: left_ms, headers_ms: left_ms, total_ms: left_ms, idle_ms: left_ms }
+    let request = http.ClientRequest.get(url).with_timeout(timeout).with_max_response_bytes(ask.limit)
+    request = try {
+        request.with_header("User-Agent", USER_AGENT)?.with_header("Accept", ask.accept)?
+    } catch { _ => fail .Unexpected }
+    let opened = http.Client.open(request) catch { err => fail failure(err) }
+    let (status, headers, body) = opened.into_parts()
+    defer body.close_quiet()
+    match status {
+        200 => .Body(read(mut body, ask.limit)?)
+        301 | 302 | 303 | 307 | 308 => .Moved(if headers.get("Location") is .Some(location) { .Some(absolute(url, location)?) } else { .None })
+        _ => .Status(status)
+    }
+}
+
+/// L'adresse où mène `location`, dans une réponse de `url`.
+priv fn absolute(url: str, location: str) -> str fails { Failure } {
+    try { http.url_text(http.resolve_location(http.parse_url(url)?, location)?) } catch { _ => fail .Unexpected }
+}
+
+priv fn read(mut body: http.BodyHandle, limit: u64) -> Vec<u8> needs { http.Client } fails { Failure } {
+    let bytes: Vec<u8> = []
+    loop {
+        let chunk = http.Client.read_body(mut body, 64 * 1024) catch { err => fail failure(err) }
+        bytes.push_bytes(chunk.data)
+        if bytes.len() > limit { fail .TooLarge }
+        if chunk.done { break bytes }
+    }
+}
+
+priv fn failure(err: http.ClientError) -> Failure {
+    match err {
+        .Request { kind: .Timeout { .. }, .. } => .Silent
+        .Response { kind: .BodyTooLarge { .. }, .. } => .TooLarge
+        _ => .Unexpected
+    }
+}
+
+/// En HTTPS, sans port ni identifiants, chez un hôte permis : le relais ne va chercher
+/// d'image nulle part ailleurs.
+priv fn allowed_image(url: str) -> bool {
+    let .Ok(http.Url { host, .. }) = try http.parse_url(url) else { return false }
+    (host == "shared.steamstatic.com" || host.ends_with(".gog-statics.com")) && url.starts_with("https://$host/")
+}

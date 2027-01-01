@@ -1,0 +1,200 @@
+namespace tdj.store
+
+/// Vendredi 27 novembre à minuit : le jour de coupure de la semaine d'avant quand on est le
+/// vendredi 4 décembre. En décalage depuis `SATURDAY`.
+priv const FRIDAY_27: i64 = -8 * 24 * HOUR
+
+priv fn week() -> tdj.WeekStats needs { sql.Db } fails { sql.Error } { week_stats(this_week(), friday_evening())? }
+
+/// `None` : le jour n'a pas de ligne.
+priv fn day_total(date: str) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    let shown = tdj.Period.week(day(date), .Mon)
+    for d in week_stats(shown, friday_evening())?.days { if d.day == day(date) { return .Some(d.active_ms) } }
+    .None
+}
+
+priv fn previous_total(now: tdj.WallTime) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    let stats = week_stats(.week(now.day(), .Mon), now)?
+    if stats.previous is .Some(p) { .Some(p.total_ms) } else { .None }
+}
+
+/// Le temps de la semaine du 23 novembre, arrêté à `until`.
+priv fn stage(until: tdj.WallTime) -> i64 needs { sql.Db } fails { sql.Error } {
+    baseline_total(.{ period: this_week().previous(), until: .Some(until) })?
+}
+
+test "days sum the active time of their sessions" {
+    provide { Fresh, Ready } {
+        let _ = known_history()?
+        let days = [(d.day.to_text(), d.active_ms / MINUTE) for d in week()?.days]
+        assert days == [("2026-11-30", 60), ("2026-12-03", 30), ("2026-12-04", 180)]
+    }
+}
+
+test "games are ranked by time then name" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        let stats = week()?
+        let ranked = [(g.name.clone(), g.active_ms / MINUTE) for g in stats.week_games]
+        assert ranked == [("Astérie", 180), ("Orbite basse", 60), ("Prototype Lumen", 30)]
+        assert stats.week_games[0].game == h.asterie
+        // Deux jeux à égalité se rangent par nom.
+        let _ = sql"UPDATE session SET active_ms = 60000".exec()?
+        play(h.orbite, -3 * 24 * HOUR, 0, MINUTE)?
+        play(h.prototype, -3 * 24 * HOUR, 0, MINUTE)?
+        let _ = sql"UPDATE game SET custom_name = 'éphémère' WHERE id = ${h.prototype.id}".exec()?
+        let _ = sql"UPDATE game SET custom_name = 'Zénith' WHERE id = ${h.asterie.id}".exec()?
+        assert [g.name.clone() for g in week()?.week_games] == ["éphémère", "Orbite basse", "Zénith"]
+    }
+}
+
+test "a game without active time is not listed" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        let _ = sql"UPDATE session SET active_ms = 0 WHERE origin_game_id = ${h.orbite.id}".exec()?
+        let stats = week()?
+        assert ![g.game for g in stats.week_games].contains(h.orbite)
+        assert ![g.game for g in stats.day_games].contains(h.orbite)
+    }
+}
+
+test "a merged game counts for its target" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        merge_into(h.prototype, h.asterie)?
+        let merged = week()?.week_games
+        assert merged.len() == 2
+        assert merged[0] == tdj.GameTotal { game: h.asterie, name: "Astérie", active_ms: 3 * HOUR + HOUR / 2 }
+        // Séparé : il retrouve ses sessions (FR-025).
+        let _ = sql"UPDATE game SET merged_into = NULL".exec()?
+        assert week()?.week_games.len() == 3
+    }
+}
+
+test "what is being erased or unrecognized is not counted" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        let unknown = find_or_create_program("u", "u", .None)?.id
+        let _ = past_session(unknown, SATURDAY - HOUR, 0, 5 * HOUR, 5 * HOUR)?
+        assert day_total("2026-12-04")? == .Some(3 * HOUR)
+        erase_game(h.orbite)?
+        assert day_total("2026-12-04")? == .Some(2 * HOUR)
+        erase_day("2026-12-04")?
+        assert day_total("2026-12-04")? == .None
+        // Un jeu fusionné dans un jeu en cours d'effacement n'est plus compté.
+        merge_into(h.prototype, h.orbite)?
+        assert day_total("2026-12-03")? == .None
+    }
+}
+
+test "a session over midnight belongs to the day it started" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        // Commencée le 1er décembre à 23 h 30 (UTC+1), 2 h de jeu.
+        play(h.orbite, -4 * 24 * HOUR + 22 * HOUR + HOUR / 2, 60, 2 * HOUR)?
+        assert day_total("2026-12-01")? == .Some(2 * HOUR)
+        assert day_total("2026-12-02")? == .None
+    }
+}
+
+test "the same stage of the previous week stops at the same day and hour" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        // Vendredi 4 décembre à 20 h 30, donc, une semaine plus tôt, le vendredi 27 novembre à
+        // 20 h 30. La semaine d'avant a déjà le mardi 24 à 22 h (3 h) et le samedi 28 (1 h).
+        play(h.asterie, FRIDAY_27 + 19 * HOUR, 0, HOUR)?
+        play(h.asterie, FRIDAY_27 + 22 * HOUR, 0, 4 * HOUR)?
+        let cutoff = wall("2026-11-27", 20, 30)
+        assert stage(cutoff)? == 4 * HOUR
+        assert stage(wall("2026-11-29", 0, 0))? == 9 * HOUR
+        // Le décalage local compte : 19 h devient 21 h, après la coupure.
+        let _ = sql"UPDATE session SET utc_offset_min = 120 WHERE local_date = '2026-11-24'".exec()?
+        assert stage(cutoff)? == 4 * HOUR
+        let _ = sql"UPDATE session SET utc_offset_min = 120 WHERE local_date = '2026-11-27'".exec()?
+        assert stage(cutoff)? == 3 * HOUR
+    }
+}
+
+test "a session in progress at the cutoff counts only up to it" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        play(h.orbite, -13 * 24 * HOUR + 10 * HOUR, 0, HOUR)?
+        // Commencée à 20 h le vendredi 27, 2 h de jeu : à 20 h 30, 30 min seulement.
+        play(h.asterie, FRIDAY_27 + 20 * HOUR, 0, 2 * HOUR)?
+        assert previous_total(friday_evening())? == .Some(3 * HOUR + HOUR / 2)
+    }
+}
+
+test "the active time of a session at the cutoff is spread over its length" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        let program = find_or_create_program("exe-lent", "exe", .Some(h.orbite))?.id
+        // Ouverte 4 h à partir de 19 h 30, dont 1 h de jeu actif : à 20 h 30, un quart de la
+        // session est passé, donc 15 min.
+        let _ = past_session(program, SATURDAY + FRIDAY_27 + 19 * HOUR + HOUR / 2, 0, HOUR, 4 * HOUR)?
+        assert stage(wall("2026-11-27", 20, 30))? == 3 * HOUR + HOUR / 4
+    }
+}
+
+test "nothing is compared with a week that was not tracked from its first day" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        // Le suivi a commencé le mardi 24 : le lundi 23 n'a pas été mesuré.
+        assert previous_total(friday_evening())? == .None
+        assert previous_total(wall("2026-11-26", 21, 0))? == .None
+        // Suivi dès le lundi 23 : la semaine se compare, même avant sa première session.
+        play(h.orbite, -12 * 24 * HOUR + 8 * HOUR, 0, HOUR / 2)?
+        assert previous_total(wall("2026-11-30", 7, 0))? == .Some(0)
+        assert previous_total(friday_evening())? == .Some(3 * HOUR + HOUR / 2)
+    }
+}
+
+test "tracking starts at the first counted session" {
+    provide { Fresh, Ready } {
+        let _ = known_history()?
+        assert week()?.tracking_start == .Some(wall("2026-11-24", 22, 0))
+        erase_day("2026-11-24")?
+        assert week()?.tracking_start == .Some(wall("2026-11-28", 9, 0))
+        let _ = sql"UPDATE session SET purge_after = 9".exec()?
+        assert week()?.tracking_start == .None
+    }
+}
+
+/// DESIGN.md, règle 16 : la somme de la liste est le total des jours (#115 pour les barres).
+test "the week is read whole and adds up" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        play(h.orbite, -13 * 24 * HOUR + 10 * HOUR, 0, HOUR)?
+        let stats = week()?
+        assert stats.today == day("2026-12-04")
+        assert stats.week == this_week()
+        assert stats.today_games.len() == 2
+        assert stats.previous is .Some(p) && p.total_ms == 3 * HOUR
+        let by_day = stats.days.fold(0, { sum, d => sum + d.active_ms })
+        assert stats.week_games.fold(0, { sum, g => sum + g.active_ms }) == by_day
+        assert [(d.day.to_text(), d.game, d.active_ms / MINUTE) for d in stats.day_games] == [
+            ("2026-11-30", h.asterie, 60),
+            ("2026-12-03", h.prototype, 30),
+            ("2026-12-04", h.asterie, 120),
+            ("2026-12-04", h.orbite, 60),
+        ]
+        for d in stats.days {
+            let parts = [g.active_ms for g in stats.day_games if g.day == d.day]
+            assert parts.fold(0, { sum, ms => sum + ms }) == d.active_ms
+        }
+    }
+}
+
+/// Celle d'une partie commencée avant la semaine y est aussi : son jour dit qu'elle n'est pas
+/// d'aujourd'hui, même si le fuseau a changé.
+test "the week lists the open sessions" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        let _ = sql"""
+            UPDATE session SET is_open = 1
+            WHERE origin_game_id = ${h.asterie.id} AND local_date IN ('2026-11-28', '2026-12-04')
+        """.exec()?
+        let open = [(o.game, o.name.clone(), o.day.to_text()) for o in week()?.open]
+        assert open == [(h.asterie, "Astérie", "2026-11-28"), (h.asterie, "Astérie", "2026-12-04")]
+    }
+}

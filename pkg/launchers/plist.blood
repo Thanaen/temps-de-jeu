@@ -1,0 +1,134 @@
+/// Les listes de propriétés d'Apple, XML ou binaires : macOS accepte les deux pour un
+/// `Info.plist`.
+namespace tdj.launchers
+
+/// Les textes du dictionnaire racine, par clé ; rien si le fichier n'est pas une liste de
+/// propriétés.
+fn plist_texts(bytes: [u8]) -> Option<Map<str, str>> {
+    if bytes.starts_with("bplist00") {
+        binary_plist_texts(bytes)
+    } else {
+        xml_plist_texts(bytes) ?? .None
+    }
+}
+
+priv fn xml_plist_texts(bytes: [u8]) -> Option<Map<str, str>> fails { xml.Error } {
+    let scanner = xml.Scanner.new()
+    scanner.push(bytes)
+    scanner.finish()
+    let texts: Map<str, str> = []
+    let depth: u64 = 0
+    let key: Option<str> = .None
+    let text = ""
+    while scanner.next()? is .Token(token) {
+        let buffer = scanner.buffer()
+        match token.kind {
+            .StartTag => {
+                depth += 1
+                text = ""
+            }
+            .Text => text.push(xml.decode(token.content(buffer)))
+            .Cdata => text.push(std.text.from_utf8_lossy(token.content(buffer)))
+            .EndTag => {
+                // Les clés et les valeurs du dictionnaire racine : `plist`, `dict`, puis elles.
+                if depth == 3 {
+                    let value = std.mem.take(mut text)
+                    if token.named(buffer, "key") {
+                        key = .Some(value)
+                    } else if key.take() is .Some(name) && token.named(buffer, "string") {
+                        texts.insert(name, value)
+                    }
+                }
+                depth = depth.saturating_sub(1)
+            }
+            .EmptyTag => if depth == 2 { key = .None }
+            .Comment | .Pi | .Declaration => ()
+        }
+    }
+    if depth == 0 { .Some(texts) } else { .None }
+}
+
+/// Une liste de propriétés binaire : des objets, la table de leurs positions, et un pied de
+/// 32 octets qui dit où elle est. Tous les entiers sont gros-boutistes.
+@derive(Copy)
+priv struct BinaryPlist {
+    bytes: [u8]
+    offset_size: u64
+    ref_size: u64
+    table: u64
+}
+
+priv fn binary_plist_texts(bytes: [u8]) -> Option<Map<str, str>> {
+    if bytes.len() < 40 { return .None }
+    let trailer = bytes.len() - 32
+    let plist = BinaryPlist {
+        bytes
+        offset_size: bytes[trailer + 6].to_u64()
+        ref_size: bytes[trailer + 7].to_u64()
+        table: big_endian(bytes, trailer + 24, 8)?
+    }
+    let root = plist.object(big_endian(bytes, trailer + 16, 8)?)?
+    if root.kind != 0xD { return .None }
+    let texts: Map<str, str> = []
+    for i in 0..root.count {
+        // Les références des clés, puis celles des valeurs.
+        let key = plist.text(plist.reference(root, i)?)
+        let value = plist.text(plist.reference(root, root.count + i)?)
+        if key is .Some(name) && value is .Some(text) { texts.insert(name, text) }
+    }
+    .Some(texts)
+}
+
+@derive(Copy)
+priv struct PlistObject {
+    /// Demi-octet de poids fort du marqueur : 0x5 ASCII, 0x6 UTF-16, 0xD dictionnaire.
+    kind: u64
+    count: u64
+    /// Position de son contenu.
+    at: u64
+}
+
+priv fn BinaryPlist.object(p: BinaryPlist, index: u64) -> Option<PlistObject> {
+    let at = item(p.bytes, p.table, index, p.offset_size)?
+    let marker = big_endian(p.bytes, at, 1)?
+    let kind = marker >> 4
+    let short = marker & 0xF
+    if short < 0xF { return .Some(PlistObject { kind, count: short, at: at + 1 }) }
+    // Un compte de 15 ou plus suit, sous forme d'objet entier.
+    let width: u64 = 1 << (big_endian(p.bytes, at + 1, 1)? & 0x3)
+    .Some(PlistObject { kind, count: big_endian(p.bytes, at + 2, width)?, at: at + 2 + width })
+}
+
+priv fn BinaryPlist.reference(p: BinaryPlist, from: PlistObject, i: u64) -> Option<u64> {
+    item(p.bytes, from.at, i, p.ref_size)
+}
+
+priv fn BinaryPlist.text(p: BinaryPlist, index: u64) -> Option<str> {
+    let object = p.object(index)?
+    match object.kind {
+        0x5 => (try std.text.from_utf8_slice(span(p.bytes, object.at, object.count)?)).ok()
+        0x6 => {
+            let raw = span(p.bytes, object.at, object.count.saturating_mul(2))?
+            let units: Vec<u16> = [raw[i * 2].to_u16() << 8 | raw[i * 2 + 1].to_u16() for i in 0..object.count]
+            .Some(std.utf16.utf16_to_utf8_lossy(units))
+        }
+        _ => .None
+    }
+}
+
+/// L'entier numéro `index` d'une suite d'entiers de `width` octets qui commence à `at`.
+priv fn item(bytes: [u8], at: u64, index: u64, width: u64) -> Option<u64> {
+    big_endian(bytes, at.saturating_add(index.saturating_mul(width)), width)
+}
+
+/// Un entier d'au plus 8 octets ; rien hors du fichier.
+priv fn big_endian(bytes: [u8], at: u64, width: u64) -> Option<u64> {
+    if width == 0 || width > 8 { return .None }
+    let value: u64 = 0
+    for b in span(bytes, at, width)? { value = value << 8 | b.to_u64() }
+    .Some(value)
+}
+
+priv fn span(bytes: [u8], at: u64, len: u64) -> Option<[u8]> {
+    if at > bytes.len() || len > bytes.len() - at { .None } else { .Some(bytes[at..at + len]) }
+}

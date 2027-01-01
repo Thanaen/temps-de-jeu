@@ -1,0 +1,12 @@
+/// Tout ce que l'interface calcule sans dessiner : les textes, les modèles des écrans et
+/// la liaison avec l'agent. À part de `tdj.ui` pour se tester sans fenêtre.
+Package {
+    name: "tdj.ui.logic"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "tdj" }
+        Dep { name: "tdj.platform", caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler], allow_ffi: true }
+    ]
+    ffi: Ffi { symbols: [] }
+}

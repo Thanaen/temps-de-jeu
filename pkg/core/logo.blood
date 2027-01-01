@@ -1,0 +1,176 @@
+/// Logo de Temps de Jeu (#112, « Aiguille ») : le cadran de la zone de notification sur une
+/// tuile sombre, anneau clair, aiguille et moyeu orange vers deux heures. Une seule source
+/// donne l'icône de l'entrée de menu sous Linux et les fichiers livrés dans `assets/icons`
+/// (`icons_tests.blood`).
+///
+/// Géométrie en unités de 256 (docs/design/design-system.md, section 4, « Logo ») : des
+/// règles en points pour la taille optique, puis un calage en pixels (trait et bord
+/// extérieur de l'anneau en pixels entiers).
+namespace tdj
+
+/// `bg_surface` du thème sombre.
+pub const TILE: [u8; 4] = [0x14, 0x17, 0x1A, 255]
+/// `border_strong` du thème sombre, contour de la tuile à 48 points et plus.
+pub const EDGE: [u8; 4] = [0x39, 0x41, 0x4A, 255]
+/// `text_primary` du thème sombre.
+pub const INK: [u8; 4] = [0xF3, 0xF5, 0xF6, 255]
+/// `accent` du thème sombre.
+pub const ACCENT: [u8; 4] = [0xFF, 0x7A, 0x1A, 255]
+
+@derive(Copy, Eq, Show)
+pub enum Grid {
+    /// La tuile va jusqu'au bord (Windows, Linux).
+    Full
+    /// La grille des icônes macOS.
+    MacOs
+}
+
+/// Une image du logo : affichée sur `points` de côté, rendue sur `pixels` (le double sur un
+/// écran Retina).
+@derive(Copy, Eq, Show)
+pub struct Render { pub points: u32, pub pixels: u32, pub grid: Grid }
+
+/// Un pixel par point, sur la tuile pleine.
+pub fn Render.full(size: u32) -> Render { .{ points: size, pixels: size, grid: .Full } }
+
+/// Le logo en RVBA non prémultiplié, ligne par ligne.
+pub fn Render.rgba(render: Render) -> Vec<u8> {
+    let shape = render.shape()
+    draw(render.pixels, { p => shape.paint(p) })
+}
+
+/// Ce qui dépend de la taille d'affichage.
+@derive(Copy)
+priv struct Optical {
+    /// Agrandissement du cadran dans la tuile ; son trait s'épaissit avec lui, de 0,12 à
+    /// 0,13 de la boîte.
+    scale: f32
+    /// L'aiguille s'arrête à `reach` traits de l'anneau, pour ne pas s'y souder en petit.
+    reach: f32 = 1.9
+    /// Contour `border_strong` dans la tuile.
+    edge: bool = false
+}
+
+priv fn Optical.at(points: u32) -> Optical {
+    match points {
+        _ if points <= 16 => .{ scale: 1.24, reach: 1.6 }
+        _ if points <= 20 => .{ scale: 1.2, reach: 1.6 }
+        _ if points <= 22 => .{ scale: 1.18, reach: 1.6 }
+        _ if points <= 24 => .{ scale: 1.16, reach: 1.6 }
+        _ if points <= 40 => .{ scale: 1.12, reach: 1.6 }
+        _ if points <= 47 => .{ scale: 1.06 }
+        48 => .{ scale: 1.06, edge: true }
+        _ => .{ scale: 1.0, edge: true }
+    }
+}
+
+/// Unités de 256 : le cadran tient dans une boîte de 180, son anneau a un rayon de 0,4 de
+/// la boîte, la tuile des coins de 58 et un contour de 4.
+priv const DIAL_BOX: f32 = 180.0
+priv const RING: f32 = 0.4
+priv const TILE_RADIUS: f32 = 58.0
+priv const EDGE_WIDTH: f32 = 4.0
+/// Grille macOS : un corps de 206 (824 sur 1024), des coins de 46, et le cadran réduit
+/// comme le corps par rapport à la tuile de 248 du dessin approuvé.
+priv const MAC_INSET: f32 = 25.0
+priv const MAC_RADIUS: f32 = 46.0
+priv const MAC_BODY: f32 = 206.0
+priv const APPROVED_BODY: f32 = 248.0
+
+/// Sur 16 pixels et moins, l'aiguille est plus fine que l'anneau et s'arrête à un pixel de
+/// son bord intérieur : sinon elle n'est plus qu'un point.
+priv const TINY: u32 = 16
+/// Pas de moyeu sur 20 pixels et moins : il empâterait le centre.
+priv const NO_HUB: u32 = 20
+
+@derive(Copy)
+struct Hand {
+    /// Départ, compté depuis le centre : sur 16 pixels, le centre est un coin de pixel, et
+    /// le bout arrondi y déborderait vers huit heures.
+    start: f32
+    length: f32
+    width: f32
+    /// Rayon du moyeu, s'il y en a un.
+    hub: Option<f32>
+}
+
+/// Le dessin en pixels, calé.
+@derive(Copy)
+struct LogoShape {
+    side: f32
+    tile_inset: f32
+    tile_radius: f32
+    /// Largeur du contour de la tuile, s'il y en a un.
+    edge: Option<f32>
+    ring_radius: f32
+    stroke: f32
+    hand: Hand
+}
+
+/// Une longueur en pixels entiers, au moins 1.
+priv fn whole_pixels(length: f32) -> f32 { std.f32.max(std.f32.round(length), 1.0) }
+
+fn Render.shape(render: Render) -> LogoShape {
+    let u = render.pixels.to_f32() / 256.0
+    let optical = Optical.at(render.points)
+    let body = DIAL_BOX * optical.scale
+    let width = (0.12 + 0.01 * (optical.scale - 1.0) / 0.24) * body
+    let tiny = render.pixels <= TINY
+    let (inset, tile_radius): (f32, f32) = match render.grid {
+        .Full => (0.0, TILE_RADIUS)
+        .MacOs => (MAC_INSET, MAC_RADIUS)
+    }
+    // Le cadran rétrécit avec la tuile macOS, sauf sur 16 pixels où il garderait trop peu
+    // de place pour l'aiguille.
+    let shrink = if render.grid == .MacOs && !tiny { MAC_BODY / APPROVED_BODY } else { 1.0 }
+    let stroke = whole_pixels(width * shrink * u)
+    let outer = std.f32.round((RING * body + width / 2.0) * shrink * u)
+    let ring_radius = outer - stroke / 2.0
+    let hand = if tiny {
+        let width: f32 = 1.5
+        Hand { start: 0.6, length: ring_radius - stroke / 2.0 - 1.0 - width / 2.0, width, hub: .None }
+    } else {
+        Hand {
+            start: 0.0
+            length: ring_radius - optical.reach * stroke
+            width: stroke
+            hub: if render.pixels > NO_HUB { .Some(0.82 * stroke) } else { .None }
+        }
+    }
+    LogoShape {
+        side: render.pixels.to_f32()
+        tile_inset: std.f32.floor(inset * u)
+        tile_radius: tile_radius * u
+        edge: if optical.edge { .Some(whole_pixels(EDGE_WIDTH * u)) } else { .None }
+        ring_radius
+        stroke
+        hand
+    }
+}
+
+fn LogoShape.center(s: LogoShape) -> Point { .{ x: s.side / 2.0, y: s.side / 2.0 } }
+
+/// Distance signée au bord de la tuile (négative dedans).
+priv fn LogoShape.tile_distance(s: LogoShape, p: Point) -> f32 {
+    let c = s.side / 2.0
+    let half = c - s.tile_inset - s.tile_radius
+    let q = Point { x: std.f32.abs(p.x - c) - half, y: std.f32.abs(p.y - c) - half }
+    let outside = Point { x: std.f32.max(q.x, 0.0), y: std.f32.max(q.y, 0.0) }
+    outside.distance(.{ x: 0.0, y: 0.0 }) + std.f32.min(std.f32.max(q.x, q.y), 0.0) - s.tile_radius
+}
+
+priv fn LogoShape.paint(s: LogoShape, p: Point) -> [f32; 4] {
+    let center = s.center()
+    let pixel: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    let tile = s.tile_distance(p)
+    over(mut pixel, TILE, coverage(tile))
+    if s.edge is .Some(edge) {
+        over(mut pixel, EDGE, coverage(std.f32.abs(tile + edge / 2.0) - edge / 2.0))
+    }
+    over(mut pixel, INK, ring(p, center, s.ring_radius, s.stroke))
+    let from = toward_two_o_clock(center, s.hand.start)
+    let hand = capsule(p, from, toward_two_o_clock(center, s.hand.length), s.hand.width)
+    if s.hand.hub is .Some(hub) { hand = std.f32.max(hand, disc(p, center, hub)) }
+    over(mut pixel, ACCENT, hand)
+    pixel
+}

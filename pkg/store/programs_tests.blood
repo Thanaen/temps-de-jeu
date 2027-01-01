@@ -1,0 +1,136 @@
+namespace tdj.store
+
+/// Ce que l'écran montre d'un programme : nom, minutes observées, fois où il a été vu, premier
+/// jour.
+priv fn proposals() -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    ["${p.name} ${p.observed_ms / MINUTE} ${p.sightings} ${p.first_seen.to_text()}" for p in unrecognized_programs()?]
+}
+
+priv fn unrecognized(exe: str) -> tdj.ProgramId needs { sql.Db } fails { sql.Error } { find_or_create_program("/jeux/$exe", exe, .None)?.id }
+
+/// Une session du programme, `days_ago` jours avant le samedi 5 décembre.
+priv fn sighted(program: tdj.ProgramId, days_ago: i64, minutes: i64) needs { sql.Db } fails { sql.Error, UnknownProgram } {
+    let _ = past_session(program, SATURDAY - days_ago * 24 * HOUR, 0, minutes * MINUTE, minutes * MINUTE)?
+}
+
+test "unrecognized programs are listed with what was observed" {
+    provide { Fresh, Ready } {
+        // Les jeux suivis n'y sont pas.
+        let _ = known_history()?
+        let blender = unrecognized("blender.exe")?
+        let terra = unrecognized("TerraNova.x86_64")?
+        sighted(blender, 4, 60)?
+        sighted(blender, 2, 35)?
+        for days_ago in [7i64, 5, 3, 1] { sighted(terra, days_ago, 50)? }
+        assert proposals()? == ["TerraNova.x86_64 200 4 2026-11-28", "blender.exe 95 2 2026-12-01"]
+    }
+}
+
+/// Un programme sans session (proposé de nouveau, FR-024, et pas relancé depuis) n'attend
+/// rien : ni dans la liste, ni dans le compte.
+test "a program never seen running is not proposed" {
+    provide { Fresh, Ready } {
+        let _ = unrecognized("a-quiet.exe")?
+        sighted(unrecognized("z-seen.exe")?, 1, 60)?
+        assert proposals()? == ["z-seen.exe 60 1 2026-12-04"]
+        assert unrecognized_pending()? == 1
+    }
+}
+
+/// Toutes ses sessions en cours d'effacement : il sort de la liste et du compte ensemble.
+test "the list and the count agree when sessions are deleted" {
+    provide { Fresh, Ready } {
+        let program = unrecognized("blender.exe")?
+        sighted(program, 1, 60)?
+        sighted(program, 2, 60)?
+        assert unrecognized_pending()? == 1
+        let _ = sql"UPDATE session SET purge_after = 9".exec()?
+        assert proposals()?.is_empty()
+        assert unrecognized_pending()? == 0
+    }
+}
+
+test "decided programs and deleted sessions are left out" {
+    provide { Fresh, Ready } {
+        let kept = unrecognized("kept.exe")?
+        let game = unrecognized("game.exe")?
+        let dismissed = unrecognized("dismissed.exe")?
+        for program in [kept, game, dismissed] { sighted(program, 1, 60)? }
+        sighted(kept, 2, 60)?
+        erase_day("2026-12-03")?
+        let _ = mark_game(game, .None, .{ ms: 0 })?
+        let _ = dismiss(.Program(dismissed), .{ ms: 0 })?
+        assert proposals()? == ["kept.exe 60 1 2026-12-04"]
+    }
+}
+
+test "the state of a program is what was decided" {
+    provide { Fresh, Ready } {
+        let game = unrecognized("game.exe")?
+        let dismissed = unrecognized("dismissed.exe")?
+        let _ = mark_game(game, .None, .{ ms: 0 })?
+        let _ = dismiss(.Program(dismissed), .{ ms: 0 })?
+        assert program_state(game)? == .Some(.Game)
+        assert program_state(dismissed)? == .Some(.Dismissed)
+        assert program_state(unrecognized("waiting.exe")?)? == .Some(.Unrecognized)
+        assert program_state(.{ id: 999 })? == .None
+    }
+}
+
+/// Annulé, l'écart rend le programme à la liste, avec son temps.
+test "an undone dismissal brings the program back" {
+    provide { Fresh, Ready } {
+        let program = unrecognized("blender.exe")?
+        sighted(program, 1, 60)?
+        let erasure = dismiss(.Program(program), .{ ms: 0 })?
+        assert proposals()?.is_empty()
+        assert undo_erasure(erasure)?
+        assert proposals()? == ["blender.exe 60 1 2026-12-04"]
+    }
+}
+
+priv fn dismissed_names() -> Vec<str> needs { sql.Db } fails { sql.Error } { [p.name.clone() for p in dismissed_programs()?] }
+
+/// Écarte le programme et laisse passer le délai d'annulation : la purge le réduit à son nom.
+priv fn dismiss_for_good(program: tdj.ProgramId) needs { sql.Db } fails { sql.Error, Refused } {
+    let _ = purge_expired(dismiss(.Program(program), .{ ms: 0 })?.until)?
+}
+
+test "dismissed programs are listed by name whatever the case accents and numbers" {
+    provide { Fresh, Ready } {
+        for exe in ["zeta.exe", "Écho.exe", "outil-10.exe", "Obs64.exe", "outil-9.exe", "Alpha.exe", "alpha2.exe"] {
+            dismiss_for_good(unrecognized(exe)?)?
+        }
+        let _ = unrecognized("waiting.exe")?
+        assert dismissed_names()? == [
+            "Alpha.exe", "alpha2.exe", "Écho.exe", "Obs64.exe", "outil-9.exe", "outil-10.exe", "zeta.exe",
+        ]
+        assert settings_state()?.dismissed == 7
+    }
+}
+
+/// Pendant le délai d'annulation, l'écart se défait encore : il n'est pas dans la liste, ni
+/// dans le compte.
+test "a dismissal still in its delay is left out" {
+    provide { Fresh, Ready } {
+        let erasure = dismiss(.Program(unrecognized("blender.exe")?), .{ ms: 0 })?
+        assert dismissed_names()?.is_empty()
+        assert settings_state()?.dismissed == 0
+        let _ = purge_expired(erasure.until)?
+        assert dismissed_names()? == ["blender.exe"]
+        assert settings_state()?.dismissed == 1
+    }
+}
+
+/// « Proposer de nouveau » retire le programme de la liste.
+test "a restored program leaves the list" {
+    provide { Fresh, Ready } {
+        let kept = unrecognized("kept.exe")?
+        let restored = unrecognized("restored.exe")?
+        dismiss_for_good(kept)?
+        dismiss_for_good(restored)?
+        let _ = restore_dismissed(restored)?
+        assert dismissed_programs()? == [tdj.DismissedProgram { id: kept, name: "kept.exe" }]
+        assert settings_state()?.dismissed == 1
+    }
+}

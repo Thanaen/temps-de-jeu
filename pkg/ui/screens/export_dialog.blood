@@ -1,0 +1,126 @@
+/// Ce que les Réglages demandent à la machine : le sélecteur du système, le presse-papiers et
+/// la boîte des retours. La fenêtre continue de se dessiner pendant que la personne choisit.
+namespace tdj.ui.settings
+
+pub enum Chore {
+    /// Le dossier d'un export.
+    PickFolder { accept: str }
+    /// Les images d'un retour.
+    PickImages { accept: str }
+    PasteImage
+    Deposit { text: str, images: Vec<tdj.platform.FeedbackImage> }
+}
+
+pub linear struct Desk {
+    /// Ce qui est fait, à porter aux Réglages.
+    done: std.sync.Channel<Msg>
+    /// Gardé jusqu'à la fin : `done` se ferme quand sa dernière entrée se rend, et celle d'un
+    /// sélecteur se rend avec lui.
+    entry: std.sync.Sink<Msg>
+    /// Le fil d'un sélecteur ouvert : un à la fois.
+    picking: Option<std.sys.Thread<()>>
+    waker: tdj.ui.Waker
+}
+
+pub fn Desk.new(waker: tdj.ui.Waker) -> Desk {
+    let done: std.sync.Channel<Msg> = std.sync.Channel.unbounded()
+    let entry = done.sink()
+    Desk { done, entry, picking: .None, waker }
+}
+
+/// Fait ce que l'écran a demandé. Sur le fil de la fenêtre, qui seul ouvre un sélecteur.
+pub fn Desk.post(mut d: Desk, mut settings: Model) needs {
+    std.sys.Env, std.sys.Fs, std.sys.Threads, tdj.platform.Feedback, tdj.platform.Native, tdj.ui.Wakeup,
+} {
+    for chore in settings.chores {
+        match chore {
+            .PickFolder { accept } => d.pick(.Folder, accept)
+            .PickImages { accept } => d.pick(.Files, accept)
+            .PasteImage => d.tell(.Feedback(.Pasted(pasted_image())))
+            .Deposit { text, images } => d.tell(.Feedback(.Sent(try tdj.platform.Feedback.deposit(text, images))))
+        }
+    }
+    settings.chores.clear()
+}
+
+fn Desk.tell(d: Desk, move msg: Msg) needs { tdj.ui.Wakeup } {
+    let _ = d.entry.send(move msg)
+    d.waker.wake()
+}
+
+/// Ce qui est fait et que l'écran n'a pas encore reçu.
+pub fn Desk.next(d: Desk) -> Option<Msg> { if d.done.try_recv() is .Ok(msg) { .Some(msg) } else { .None } }
+
+/// Un sélecteur déjà ouvert reste le seul : la demande est close sans choix.
+fn Desk.pick(mut d: Desk, what: tdj.platform.PickKind, accept: str) needs {
+    std.sys.Env, std.sys.Fs, std.sys.Threads, tdj.platform.Native, tdj.ui.Wakeup,
+} {
+    if d.picking is .Some(open) && !open.is_finished() { return d.tell(answer_of(what, .Closed, .Closed)) }
+    let work = Picking { picker: tdj.platform.Picker.open(what, accept), answer: d.answer(what) }
+    let opened: Option<std.sys.Thread<()>> = match std.sys.Thread.spawn(work, { move work => work.run() }) {
+        .Ok(thread) => .Some(move thread)
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, error: _ } = move refused
+            arg.run()
+            .None
+        }
+    }
+    tdj.ui.for_end(std.mem.replace(mut d.picking, move opened))
+}
+
+fn Desk.answer(d: Desk, what: tdj.platform.PickKind) -> Answer needs { std.sys.Env, std.sys.Fs } {
+    Answer { what, without: tdj.ui.logic.picked_without_picker(), done: d.entry.share(), waker: d.waker }
+}
+
+/// Attend le sélecteur encore ouvert.
+pub fn Desk.finish(move d: Desk) {
+    let Desk { done, entry, picking, waker: _ } = move d
+    tdj.ui.for_end(move picking)
+    entry.release()
+    done.release()
+}
+
+linear struct Picking {
+    picker: tdj.platform.Picker
+    answer: Answer
+}
+
+/// Ce qu'un sélecteur rendra au bureau.
+linear struct Answer {
+    what: tdj.platform.PickKind
+    /// Le dossier de l'export si le sélecteur ne s'ouvre pas.
+    without: tdj.ui.logic.Picked
+    done: std.sync.Sink<Msg>
+    waker: tdj.ui.Waker
+}
+
+fn Picking.run(move p: Picking) needs { std.sys.Fs, tdj.platform.Dialog, tdj.platform.Link, tdj.ui.Wakeup } {
+    let Picking { picker, answer } = move p
+    answer.give(picker.wait())
+}
+
+fn Answer.give(move a: Answer, paths: tdj.platform.PickedPaths) needs { std.sys.Fs, tdj.ui.Wakeup } {
+    let Answer { what, without, done, waker } = move a
+    let _ = done.send(answer_of(what, paths, without))
+    waker.wake()
+    done.release()
+}
+
+/// `without` remplace le dossier quand le sélecteur ne s'ouvre pas.
+fn answer_of(what: tdj.platform.PickKind, paths: tdj.platform.PickedPaths, without: tdj.ui.logic.Picked) -> Msg needs { std.sys.Fs } {
+    match (what, paths) {
+        (.Folder, .Chosen(chosen)) => .Picked(.Folder(chosen[0].clone()))
+        (.Folder, .Closed) => .Picked(.Closed)
+        (.Folder, .NoPicker) => .Picked(without.clone())
+        (.Files, .Chosen(chosen)) => .Feedback(.Joined([read_image(path) for path in chosen]))
+        (.Files, .Closed) => .Feedback(.Joined([]))
+        (.Files, .NoPicker) => .Feedback(.NoPicker)
+    }
+}
+
+fn pasted_image() -> Option<Attached> needs { tdj.platform.Native } {
+    match tdj.platform.clipboard_image()? {
+        .Png(bytes) => .Some(checked(.Png, move bytes))
+        .Bitmap(dib) => .Some(as_png(try image.bmp_decode_dib(dib, IMAGE_CAPS)))
+    }
+}

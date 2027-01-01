@@ -1,0 +1,354 @@
+/// Renommer un jeu (FR-022), fusionner et séparer (FR-025), supprimer une session (FR-023) ou un
+/// jeu (FR-026), annulables pendant 8 secondes puis purgés.
+namespace tdj.store
+
+/// L'instant des corrections : le 6 décembre 2025 à 6 h 26, en UTC.
+const NOW: tdj.Timestamp = .{ ms: 1_765_000_000_000 }
+priv const NOWHERE: tdj.GameId = .{ id: 999 }
+
+priv fn today() -> tdj.Day { day("2025-12-06") }
+
+/// Une session close du programme, commencée une heure avant `NOW`, dont `minutes` actives.
+fn played(program: tdj.ProgramId, minutes: i64) -> tdj.SessionId needs { sql.Db } fails { sql.Error, UnknownProgram } {
+    past_session(program, NOW.ms - HOUR, 0, minutes * MINUTE, HOUR)?
+}
+
+/// Le jeu `name`, son programme `identity` et une session de `minutes`.
+priv fn owned(name: str, identity: str, minutes: i64) -> tdj.GameId needs { sql.Db } fails { sql.Error, UnknownProgram } {
+    let game = catalog_game(name)?
+    let _ = played(find_or_create_program(identity, identity, .Some(game))?.id, minutes)?
+    game
+}
+
+/// Minutes actives que la fiche du jeu compte ; `None` sans fiche.
+fn counted_minutes(game: tdj.GameId) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    if game_detail(game)? is .Some(detail) { .Some(detail.active_ms / MINUTE) } else { .None }
+}
+
+/// Les jeux de l'onglet Jeux : nom et minutes, dans l'ordre où ils ont été connus.
+priv fn shelf() -> Vec<(str, i64)> needs { sql.Db } fails { sql.Error } { [(g.name.clone(), g.active_ms / MINUTE) for g in library()?] }
+
+/// Le nom du jeu dans chacun des écrans qui l'affichent : Jeux, fiche, sessions du jour et jeux
+/// de la période dans l'Historique, jeux du jour et de la semaine sur l'accueil, jeu en cours.
+priv fn names_everywhere(game: tdj.GameId) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let week = tdj.Period.week(today(), .Mon)
+    let noon = wall("2025-12-06", 12, 0)
+    let home = week_stats(week, noon)?
+    let names = [g.name.clone() for g in library()? if g.id == game]
+    names.push(sheet(game)?.name.clone())
+    names.append_move([s.name.clone() for s in history_period(week, noon, .Day { day: today() })?.sessions if s.game == game])
+    names.append_move([g.name.clone() for g in history_period(week, noon, .Games)?.games if g.game == game])
+    names.append_move([g.name.clone() for g in home.today_games if g.game == game])
+    names.append_move([g.name.clone() for g in home.week_games if g.game == game])
+    if shown_game(game)? is .Some(live) { names.push(live.name.clone()) }
+    names
+}
+
+test "a renamed game shows its new name everywhere" {
+    provide { Fresh, Ready } {
+        let game = owned("hades.exe", "c:/jeux/hades/hades.exe", 30)?
+        assert names_everywhere(game)? == ["hades.exe" for _ in 0..7]
+        rename_game(game, "  Hades II ")?
+        assert names_everywhere(game)? == ["Hades II" for _ in 0..7]
+        // Un nom vide rend le nom détecté (contracts/ipc.md).
+        rename_game(game, "   ")?
+        assert names_everywhere(game)? == ["hades.exe" for _ in 0..7]
+    }
+}
+
+test "renaming a missing merged or deleted game is refused" {
+    provide { Fresh, Ready } {
+        let hades = catalog_game("Hades")?
+        let other = catalog_game("Hades Epic")?
+        assert (try { let _ = rename_game(NOWHERE, "X")?; false } catch { Refused.NotFound => true, _ => ? })
+        merge_games(other, hades)?
+        assert (try { let _ = rename_game(other, "X")?; false } catch { Refused.Invalid => true, _ => ? })
+        let _ = delete_game(hades, NOW)?
+        assert (try { let _ = rename_game(hades, "X")?; false } catch { Refused.NotFound => true, _ => ? })
+    }
+}
+
+test "a merge adds up the sessions and a split gives each back" {
+    provide { Fresh, Ready } {
+        let asterie = owned("Astérie", "c:/jeux/asterie.exe", 20)?
+        let _ = owned("Astérie", "c:/jeux/asterie.exe", 30)?
+        let lumen = owned("Prototype Lumen", "c:/jeux/lumen.exe", 50)?
+        rename_game(lumen, "Lumen")?
+
+        merge_games(lumen, asterie)?
+        // Un seul jeu, qui cumule leurs sessions ; il trouve aussi l'absorbé par son nom.
+        assert shelf()? == [("Astérie", 100)]
+        assert library()?[0].absorbed == [tdj.AbsorbedGame { id: lumen, name: "Lumen" }]
+        assert sheet(asterie)?.sessions.len() == 3
+        assert counted_minutes(asterie)? == .Some(100)
+        assert counted_minutes(lumen)? == .None
+        assert shown_game(lumen)? == .Some(.{ id: asterie, name: "Astérie" })
+        let week = week_stats(.week(today(), .Mon), wall("2025-12-06", 12, 0))?
+        assert [(g.game, g.active_ms / MINUTE) for g in week.week_games] == [(asterie, 100)]
+
+        split_game(lumen)?
+        // Chaque session retrouve son jeu d'origine, et Lumen son nom.
+        assert shelf()? == [("Astérie", 50), ("Lumen", 50)]
+        assert (sheet(lumen)?.sessions.len(), sheet(asterie)?.sessions.len()) == (1, 2)
+    }
+}
+
+/// Un jeu qui en a absorbé un autre est fusionné à son tour : l'absorbé suit (une seule
+/// profondeur, data-model.md), et chacun se sépare à part.
+test "merging a game that absorbed another takes it along" {
+    provide { Fresh, Ready } {
+        let asterie = owned("Astérie", "c:/jeux/asterie.exe", 10)?
+        let lumen = owned("Lumen", "c:/jeux/lumen.exe", 20)?
+        let demo = owned("Lumen Demo", "c:/jeux/lumen-demo.exe", 40)?
+        merge_games(demo, lumen)?
+        assert counted_minutes(lumen)? == .Some(60)
+
+        merge_games(lumen, asterie)?
+        assert shelf()? == [("Astérie", 70)]
+        assert [g.id for g in library()?[0].absorbed] == [lumen, demo]
+
+        // Séparer Lumen ne rend que Lumen : la démo reste dans Astérie.
+        split_game(lumen)?
+        assert (counted_minutes(lumen)?, counted_minutes(asterie)?) == (.Some(20), .Some(50))
+        split_game(demo)?
+        assert shelf()? == [("Astérie", 10), ("Lumen", 20), ("Lumen Demo", 40)]
+    }
+}
+
+test "merges and splits contrary to the state are refused" {
+    provide { Fresh, Ready } {
+        let asterie = catalog_game("Astérie")?
+        let lumen = catalog_game("Lumen")?
+        let celeste = catalog_game("Celeste")?
+        assert (try { let _ = merge_games(asterie, asterie)?; false } catch { Refused.Invalid => true, _ => ? })
+        assert (try { let _ = merge_games(NOWHERE, asterie)?; false } catch { Refused.NotFound => true, _ => ? })
+        assert (try { let _ = merge_games(asterie, NOWHERE)?; false } catch { Refused.NotFound => true, _ => ? })
+        assert (try { let _ = split_game(asterie)?; false } catch { Refused.Invalid => true, _ => ? })
+        assert (try { let _ = split_game(NOWHERE)?; false } catch { Refused.NotFound => true, _ => ? })
+
+        merge_games(lumen, asterie)?
+        // Ni vers un jeu fusionné, ni depuis : il ne s'affiche plus à son nom.
+        assert (try { let _ = merge_games(celeste, lumen)?; false } catch { Refused.Invalid => true, _ => ? })
+        assert (try { let _ = merge_games(lumen, celeste)?; false } catch { Refused.Invalid => true, _ => ? })
+
+        // Un jeu qui attend sa suppression n'existe plus pour l'utilisateur.
+        let _ = delete_game(celeste, NOW)?
+        assert (try { let _ = merge_games(celeste, asterie)?; false } catch { Refused.NotFound => true, _ => ? })
+        assert (try { let _ = merge_games(asterie, celeste)?; false } catch { Refused.NotFound => true, _ => ? })
+        let _ = delete_game(asterie, NOW)?
+        assert (try { let _ = split_game(lumen)?; false } catch { Refused.NotFound => true, _ => ? })
+    }
+}
+
+test "a deleted session leaves the stats and comes back on undo" {
+    provide { Fresh, Ready } {
+        let game = owned("Hades", "c:/jeux/hades.exe", 20)?
+        let wrong = played(find_or_create_program("c:/jeux/hades.exe", "", .None)?.id, 30)?
+        let erasure = delete_session(wrong, NOW)?
+        assert erasure.until == tdj.purge_deadline(NOW)
+        assert counted_minutes(game)? == .Some(20)
+        assert day_active_ms(today())? == 20 * MINUTE
+
+        assert undo_erasure(erasure)?
+        assert counted_minutes(game)? == .Some(50)
+        assert purge_expired(erasure.until)?.is_empty()
+        // Un jeton ne sert qu'une fois.
+        assert !undo_erasure(erasure)?
+    }
+}
+
+test "a deleted session is erased at the deadline" {
+    provide { Fresh, Ready } {
+        let game = owned("Hades", "c:/jeux/hades.exe", 20)?
+        let wrong = played(find_or_create_program("c:/jeux/hades.exe", "", .None)?.id, 30)?
+        let erasure = delete_session(wrong, NOW)?
+        assert purge_expired(.{ ms: erasure.until.ms - 1 })?.is_empty()
+        assert purge_expired(erasure.until)?.sessions == 1
+        // Le jeu et son programme restent.
+        assert (count("session")?, count("program")?) == (1, 1)
+        assert counted_minutes(game)? == .Some(20)
+        assert !undo_erasure(erasure)?
+    }
+}
+
+test "deleting a missing open or already deleted session is refused" {
+    provide { Fresh, Ready } {
+        let program = find_or_create_program("c:/jeux/hades.exe", "", .Some(catalog_game("Hades")?))?.id
+        let closed = played(program, 20)?
+        assert (try { let _ = delete_session(.{ id: 999 }, NOW)?; false } catch { Refused.NotFound => true, _ => ? })
+        assert (try { let _ = delete_session(start(program, NOW.ms)?, NOW)?; false } catch { Refused.Invalid => true, _ => ? })
+        // Une session qui attend d'être effacée n'existe plus pour l'utilisateur.
+        let _ = delete_session(closed, NOW)?
+        assert (try { let _ = delete_session(closed, NOW)?; false } catch { Refused.NotFound => true, _ => ? })
+    }
+}
+
+/// Les sessions et les programmes d'un jeu supprimé partent avec lui à l'échéance : ils
+/// n'existent plus pour les corrections.
+test "the sessions and programs of a deleted game are not found" {
+    provide { Fresh, Ready } {
+        let game = catalog_game("Hades")?
+        let program = find_or_create_program("c:/jeux/hades.exe", "", .Some(game))?.id
+        let session = played(program, 20)?
+        let _ = delete_game(game, NOW)?
+        assert (try { let _ = delete_session(session, NOW)?; false } catch { Refused.NotFound => true, _ => ? })
+        assert (try { let _ = dismiss(.Program(program), NOW)?; false } catch { Refused.NotFound => true, _ => ? })
+    }
+}
+
+/// Astérie, qui a absorbé Lumen, avec temps antérieur et nom officiel ; Celeste à côté.
+@derive(Copy)
+priv struct Merged { asterie: tdj.GameId, lumen: tdj.GameId, celeste: tdj.GameId }
+
+priv fn merged() -> Merged needs { sql.Db } fails { sql.Error, UnknownProgram, Refused } {
+    let m = Merged {
+        asterie: owned("asterie.exe", "c:/jeux/asterie.exe", 20)?
+        lumen: owned("Lumen", "c:/jeux/lumen.exe", 30)?
+        celeste: owned("Celeste", "c:/jeux/celeste.exe", 5)?
+    }
+    merge_games(m.lumen, m.asterie)?
+    let _ = sql"INSERT INTO prior_time (game_id, launcher, total_ms, imported_at) VALUES (${m.asterie.id}, 'steam', $HOUR, 0)".exec()?
+    let _ = set_metadata(m.asterie, .{ official_name: .Some("Astérie"), cover: .None }, .{ ms: 0 })?
+    m
+}
+
+/// Seul « Séparer » vise un jeu fusionné.
+test "corrections aimed at a merged game are refused" {
+    provide { Fresh, Ready } {
+        let m = merged()?
+        let trap = find_or_create_program("c:/jeux/trap.exe", "trap", .None)?.id
+        assert (try { let _ = dismiss(.Game(m.lumen), NOW)?; false } catch { Refused.Invalid => true, _ => ? })
+        assert (try { let _ = mark_game(trap, .Some(m.lumen), NOW)?; false } catch { Refused.Invalid => true, _ => ? })
+        assert mark_game(trap, .Some(m.asterie), NOW)? == "c:/jeux/trap.exe"
+    }
+}
+
+/// Un jeu dont tous les programmes sont écartés disparaît avec eux à l'échéance : le renommer
+/// ou y fusionner un jeu serait perdu.
+test "a game whose programs all await not a game is not found" {
+    provide { Fresh, Ready } {
+        let discord = catalog_game("Discord")?
+        let hades = catalog_game("Hades")?
+        let erasure = dismiss(.Program(find_or_create_program("c:/discord.exe", "", .Some(discord))?.id), NOW)?
+        assert (try { let _ = rename_game(discord, "X")?; false } catch { Refused.NotFound => true, _ => ? })
+        assert (try { let _ = merge_games(hades, discord)?; false } catch { Refused.NotFound => true, _ => ? })
+        assert (try { let _ = merge_games(discord, hades)?; false } catch { Refused.NotFound => true, _ => ? })
+        // Annulé, il redevient un jeu comme un autre.
+        assert undo_erasure(erasure)?
+        rename_game(discord, "X")?
+    }
+}
+
+test "a deleted game leaves at once and comes back exactly on undo" {
+    provide { Fresh, Ready } {
+        let m = merged()?
+        let before = library()?
+        let erasure = delete_game(m.asterie, NOW)?
+        assert erasure.until == tdj.purge_deadline(NOW)
+        assert shelf()? == [("Celeste", 5)]
+        assert counted_minutes(m.asterie)? == .None
+        assert day_active_ms(today())? == 5 * MINUTE
+        // Plus le jeu en cours.
+        assert (shown_game(m.asterie)?, shown_game(m.lumen)?) == (.None, .None)
+        assert shown_game(m.celeste)? is .Some(_)
+
+        assert undo_erasure(erasure)?
+        assert library()? == before
+        assert counted_minutes(m.asterie)? == .Some(50)
+        assert sheet(m.asterie)?.before_tracking.len() == 1
+        // Lumen reste fusionné : il se sépare encore.
+        split_game(m.lumen)?
+        assert counted_minutes(m.lumen)? == .Some(30)
+        assert purge_expired(erasure.until)?.is_empty()
+    }
+}
+
+test "a deleted game is erased with its history and detected again" {
+    provide { Fresh, Ready } {
+        let m = merged()?
+        let program = find_or_create_program("c:/jeux/asterie.exe", "", .None)?.id
+        let _ = start(program, NOW.ms)?
+        let erasure = delete_game(m.asterie, NOW)?
+        // Une session ouverte pendant le délai suit le jeu.
+        let _ = start(find_or_create_program("c:/jeux/lumen.exe", "", .None)?.id, NOW.ms)?
+
+        assert purge_expired(.{ ms: erasure.until.ms - 1 })?.is_empty()
+        assert purge_expired(erasure.until)? == .{
+            sessions: 4
+            games: 2
+            deleted_identities: ["c:/jeux/asterie.exe", "c:/jeux/lumen.exe"]
+            programs_reduced: 0
+        }
+        // Il ne reste que Celeste et sa source.
+        assert (count("game")?, count("game_source")?, count("prior_time")?, count("game_metadata")?) == (1, 1, 0, 0)
+        assert shelf()? == [("Celeste", 5)]
+        assert !undo_erasure(erasure)?
+
+        // Relancé, il est détecté de nouveau : un nouveau jeu, sans son passé.
+        let again = owned("asterie.exe", "c:/jeux/asterie.exe", 1)?
+        assert again != m.asterie
+        assert counted_minutes(again)? == .Some(1)
+    }
+}
+
+test "deleting a missing merged or already deleted game is refused" {
+    provide { Fresh, Ready } {
+        let m = merged()?
+        assert (try { let _ = delete_game(NOWHERE, NOW)?; false } catch { Refused.NotFound => true, _ => ? })
+        // Un jeu fusionné part avec celui qui l'a absorbé, ou se sépare d'abord.
+        assert (try { let _ = delete_game(m.lumen, NOW)?; false } catch { Refused.Invalid => true, _ => ? })
+        let _ = delete_game(m.asterie, NOW)?
+        assert (try { let _ = delete_game(m.asterie, NOW)?; false } catch { Refused.NotFound => true, _ => ? })
+    }
+}
+
+/// « Ce n'est pas un jeu » n'a pas de programme à y écarter.
+test "a game with only prior time can be deleted" {
+    provide { Fresh, Ready } {
+        let game = catalog_game("Celeste")?
+        let _ = sql"INSERT INTO prior_time (game_id, launcher, total_ms, imported_at) VALUES (${game.id}, 'steam', $HOUR, 0)".exec()?
+        let erasure = delete_game(game, NOW)?
+        assert library()?.is_empty()
+        let _ = purge_expired(erasure.until)?
+        assert count("game")? == 0
+    }
+}
+
+/// « Ce n'est pas un jeu » sur un jeu importé d'un launcher, qui n'a de programmes que ceux des
+/// jeux fusionnés dans le sien : il part aussitôt avec eux, comme un jeu supprimé, l'annulation
+/// le rend tel quel, et la purge l'efface.
+test "not a game on a merge target without programs of its own takes it away" {
+    provide { Fresh, Ready } {
+        let potager = game_for_title(titled("Potager", .Launcher(.Gog), "potager"), .{ ms: 0 })?
+        let _ = sql"INSERT INTO prior_time (game_id, launcher, total_ms, imported_at) VALUES (${potager.id}, 'gog', $HOUR, 0)".exec()?
+        merge_games(owned("Cœur de pierre", "c:/jeux/coeur.exe", 20)?, potager)?
+        let _ = owned("Celeste", "c:/jeux/celeste.exe", 5)?
+        let before = library()?
+
+        assert undo_erasure({
+            let erasure = dismiss(.Game(potager), NOW)?
+            assert shelf()? == [("Celeste", 5)]
+            assert counted_minutes(potager)? == .None
+            assert (try { let _ = rename_game(potager, "X")?; false } catch { Refused.NotFound => true, _ => ? })
+            erasure
+        })?
+        assert library()? == before
+        let detail = sheet(potager)?
+        assert (detail.active_ms, detail.absorbed.len(), detail.has_programs) == (20 * MINUTE, 1, true)
+
+        let _ = purge_expired(dismiss(.Game(potager), NOW)?.until)?
+        assert count("game")? == 1
+        assert shelf()? == [("Celeste", 5)]
+    }
+}
+
+/// Un jeu fusionné dont le programme est écarté attend d'être effacé : la fiche du jeu qui l'a
+/// absorbé et Jeux ne proposent plus de le séparer.
+test "a merged game awaiting erasure is no longer absorbed" {
+    provide { Fresh, Ready } {
+        let m = merged()?
+        let _ = dismiss(.Program(find_or_create_program("c:/jeux/lumen.exe", "", .None)?.id), NOW)?
+        assert sheet(m.asterie)?.absorbed.is_empty()
+        assert library()?[0].absorbed.is_empty()
+    }
+}

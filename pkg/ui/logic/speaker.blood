@@ -1,0 +1,215 @@
+/// Ce qu'un écran dit de ses demandes : les messages sans bouton, ce qui attend son tour,
+/// et le message qui propose de défaire.
+///
+/// Un échec affiché n'est jamais remplacé ; ce qui suit attend qu'il s'en aille, chaque
+/// échec à son tour, et une confirmation après eux. Une confirmation affichée cède la place
+/// à ce qui arrive. Tant que des actions se défont encore, leur message reste et tout
+/// attend. Chaque action a sa propre échéance : passée, le message se refait sans elle, même
+/// en pause, et part avec la dernière.
+namespace tdj.ui.logic
+
+/// Un message sans bouton : ce qui a eu lieu, ou non.
+@derive(Eq, Show)
+pub enum Told {
+    /// Fait, sans rien pour le défaire : la réponse s'est perdue en route.
+    Done(Change)
+    /// Une fusion qu'« Annuler » ne déferait pas exactement : le jeu absorbé en avait
+    /// absorbé d'autres. « Séparer » la défait.
+    MergedForGood { source: str, target: str }
+    ProgramIsGame(Named<tdj.ProgramId>)
+    /// Un programme écarté sera de nouveau proposé.
+    Restored(Named<tdj.ProgramId>)
+    RenameRefused(str)
+    MergeRefused { source: str, target: str }
+    SplitRefused { name: str, target: str }
+    SessionDeleteRefused
+    DeleteRefused(str)
+    DismissRefused(str)
+    /// La décision n'a pas été écrite : il est resté parmi les non reconnus.
+    DecisionRefused(Named<tdj.ProgramId>)
+    /// Il est resté parmi les écartés.
+    RestoreRefused(Named<tdj.ProgramId>)
+    /// Défaites à la demande, elles sont restées en place.
+    NotUndone(Vec<Change>)
+}
+
+/// Ce qui n'a pas été fait comme demandé.
+fn Told.is_failure(t: Told) -> bool {
+    match t {
+        .Done(_) | .MergedForGood { .. } | .ProgramIsGame(_) | .Restored(_) => false
+        .RenameRefused(_)
+        | .MergeRefused { .. }
+        | .SplitRefused { .. }
+        | .SessionDeleteRefused
+        | .DeleteRefused(_)
+        | .DismissRefused(_)
+        | .DecisionRefused(_)
+        | .RestoreRefused(_)
+        | .NotUndone(_) => true
+    }
+}
+
+/// Ce qui reste vrai du message quand la liste de l'écran est `programs` ; `None` s'il ne
+/// dit plus rien de vrai. Rien ne retire un message de la fiche : il dit ce qui vient
+/// d'avoir lieu.
+fn Told.still_true(t: Told, programs: Rows<tdj.ProgramId>) -> Option<Told> {
+    match t {
+        .Done(.ProgramDismissed { program }) | .ProgramIsGame(program) | .Restored(program) =>
+            if programs.listing(program.id) == .Some(false) { .Some(t.clone()) } else { .None }
+        .DecisionRefused(program) | .RestoreRefused(program) =>
+            if programs.listing(program.id) == .Some(true) { .Some(t.clone()) } else { .None }
+        .NotUndone(changes) => {
+            let left = [c.clone() for c in changes if stays(c, programs)]
+            if left.is_empty() { .None } else { .Some(.NotUndone(left)) }
+        }
+        .Done(_)
+        | .MergedForGood { .. }
+        | .RenameRefused(_)
+        | .MergeRefused { .. }
+        | .SplitRefused { .. }
+        | .SessionDeleteRefused
+        | .DeleteRefused(_)
+        | .DismissRefused(_) => .Some(t.clone())
+    }
+}
+
+fn stays(change: Change, programs: Rows<tdj.ProgramId>) -> bool {
+    if change is .ProgramDismissed { program } { programs.listing(program.id) == .Some(false) } else { true }
+}
+
+pub fn Texts.told(t: Texts, told: Told) -> str {
+    match told {
+        .Done(change) => t.change_done(change)
+        .MergedForGood { source, target } => t.game_merged_for_good(message_cut(source), message_cut(target))
+        .ProgramIsGame(program) => t.program_marked_game(middle_cut(program.name))
+        .Restored(program) => t.program_restored(middle_cut(program.name))
+        .RenameRefused(name) => t.game_rename_refused(message_cut(name))
+        .MergeRefused { source, target } => t.game_merge_refused(message_cut(source), message_cut(target))
+        .SplitRefused { name, target } => t.game_split_refused(message_cut(name), message_cut(target))
+        .SessionDeleteRefused => t.session_delete_refused()
+        .DeleteRefused(name) => t.game_delete_refused(message_cut(name))
+        .DismissRefused(name) => t.game_dismiss_refused(message_cut(name))
+        .DecisionRefused(program) => t.program_refused(middle_cut(program.name))
+        .RestoreRefused(program) => t.program_restore_refused(middle_cut(program.name))
+        .NotUndone(changes) => t.not_undone(changes)
+    }
+}
+
+@derive(Eq, Show)
+pub struct Speaker {
+    subject: Subject
+    texts: Texts
+    /// Le message sans bouton affiché, jusqu'à ce qu'il s'en aille.
+    said: Option<Told> = .None
+    /// Les échecs qui attendent, puis la confirmation la plus récente.
+    failures: Vec<Told> = []
+    confirmation: Option<Told> = .None
+    /// Ce que défait le bouton du message, de la plus ancienne action à la plus récente ;
+    /// vide si le message n'en a pas.
+    offers: Vec<Reversible> = []
+}
+
+pub fn Speaker.new(subject: Subject, texts: Texts) -> Speaker { .{ subject, texts } }
+
+/// Montre `told`, ou le fait attendre. Ce qui est déjà affiché ne se redit pas.
+pub fn Speaker.tell(mut s: Speaker, move told: Told) -> Vec<Notice> {
+    let failure_shown = false
+    if s.said is .Some(said) {
+        if said == told { return [] }
+        failure_shown = said.is_failure()
+    }
+    if s.offers.is_empty() && !failure_shown { return [s.say(move told)] }
+    if !told.is_failure() {
+        s.confirmation = .Some(told)
+    } else if !s.failures.any({ waiting => waiting == told }) {
+        s.failures.push(told)
+    }
+    []
+}
+
+/// Propose de défaire une action de plus ; le message repart pour son délai.
+pub fn Speaker.offer(mut s: Speaker, move offer: Reversible, now: tdj.Timestamp, programs: Rows<tdj.ProgramId>) -> Vec<Notice> {
+    s.offers.push(offer)
+    s.propose(now, programs)
+}
+
+/// La première échéance des actions proposées : rappeler `expire` à ce moment.
+pub fn Speaker.next_expiry(s: Speaker) -> Option<tdj.Timestamp> {
+    let first: Option<tdj.Timestamp> = .None
+    for offer in s.offers {
+        if first is .Some(until) && until <= offer.until { continue }
+        first = .Some(offer.until)
+    }
+    first
+}
+
+/// Refait le message sans les actions échues.
+pub fn Speaker.expire(mut s: Speaker, now: tdj.Timestamp, programs: Rows<tdj.ProgramId>) -> Vec<Notice> {
+    if s.next_expiry() is .Some(first) && first <= now { s.propose(now, programs) } else { [] }
+}
+
+fn Speaker.propose(mut s: Speaker, now: tdj.Timestamp, programs: Rows<tdj.ProgramId>) -> Vec<Notice> {
+    s.offers.retain { offer => now < offer.until }
+    if s.offers.is_empty() { return s.withdraw(programs) }
+    // Ce qui était affiché cède la place ; un échec se redira le premier.
+    if s.said is .Some(said) && said.is_failure() {
+        let failures: Vec<Told> = [said.clone()]
+        failures.append_move(s.failures.clone())
+        s.failures = failures
+    }
+    s.said = .None
+    let undo: UndoScope = if s.offers.len() == 1 { .One } else { .All }
+    let text = s.texts.all_done([offer.change.clone() for offer in s.offers])
+    [.Show(.{ subject: s.subject, text, undo: .Some(undo) })]
+}
+
+/// La liste de l'écran a changé : le message affiché dit ce qui reste vrai, ou se retire.
+pub fn Speaker.refresh(mut s: Speaker, programs: Rows<tdj.ProgramId>) -> Vec<Notice> {
+    let .Some(said) = s.said.clone() else { return [] }
+    match said.still_true(programs) {
+        .Some(now) => if now == said { [] } else { [s.say(now)] }
+        .None => s.withdraw(programs)
+    }
+}
+
+/// Le message affiché n'est plus à dire : ce qui attendait se dit.
+fn Speaker.withdraw(mut s: Speaker, programs: Rows<tdj.ProgramId>) -> Vec<Notice> {
+    let notices: Vec<Notice> = [.Withdraw(s.subject)]
+    notices.append_move(s.next(programs))
+    notices
+}
+
+/// Le message affiché est parti. Rend ce qu'il faut défaire, si c'est son bouton qui l'a
+/// fait partir.
+pub fn Speaker.event(mut s: Speaker, event: MessageEvent, programs: Rows<tdj.ProgramId>) -> (Vec<Reversible>, Vec<Notice>) {
+    let offers = std.mem.take(mut s.offers)
+    match event {
+        .Undo(_) => (offers, s.next(programs))
+        .Ended(_) => ([], s.next(programs))
+        .Superseded(_) => {
+            s = .{ subject: s.subject, texts: s.texts }
+            ([], [])
+        }
+    }
+}
+
+/// Dit ce qui attendait et reste vrai ; le reste attend son tour.
+fn Speaker.next(mut s: Speaker, programs: Rows<tdj.ProgramId>) -> Vec<Notice> {
+    s.said = .None
+    let failures = std.mem.take(mut s.failures)
+    for i in 0..failures.len() {
+        if failures[i].still_true(programs) is .Some(told) {
+            s.failures = [failures[j].clone() for j in i + 1..failures.len()]
+            return [s.say(told.clone())]
+        }
+    }
+    let .Some(waiting) = s.confirmation.clone() else { return [] }
+    s.confirmation = .None
+    if waiting.still_true(programs) is .Some(told) { [s.say(told.clone())] } else { [] }
+}
+
+fn Speaker.say(mut s: Speaker, move told: Told) -> Notice {
+    let text = s.texts.told(told)
+    s.said = .Some(told)
+    .Show(.{ subject: s.subject, text })
+}

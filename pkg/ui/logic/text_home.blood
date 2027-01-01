@@ -1,0 +1,219 @@
+/// L'accueil, le bandeau « En cours », le popover et le menu de l'icône.
+namespace tdj.ui.logic
+
+pub fn Texts.home_today(t: Texts) -> str { match t.lang { .Fr => "Aujourd’hui", .En => "Today" } }
+pub fn Texts.home_week(t: Texts) -> str { match t.lang { .Fr => "Cette semaine", .En => "This week" } }
+pub fn Texts.home_top(t: Texts) -> str { match t.lang { .Fr => "Les plus joués", .En => "Most played" } }
+
+pub fn Texts.home_chart(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Temps de jeu par jour cette semaine"
+        .En => "Play time per day this week"
+    }
+}
+
+pub fn Texts.home_today_games(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Jeux joués aujourd’hui"
+        .En => "Games played today"
+    }
+}
+
+pub fn Texts.home_no_games(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Aucun jeu lancé cette semaine pour l’instant."
+        .En => "No games played this week yet."
+    }
+}
+
+pub fn Texts.home_collapse(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Réduire la liste"
+        .En => "Show fewer"
+    }
+}
+
+pub fn Texts.others_today(t: Texts, n: u64) -> str {
+    match (t.lang, t.plural(n)) {
+        (.Fr, .One) => "et ${t.number(n)}\u{a0}autre jeu"
+        (.Fr, .Other) => "et ${t.number(n)}\u{a0}autres jeux"
+        (.En, .One) => "and ${t.number(n)}\u{a0}other game"
+        (.En, .Other) => "and ${t.number(n)}\u{a0}other games"
+    }
+}
+
+pub fn Texts.others_week(t: Texts, n: u64) -> str {
+    match (t.lang, t.plural(n)) {
+        (.Fr, .One) => "et ${t.number(n)}\u{a0}autre jeu cette semaine"
+        (.Fr, .Other) => "et ${t.number(n)}\u{a0}autres jeux cette semaine"
+        (.En, .One) => "and ${t.number(n)}\u{a0}other game this week"
+        (.En, .Other) => "and ${t.number(n)}\u{a0}other games this week"
+    }
+}
+
+pub fn Texts.ready_title(t: Texts) -> str { match t.lang { .Fr => "Tout est prêt", .En => "All set" } }
+
+pub fn Texts.ready_no_setup(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Aucun\u{a0}réglage nécessaire."
+        .En => "No setup needed."
+    }
+}
+
+pub fn Texts.ready_play(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Lancer un jeu, comme d’habitude."
+        .En => "Launch a game as usual."
+    }
+}
+
+pub fn Texts.ready_clock(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Le temps de jeu s’affiche ici dans la minute, sans rien faire."
+        .En => "Play time shows up here within a minute, on its own."
+    }
+}
+
+pub fn Texts.ready_privacy(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Les temps de jeu restent sur cet ordinateur."
+        .En => "Play time stays on this computer."
+    }
+}
+
+pub fn Texts.unrecognized_waiting(t: Texts, n: u64) -> str {
+    match (t.lang, t.plural(n)) {
+        (.Fr, .One) => "${t.number(n)}\u{a0}programme non reconnu attend une réponse"
+        (.Fr, .Other) => "${t.number(n)}\u{a0}programmes non reconnus attendent une réponse"
+        (.En, .One) => "${t.number(n)}\u{a0}unrecognized program needs an answer"
+        (.En, .Other) => "${t.number(n)}\u{a0}unrecognized programs need an answer"
+    }
+}
+
+pub fn Texts.live_now(t: Texts) -> str { match t.lang { .Fr => "En cours", .En => "Now playing" } }
+
+pub fn Texts.live_since(t: Texts, time: str) -> str {
+    match t.lang {
+        .Fr => "depuis\u{a0}$time"
+        .En => "since $time"
+    }
+}
+
+/// Une session commencée un autre jour.
+pub fn Texts.live_since_date(t: Texts, date: str, time: str) -> str {
+    match t.lang {
+        .Fr => "depuis le\u{a0}$date, $time"
+        .En => "since $date, $time"
+    }
+}
+
+/// `since` : `live_since` ou `live_since_date`.
+pub fn Texts.live_aria(t: Texts, game: str, duration: str, since: str) -> str {
+    match t.lang {
+        .Fr => "En cours\u{a0}: $game, $duration, $since"
+        .En => "Now playing: $game, $duration, $since"
+    }
+}
+
+pub fn Texts.live_idle_title(t: Texts) -> str { match t.lang { .Fr => "Suivi actif", .En => "Tracking on" } }
+
+pub fn Texts.live_idle_detail(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Aucun jeu en cours"
+        .En => "No game running"
+    }
+}
+
+pub fn Texts.live_idle_aria(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Suivi actif\u{a0}: aucun jeu en cours"
+        .En => "Tracking on: no game running"
+    }
+}
+
+pub fn Texts.live_lost_title(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Suivi à l’arrêt"
+        .En => "Tracking stopped"
+    }
+}
+
+pub fn Texts.live_lost_detail(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Le temps de jeu n’est pas mesuré"
+        .En => "Play time isn't being measured"
+    }
+}
+
+pub fn Texts.live_lost_aria(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Suivi à l’arrêt\u{a0}: le temps de jeu n’est pas mesuré"
+        .En => "Tracking stopped: play time isn't being measured"
+    }
+}
+
+/// L'agent continue de suivre, mais pas de le dire ici : protocole différent.
+pub fn Texts.live_mismatch_detail(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Redémarrer Temps de Jeu pour l’afficher ici"
+        .En => "Restart Temps de Jeu to show it here"
+    }
+}
+
+pub fn Texts.live_mismatch_aria(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Suivi actif\u{a0}: redémarrer Temps de Jeu pour l’afficher ici"
+        .En => "Tracking on: restart Temps de Jeu to show it here"
+    }
+}
+
+pub fn Texts.popover_lost_detail(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Temps non mesuré"
+        .En => "Time not measured"
+    }
+}
+
+pub fn Texts.popover_mismatch_detail(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Redémarrer Temps de Jeu"
+        .En => "Restart Temps de Jeu"
+    }
+}
+
+pub fn Texts.time_unknown(t: Texts) -> str {
+    match t.lang {
+        .Fr => "non disponible"
+        .En => "unavailable"
+    }
+}
+
+/// Le menu de l'icône, que l'agent écrit aussi.
+pub fn Texts.tray_open(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Ouvrir Temps de Jeu"
+        .En => "Open Temps de Jeu"
+    }
+}
+
+pub fn Texts.tray_quit(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Quitter et arrêter le suivi"
+        .En => "Quit and stop tracking"
+    }
+}
+
+pub fn Texts.tray_idle(t: Texts) -> str {
+    match t.lang {
+        .Fr => "Suivi actif\u{a0}: aucun jeu en cours"
+        .En => "Tracking on: no game running"
+    }
+}
+
+/// Le jeu en cours, dans le menu de l'icône et le popover.
+pub fn Texts.tray_playing(t: Texts, name: str, duration: str) -> str {
+    match t.lang {
+        .Fr => "En cours\u{a0}: $name, $duration"
+        .En => "Now playing: $name, $duration"
+    }
+}

@@ -1,0 +1,52 @@
+namespace tdj
+
+priv fn day(s: str) -> Day { Day.parse(s) ?? Day { number: -1 } }
+
+test "a week starts on the day the OS gives" {
+    let saturday = day("2026-12-05")
+    assert Period.week(saturday, .Mon) == Period { kind: .Week, first: day("2026-11-30"), last: day("2026-12-06") }
+    assert Period.week(saturday, .Sun) == Period { kind: .Week, first: day("2026-11-29"), last: day("2026-12-05") }
+    assert Period.week(saturday, .Sat).first == saturday
+    assert Period.week(day("2026-12-06"), .Mon).first == day("2026-11-30")
+    assert Period.week(day("2027-01-01"), .Mon).last == day("2027-01-03")
+}
+
+test "months and years span their calendar" {
+    let leap = Period.containing(.Month, day("2028-02-10"), .Mon)
+    assert leap.first == day("2028-02-01") && leap.last == day("2028-02-29")
+    assert leap.previous() == Period { kind: .Month, first: day("2028-01-01"), last: day("2028-01-31") }
+    let year = Period.containing(.Year, day("2026-06-15"), .Mon)
+    assert year.first == day("2026-01-01") && year.last == day("2026-12-31")
+}
+
+test "the current period compares at the same day and hour" {
+    let march = Period.containing(.Month, day("2026-03-31"), .Mon)
+    let now = WallTime.of(day("2026-03-31"), 20 * 3600)
+    let started = WallTime.of(day("2026-01-01"), 0)
+    let .Some(b) = march.baseline(now, .Some(started)) else { fail std.NotFound {} }
+    assert b.until == .Some(WallTime.of(day("2026-02-28"), 20 * 3600))
+    let january = Period.containing(.Month, day("2026-02-01"), .Mon)
+    let .Some(whole) = january.baseline(now, .Some(started)) else { fail std.NotFound {} }
+    assert !whole.is_stage()
+}
+
+test "no comparison without a full previous period" {
+    let march = Period.containing(.Month, day("2026-03-31"), .Mon)
+    let now = WallTime.of(day("2026-03-31"), 0)
+    assert march.baseline(now, .None) is .None
+    assert march.baseline(now, .Some(WallTime.of(day("2026-02-02"), 0))) is .None
+}
+
+test "gaps under a minute are the same" {
+    assert Compare.of(0, 0) is .None
+    assert Compare.of(60_000, 1) is .Some(.Same)
+    assert Compare.of(120_000, 60_000) == .Some(.More { ms: 60_000 })
+    assert Compare.of(0, 60_000) == .Some(.Less { ms: 60_000 })
+}
+
+test "wall times before 1970 fall on their day" {
+    let w = WallTime.at(.{ ms: -1 }, 0)
+    assert w.day() == day("1969-12-31") && w.seconds_of_day() == DAY_SECONDS - 1
+    assert WallTime.at(.{ ms: 0 }, -60).day() == day("1969-12-31")
+    assert Day.parse("2026-13-01") is .None
+}

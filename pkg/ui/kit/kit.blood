@@ -1,0 +1,121 @@
+/// Les composants du design system « Cadran » (docs/design/design-system.md, section 4).
+///
+/// Chacun prend la vue, le `Kit` de la fenêtre, puis une clé qui le distingue de ses
+/// voisins ; le message de l'écran vient en dernier. Les textes arrivent prêts à lire.
+namespace tdj.ui.kit
+
+/// Ce que les composants d'une fenêtre partagent : les couleurs, la langue, et ce que la fenêtre montre
+/// vraiment. L'écran le garde dans son état et lui rend ses événements avec `Kit.on`.
+pub struct Kit {
+    pub colors: tdj.ui.theme.Colors
+    pub texts: tdj.ui.logic.Texts
+    pub reduced_motion: bool = false
+    seen: Seen = Seen {}
+    tips: Tips = Tips {}
+    menu: MenuFocus = MenuFocus {}
+    messages: Messages = Messages {}
+    covers: Covers = Covers {}
+    pulse: Option<Pulse> = .None
+    grab: Option<Grab> = .None
+    /// La dernière action est venue du pointeur : l'anneau attend le clavier.
+    by_pointer: bool = false
+    /// Les défilements demandés depuis la dernière image.
+    jumps: Vec<Jump> = []
+}
+
+pub fn Kit.new(move colors: tdj.ui.theme.Colors, texts: tdj.ui.logic.Texts) -> Kit { Kit { colors, texts } }
+
+/// Le message d'un écran, qui sait porter un événement du kit : `.Kit(event)`.
+pub trait Carries {
+    fn kit(move event: Event) -> Self
+}
+
+pub enum Event {
+    /// La fenêtre ne montre plus la même chose (`Kit.watch`).
+    Seen(Seen)
+    /// Le délai d'apparition de l'infobulle est écoulé pour l'attente de ce numéro.
+    TipDue(u64)
+    /// Le focus passe à un autre élément du même composant.
+    Focus(ui.Id)
+    /// Le menu est ouvert depuis plus longtemps qu'un double clic.
+    MenuSettled
+    /// Le message flottant s'en va, ou défait ce qu'il dit : à l'écran d'agir.
+    Message(tdj.ui.logic.MessageEvent)
+    MessageUndo
+    MessageTime(MessageTime)
+    /// Le message a fini son tour : `Kit.watch` donnera l'heure.
+    MessageDue
+    /// Le point « En cours » de cette session se montre, ou a fini de battre.
+    Pulse(i64)
+    PulseDone(i64)
+    /// Le pouce d'une barre de défilement est tiré, ou lâché.
+    Drag(ScrollDrag)
+}
+
+pub fn Kit.on<Msg: Carries>(mut k: Kit, move event: Event, mut cmds: ui.Cmds<Msg>) {
+    match move event {
+        .Seen(seen) => {
+            if k.tips.follow(seen.tip) is .Some(turn) {
+                cmds.after(std.time.millis(tdj.ui.theme.TOOLTIP_DELAY_MS), Msg.kit(.TipDue(turn)))
+            }
+            k.menu.follow(seen, mut cmds)
+            k.seen = move seen
+        }
+        .TipDue(turn) => k.tips.due(turn)
+        .Focus(id) => cmds.focus(id)
+        .MessageUndo => k.messages.asked.push(.Undo)
+        .MessageTime(time) => k.message_time(time, mut cmds)
+        .Pulse(session) => {
+            k.pulse = .Some(Pulse { session, is_beating: true })
+            cmds.after(std.time.millis(tdj.ui.theme.PULSE_CYCLE_MS * tdj.ui.theme.PULSE_CYCLES), Msg.kit(.PulseDone(session)))
+        }
+        .PulseDone(session) => if k.pulse is .Some(pulse) && pulse.session == session {
+            k.pulse = .Some(Pulse { session, is_beating: false })
+        }
+        .Message(_) | .MessageDue => ()
+        .MenuSettled => k.menu.fresh = false
+        .Drag(drag) => k.drag(drag)
+    }
+}
+
+/// L'identité d'un élément, par ses clés depuis la racine de la fenêtre : pour `cmds.focus`
+/// et `Kit.scroll_to`.
+pub fn id_of(path: [str]) -> ui.Id {
+    let id = ui.key(path[0])
+    for key in path[1..] { id = id.child(key) }
+    id
+}
+
+/// Les couches posées au-dessus de l'écran. À appeler en dernier, dans la racine de la
+/// fenêtre.
+pub fn overlays<Msg: Carries>(mut v: ui.View<Msg>, k: Kit) {
+    draw_message(mut v, k)
+    draw_tip(mut v, k)
+    focus_own_shape(mut v, k)
+}
+
+/// L'ombre des panneaux flottants : 8 px plus bas, 24 px de flou.
+const SHADOW_DY: f32 = 8.0
+const SHADOW_BLUR: f32 = 24.0
+
+/// Le fond, le contour et l'ombre de ce qui flotte.
+fn panel_style(colors: tdj.ui.theme.Colors, radius: f32, pad: ui.Insets) -> ui.Style {
+    ui.Style {
+        pad
+        radius
+        border_w: 1.0
+        bg: .Some(colors.bg_raised)
+        border: .Some(colors.border_strong)
+        shadow_blur: SHADOW_BLUR
+        shadow_dy: SHADOW_DY
+        shadow_alpha: colors.shadow.a
+    }
+}
+
+/// Un calque au-dessus de l'écran, son contenu posé en (`x`, `y`) dans la fenêtre. Il laisse
+/// passer les clics.
+@inline
+fn floating<Msg>(mut v: ui.View<Msg>, key: str, x: f32, y: f32, body: |mut ui.View<Msg>| -> ()) {
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } })
+    v.stack(key, ui.Box { h: .Fill, style: layer }) { mut v => body(mut v) }
+}

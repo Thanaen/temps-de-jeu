@@ -1,0 +1,92 @@
+/// Une seule fenêtre principale par utilisateur (contracts/ipc.md, « Fenêtre principale »).
+/// La première interface tient le socket de la fenêtre ; une interface lancée ensuite (menu
+/// de l'icône, popover, Dock, raccourci) lui demande de se montrer, attend qu'elle l'ait
+/// fait, puis s'arrête.
+namespace tdj.ui.logic
+
+/// Le temps laissé à la fenêtre ouverte pour répondre.
+const SHOW_WAIT_MS: i64 = 2_000
+/// Une interface qui se connecte demande tout de suite ; une connexion muette ne retient pas
+/// les suivantes plus longtemps.
+const ASK_WAIT_MS: u64 = 200
+
+pub linear enum Claim {
+    /// Cette interface ouvre la fenêtre, et `serve_window` écoute celles lancées après elle.
+    /// Sans `server`, le socket n'a pas pu être tenu : deux fenêtres valent mieux qu'aucune.
+    Open { server: Option<tdj.platform.Server> }
+    /// L'interface qui tient la fenêtre l'a montrée : celle-ci s'arrête.
+    Shown
+}
+
+pub fn Claim.is_shown(c: Claim) -> bool { c is .Shown }
+
+/// Le socket de la fenêtre, pour `serve_window`.
+pub fn Claim.server(move c: Claim) -> Option<tdj.platform.Server> {
+    match move c {
+        .Open { server } => move server
+        .Shown => .None
+    }
+}
+
+pub fn Claim.release(move c: Claim) needs { tdj.platform.Link } {
+    match c.server() {
+        .Some(server) => server.close()
+        .None => ()
+    }
+}
+
+/// `e` : `tdj.platform.Endpoint.window`.
+pub fn Claim.of(e: tdj.platform.Endpoint, wait_ms: i64 = SHOW_WAIT_MS) -> Claim needs { tdj.platform.Link, std.sys.Stdio } {
+    let bound = provide { std.sys.Unix.Live } { try tdj.platform.Server.bind(e) }
+    match move bound {
+        .Ok(server) => .Open { server: .Some(move server) }
+        .Err(.AlreadyHeld) => {
+            if ask_to_show(e, wait_ms) { return .Shown }
+            log("la fenêtre déjà ouverte ne répond pas")
+            .Open { server: .None }
+        }
+        .Err(.Io(error)) => {
+            log("socket de la fenêtre : $error")
+            .Open { server: .None }
+        }
+    }
+}
+
+fn ask_to_show(e: tdj.platform.Endpoint, wait_ms: i64) -> bool needs { tdj.platform.Link } {
+    // Le premier plan passe de l'agent, qui l'a reçu du clic sur l'icône, à cette interface,
+    // puis d'elle à la fenêtre ouverte.
+    tdj.platform.allow_any_foreground()
+    // Sous Unix, l'interface qui vient de prendre le verrou n'a pas encore lié son socket.
+    let .Ok(connection) = try connect_within(e, 200, 20) else { return false }
+    defer connection.close()
+    if (try connection.send(tdj.encode(tdj.WindowMessage.Show))) is .Err(_) { return false }
+    let .Got(line) = connection.read_line(wait_ms.to_u64()) else { return false }
+    (try std.json.decode<tdj.WindowMessage>(line)) is .Ok(.Shown)
+}
+
+/// Le fil de la fenêtre, jusqu'à `stop`. Chaque demande de se montrer part dans `asks`, et
+/// `asked` réveille la fenêtre, qui répond dans `shown` une fois montrée ; sans réponse,
+/// l'interface qui demande ouvre la sienne.
+pub fn serve_window(
+    move server: tdj.platform.Server, asks: std.sync.Sink<()>, shown: std.sync.Receiver<()>, asked: || -> (), stop: Stop,
+) needs { tdj.platform.Link, std.sys.Stdio } {
+    defer server.close()
+    while !stop.is_asked() {
+        let next = server.accept(STOP_CHECK_MS) catch { error => {
+            log("attente de l'interface qui demande la fenêtre : $error")
+            std.sys.Clock.sleep(std.time.millis(STOP_CHECK_MS.to_i64()))
+            .None
+        } }
+        let .Some(connection) = move next else { continue }
+        defer connection.close()
+        let .Got(line) = connection.read_line(ASK_WAIT_MS) else { continue }
+        if !((try std.json.decode<tdj.WindowMessage>(line)) is .Ok(.Show)) { continue }
+        // Une réponse arrivée trop tard pour la demande d'avant ne vaut pas pour celle-ci.
+        while shown.try_recv() is .Ok(_) {}
+        let _ = asks.send(())
+        asked()
+        if shown.recv_timeout(SHOW_WAIT_MS.to_u64() * 1_000_000) is .Ok(_) {
+            if (try connection.send(tdj.encode(tdj.WindowMessage.Shown))) is .Err(error) { log("réponse à l'interface qui demande la fenêtre : $error") }
+        }
+    }
+}

@@ -1,0 +1,69 @@
+/// Ce que l'agent fait à côté du suivi, sur des tâches qui dorment entre deux demandes : les
+/// requêtes, le travail des images et les relevés d'amis. Une demande à la fois par file ; la
+/// réponse va dans la boîte du suivi.
+namespace tdj.agent
+
+enum Errand {
+    /// `cached` vient de `cached_path`.
+    Cover { question: CoverQuestion, cached: Option<str> }
+    CatchUp(OldCovers)
+    Release(UpdateQuestion)
+    /// Télécharger la dernière version.
+    Download
+    /// La commande vient de `reading_command`.
+    Friends(std.sys.Command)
+    /// Le travail que `Extras.due` a annoncé, et la copie de la base qu'il voulait.
+    Extra(Option<Vec<u8>>)
+}
+
+/// Un relevé d'amis a sa file : derrière un long envoi, il partirait trop tard pour que son temps
+/// compte (`LONGEST_GAP_MS`).
+linear struct ErrandSink { long: std.sync.Sink<Errand>, readings: std.sync.Sink<Errand> }
+
+fn ErrandSink.of(long: std.sync.Channel<Errand>, readings: std.sync.Channel<Errand>) -> ErrandSink {
+    .{ long: long.sink(), readings: readings.sink() }
+}
+
+fn ErrandSink.send(s: ErrandSink, move errand: Errand) {
+    let _ = if errand is .Friends(_) { s.readings.send(move errand) } else { s.long.send(move errand) }
+}
+
+fn ErrandSink.release(move s: ErrandSink) {
+    let ErrandSink { long, readings } = move s
+    long.release()
+    readings.release()
+}
+
+/// Ce que les demandes requièrent.
+bundle Errands = { Extras, tdj.net.Relay, tdj.update.Updater, std.sys.Fs, std.sys.Clock, std.sys.Process, Journal }
+
+/// Jusqu'à la fermeture de la file. L'arrêt coupe l'accès à Internet et annule la tâche : une
+/// requête en route s'arrête là.
+fn run_errands(errands: std.sync.Channel<Errand>, answers: std.sync.Sink<Message>) needs { Errands } {
+    while (try errands.recv()) is .Ok(errand) { let _ = answers.send(errand.done()) }
+}
+
+priv fn Errand.done(errand: Errand) -> Message needs { Errands } {
+    match errand {
+        .Cover { question, cached } => .Cover { number: question.number, answer: fetch_cover(question.request, cached) }
+        .CatchUp(old) => .Tints(catch_up(old))
+        .Release(question) => .Release(try tdj.net.Relay.latest_release(question.etag))
+        .Download => .Downloaded(try tdj.update.Updater.fetch())
+        .Friends(command) => .Friends(read_apart(command))
+        .Extra(database) => {
+            Extras.work(database)
+            .Extra
+        }
+    }
+}
+
+/// « Accès à Internet », que la boucle recopie de la base et que chaque requête relit
+/// (FR-036).
+pub shareable service Gate { fn open(on: bool) }
+
+pub layer Gate.Live: Gate, tdj.net.Internet {
+    let on: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+
+    fn open(on_now: bool) { on.store(on_now, .Release) }
+    fn allowed() -> bool { on.load(.Acquire) }
+}

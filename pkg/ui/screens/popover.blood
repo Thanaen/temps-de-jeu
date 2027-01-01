@@ -1,0 +1,155 @@
+/// Le popover de la zone de notification (FR-014, planche « Popover ») : la partie en cours ou
+/// l'état du suivi, le temps du jour, puis ouvrir l'app et arrêter le suivi.
+namespace tdj.ui.popover
+
+/// Hauteurs du panneau, mesurées sur le rendu : en jeu, et au repos (une ligne).
+pub const HEIGHT_PLAYING: f64 = 228.0
+pub const HEIGHT_RESTING: f64 = 168.0
+
+pub struct Model {
+    pub cx: tdj.ui.Context
+    /// Le temps du jour écrit en base, lu quand l'état en direct ne le donne pas : agent
+    /// injoignable, ou dernier état d'un autre jour.
+    stored: tdj.ui.logic.Reading = tdj.ui.logic.Reading.new()
+    covers: tdj.ui.logic.Reading = tdj.ui.logic.Reading.new()
+    covers_dir: str
+    /// Ce qui reste à faire une fois la fenêtre fermée.
+    pub errand: Errand = .Nothing
+}
+
+@derive(Copy, Eq, Show)
+pub enum Errand { Nothing, OpenApp, StopTracking }
+
+pub enum Msg {
+    Kit(tdj.ui.kit.Event)
+    /// Une minute commence, ou une durée affichée change.
+    Tick
+    Feed(tdj.ui.logic.FeedEvent)
+    Answered(tdj.ui.logic.Reread)
+    /// Se ferme, puis fait ce qu'il reste à faire.
+    Leave(Errand)
+}
+
+impl tdj.ui.kit.Carries for Msg { fn kit(move event: tdj.ui.kit.Event) -> Msg { .Kit(move event) } }
+
+pub fn Model.new(move cx: tdj.ui.Context, covers_dir: str) -> Model { Model { cx: move cx, covers_dir: covers_dir.clone() } }
+
+/// La hauteur qu'il faut au panneau. Une partie qui finit ne la réduit pas : rien ne bouge
+/// sous le pointeur.
+pub fn Model.height(m: Model) -> f64 {
+    if m.cx.live() is .Some(live) && live.playing is .Some(_) { HEIGHT_PLAYING } else { HEIGHT_RESTING }
+}
+
+pub fn update(mut app: tdj.ui.App<Model>, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
+    app.model.cx.tick()
+    handle(mut app, move msg, mut cmds)
+}
+
+/// Traite un message, à l'heure du contexte.
+fn handle(mut app: tdj.ui.App<Model>, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Kit(event) => app.kit.on(move event, mut cmds)
+        .Tick => { app.model.cx.wake_at_ms = .None }
+        .Feed(event) => {
+            app.model.cx.receive(move event)
+            app.model.read()
+        }
+        .Answered(read) => match read.ask.query {
+            .Covers => {
+                let _ = app.model.covers.receive(read.ask, read.answer)
+                if app.model.covers.answer() is .Some(.Covers { covers }) { app.kit.set_covers(app.model.covers_dir, covers) }
+            }
+            _ => { let _ = app.model.stored.receive(read.ask, read.answer) }
+        }
+        .Leave(errand) => {
+            app.model.errand = errand
+            cmds.quit()
+        }
+    }
+    if app.model.cx.plan_wake(app.model.cx.next_change_ms()) is .Some(ms) { cmds.after(std.time.millis(ms), .Tick) }
+}
+
+fn Model.read(mut m: Model) {
+    m.cx.ask(m.covers.ask(.Covers, m.cx.version()))
+    if tdj.ui.logic.needs_stored_today(m.cx.now, m.cx.today()) {
+        let week = tdj.Period.week(m.cx.today(), m.cx.first_weekday)
+        m.cx.ask(m.stored.ask(.Week { week, now: m.cx.wall }, m.cx.version()))
+    }
+}
+
+pub fn draw(app: tdj.ui.App<Model>, mut v: ui.View<Msg>) {
+    let k = app.kit
+    let cx = app.model.cx
+    let t = cx.texts
+    let panel = v.style(ui.Style { radius: tdj.ui.theme.RADIUS_LG, border_w: 1.0, border: .Some(k.colors.border_strong), bg: .Some(k.colors.bg_raised) })
+    v.stack("root", ui.Box { h: .Fill }) { mut v =>
+        v.col("panel", ui.Box { h: .Fill, pad: ui.Insets.all(1.0), style: panel }) { mut v =>
+            v.key(.Escape, ui.Mods {}, .Leave(.Nothing))
+            v.col("state", ui.Box { h: .Fill, pad: ui.Insets.all(tdj.ui.theme.S4), gap: tdj.ui.theme.S3 }) { mut v =>
+                draw_state(t.popover_state(cx.now, cx.today()), k, mut v)
+            }
+            tdj.ui.kit.hairline(mut v, "above-today", k.colors.border_subtle)
+            let pad = ui.Insets.xy(tdj.ui.theme.S4, tdj.ui.theme.S3)
+            v.row("today", ui.Box { pad, align: .Center, justify: .SpaceBetween }) { mut v =>
+                tdj.ui.kit.small(mut v, "label", t.home_today(), k.colors.text_secondary)
+                let stored = app.model.stored.answer().map({ move answer => answer.to_owned() })
+                tdj.ui.kit.known_time(mut v, k, "time", tdj.ui.logic.popover_today(cx.now, cx.today(), stored), .Lead(.Regular))
+            }
+            tdj.ui.kit.hairline(mut v, "above-actions", k.colors.border_subtle)
+            v.col("actions", ui.Box { pad: ui.Insets.all(tdj.ui.theme.S1) }) { mut v =>
+                action(mut v, k, "open", t.tray_open(), .Leave(.OpenApp))
+                action(mut v, k, "quit", t.tray_quit(), .Leave(.StopTracking))
+            }
+        }
+        tdj.ui.kit.overlays(mut v, k)
+    }
+}
+
+fn draw_state(state: tdj.ui.logic.Strip, k: tdj.ui.kit.Kit, mut v: ui.View<Msg>) {
+    match state {
+        .Waiting => ()
+        .Resting { dot, title, detail, aria } => {
+            v.describe_label(aria)
+            v.describe_live_polite()
+            v.row("line", ui.Box { gap: tdj.ui.theme.S2, align: .Center }) { mut v =>
+                tdj.ui.kit.tracking_dot(mut v, k, dot)
+                tdj.ui.kit.line(mut v, "title", title, .Semibold, k.colors.text_primary)
+                tdj.ui.kit.line(mut v, "detail", detail, .Regular, k.colors.text_secondary)
+            }
+        }
+        .Playing { session, text } => {
+            v.describe_label(text.aria)
+            v.describe_live_polite()
+            v.row("line", ui.Box { gap: tdj.ui.theme.S2, align: .Center }) { mut v =>
+                tdj.ui.kit.live_dot(mut v, k, session.session_started_at.ms)
+                tdj.ui.kit.line(mut v, "now", k.texts.live_now(), .Semibold, k.colors.accent_text)
+            }
+            v.row("game", ui.Box { gap: tdj.ui.theme.S3 }) { mut v =>
+                tdj.ui.kit.cover(mut v, k, "cover", session.game_id, session.name, 32.0)
+                v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+                    // L'interligne de la planche : la ligne « depuis » suit le nom de près.
+                    let name = tdj.ui.kit.leaded(tdj.ui.kit.font(tdj.ui.theme.TYPE_LEAD, .Semibold), 1.25)
+                    tdj.ui.kit.name(mut v, "name", session.name, name, k.colors.text_primary)
+                    tdj.ui.kit.small(mut v, "since", text.since, k.colors.text_secondary)
+                }
+                v.row("time", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    let look: tdj.ui.kit.DurationLook = .Line { size: tdj.ui.theme.TYPE_TITLE, ink: k.colors.text_primary, weight: .Medium }
+                    tdj.ui.kit.duration(mut v, k, "active", session.active_ms, look)
+                }
+            }
+        }
+    }
+}
+
+/// Comme une entrée de menu, avec l'anneau au clavier.
+fn action(mut v: ui.View<Msg>, k: tdj.ui.kit.Kit, key: str, label: str, move msg: Msg) {
+    let style = v.style(ui.Style {
+        pad: ui.Insets.xy(tdj.ui.theme.S3, 0.0), radius: tdj.ui.theme.RADIUS_MD, bg: .Some(ui.Color.clear()), hover_bg: .Some(k.colors.bg_hover)
+    })
+    v.row(key, ui.Box { h: .Fixed(tdj.ui.theme.SIZE_CONTROL_HEIGHT), align: .Center, style }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(label)
+        tdj.ui.kit.text(mut v, "label", label, tdj.ui.kit.font(tdj.ui.theme.TYPE_SMALL, .Medium), k.colors.text_primary)
+        v.decorative()
+    }
+}

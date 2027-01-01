@@ -1,0 +1,51 @@
+/// Un lien (design-system.md, section 4) : texte de 13 px en 500 et chevron, sur une cible de
+/// 32 px. Le texte et l'icône passent ensemble de `text_secondary` à `text_primary` au survol.
+namespace tdj.ui.kit
+
+/// La boîte du chevron ; son tracé y laisse du vide.
+const CHEVRON_SIZE: f32 = 14.0
+
+/// « Voir l'historique › ».
+pub fn text_link<Msg>(mut v: ui.View<Msg>, k: Kit, key: str, label: str, move msg: Msg) {
+    trailing(mut v, k, key, label, .ChevronRight, move msg)
+}
+
+/// « Les 31 sessions » : déplie la liste sur place.
+pub fn expander<Msg>(mut v: ui.View<Msg>, k: Kit, key: str, label: str, open: bool, move msg: Msg) {
+    trailing(mut v, k, key, label, if open { .ChevronUp } else { .ChevronDown }, move msg)
+    v.describe(if open { ui.EXPANDED } else { 0 }, "")
+}
+
+/// « ← Jeux » : la flèche avant le texte.
+pub fn back_link<Msg>(mut v: ui.View<Msg>, k: Kit, key: str, label: str, move msg: Msg) {
+    v.row(key, link_box(tdj.ui.theme.S2, v.style(ui.Style { radius: tdj.ui.theme.RADIUS_MD }))) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(label)
+        hover_icon(mut v, k, .Back, ICON_SIZE, k.colors.text_secondary)
+        link_text(mut v, k, label)
+    }
+}
+
+fn trailing<Msg>(mut v: ui.View<Msg>, k: Kit, key: str, label: str, icon: Icon, move msg: Msg) {
+    v.row(key, link_box(tdj.ui.theme.S1, v.style(ui.Style { radius: tdj.ui.theme.RADIUS_MD }))) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(label)
+        link_text(mut v, k, label)
+        hover_icon(mut v, k, icon, CHEVRON_SIZE, k.colors.text_secondary)
+    }
+}
+
+fn link_box(gap: f32, style: ui.StyleId) -> ui.Box {
+    ui.Box { w: .Hug, h: .Fixed(tdj.ui.theme.SIZE_CONTROL_HEIGHT), gap, align: .Center, style }
+}
+
+fn link_text<Msg>(mut v: ui.View<Msg>, k: Kit, label: str) {
+    v.text("label", label, v.style(ui.Style {
+        font: font(tdj.ui.theme.TYPE_SMALL, .Medium)
+        color: .Some(k.colors.text_secondary)
+        hover_color: .Some(k.colors.text_primary)
+        inherit_hover: true
+        transition: .Snap
+    }))
+    v.decorative()
+}

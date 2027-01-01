@@ -1,0 +1,8 @@
+/// Ce qu'un retour du build perso peut porter (docs/perso.md) : l'écran le dit, la boîte s'y tient.
+namespace tdj
+
+/// Le plus d'images jointes.
+pub const FEEDBACK_MAX_IMAGES: u64 = 10
+/// La plus grosse image jointe : une capture d'un écran 4K en PNG pèse rarement plus de
+/// 10 Mio.
+pub const FEEDBACK_IMAGE_MAX_BYTES: u64 = 20 * 1024 * 1024

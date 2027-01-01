@@ -1,0 +1,119 @@
+namespace tdj.ui.logic
+
+/// La colonne du vendredi 4 décembre 2026.
+fn friday(t: Texts, active_ms: Option<i64>, today: bool) -> ChartColumn {
+    ChartColumn.day(t, day(2026, 12, 4), active_ms, today)
+}
+
+fn chart(unit: ChartUnit, actives: [Option<i64>]) -> Chart {
+    .{ title: "Temps de jeu par jour", unit, columns: [friday(FR, active, false) for active in actives] }
+}
+
+fn part(name: str, played: i64) -> BarPart { .{ fill: .Others, name: name.clone(), active_ms: minutes(played) } }
+
+fn told(t: Texts, column: ChartColumn, wording: Wording) -> str { seen(t.column_text(column, .Day, wording) ?? "") }
+
+test "the scale has a floor of one hour" {
+    assert chart(.Day, [.Some(minutes(1)), .None]).scale_ms() == minutes(60)
+    assert chart(.Day, [.Some(minutes(280)), .Some(minutes(90))]).scale_ms() == minutes(280)
+}
+
+test "a played minute is always visible and zero has no bar" {
+    let hour = minutes(60)
+    assert bar_height(0, hour, 140) == 0
+    assert bar_height(minutes(1), hour, 140) == 3
+    assert bar_height(minutes(30), hour, 140) == 70
+    assert bar_height(hour, hour, 140) == 140
+}
+
+test "values are rounded hours from a day of 100 hours" {
+    assert !chart(.Day, [.Some(minutes(99 * 60 + 59))]).is_rounded()
+    assert chart(.Day, [.Some(minutes(60)), .Some(minutes(100 * 60))]).is_rounded()
+    assert !chart(.Day, [.None]).is_rounded()
+    // Les douze mois sont toujours en heures arrondies.
+    assert chart(.Month, [.Some(minutes(60))]).is_rounded()
+}
+
+test "a bar is described with its day and marks today" {
+    assert told(FR, friday(FR, .Some(minutes(280)), false), .Spoken) == "vendredi 4~décembre~: 4~heures 40~minutes"
+    assert told(FR, friday(FR, .Some(0), true), .Spoken) == "vendredi 4~décembre~: 0~minute (aujourd’hui)"
+    assert told(FR, friday(FR, .Some(minutes(280)), false), .Written) == "vendredi 4~décembre~: 4~h~40"
+    assert told(EN, friday(EN, .Some(20_000), true), .Spoken) == "Friday, December 4: less than a minute (today)"
+    assert FR.column_text(friday(FR, .None, false), .Day, .Spoken) == .None
+}
+
+test "a split bar is read with each game" {
+    let column = friday(FR, .Some(minutes(280)), true)
+    column.parts = [part("Astérie", 166), part("Rouille & Braise", 85), part("Orbite basse", 29)]
+    assert told(FR, column, .Written) == "vendredi 4~décembre~: 4~h~40 (aujourd’hui), dont Astérie~: 2~h~46, Rouille & Braise~: 1~h~25 et Orbite basse~: 29~min"
+}
+
+test "a bar of one part names it once" {
+    let column = friday(FR, .Some(minutes(75)), false)
+    column.parts = [part("Astérie", 75)]
+    assert told(FR, column, .Written) == "vendredi 4~décembre~: 1~h~15, sur Astérie"
+    column.parts = [part("3 jeux", 75)]
+    assert told(FR, column, .Written) == "vendredi 4~décembre~: 1~h~15, sur 3 jeux"
+}
+
+test "days are told apart by a semicolon and unmeasured ones are not told" {
+    assert seen(FR.list_semicolon(["lundi : 1 h, sur Astérie", "mardi : 20 min"])) == "lundi : 1 h, sur Astérie~; mardi : 20 min"
+    assert EN.list_semicolon(["Monday: 1 h", "Tuesday: 20 min"]) == "Monday: 1 h; Tuesday: 20 min"
+    let described = seen(FR.chart_description(chart(.Day, [.Some(minutes(60)), .None, .Some(minutes(20))])))
+    assert described == "Temps de jeu par jour. vendredi 4~décembre~: 1~heure~; vendredi 4~décembre~: 20~minutes"
+}
+
+test "the arrows move between measured columns" {
+    let chart = chart(.Day, [.Some(1), .None, .Some(2), .None])
+    assert chart.neighbour(.Forward) == .None
+    chart.columns[0].selected = true
+    assert chart.neighbour(.Back) == .None
+    assert chart.neighbour(.Forward) == .Some(2)
+    chart.columns[0].selected = false
+    chart.columns[2].selected = true
+    assert chart.neighbour(.Back) == .Some(0)
+    assert chart.neighbour(.Forward) == .None
+}
+
+fn total(id: i64, name: str, active_ms: i64) -> tdj.GameTotal { .{ game: .{ id }, name: name.clone(), active_ms } }
+
+fn time(id: i64, active_ms: i64) -> GameTime { .{ game: .{ id }, active_ms } }
+
+fn names(parts: [BarPart]) -> Vec<str> { [part.name.clone() for part in parts] }
+
+test "a day is split by the listed games and folds the others in grey" {
+    let week: Vec<tdj.GameTotal> = [total(1, "Astérie", 900), total(2, "Rouille & Braise", 500), total(3, "Orbite basse", 90), total(4, "Donjon", 60)]
+    let tints: Map<tdj.GameId, [u8; 3]> = Map.new()
+    tints.insert(.{ id: 1 }, [1, 2, 3])
+    tints.insert(.{ id: 2 }, [4, 5, 6])
+    // Du plus joué de la semaine en bas, pas du plus joué du jour.
+    let parts = FR.split_by_game([time(2, 60), time(1, 30), time(3, 20), time(4, 10)], week, 2, tints)
+    assert parts == [
+        BarPart { fill: .Game { rgb: [1, 2, 3] }, name: "Astérie", active_ms: 30 },
+        BarPart { fill: .Game { rgb: [4, 5, 6] }, name: "Rouille & Braise", active_ms: 60 },
+        BarPart { fill: .Others, name: FR.chart_others(2), active_ms: 30 },
+    ]
+    // Un jeu replié seul garde son nom, et un jeu à zéro ne compte pas.
+    assert names(FR.split_by_game([time(1, 30), time(3, 20), time(4, 0)], week, 2, tints)) == ["Astérie", "Orbite basse"]
+    // Sans jeu de la liste, ce ne sont pas d'« autres » jeux.
+    assert names(FR.split_by_game([time(3, 20), time(4, 10)], week, 2, tints)) == [FR.games_count(2)]
+    assert FR.split_by_game([], week, 2, tints).is_empty()
+}
+
+test "the pieces fill their bar to the pixel" {
+    let pieces = FR.bar_pieces([part("a", 166), part("b", 85), part("c", 29)], 140)
+    // Avec deux écarts de 2 px, 140 px.
+    assert [piece.height for piece in pieces] == [78, 42, 16]
+}
+
+test "a short bar keeps its first games and folds the others" {
+    let parts = [part("a", 10), part("b", 4), part("c", 1)]
+    // Trois morceaux de 3 px et leurs écarts : 13 px.
+    assert FR.bar_pieces(parts, 13).len() == 3
+    let two = FR.bar_pieces(parts, 9)
+    assert two.len() == 2
+    assert two[0].tip is .Some(_)
+    assert two[1].tip is .None
+    assert two[0].height + PART_GAP + two[1].height == 9
+    assert FR.bar_pieces(parts, 3) == [BarPiece { fill: .Others, tip: .None, height: 3 }]
+}

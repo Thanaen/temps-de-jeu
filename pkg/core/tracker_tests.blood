@@ -1,0 +1,697 @@
+/// Scénarios du moteur de suivi : un par règle de la spec. Chacun programme le `World`, le
+/// sonde au rythme que le `Tracker` demande, et lit les sessions qui en sortent.
+namespace tdj
+
+/// Un instant du scénario, en secondes depuis son début.
+priv fn t0_plus(s: i64) -> Timestamp { .{ ms: WORLD_START.ms + s * 1000 } }
+
+/// Une session telle que l'agent l'écrirait en base.
+priv struct Recorded {
+    key: str
+    started_at: Timestamp
+    utc_offset_min: i64
+    precision: Precision
+    last: Option<Measure> = .None
+    closed: bool = false
+    checkpoints: i64 = 0
+}
+
+priv fn Recorded.measure(r: Recorded) -> Measure {
+    r.last ?? .{ ended_at: r.started_at, active_ms: -1, launched_ms: -1, precision: r.precision }
+}
+
+priv fn Recorded.launched_s(r: Recorded) -> i64 { r.measure().launched_ms / 1000 }
+
+/// Le temps actif vaut `s` secondes, à un sondage près.
+priv fn Recorded.active_near(r: Recorded, s: i64) -> bool {
+    let gap = r.measure().active_ms - s * 1000
+    -POLL_ACTIVE_MS <= gap && gap <= POLL_ACTIVE_MS
+}
+
+priv fn Recorded.day(r: Recorded) -> str {
+    WallTime.at(r.started_at, r.utc_offset_min).day().to_text()
+}
+
+/// Ce dont les sondages d'un scénario ont besoin.
+priv layer Scenario = { World.Test }
+
+priv struct Run {
+    tracker: Tracker = Tracker.new()
+    elapsed_ms: i64 = 0
+    events: Vec<TrackerEvent> = []
+    /// Instants des sondages.
+    polls: Vec<i64> = []
+}
+
+priv fn file_stem(info: ProcessInfo) -> Option<str> { .Some(ExePath.parse(info.exe_path).stem().to_owned()) }
+
+priv fn on(s: i64, move event: WorldEvent) needs { World } { World.at(s * 1000, event) }
+
+/// Une action toutes les `every` secondes, de `from` à `to` inclus.
+priv fn inputs(from: i64, to: i64, every: i64) needs { World } {
+    let s = from
+    while s <= to {
+        on(s, .Input)
+        s += every
+    }
+}
+
+/// Lance l'exécutable `name` sous `pid` à `s` secondes.
+priv fn launch(s: i64, pid: u32, name: str) needs { World } {
+    on(s, .Start(process(pid, "C:/Jeux/$name.exe")))
+}
+
+/// Lance Hades sous le pid 7, au premier plan dès le départ.
+priv fn launch_in_front() needs { World } {
+    launch(0, 7, "Hades")
+    on(0, .Front(.Process(7)))
+}
+
+priv fn Run.poll(mut run: Run) needs { Scenario } {
+    run.polls.push(run.elapsed_ms)
+    let polled = run.tracker.poll(file_stem)
+    run.events.append_move(move polled.events)
+}
+
+/// Sonde à l'instant courant puis à chaque intervalle demandé, jusqu'à `end` secondes.
+priv fn Run.until(mut run: Run, end: i64) needs { Scenario } {
+    if run.polls.is_empty() {
+        World.advance(0)
+        run.poll()
+    }
+    while run.elapsed_ms + run.tracker.poll_interval_ms() <= end * 1000 {
+        run.unpolled(run.tracker.poll_interval_ms())
+    }
+}
+
+/// Le temps passe sans aucun sondage, puis l'agent sonde.
+priv fn Run.unpolled(mut run: Run, ms: i64) needs { Scenario } {
+    World.advance(ms)
+    run.elapsed_ms += ms
+    run.poll()
+}
+
+priv fn Run.sessions(run: Run) -> Vec<Recorded> fails { std.NotFound } {
+    let sessions: Vec<Recorded> = []
+    for event in run.events {
+        match event {
+            .Opened { key, started_at, utc_offset_min, precision } =>
+                sessions.push(.{ key: key.clone(), started_at, utc_offset_min, precision })
+            .Checkpoint { key, measure } => {
+                let i = open_session(sessions, key)?
+                sessions[i].last = .Some(measure)
+                sessions[i].precision = measure.precision
+                sessions[i].checkpoints += 1
+            }
+            .Closed { key, measure } => {
+                let i = open_session(sessions, key)?
+                sessions[i].last = .Some(measure)
+                sessions[i].precision = measure.precision
+                sessions[i].closed = true
+            }
+        }
+    }
+    sessions
+}
+
+priv fn open_session(sessions: [Recorded], key: str) -> u64 fails { std.NotFound } {
+    let .Some(i) = sessions.find_index({ s => s.key == key && !s.closed }) else { fail std.NotFound {} }
+    i
+}
+
+/// La seule session de `key`.
+priv fn Run.only(run: Run, key: str) -> Recorded fails { std.NotFound } {
+    let found = [move s for s in move run.sessions()? if s.key == key]
+    if found.len() != 1 { fail std.NotFound {} }
+    found.pop() ?? fail std.NotFound {}
+}
+
+test "session opens at process creation and closes within 30 seconds (FR-005)" {
+    provide { World.Test } {
+        launch(3, 7, "Hades")
+        on(3, .Front(.Process(7)))
+        inputs(3, 600, 20)
+        on(603, .Stop(7))
+        let run = Run {}
+        run.until(700)
+
+        let session = run.only("Hades")?
+        assert session.closed
+        assert session.started_at == t0_plus(3)
+        let ended = session.measure().ended_at
+        assert ended >= t0_plus(603) && ended <= t0_plus(633)
+        assert session.measure().launched_ms == ended.ms - session.started_at.ms
+    }
+}
+
+test "game running before the agent starts at the first poll (FR-005)" {
+    provide { World.Test } {
+        on(0, .Start(.{ started_at: .Some(t0_plus(-3600)), ..process(7, "C:/Jeux/Hades.exe") }))
+        let run = Run {}
+        run.until(30)
+
+        let session = run.only("Hades")?
+        assert session.started_at == WORLD_START
+        assert !session.closed
+    }
+}
+
+test "session under one minute is kept (FR-006)" {
+    provide { World.Test } {
+        launch_in_front()
+        inputs(0, 40, 5)
+        on(40, .Stop(7))
+        let run = Run {}
+        run.until(120)
+
+        let session = run.only("Hades")?
+        assert session.closed
+        assert session.launched_s() == 40
+        assert session.active_near(40)
+    }
+}
+
+test "inactivity over five minutes stops active time at last action (FR-050)" {
+    provide { World.Test } {
+        launch_in_front()
+        inputs(0, 120, 60)
+        // Vingt minutes sans toucher à rien, puis on reprend.
+        inputs(1200, 1440, 60)
+        on(1500, .Stop(7))
+        let run = Run {}
+        run.until(1600)
+
+        let session = run.only("Hades")?
+        assert session.launched_s() == 1500
+        // 0 → 2 min, puis 20 min → 25 min : fermé une minute après la dernière action, le
+        // joueur jouait jusqu'à la fermeture.
+        assert session.active_near(120 + 300)
+    }
+}
+
+test "a trembling last action is not a new action (FR-050)" {
+    provide { World.Test } {
+        on(0, .JitteryInput)
+        launch_in_front()
+        on(0, .Input)
+        on(1200, .Stop(7))
+        let run = Run {}
+        run.until(1300)
+        assert run.only("Hades")?.active_near(0)
+    }
+}
+
+test "pause under five minutes stays active (FR-050)" {
+    provide { World.Test } {
+        launch_in_front()
+        inputs(0, 480, 240)
+        on(600, .Stop(7))
+        let run = Run {}
+        run.until(700)
+        assert run.only("Hades")?.active_near(600)
+    }
+}
+
+test "game closed long after last action ends active time there (FR-050)" {
+    provide { World.Test } {
+        launch_in_front()
+        inputs(0, 300, 30)
+        on(1200, .Stop(7))
+        let run = Run {}
+        run.until(1300)
+
+        let session = run.only("Hades")?
+        assert session.launched_s() == 1200
+        assert session.active_near(300)
+    }
+}
+
+test "gamepads are heard only during a session (FR-051)" {
+    provide { World.Test } {
+        let run = Run {}
+        run.until(30)
+        assert !World.gamepads_enabled()
+
+        launch(30, 7, "Celeste")
+        on(30, .Front(.Process(7)))
+        inputs(30, 330, 10)
+        run.until(200)
+        assert World.gamepads_enabled()
+
+        on(330, .Stop(7))
+        run.until(400)
+        assert !World.gamepads_enabled()
+        assert run.only("Celeste")?.active_near(300)
+    }
+}
+
+test "only the foreground game accrues active time (FR-052)" {
+    provide { World.Test } {
+        launch(0, 1, "Hades")
+        launch(0, 2, "Balatro")
+        on(0, .Front(.Process(1)))
+        on(600, .Front(.Process(2)))
+        // Dix minutes sur le bureau : aucun des deux n'est au premier plan.
+        on(900, .Front(.Other))
+        on(1500, .Front(.Process(2)))
+        inputs(0, 1800, 30)
+        on(1800, .Stop(1))
+        on(1800, .Stop(2))
+        let run = Run {}
+        run.until(1900)
+
+        let hades = run.only("Hades")?
+        let balatro = run.only("Balatro")?
+        assert hades.launched_s() == 1800
+        assert balatro.launched_s() == 1800
+        assert hades.active_near(600)
+        assert balatro.active_near(300 + 300)
+        assert hades.measure().active_ms + balatro.measure().active_ms <= 1_800_000
+    }
+}
+
+test "announced sleep closes and wake reopens (FR-053)" {
+    provide { World.Test } {
+        launch_in_front()
+        inputs(0, 600, 30)
+        on(602, .Power(.Suspending))
+        // Une heure de veille : l'heure murale saute, pas l'horloge monotone.
+        on(602, .WallJump { ms: 3_600_000 })
+        on(602, .Power(.Resumed))
+        inputs(610, 900, 30)
+        let run = Run {}
+        run.until(900)
+        assert split_by_sleep(run.sessions()?)
+    }
+}
+
+test "wall clock jump alone is detected as sleep (FR-053)" {
+    provide { World.Test } {
+        launch_in_front()
+        inputs(0, 600, 30)
+        on(602, .WallJump { ms: 3_600_000 })
+        inputs(610, 900, 30)
+        let run = Run {}
+        run.until(900)
+        assert split_by_sleep(run.sessions()?)
+    }
+}
+
+/// Une session close au sondage de 600 s, une autre ouverte au réveil, une heure après.
+priv fn split_by_sleep(sessions: [Recorded]) -> bool {
+    sessions.len() == 2
+        && sessions[0].closed
+        && sessions[0].measure().ended_at == t0_plus(600)
+        && sessions[0].launched_s() == 600
+        && sessions[0].active_near(600)
+        && !sessions[1].closed
+        && sessions[1].started_at == t0_plus(605 + 3600)
+        && sessions[1].launched_s() <= 300
+}
+
+test "missed polls are detected as sleep (FR-053)" {
+    provide { World.Test } {
+        launch_in_front()
+        inputs(0, 600, 30)
+        let run = Run {}
+        run.until(600)
+        run.unpolled(3_600_000)
+        run.until(4500)
+
+        let sessions = run.sessions()?
+        assert sessions.len() == 2
+        assert sessions[0].measure().ended_at == t0_plus(600)
+        assert sessions[0].launched_s() == 600
+        assert sessions[1].started_at == t0_plus(4200)
+    }
+}
+
+test "session across midnight belongs to its start day (FR-054)" {
+    provide { World.Test } {
+        // Samedi 6 décembre 2025, 23:30 à Paris (UTC+1).
+        World.apply(.UtcOffset { minutes: 60 })
+        World.apply(.WallJump { ms: (10 * 60 + 30) * 60_000 })
+        launch_in_front()
+        inputs(0, 3600, 60)
+        on(3600, .Stop(7))
+        let run = Run {}
+        run.until(3700)
+
+        let session = run.only("Hades")?
+        assert session.day() == "2025-12-06"
+        assert session.utc_offset_min == 60
+        assert session.launched_s() == 3600
+        assert WallTime.at(session.measure().ended_at, 60).day().to_text() == "2025-12-07"
+    }
+}
+
+test "daylight saving change keeps real durations (FR-054)" {
+    provide { World.Test } {
+        // L'heure d'été arrive une demi-heure après le début.
+        World.apply(.UtcOffset { minutes: 60 })
+        on(1800, .UtcOffset { minutes: 120 })
+        launch_in_front()
+        inputs(0, 3600, 60)
+        on(3600, .Stop(7))
+        launch(3700, 8, "Balatro")
+        let run = Run {}
+        run.until(3800)
+
+        let before = run.only("Hades")?
+        assert before.utc_offset_min == 60
+        assert before.launched_s() == 3600
+        assert before.active_near(3600)
+        assert run.only("Balatro")?.utc_offset_min == 120
+    }
+}
+
+test "unknown foreground counts and degrades (FR-056)" {
+    provide { World.Test } {
+        launch(0, 7, "Hades")
+        on(0, .Front(.Unknown))
+        inputs(0, 600, 30)
+        on(600, .Stop(7))
+        let run = Run {}
+        run.until(700)
+
+        let session = run.only("Hades")?
+        assert session.precision == .Degraded
+        assert session.active_near(600)
+    }
+}
+
+test "a native wayland window only degrades native wayland games" {
+    provide { World.Test } {
+        launch(0, 1, "Hades")
+        launch(0, 2, "Balatro")
+        on(0, .Front(.Process(1)))
+        on(300, .Front(.NativeWayland { xwayland_clients: [1] }))
+        inputs(0, 600, 30)
+        on(600, .Stop(1))
+        on(600, .Stop(2))
+        let run = Run {}
+        run.until(700)
+
+        let xwayland = run.only("Hades")?
+        assert xwayland.precision == .Full
+        assert xwayland.active_near(300)
+        let native = run.only("Balatro")?
+        assert native.precision == .Degraded
+        assert native.active_near(300)
+    }
+}
+
+test "an xwayland game is not degraded before its window opens" {
+    provide { World.Test } {
+        // Mutter ne publie la fenêtre active qu'au premier focus X : jusque-là, aucun
+        // client n'est sûr d'être derrière.
+        on(0, .Front(.NativeWayland { xwayland_clients: [] }))
+        launch(0, 7, "Hades")
+        on(20, .Front(.Process(7)))
+        inputs(0, 600, 30)
+        on(600, .Stop(7))
+        let run = Run {}
+        run.until(700)
+
+        let session = run.only("Hades")?
+        assert session.precision == .Full
+        assert session.active_near(600)
+    }
+}
+
+test "a lost foreground degrades even after the game was seen (FR-056)" {
+    provide { World.Test } {
+        launch_in_front()
+        on(60, .Front(.Unknown))
+        inputs(0, 600, 30)
+        on(600, .Stop(7))
+        let run = Run {}
+        run.until(700)
+
+        let session = run.only("Hades")?
+        assert session.precision == .Degraded
+        assert session.active_near(600)
+    }
+}
+
+test "unavailable input counts foreground and degrades (FR-056)" {
+    provide { World.Test } {
+        launch_in_front()
+        on(0, .InputUnavailable)
+        on(300, .Front(.Other))
+        on(600, .Stop(7))
+        let run = Run {}
+        run.until(700)
+
+        let session = run.only("Hades")?
+        assert session.precision == .Degraded
+        assert session.launched_s() == 600
+        assert session.active_near(300)
+    }
+}
+
+test "a session stays degraded once input is readable again (FR-056)" {
+    provide { World.Test } {
+        launch_in_front()
+        on(0, .InputUnavailable)
+        inputs(60, 300, 30)
+        on(300, .Stop(7))
+        let run = Run {}
+        run.until(400)
+        assert run.only("Hades")?.precision == .Degraded
+    }
+}
+
+test "the seconds before the first poll of a game count as the rest" {
+    provide { World.Test } {
+        launch(3, 7, "Hades")
+        on(3, .Front(.Process(7)))
+        on(3, .InputUnavailable)
+        on(60, .Stop(7))
+        let run = Run {}
+        run.until(120)
+        let measure = run.only("Hades")?.measure()
+        assert measure.launched_ms == 57_000
+        // Le dernier intervalle, où le programme a disparu, n'est pas compté.
+        assert measure.active_ms == 52_000
+    }
+}
+
+test "full tracking keeps full precision" {
+    provide { World.Test } {
+        launch_in_front()
+        inputs(0, 300, 30)
+        on(300, .Stop(7))
+        let run = Run {}
+        run.until(400)
+        assert run.only("Hades")?.precision == .Full
+    }
+}
+
+test "poll interval adapts to open sessions" {
+    provide { World.Test } {
+        launch(60, 7, "Hades")
+        on(300, .Stop(7))
+        let run = Run {}
+        run.until(400)
+
+        for i in 1..run.polls.len() {
+            let from = run.polls[i - 1]
+            let expected = if from >= 60_000 && from < 300_000 { POLL_ACTIVE_MS } else { POLL_IDLE_MS }
+            assert run.polls[i] - from == expected
+        }
+    }
+}
+
+test "checkpoint every minute (FR-007)" {
+    provide { World.Test } {
+        launch_in_front()
+        inputs(0, 600, 30)
+        let run = Run {}
+        run.until(600)
+
+        let session = run.only("Hades")?
+        assert !session.closed
+        assert session.checkpoints == 600_000 / CHECKPOINT_EVERY_MS
+        assert session.measure().ended_at == t0_plus(600)
+        assert session.launched_s() == 600
+        let minutes = [measure.launched_ms / 60_000 for e in run.events if e is .Checkpoint { measure, .. }]
+        assert minutes == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    }
+}
+
+test "clock set back keeps the session going" {
+    provide { World.Test } {
+        launch_in_front()
+        on(302, .WallJump { ms: -3_600_000 })
+        inputs(0, 1200, 30)
+        on(1200, .Stop(7))
+        let run = Run {}
+        run.until(1300)
+
+        let session = run.only("Hades")?
+        assert session.launched_s() == 1200
+        assert session.active_near(1200)
+    }
+}
+
+test "clock set back without input still stops at last action" {
+    provide { World.Test } {
+        launch_in_front()
+        inputs(0, 300, 30)
+        on(302, .WallJump { ms: -3_600_000 })
+        on(1200, .Stop(7))
+        let run = Run {}
+        run.until(1300)
+
+        let session = run.only("Hades")?
+        assert session.launched_s() == 1200
+        assert session.active_near(300)
+    }
+}
+
+test "sleep announced before the machine sleeps opens no empty session (FR-053)" {
+    provide { World.Test } {
+        launch_in_front()
+        inputs(0, 600, 30)
+        on(602, .Power(.Suspending))
+        // Le sondage de 605 passe, puis la machine s'endort une heure.
+        on(607, .WallJump { ms: 3_600_000 })
+        on(607, .Power(.Resumed))
+        inputs(610, 900, 30)
+        let run = Run {}
+        run.until(900)
+
+        let sessions = run.sessions()?
+        assert sessions.len() == 2
+        assert sessions[0].measure().ended_at == t0_plus(605)
+        assert sessions[0].launched_s() == 605
+        assert sessions[0].active_near(605)
+        // Sans session ouverte, le sondage repasse à 10 s : 605, puis 615.
+        assert sessions[1].started_at == t0_plus(615 + 3600)
+        assert sessions[1].launched_s() > 0
+    }
+}
+
+test "input from before the agent started keeps its age (FR-050)" {
+    provide { World.Test } {
+        on(0, .Start(.{ started_at: .Some(t0_plus(-7200)), ..process(7, "C:/Jeux/Hades.exe") }))
+        on(0, .Front(.Process(7)))
+        // Dernière action une heure avant le démarrage de l'agent.
+        on(0, .WallJump { ms: 3_600_000 })
+        on(240, .Stop(7))
+        let run = Run {}
+        run.until(300)
+
+        let session = run.only("Hades")?
+        assert session.launched_s() == 240
+        assert session.measure().active_ms == 0
+    }
+}
+
+test "processes of one key are tracked together, from the oldest" {
+    provide { World.Test } {
+        on(12, .Start(process(1, "C:/Jeux/Hades.exe")))
+        on(17, .Start(process(2, "D:/Autre/Hades.exe")))
+        on(17, .Front(.Process(2)))
+        inputs(17, 300, 30)
+        on(100, .Stop(1))
+        on(300, .Stop(2))
+        let run = Run {}
+        run.until(400)
+
+        let session = run.only("Hades")?
+        assert session.started_at == t0_plus(12)
+        assert session.launched_s() == 288
+        assert session.active_near(288)
+    }
+}
+
+/// Une action au départ, puis un sondage toutes les 5 secondes jusqu'à `end` secondes.
+priv fn played(end: i64) -> Tracker needs { Scenario } {
+    launch_in_front()
+    on(0, .Input)
+    let run = Run {}
+    run.until(end)
+    run.tracker
+}
+
+test "measure of an open session is what the checkpoint writes" {
+    provide { World.Test } {
+        launch_in_front()
+        inputs(0, 60, 5)
+        let run = Run {}
+        assert run.tracker.measure("Hades", WORLD_START) is .None
+        run.until(60)
+        let written = run.only("Hades")?.measure()
+        assert written.launched_ms == 60_000
+        assert run.tracker.measure("Hades", written.ended_at) == .Some(written)
+        assert run.tracker.measure("Autre", written.ended_at) is .None
+    }
+}
+
+test "settled time leaves out the minutes that may still be dropped" {
+    provide { World.Test } {
+        let tracker = played(240)
+        let .Some(open) = tracker.measure("Hades", now()) else { fail std.NotFound {} }
+        assert open.active_ms == 240_000
+        assert tracker.settled_active_ms("Hades") == .Some(0)
+        assert tracker.settled_active_ms("Autre") is .None
+    }
+}
+
+test "close all ends every session on its real measure (FR-007)" {
+    provide { World.Test } {
+        let tracker = played(20)
+        let .Some(open) = tracker.measure("Hades", now()) else { fail std.NotFound {} }
+        assert open.active_ms == 20_000
+        assert tracker.close_all(now(), mono_ms()) == [.Closed { key: "Hades", measure: open }]
+        assert !tracker.is_tracking()
+        assert tracker.close_all(now(), mono_ms()).is_empty()
+    }
+}
+
+test "close all drops the pending time after a long pause" {
+    provide { World.Test } {
+        let tracker = played(400)
+        let closed = tracker.close_all(now(), mono_ms())
+        assert closed.len() == 1
+        assert closed[0] is .Closed { measure, .. } && measure.active_ms == 0 && measure.launched_ms == 400_000
+    }
+}
+
+test "close all counts the time since the last poll" {
+    provide { World.Test } {
+        let tracker = played(20)
+        World.advance(4_000)
+        let closed = tracker.close_all(now(), mono_ms())
+        assert closed.len() == 1
+        assert closed[0] is .Closed { measure, .. } && measure.launched_ms == 24_000
+            && measure.ended_at == t0_plus(24)
+    }
+}
+
+test "close all after a sleep ends at the last poll (FR-053)" {
+    provide { World.Test } {
+        let tracker = played(20)
+        let .Some(polled) = tracker.measure("Hades", now()) else { fail std.NotFound {} }
+        World.apply(.WallJump { ms: 3_600_000 })
+        assert tracker.close_all(now(), mono_ms()) == [.Closed { key: "Hades", measure: polled }]
+    }
+}
+
+test "a forgotten session restarts from zero while the game runs (FR-026)" {
+    provide { World.Test } {
+        launch_in_front()
+        let run = Run {}
+        run.until(30)
+        run.tracker.forget("Hades")
+        assert !run.tracker.is_tracking()
+        run.unpolled(POLL_ACTIVE_MS)
+        let .Some(fresh) = run.tracker.measure("Hades", now()) else { fail std.NotFound {} }
+        assert fresh.launched_ms == 0
+        run.tracker.forget_all()
+        assert !run.tracker.is_tracking()
+        assert !run.events.any({ e => e is .Closed { .. } })
+    }
+}

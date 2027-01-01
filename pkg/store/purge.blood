@@ -1,0 +1,73 @@
+/// Purge des effacements dont le délai d'annulation est passé (data-model.md « Opérations et
+/// leurs effets »), à l'échéance et au démarrage de l'agent, pour les échéances passées
+/// pendant qu'il était arrêté.
+namespace tdj.store
+
+/// Ce qu'une purge a retiré.
+@derive(Eq, Show)
+pub struct PurgeReport {
+    pub sessions: i64
+    pub games: i64
+    /// Identités des programmes supprimés : l'agent oublie ce qu'il en avait conclu.
+    pub deleted_identities: Vec<str>
+    /// Programmes écartés réduits à leur nom (FR-042).
+    pub programs_reduced: i64
+}
+
+/// Prochaine échéance en attente, s'il y en a une : l'agent purge alors sans attendre son
+/// prochain démarrage.
+pub fn next_purge_at() -> Option<tdj.Timestamp> needs { sql.Db } fails { sql.Error } {
+    // Sans `purge_after IS NOT NULL`, l'index partiel `session_purge` ne sert pas et toutes
+    // les sessions sont lues.
+    let at: Option<i64> = sql"""
+        SELECT MIN(at) FROM (
+            SELECT MIN(purge_after) AS at FROM session WHERE purge_after IS NOT NULL
+            UNION ALL SELECT MIN(purge_after) FROM program
+            UNION ALL SELECT MIN(purge_after) FROM game)
+    """.scalar_opt()?
+    if at is .Some(ms) { .Some(.{ ms }) } else { .None }
+}
+
+/// Applique toutes les échéances passées à `now` :
+///
+/// - une session échue est supprimée ;
+/// - un programme écarté échu, ou dont le jeu est supprimé, est réduit à son identité et son
+///   nom, et ses sessions sont supprimées ;
+/// - un autre programme échu, ou dont le jeu est supprimé, est supprimé avec ses sessions ;
+///   il sera de nouveau détecté s'il tourne ;
+/// - un jeu échu est supprimé avec ses sources, son temps antérieur, ses métadonnées et les
+///   sessions qui le prenaient pour origine ; un jeu fusionné dans celui-ci redevient
+///   indépendant ;
+/// - un jeu dont les programmes viennent tous d'être écartés (« Ce n'est pas un jeu »,
+///   FR-020) est supprimé de la même façon, sans échéance propre.
+pub fn purge_expired(now: tdj.Timestamp) -> PurgeReport needs { sql.Db } fails { sql.Error } {
+    let expired_games = sql"(SELECT id FROM game WHERE purge_after <= ${now.ms})"
+    let expired = sql"(purge_after <= ${now.ms} OR game_id IN ${expired_games})"
+    sql.tx_write { tx => provide { sql.InTx(tx.id()) } {
+        let sessions = sql"""
+            DELETE FROM session
+            WHERE purge_after <= ${now.ms}
+               OR origin_game_id IN ${expired_games}
+               OR program_id IN (SELECT id FROM program WHERE purge_after <= ${now.ms}
+                                    OR (state <> 'dismissed' AND game_id IN ${expired_games}))
+        """.exec()?
+        let emptied = sql.column<i64>(sql"""
+            SELECT DISTINCT game_id FROM program WHERE state = 'dismissed' AND game_id IS NOT NULL AND ${expired}
+        """)?
+        let programs_reduced = sql"""
+            UPDATE program SET game_id = NULL, purge_after = NULL WHERE state = 'dismissed' AND ${expired}
+        """.exec()?
+        let deleted_identities = sql.column<str>(sql"SELECT identity FROM program WHERE state <> 'dismissed' AND ${expired}")?
+        let _ = sql"DELETE FROM program WHERE state <> 'dismissed' AND ${expired}".exec()?
+        forget_unseen()?
+        let games = sql"DELETE FROM game WHERE purge_after <= ${now.ms}".exec()?
+        for game in emptied {
+            games += sql"""
+                DELETE FROM game WHERE id = $game
+                    AND NOT EXISTS (SELECT 1 FROM program WHERE game_id = $game)
+                    AND NOT EXISTS (SELECT 1 FROM session WHERE origin_game_id = $game)
+            """.exec()?
+        }
+        PurgeReport { sessions, games, deleted_identities, programs_reduced }
+    } }?
+}

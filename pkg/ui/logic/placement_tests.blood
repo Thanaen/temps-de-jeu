@@ -1,0 +1,42 @@
+namespace tdj.ui.logic
+
+/// 1920 × 1080 moins une barre des tâches de 48 px en bas.
+const SCREEN: tdj.platform.Rect = .{ x: 0.0, y: 0.0, width: 1920.0, height: 1032.0 }
+const HEIGHT: f64 = 222.0
+
+fn icon(x: f64, y: f64) -> tdj.platform.Rect { .{ x, y, width: 24.0, height: 24.0 } }
+
+test "a taskbar at the bottom puts the popover above the icon" {
+    assert Placement.near(icon(1500.0, 1044.0), HEIGHT, SCREEN) == .{ x: 1356.0, y: 802.0, is_above: true }
+}
+
+test "a menu bar at the top puts the popover under the icon" {
+    let visible: tdj.platform.Rect = .{ x: 0.0, y: 25.0, width: 1440.0, height: 875.0 }
+    assert Placement.near(icon(1200.0, 0.0), HEIGHT, visible) == .{ x: 1056.0, y: 33.0, is_above: false }
+}
+
+test "an icon in the corner keeps the popover on screen" {
+    assert Placement.near(icon(1900.0, 1044.0), HEIGHT, SCREEN).x == 1600.0
+}
+
+test "a second screen on the left has negative coordinates" {
+    let visible: tdj.platform.Rect = .{ x: -1280.0, y: 0.0, width: 1280.0, height: 984.0 }
+    assert Placement.near(icon(-100.0, 990.0), HEIGHT, visible) == .{ x: -320.0, y: 754.0, is_above: true }
+}
+
+test "a screen smaller than the popover shows its top left" {
+    let tiny: tdj.platform.Rect = .{ x: 0.0, y: 0.0, width: 200.0, height: 100.0 }
+    let at = Placement.near(icon(100.0, 90.0), HEIGHT, tiny)
+    assert at.x == 8.0
+    assert at.y == 8.0
+}
+
+test "without an icon the popover goes to the tray corner" {
+    assert Placement.near(tray_corner(SCREEN, .MacOs), HEIGHT, SCREEN) == .{ x: 1600.0, y: 8.0, is_above: false }
+    assert Placement.near(tray_corner(SCREEN, .Windows), HEIGHT, SCREEN) == .{ x: 1600.0, y: 802.0, is_above: true }
+}
+
+test "the side follows the icon, not the screen edge" {
+    assert Placement.near(icon(1500.0, 1044.0), HEIGHT, SCREEN).is_above
+    assert !Placement.near(icon(1500.0, 0.0), HEIGHT, SCREEN).is_above
+}

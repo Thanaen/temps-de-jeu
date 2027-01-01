@@ -1,0 +1,380 @@
+/// Moteur de l'agent : un sondage après l'autre, des processus du système aux sessions en
+/// base et à l'état en direct de l'interface.
+///
+/// `Agent` ne connaît ni le socket ni les fils : `tick` fait un sondage, `live` décrit
+/// l'état, `stop` clôt les sessions. La boucle qui les appelle est dans `running.blood`.
+namespace tdj.agent
+
+/// Clé de `app_state` posée quand l'agent a inscrit le démarrage automatique. Une fois
+/// posée, il ne l'inscrit plus que s'il l'est encore : désactivé ou supprimé depuis l'OS, il
+/// le reste (FR-016).
+const AUTOSTART_KEY: str = "autostart_registered_at"
+
+/// Le système que l'agent observe.
+bundle Machine = { std.sys.Clock, tdj.Processes, tdj.Foreground, tdj.Activity, tdj.Power, tdj.Autostart }
+
+/// Ce qu'un sondage a fait.
+@derive(Copy, Eq, Show)
+struct Tick {
+    /// Une écriture a touché la base : l'interface relit ce qu'elle affiche.
+    wrote: bool
+    /// Délai jusqu'au prochain sondage.
+    next_ms: i64
+}
+
+/// Début d'une session. Gardé tant que la base n'a pas pu l'écrire, et rejoué avant
+/// l'événement suivant de ce programme, pour que la session ne soit pas perdue.
+@derive(Copy)
+struct Start {
+    started_at: tdj.Timestamp
+    utc_offset_min: i64
+    precision: tdj.Precision
+}
+
+fn Start.day(s: Start) -> tdj.Day { tdj.WallTime.at(s.started_at, s.utc_offset_min).day() }
+
+/// Une session ouverte en base, et ce que l'agent en sait.
+struct OpenSession {
+    id: tdj.SessionId
+    /// `None` pour un programme non reconnu : hors des totaux et de l'accueil.
+    game: Option<tdj.GameId>
+    start: Start
+    /// Temps actif du dernier point de contrôle écrit.
+    written_active_ms: i64 = 0
+    /// Part de `written_active_ms` que le total du jour lu en base compte déjà.
+    counted_active_ms: i64 = 0
+    /// Processus de la session au dernier sondage : ceux de tous les programmes du jeu qui
+    /// tournent.
+    pids: Vec<u32> = []
+}
+
+@derive(Copy)
+struct DayTotal { day: tdj.Day, active_ms: i64 }
+
+/// Le processus au premier plan en plein écran, et depuis quand (R8, règle 6).
+@derive(Copy)
+struct Fullscreen { pid: u32, since_ms: i64 }
+
+struct Agent {
+    tracker: tdj.Tracker = tdj.Tracker.new()
+    recognizer: Recognizer
+    open: Map<str, OpenSession> = Map.new()
+    unopened: Map<str, Start> = Map.new()
+    /// Clé de suivi de chaque jeu qui tourne, par jeu pour les stats : l'identité du premier
+    /// de ses programmes vu. Ses autres programmes la prennent aussi, ceux des jeux fusionnés
+    /// dans le sien compris, pour qu'un jeu n'ait qu'une session quand plusieurs de ses
+    /// exécutables tournent (FR-003, FR-025).
+    leads: Map<tdj.GameId, str> = Map.new()
+    fullscreen: Option<Fullscreen> = .None
+    foreground: tdj.Front = .Other
+    degraded: bool = false
+    /// Jeux en cours, par jeu d'origine : leur nom affiché et leur jeu pour les stats, ou
+    /// `None` s'ils n'existent plus ou attendent leur suppression (FR-026). Un jeu absent n'a
+    /// pas encore été lu.
+    names: Map<tdj.GameId, Option<tdj.store.ShownGame>> = Map.new()
+    /// Jeu pour les stats de chaque jeu d'origine déjà lu, qui regroupe les programmes en
+    /// cours sous une seule session (FR-003, FR-025). Il ignore le délai d'annulation d'une
+    /// suppression, et une lecture ratée garde la dernière valeur lue.
+    grouping: Map<tdj.GameId, tdj.GameId> = Map.new()
+    /// Temps actif écrit du jour, sessions ouvertes comprises.
+    today: Option<DayTotal> = .None
+    /// Ce que `refresh` lit est à relire : une écriture l'a changé, ou une lecture a échoué.
+    /// Jusque-là, la dernière valeur lue sert.
+    reread: bool = false
+    unrecognized: u32
+    undos: Undos
+    /// Prochaine échéance de purge que la base retient.
+    next_purge: Option<tdj.Timestamp>
+    /// Une correction appliquée depuis le dernier sondage : le suivant dit aux écrans de
+    /// relire la base.
+    corrected: bool = false
+}
+
+/// Clôt les sessions restées ouvertes par un arrêt brutal, purge les échéances passées
+/// (FR-007), oublie les non reconnus désormais exclus et fusionne les sessions d'un jeu qui
+/// se chevauchent ou se suivent de près (#110), puis inscrit le démarrage automatique au
+/// premier lancement (FR-001). Au premier lancement aussi, importe le temps déjà connu des
+/// launchers (FR-032). Ce qui échoue sans empêcher le suivi sera retenté au prochain
+/// démarrage.
+fn Agent.start() -> Agent needs { Machine, sql.Db, tdj.launchers.Catalogs, Journal } fails { sql.Error } {
+    let _ = tdj.store.on_agent_start(tdj.now())?
+    let lists = tdj.Lists.embedded()
+    let _ = or_report("programmes exclus", try tdj.store.forget_excluded({ id => lists.excludes(tdj.ExePath.parse(id)) }))
+    let _ = or_report("fusion des sessions", try tdj.store.coalesce_sessions())
+    let _ = or_report("démarrage automatique", try ensure_autostart())
+    let _ = or_report("temps des launchers", try import_prior_time_once())
+    .{
+        recognizer: Recognizer.new()
+        unrecognized: tdj.store.unrecognized_pending()?
+        undos: Undos.new(tdj.now())
+        next_purge: tdj.store.next_purge_at()?
+    }
+}
+
+/// La valeur, ou `None` après avoir dit l'échec.
+fn or_report<T>(what: str, move result: Result<T, sql.Error>) -> Option<T> needs { Journal } {
+    match move result {
+        .Ok(value) => .Some(value)
+        .Err(e) => { Journal.report("$what : $e"); .None }
+    }
+}
+
+/// Inscrit le démarrage automatique au premier lancement, puis le réécrit à chaque lancement
+/// tant qu'il est actif : l'entrée suit l'app déplacée. Un démarrage désactivé, ou supprimé
+/// après le premier lancement, n'est jamais refait (FR-016). La trace du premier lancement
+/// n'est posée qu'une fois l'entrée active : un OS qui ne la prend pas sera réessayé (FR-001).
+fn ensure_autostart() needs { std.sys.Clock, tdj.Autostart, sql.Db, Journal } fails { sql.Error } {
+    let first = (tdj.store.app_state(AUTOSTART_KEY)? ?? "").is_empty()
+    if !first && tdj.Autostart.state() != .Enabled { return }
+    tdj.Autostart.register() catch { e => { Journal.report("démarrage automatique : $e"); return } }
+    if first && tdj.Autostart.state() == .Enabled { tdj.store.set_app_state(AUTOSTART_KEY, "${tdj.now().ms}")? }
+}
+
+/// Un sondage : observe le système, fait avancer le suivi et écrit les sessions. Une erreur
+/// d'écriture est dite et n'arrête rien.
+fn Agent.tick(mut a: Agent) -> Tick needs { Machine, sql.Db, tdj.launchers.Catalogs, std.sys.Fs, Journal } {
+    let before = changes()
+    a.purge_due()
+    a.recognizer.refresh_if_due()
+    let tracker = std.mem.replace(mut a.tracker, tdj.Tracker.new())
+    let poll = tracker.poll { process => a.key_of(process) }
+    a.tracker = move tracker
+    let tdj.Poll { observation, events } = move poll
+    // Un jeu qui ne tourne plus rend sa clé : au prochain lancement, la session prend le
+    // programme vu en premier cette fois-là.
+    a.leads.retain { _, key => observation.running.contains(key) }
+    a.watch(observation)
+    for event in events { a.write(event) }
+    for key in a.open.keys() {
+        let pids: Vec<u32> = if observation.running.get_view(key) is .Some(running) { running.pids.clone() } else { [] }
+        // Un non reconnu que les catalogues connaissent désormais.
+        let recognized: Option<tdj.GameId> = if a.recognizer.tracked(key) is .Some(t) { t.game } else { .None }
+        let _ = a.open.modify(key) { mut open =>
+            open.pids = pids.clone()
+            if open.game is .None { open.game = recognized }
+        }
+    }
+    let wrote = changes() != before || std.mem.replace(mut a.corrected, false)
+    a.refresh(wrote, observation.wall)
+    // Le sondage suivant ne laisse pas passer l'échéance d'une purge.
+    let interval = a.tracker.poll_interval_ms()
+    let next_ms = if a.next_purge is .Some(at) { std.num.clamp(at.ms - observation.wall.ms, 0, interval) } else { interval }
+    .{ wrote, next_ms }
+}
+
+fn changes() -> i64 needs { sql.Db, Journal } { or_report("base", try tdj.store.total_changes()) ?? -1 }
+
+/// La clé de suivi d'un processus : celle du jeu qu'il fait tourner, sinon son identité.
+fn Agent.key_of(mut a: Agent, process: tdj.ProcessInfo) -> Option<str> needs { sql.Db, tdj.launchers.Catalogs, std.sys.Fs, std.sys.Clock, Journal } {
+    let fullscreen_ms = if a.fullscreen is .Some(f) && f.pid == process.pid { tdj.mono_ms() - f.since_ms } else { 0 }
+    let identity = a.recognizer.identify(process, fullscreen_ms)?
+    let .Some(game) = a.stats_game(identity) else { return .Some(identity) }
+    // La clé du jeu ne sert que tant que son programme compte encore pour ce jeu : une
+    // fusion, une séparation ou une correction a pu l'en sortir depuis.
+    if a.leads.get_cloned(game) is .Some(lead) && a.stats_game(lead) == .Some(game) { return .Some(lead) }
+    a.leads.insert(game, identity.clone())
+    .Some(identity)
+}
+
+/// Jeu pour les stats du programme suivi `key` : la cible de la fusion de son jeu d'origine,
+/// s'il a été fusionné (FR-025), même pendant le délai d'annulation d'une suppression. Un jeu
+/// jamais lu que la base ne peut pas lire reste sous son jeu d'origine. `None` pour un
+/// programme non reconnu ou qui n'est plus suivi.
+fn Agent.stats_game(mut a: Agent, key: str) -> Option<tdj.GameId> needs { sql.Db, Journal } {
+    let origin = a.recognizer.tracked(key)?.game?
+    if a.grouping.get_cloned(origin) is .Some(game) { return .Some(game) }
+    if or_report("regroupement", try tdj.store.stats_game(origin)) is .Some(.Some(game)) {
+        a.grouping.insert(origin, game)
+        return .Some(game)
+    }
+    .Some(origin)
+}
+
+/// Dernière observation : précision de la mesure, et plein écran au premier plan.
+fn Agent.watch(mut a: Agent, observation: tdj.Observation) needs { tdj.Foreground } {
+    a.foreground = observation.foreground.clone()
+    // Sous Wayland, seuls les programmes qui n'ont pas de fenêtre XWayland rendent la mesure
+    // moins fine (research.md R5).
+    a.degraded = a.foreground is .Unknown || observation.last_input is .Unavailable
+        || observation.running.values_view().any({ running => a.foreground.holds(running.pids) is .None })
+    let since = a.fullscreen
+    a.fullscreen = .None
+    if a.foreground is .Process(pid) && tdj.Foreground.is_fullscreen(pid) == .Some(true) {
+        a.fullscreen = if since is .Some(f) && f.pid == pid { since } else { .Some(.{ pid, since_ms: observation.mono_ms }) }
+    }
+}
+
+/// Écrit un événement du suivi. Une erreur d'écriture est dite, et l'événement perdu ; un
+/// début de session non écrit est rejoué avant l'événement suivant du programme.
+fn Agent.write(mut a: Agent, event: tdj.TrackerEvent) needs { sql.Db, Journal } {
+    match event {
+        .Opened { key, started_at, utc_offset_min, precision } => a.open_row(key, .{ started_at, utc_offset_min, precision })
+        .Checkpoint { key, measure } => {
+            a.retry_open(key)
+            let .Some(open) = a.open.get_view(key) else { return }
+            let id = open.id
+            if save(id, measure, .Checkpoint) {
+                let _ = a.open.modify(key) { mut open => open.written_active_ms = measure.active_ms }
+            }
+        }
+        .Closed { key, measure } => {
+            a.retry_open(key)
+            let _ = a.unopened.remove(key)
+            let .Some(open) = a.open.remove(key) else { return }
+            let closed = save(open.id, measure, .Close)
+            // Une relance à moins de 2 minutes rejoint la session d'avant (#110) ; un échec
+            // sera rattrapé au prochain démarrage.
+            if closed && open.game is .Some(_) {
+                let _ = or_report("fusion des sessions", try tdj.store.coalesce_sessions_after(open.id))
+            }
+        }
+    }
+}
+
+@derive(Copy)
+enum Save { Checkpoint, Close }
+
+/// Vrai si la mesure est écrite.
+fn save(session: tdj.SessionId, m: tdj.Measure, how: Save) -> bool needs { sql.Db, Journal } {
+    let progress = tdj.store.SessionProgress { ended_at: m.ended_at, active_ms: m.active_ms, launched_ms: m.launched_ms, precision: m.precision }
+    try {
+        match how {
+            .Checkpoint => tdj.store.checkpoint_session(session, progress)?
+            .Close => tdj.store.close_session(session, progress)?
+        }
+        true
+    } catch {
+        tdj.store.SessionNotOpen { .. } => { Journal.report("la session ${session.id} n'est plus ouverte"); false }
+        e => { Journal.report("mesure d'une session : $e"); false }
+    }
+}
+
+/// Ouvre la ligne de la session ; en cas d'échec, le début est gardé.
+fn Agent.open_row(mut a: Agent, key: str, start: Start) needs { sql.Db, Journal } {
+    let .Some(tracked) = a.recognizer.tracked(key) else { return }
+    let id = tdj.store.open_session(.{
+        program: tracked.program
+        started_at: start.started_at
+        utc_offset_min: start.utc_offset_min
+        detection: tracked.detection
+        precision: start.precision
+    }) catch {
+        tdj.store.UnknownProgram { program } => { a.not_opened(key, start, "programme ${program.id} inconnu"); return }
+        e => { a.not_opened(key, start, "$e"); return }
+    }
+    a.open.insert(key.clone(), .{ id, game: tracked.game, start })
+}
+
+fn Agent.not_opened(mut a: Agent, key: str, start: Start, why: str) needs { Journal } {
+    Journal.report("ouverture d'une session : $why")
+    a.unopened.insert(key.clone(), start)
+}
+
+fn Agent.retry_open(mut a: Agent, key: str) needs { sql.Db, Journal } {
+    if a.unopened.remove(key) is .Some(start) { a.open_row(key, start) }
+}
+
+/// Remet à jour ce que `live` lit sans interroger la base : après une écriture, quand le jour
+/// local change, ou pour un jeu qui vient de s'ouvrir. Une lecture en échec garde la dernière
+/// valeur lue, et sera refaite au sondage suivant : une erreur passagère de la base ne retire
+/// pas le jeu en cours de l'accueil ni du total du jour.
+fn Agent.refresh(mut a: Agent, wrote: bool, now: tdj.Timestamp) needs { sql.Db, std.sys.Clock, Journal } {
+    let reread = std.mem.replace(mut a.reread, false) || wrote
+    if reread { a.unrecognized = a.read(try tdj.store.unrecognized_pending()) ?? a.unrecognized }
+    let day = day_of(now)
+    if reread || !(a.today is .Some(t) && t.day == day) {
+        if a.read(try tdj.store.day_active_ms(day)) is .Some(active_ms) {
+            a.today = .Some(.{ day, active_ms })
+            a.open.for_each_mut { _, mut open => open.counted_active_ms = open.written_active_ms }
+        }
+    }
+    let games = std.Set.new<tdj.GameId>()
+    for open in a.open.values_view() { if open.game is .Some(game) { let _ = games.insert(game) } }
+    if reread {
+        a.reread_grouping()
+        a.names.retain { game, _ => games.contains(game) }
+    }
+    for game in games.items_view() {
+        if reread || !a.names.contains(game) { a.read_name(game) }
+    }
+}
+
+fn day_of(at: tdj.Timestamp) -> tdj.Day needs { std.sys.Clock } { tdj.WallTime.at(at, tdj.utc_offset_min(at)).day() }
+
+/// La valeur lue, ou `None` après avoir dit l'erreur et demandé une relecture.
+fn Agent.read<T>(mut a: Agent, move result: Result<T, sql.Error>) -> Option<T> needs { Journal } {
+    let value = or_report("lecture de l'état", move result)
+    if value is .None { a.reread = true }
+    value
+}
+
+fn Agent.read_name(mut a: Agent, game: tdj.GameId) needs { sql.Db, Journal } {
+    if a.read(try tdj.store.shown_game(game)) is .Some(name) { a.names.insert(game, name) }
+}
+
+/// Relit le nom et le jeu pour les stats de chaque jeu déjà lu.
+fn Agent.reread_names(mut a: Agent) needs { sql.Db, Journal } {
+    for game in a.names.keys() { a.read_name(game) }
+    a.reread_grouping()
+}
+
+/// Relit le jeu pour les stats de chaque jeu d'origine déjà lu : un jeu qui n'existe plus est
+/// oublié, un échec garde la dernière valeur.
+fn Agent.reread_grouping(mut a: Agent) needs { sql.Db, Journal } {
+    for origin in a.grouping.keys() {
+        match a.read(try tdj.store.stats_game(origin)) {
+            .Some(.Some(game)) => a.grouping.insert(origin, game)
+            .Some(.None) => { let _ = a.grouping.remove(origin) }
+            .None => ()
+        }
+    }
+}
+
+/// État en direct pour l'interface (contracts/ipc.md). La boucle remplit la mise à jour :
+/// l'agent ne va pas sur Internet.
+fn Agent.live(a: Agent) -> tdj.Live needs { std.sys.Clock, tdj.Autostart } {
+    let now = tdj.now()
+    let today = day_of(now)
+    let today_active_ms = if a.today is .Some(t) && t.day == today { t.active_ms } else { 0 }
+    let current: Option<tdj.CurrentSession> = .None
+    let best = (false, -1i64)
+    for key in a.open.keys_view() {
+        let .Some(open) = a.open.get_view(key) else { continue }
+        let .Some(game) = a.shown(open) else { continue }
+        let .Some(measure) = a.tracker.measure(key, now) else { continue }
+        // Le temps que le total lu compte déjà n'y est pas ajouté une seconde fois :
+        // seulement ce qui a couru depuis.
+        if open.start.day() == today { today_active_ms += std.num.max(measure.active_ms - open.counted_active_ms, 0) }
+        // Le jeu en cours : celui qui a le premier plan, sinon celui qui a le plus de temps
+        // actif.
+        let rank = (a.foreground.holds(open.pids) == .Some(true), measure.active_ms)
+        if rank.0 == best.0 && rank.1 > best.1 || rank.0 && !best.0 {
+            best = rank
+            current = .Some(.{ game_id: game.id, name: game.name.clone(), session_started_at: open.start.started_at, active_ms: measure.active_ms })
+        }
+    }
+    .{
+        now, current, today_active_ms
+        unrecognized_pending: a.unrecognized
+        precision: if a.degraded { .Degraded } else { .Full }
+        autostart: tdj.Autostart.state()
+        update_available: .None
+    }
+}
+
+/// Un jeu a une session ouverte, ou que la base n'a pas encore pu ouvrir : une mise à jour
+/// l'interromprait.
+fn Agent.in_session(a: Agent) -> bool { !a.unopened.is_empty() || a.open.values_view().any({ open => open.game is .Some(_) }) }
+
+/// Le jeu de la session ouverte, s'il est affiché : ni un programme non reconnu, ni un jeu
+/// qui attend sa suppression (FR-026), ni un jeu dont le nom n'a encore jamais pu être lu. Lui
+/// seul compte dans l'état en direct.
+fn Agent.shown(a: Agent, open: OpenSession) -> Option<tdj.store.ShownGame> { a.names.get_cloned(open.game?)? }
+
+/// Quitter (FR-007) : chaque session se clôt sur sa vraie mesure, pas sur son dernier point
+/// de contrôle.
+fn Agent.stop(mut a: Agent) needs { std.sys.Clock, tdj.Activity, sql.Db, Journal } {
+    let events = a.tracker.close_all(tdj.now(), tdj.mono_ms())
+    tdj.Activity.set_gamepads_enabled(false)
+    for event in events { a.write(event) }
+}

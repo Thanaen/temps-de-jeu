@@ -1,0 +1,33 @@
+/// L'écart d'une période avec celle d'avant, qu'il nomme (FR-012).
+namespace tdj.ui.logic
+
+/// « 2 h 25 de plus que la semaine dernière à ce stade », « Autant qu'en octobre ».
+pub fn Texts.compare(t: Texts, gap: tdj.Gap, wording: Wording) -> str {
+    let before = t.period_before(gap.against)
+    match (t.lang, gap.compare) {
+        (.Fr, .Same) => "Autant $before"
+        (.En, .Same) => "Same as $before"
+        (.Fr, .More { ms }) => "${t.worded(ms, wording)}\u{a0}de plus $before"
+        (.En, .More { ms }) => "${t.worded(ms, wording)} more than $before"
+        (.Fr, .Less { ms }) => "${t.worded(ms, wording)}\u{a0}de moins $before"
+        (.En, .Less { ms }) => "${t.worded(ms, wording)} less than $before"
+    }
+}
+
+/// « que la semaine dernière à ce stade », « qu'en octobre » : la fin de la phrase.
+fn Texts.period_before(t: Texts, against: tdj.Baseline) -> str {
+    let (first, stage) = (against.period.first, against.is_stage())
+    let named = match (t.lang, against.period.kind) {
+        (.Fr, .Week) => if stage { "que la semaine dernière" } else { "que la semaine précédente" }
+        (.En, .Week) => if stage { "last week" } else { "the week before" }
+        (.Fr, .Month) => "qu’en ${t.month_name(first)}"
+        (.En, .Month) => "in ${t.month_name(first)}"
+        (.Fr, .Year) => "qu’en ${first.date().year}"
+        (.En, .Year) => "in ${first.date().year}"
+    }
+    if !stage { return named }
+    match t.lang {
+        .Fr => "$named à ce stade"
+        .En => "$named at this point"
+    }
+}

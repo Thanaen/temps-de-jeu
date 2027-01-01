@@ -1,0 +1,363 @@
+namespace tdj.agent
+
+test "current is the foreground game else the most played" {
+    provide { Fakes, tdj.store.Ready } {
+        let a = Agent.start()?
+        start_games()
+        a.play(120)
+        assert a.name() == "Hades"
+
+        tdj.World.apply(.Front(.Process(2)))
+        a.play(60)
+        let current = a.current()?
+        assert current.name == "Stardew Valley"
+        assert current.session_started_at == tdj.WORLD_START
+        assert current.active_ms >= 50_000 && current.active_ms <= 60_000
+
+        // Plus aucun jeu au premier plan : celui qu'on a le plus joué.
+        tdj.World.apply(.Front(.Other))
+        a.play(10)
+        assert a.name() == "Hades"
+    }
+}
+
+test "today adds only what was not written yet" {
+    provide { Fakes, tdj.store.Ready } {
+        let a = Agent.start()?
+        start(1, "C:/Jeux/Hades/Hades.exe")
+        tdj.World.apply(.Front(.Process(1)))
+        // Un seul jeu aujourd'hui : le total est sa session, avant comme après chaque point
+        // de contrôle.
+        for _ in 0..40 {
+            let _ = a.step()
+            assert a.today() == a.current()?.active_ms
+        }
+        assert lines()?.any({ l => l.is_open && l.active_ms > 0 })
+
+        tdj.World.apply(.Stop(1))
+        let _ = a.tick()
+        assert a.live().current is .None
+        let written = lines()?[0].active_ms
+        assert written > 150_000
+        assert a.today() == written
+    }
+}
+
+test "an unrecognized program is counted aside" {
+    provide { Fakes, tdj.store.Ready } {
+        let a = Agent.start()?
+        start_unknown()
+        a.play(90)
+        let live = a.live()
+        assert live.current is .None
+        assert live.today_active_ms == 0
+        assert live.unrecognized_pending == 1
+        assert tdj.World.gamepads_enabled()
+    }
+}
+
+// Une mise à jour attend la fin de la partie (FR-038).
+test "only a running game is a session to protect" {
+    provide { Fakes, tdj.store.Ready } {
+        let a = Agent.start()?
+        a.play(20)
+        assert !a.in_session()
+        start_games()
+        a.play(60)
+        assert a.in_session()
+    }
+}
+
+test "stop closes sessions on their real measure" {
+    provide { Fakes, tdj.store.Ready } {
+        let a = Agent.start()?
+        start_games()
+        a.play(100)
+        let before = a.current()?.active_ms
+        a.stop()
+        let written = lines()?
+        assert written.len() == 2 && !written.any({ l => l.is_open })
+        // Le dernier point de contrôle date de plus d'une demi-minute : la clôture écrit
+        // mieux que lui.
+        assert written[0].active_ms == before
+        assert before > 60_000
+        assert !tdj.World.gamepads_enabled()
+    }
+}
+
+/// Démarrage automatique qui compte ses inscriptions.
+priv service Spy {
+    fn registered() -> u32
+    fn set(state: tdj.AutostartState)
+}
+
+@derive(Copy)
+priv struct Seen { state: tdj.AutostartState = .NotRegistered, registered: u32 = 0 }
+
+/// `works` à faux, l'OS ne prend jamais l'inscription.
+priv layer Spied(works: bool): Spy, tdj.Autostart {
+    let seen: std.sync.Mutex<Seen> = std.sync.Mutex.new(Seen {})
+
+    fn registered() -> u32 { seen.with { mut s => s.registered } }
+    fn set(state: tdj.AutostartState) { seen.with { mut s => s.state = state } }
+    fn register() {
+        seen.with { mut s =>
+            s.registered += 1
+            if works && s.state == .NotRegistered { s.state = .Enabled }
+        }
+    }
+    fn state() -> tdj.AutostartState { seen.with { mut s => s.state } }
+}
+
+test "an active autostart is rewritten at each start" {
+    provide { Fakes, tdj.store.Ready } { provide { Spied(true) } {
+        let _ = Agent.start()?
+        assert (Spy.registered(), tdj.Autostart.state()) == (1, .Enabled)
+        // L'app a changé de place : l'entrée est réécrite.
+        let _ = Agent.start()?
+        let _ = Agent.start()?
+        assert Spy.registered() == 3
+    } }
+}
+
+test "a disabled or deleted autostart is never redone" {
+    provide { Fakes, tdj.store.Ready } { provide { Spied(true) } {
+        let _ = Agent.start()?
+        // Désactivé depuis l'OS.
+        Spy.set(.DisabledByUser)
+        assert Agent.start()?.live().autostart == .DisabledByUser
+        // Entrée supprimée à la main après le premier lancement.
+        Spy.set(.NotRegistered)
+        assert Agent.start()?.live().autostart == .NotRegistered
+        assert Spy.registered() == 1
+    } }
+}
+
+test "an autostart the os did not take is retried at the next start" {
+    provide { Fakes, tdj.store.Ready } { provide { Spied(false) } {
+        let _ = Agent.start()?
+        let _ = Agent.start()?
+        assert Spy.registered() == 2
+    } }
+}
+
+test "a session the store could not open is opened at the next event" {
+    provide { Fakes, tdj.store.Ready } {
+        let a = Agent.start()?
+        start(1, "C:/Jeux/Hades/Hades.exe")
+        tdj.World.apply(.Front(.Process(1)))
+        run_sql("CREATE TRIGGER refuse BEFORE INSERT ON session BEGIN SELECT RAISE(ABORT, 'refusé'); END")?
+        a.play(20)
+        assert lines()?.is_empty()
+        assert a.in_session()
+
+        run_sql("DROP TRIGGER refuse")?
+        // Le point de contrôle suivant ouvre la ligne, au vrai début, puis s'y écrit.
+        a.play(60)
+        let written = lines()?
+        assert written.len() == 1
+        assert written[0].started_at == tdj.WORLD_START.ms
+        assert written[0].active_ms > 20_000
+        assert written[0].is_open
+
+        a.stop()
+        assert open_lines()? == 0
+    }
+}
+
+test "precision follows what could be observed" {
+    provide { Fakes, tdj.store.Ready } {
+        let a = Agent.start()?
+        let _ = a.tick()
+        assert a.live().precision == .Full
+        tdj.World.apply(.InputUnavailable)
+        let _ = a.tick()
+        assert a.live().precision == .Degraded
+        tdj.World.apply(.Input)
+        tdj.World.apply(.Front(.Unknown))
+        let _ = a.tick()
+        assert a.live().precision == .Degraded
+        tdj.World.apply(.Front(.Other))
+        let _ = a.tick()
+        assert a.live().precision == .Full
+
+        // Wayland : seul un programme sans fenêtre XWayland rend la mesure moins fine
+        // (research.md R5).
+        tdj.World.apply(.Front(.NativeWayland { xwayland_clients: [1] }))
+        let _ = a.tick()
+        assert a.live().precision == .Full
+        start(1, "C:/Jeux/Hades/Hades.exe")
+        let _ = a.tick()
+        assert a.live().precision == .Full
+        start(2, "C:/Jeux/Stardew/Stardew Valley.exe")
+        let _ = a.tick()
+        assert a.live().precision == .Degraded
+    }
+}
+
+test "a program fullscreen long enough becomes unrecognized" {
+    provide { Fakes, tdj.store.Ready } {
+        let a = Agent.start()?
+        start(1, "/opt/outil/outil")
+        tdj.World.apply(.Front(.Process(1)))
+        tdj.World.apply(.Fullscreen { pid: 1, value: .Some(true) })
+        a.play(100)
+        // Moins de deux minutes : rien n'est écrit, rien n'est suivi.
+        assert a.live().unrecognized_pending == 0
+        assert !tdj.World.gamepads_enabled()
+        a.play(60)
+        assert a.live().unrecognized_pending == 1
+        assert tdj.World.gamepads_enabled()
+    }
+}
+
+test "the windows lock screen is never proposed even if an older version did" {
+    let lock = "C:\\Windows\\SystemApps\\Microsoft.LockApp_cw5n1h2txyewy\\LockApp.exe"
+    provide { Fakes, tdj.store.Ready } {
+        // Ce qu'une version d'avant #109 a laissé en base.
+        let identity = tdj.program_identity(tdj.process(1, lock), tdj.Lists.embedded())
+        let program = tdj.store.find_or_create_program(identity, "LockApp", .None)?
+        let _ = tdj.store.open_session(.{
+            program: program.id
+            started_at: .{ ms: tdj.WORLD_START.ms - 60_000 }
+            utc_offset_min: 0
+            detection: .Heuristic
+            precision: .Full
+        })?
+        let a = Agent.start()?
+        assert a.live().unrecognized_pending == 0
+        assert program_names()?.is_empty()
+
+        start(1, lock)
+        tdj.World.apply(.Front(.Process(1)))
+        tdj.World.apply(.Fullscreen { pid: 1, value: .Some(true) })
+        a.play(600)
+        assert a.live().unrecognized_pending == 0
+        assert program_names()?.is_empty()
+        assert lines()?.is_empty()
+    }
+}
+
+// Ses minutes déjà écrites rejoignent les totaux, sans attendre la fin de la session.
+test "a promoted program shows as the current game" {
+    provide { Fakes, tdj.store.Ready } {
+        Shop.played(.Steam, [])
+        let a = Agent.start()?
+        tdj.World.apply(.Start(.{ steam_app_id: .Some(1145360), runs_under_wine: true, ..tdj.process(1, "/jeux/steamapps/common/Hades/Hades2") }))
+        tdj.World.apply(.Front(.Process(1)))
+        a.play(120)
+        let live = a.live()
+        assert live.current is .None && live.unrecognized_pending == 1
+
+        Shop.install(hades_on_steam())
+        a.play(15 * 60)
+        assert a.name() == "Hades"
+        assert a.live().unrecognized_pending == 0
+        assert a.today() > 120_000
+        assert count("session WHERE origin_game_id IS NOT NULL")? == 1
+    }
+}
+
+// Le détail de l'import est testé dans `import_tests` (FR-032).
+test "the first start marks the import done" {
+    provide { Fakes, tdj.store.Ready } {
+        Shop.played(.Steam, [])
+        let _ = Agent.start()?
+        assert tdj.store.prior_time_to_read()? is .None
+    }
+}
+
+// La session dure tant que l'un d'eux tourne (FR-003). Le gestionnaire de plantage n'est même
+// pas un programme suivi.
+test "two programs of one game share one session and its crash handler is ignored" {
+    let lumen = "C:/Steam/steamapps/common/Lumen"
+    provide { Fakes, tdj.store.Ready } {
+        Shop.install(lumen_on_steam())
+        let a = Agent.start()?
+        start(1, "$lumen/Lumen.exe")
+        start(2, "$lumen/Engine/Binaries/Win64/LumenHelper.exe")
+        start(3, "$lumen/Engine/Binaries/Win64/crashpad_handler.exe")
+        tdj.World.apply(.Front(.Process(1)))
+        a.play(120)
+        assert program_names()? == ["Lumen", "LumenHelper"]
+        assert lines()?.len() == 1
+        assert a.name() == "Prototype Lumen"
+        assert a.today() >= 110_000 && a.today() <= 125_000
+
+        // L'exécutable lancé en premier se ferme, l'autre tourne encore : la session continue.
+        tdj.World.apply(.Stop(1))
+        a.play(30)
+        assert (lines()?.len(), open_lines()?) == (1, 1)
+
+        tdj.World.apply(.Stop(2))
+        tdj.World.apply(.Stop(3))
+        a.play(10)
+        assert (lines()?.len(), open_lines()?) == (1, 0)
+
+        // Relancé par l'autre exécutable seul : une nouvelle session.
+        start(4, "$lumen/Engine/Binaries/Win64/LumenHelper.exe")
+        a.play(10)
+        assert lines()?.len() == 2
+        let carrier: str = sql"""
+            SELECT p.display_name FROM session s JOIN program p ON p.id = s.program_id
+            ORDER BY s.id DESC LIMIT 1
+        """.scalar()?
+        assert carrier == "LumenHelper"
+    }
+}
+
+// Il arrive par les jaquettes, hors du sondage.
+test "an official name shows without waiting for a checkpoint" {
+    provide { Fakes, tdj.store.Ready } {
+        let a = Agent.start()?
+        start_games()
+        a.play(10)
+        let _ = tdj.store.set_metadata(a.current()?.game_id, .{ official_name: .Some("Hades (officiel)"), cover: .None }, tdj.now())?
+        assert a.name() == "Hades"
+        a.reread_names()
+        assert a.name() == "Hades (officiel)"
+    }
+}
+
+/// Ce que l'agent fait en une heure simulée, une fois lancé depuis une minute (SC-006,
+/// docs/perf/sobriete.md) : des comptages, pas un chronomètre.
+@derive(Copy, Eq, Show)
+priv struct Hour { polls: u32, writing_polls: u32, catalog_reads: u64 }
+
+/// Une heure avec cinquante programmes qui ne sont pas des jeux : ils ne doivent coûter ni
+/// sondage ni écriture de plus.
+priv fn hour(playing: bool) -> Hour needs { Bench, Shop } fails { sql.Error } {
+    let bench = "/jeux/steamapps/common/Banc"
+    Shop.install(.{ launcher: .Steam, external_id: "900000", name: "Banc", install_dirs: [bench.clone()], executables: [] })
+    for pid in 1000u32..1050 { start(pid, "/usr/lib/banc/service-$pid") }
+    if playing {
+        tdj.World.apply(.Start(.{ steam_app_id: .Some(900_000), ..tdj.process(1, "$bench/banc") }))
+        tdj.World.apply(.Front(.Process(1)))
+    }
+    let a = Agent.start()?
+    let done = Hour { polls: 0, writing_polls: 0, catalog_reads: 0 }
+    let reads: u64 = 0
+    let left: i64 = 61 * 60_000
+    while left > 0 {
+        if left == 60 * 60_000 { done = .{ polls: 0, writing_polls: 0, catalog_reads: 0 }; reads = Shop.reads() }
+        if playing { tdj.World.apply(.Input) }
+        let tick = a.tick()
+        tdj.World.advance(tick.next_ms)
+        left -= tick.next_ms
+        done.polls += 1
+        if tick.wrote { done.writing_polls += 1 }
+    }
+    assert a.live().current.is_some() == playing
+    done.catalog_reads = Shop.reads() - reads
+    done
+}
+
+// FR-007 impose un point de contrôle par minute : c'est le plancher, rien d'autre ne doit
+// écrire.
+test "an hour of play polls every five seconds and writes once a minute" {
+    provide { Fakes, tdj.store.Ready } { assert hour(true)? == .{ polls: 720, writing_polls: 60, catalog_reads: 4 } }
+}
+
+test "an idle hour polls every ten seconds and writes nothing" {
+    provide { Fakes, tdj.store.Ready } { assert hour(false)? == .{ polls: 360, writing_polls: 0, catalog_reads: 4 } }
+}

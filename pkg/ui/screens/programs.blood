@@ -1,0 +1,270 @@
+/// Les programmes non reconnus, sous Jeux (FR-021), et les programmes écartés, sous Réglages
+/// (FR-024) : un lien de retour, un titre et son paragraphe, puis une ligne par programme.
+///
+/// Ce que deviennent les décisions est dans `tdj.ui.logic` ; ici, le dessin et le focus.
+namespace tdj.ui.programs
+
+pub struct Model {
+    unrecognized: tdj.ui.logic.Unrecognized
+    dismissed: tdj.ui.logic.Dismissed
+    /// Celui des deux écrans qui est ouvert : le focus d'un écran caché ne se place pas.
+    shown: Option<Page> = .None
+    clicked: Option<Click> = .None
+}
+
+/// La dernière décision au pointeur : à l'horloge monotone, et où.
+@derive(Copy)
+struct Click { at_ms: i64, at: Option<(f32, f32)> }
+
+@derive(Copy, Eq)
+enum Page { Unrecognized, Dismissed }
+
+@derive(Copy)
+pub enum Msg {
+    Decide { program: tdj.ProgramId, decision: tdj.ui.logic.Decision, by: By }
+    /// « Proposer de nouveau ».
+    Restore { program: tdj.ProgramId, by: By }
+}
+
+@derive(Copy, Eq)
+pub enum By { Pointer, Keyboard }
+
+const DOUBLE_CLICK_MS: i64 = 400
+/// Ce qu'une main bouge entre les deux clics, en px.
+const DOUBLE_CLICK_DRIFT: f32 = 4.0
+
+pub fn Model.new(cx: tdj.ui.Context) -> Model {
+    Model { unrecognized: tdj.ui.logic.Unrecognized.new(cx.texts), dismissed: tdj.ui.logic.Dismissed.new(cx.texts) }
+}
+
+pub fn update(mut m: Model, move msg: Msg, mut cx: tdj.ui.Context, mut k: tdj.ui.kit.Kit, mut cmds: ui.Cmds<tdj.ui.Msg>) {
+    let by = match msg { .Decide { by, .. } | .Restore { by, .. } => by }
+    if by == .Pointer {
+        let click = Click { at_ms: cx.at_ms, at: k.pressed_at() }
+        if m.clicked is .Some(last) && click.doubles(last) { return }
+        m.clicked = .Some(click)
+    }
+    m.follow(match msg {
+        .Decide { program, decision, .. } => m.unrecognized.decide(program, decision)
+        .Restore { program, .. } => m.dismissed.restore(program)
+    }, mut cx, mut k, mut cmds)
+}
+
+/// La ligne part au premier clic et la suivante glisse sous le pointeur, où le second clic
+/// d'un double clic la déciderait sans qu'on l'ait visée (DESIGN.md, règle 26).
+fn Click.doubles(click: Click, last: Click) -> bool {
+    if click.at_ms - last.at_ms >= DOUBLE_CLICK_MS { return false }
+    let .Some((x, y)) = click.at else { return true }
+    let .Some((last_x, last_y)) = last.at else { return true }
+    std.f32.abs(x - last_x) <= DOUBLE_CLICK_DRIFT && std.f32.abs(y - last_y) <= DOUBLE_CLICK_DRIFT
+}
+
+pub fn enter(mut m: Model, screen: tdj.ui.logic.Screen, mut cx: tdj.ui.Context, mut k: tdj.ui.kit.Kit, mut cmds: ui.Cmds<tdj.ui.Msg>) -> Option<ui.Id> {
+    let page: Page = if screen is .Dismissed { .Dismissed } else { .Unrecognized }
+    m.shown = .Some(page)
+    m.clicked = .None
+    k.scroll_to(tdj.ui.kit.area_id(tdj.ui.screen_id([]), page.area()), 0.0)
+    refresh(mut m, mut cx, mut k)
+    .Some(page.header().child("back"))
+}
+
+pub fn leave(mut m: Model) { m.shown = .None }
+
+pub fn refresh(mut m: Model, mut cx: tdj.ui.Context, mut k: tdj.ui.kit.Kit) {
+    for notice in m.unrecognized.expire(cx.at) { k.notice(notice.clone()) }
+    cx.ask(m.unrecognized.ask(cx.version()))
+    cx.ask(m.dismissed.ask(cx.version()))
+}
+
+pub fn next_expiry(m: Model) -> Option<tdj.Timestamp> { m.unrecognized.next_expiry() }
+
+pub fn answered(mut m: Model, move read: tdj.ui.logic.Reread, mut cx: tdj.ui.Context, mut k: tdj.ui.kit.Kit, mut cmds: ui.Cmds<tdj.ui.Msg>) {
+    let notices = if read.ask.query is .Dismissed { m.dismissed.receive(move read) } else { m.unrecognized.receive(move read) }
+    m.follow(.{ notices }, mut cx, mut k, mut cmds)
+}
+
+pub fn reported(mut m: Model, move report: tdj.ui.logic.Report, mut cx: tdj.ui.Context, mut k: tdj.ui.kit.Kit, mut cmds: ui.Cmds<tdj.ui.Msg>) {
+    let reaction: tdj.ui.logic.Reaction = match move report {
+        .Decided(decided) => .{ notices: m.unrecognized.decided(move decided, cx.at) }
+        .Restored(restored) => .{ notices: m.dismissed.restored(move restored) }
+        .Undone(undone) => m.unrecognized.undone(move undone)
+        _ => return
+    }
+    m.follow(move reaction, mut cx, mut k, mut cmds)
+}
+
+pub fn message(mut m: Model, event: tdj.ui.logic.MessageEvent, mut cx: tdj.ui.Context, mut k: tdj.ui.kit.Kit, mut cmds: ui.Cmds<tdj.ui.Msg>) {
+    let reaction = if event.subject() is .Dismissed {
+        tdj.ui.logic.Reaction { notices: m.dismissed.event(event) }
+    } else {
+        m.unrecognized.event(event, cx.at)
+    }
+    m.follow(move reaction, mut cx, mut k, mut cmds)
+}
+
+/// À appeler quand le focus a pu changer : le message parti avec « Annuler » qui l'avait, il
+/// revient à la première ligne.
+pub fn focus_moved(m: Model, before: ui.Id, k: tdj.ui.kit.Kit, mut cmds: ui.Cmds<tdj.ui.Msg>) {
+    if m.shown != .Some(.Unrecognized) || !k.has_lost_undo(before) { return }
+    let programs = m.unrecognized.programs()
+    cmds.focus(Page.Unrecognized.spot(if programs.is_empty() { .Back } else { .Decision { program: programs[0].id, decision: .NotGame } }))
+}
+
+fn Model.follow(mut m: Model, move reaction: tdj.ui.logic.Reaction, mut cx: tdj.ui.Context, mut k: tdj.ui.kit.Kit, mut cmds: ui.Cmds<tdj.ui.Msg>) {
+    let .Some(focus) = cx.react(move reaction, mut k, mut cmds) else { return }
+    let .Some(page) = m.shown else { return }
+    let moves = match focus.moved {
+        .Always => true
+        .IfLost => k.focused().is_none()
+        .IfLostOrInList => k.focused().is_none() || m.in_list(k.focused())
+    }
+    if moves { cmds.focus(page.spot(focus.spot)) }
+}
+
+/// Sur le lien de retour ou sur le bouton d'une ligne, où un retrait l'a amené.
+fn Model.in_list(m: Model, id: ui.Id) -> bool {
+    id == Page.Unrecognized.spot(.Back) || m.unrecognized.programs().any { program =>
+        tdj.ui.logic.DECISIONS.any { decision => id == decision_id(program.id, decision) }
+    }
+}
+
+/// La zone qui défile, dans la colonne de l'écran.
+fn Page.area(p: Page) -> str {
+    match p {
+        .Unrecognized => "unrecognized"
+        .Dismissed => "dismissed"
+    }
+}
+
+/// La colonne de l'en-tête : il défile avec la liste des non reconnus, et reste fixe au-dessus
+/// de celle des écartés.
+fn Page.header(p: Page) -> ui.Id {
+    let around = match p {
+        .Unrecognized => tdj.ui.kit.area_id(tdj.ui.screen_id([]), p.area())
+        .Dismissed => tdj.ui.screen_id([])
+    }
+    around.child("center").child("page")
+}
+
+fn Page.spot(p: Page, spot: tdj.ui.logic.Spot) -> ui.Id {
+    match spot {
+        .Decision { program, decision } => decision_id(program, decision)
+        .Restore(program) => row_id(tdj.ui.kit.area_id(tdj.ui.screen_id([]), p.area()).child("center").child("page"), program).child("restore")
+        .Back | .GameMenu | .Session(_) => p.header().child("back")
+    }
+}
+
+fn decision_id(program: tdj.ProgramId, decision: tdj.ui.logic.Decision) -> ui.Id {
+    row_id(Page.Unrecognized.header(), program).child("$decision")
+}
+
+fn row_id(page: ui.Id, program: tdj.ProgramId) -> ui.Id {
+    page.child("list").child(row_key(program)).child("row").child("buttons")
+}
+
+fn row_key(program: tdj.ProgramId) -> str { "program-${program.id}" }
+
+/// Le titre et son paragraphe : environ 100 signes par ligne.
+const INTRO_MAX_WIDTH: f32 = 680.0
+/// Le pavé « ? » qui tient lieu de jaquette.
+const ICON_BOX: f32 = 40.0
+const HELP_SIZE: f32 = 18.0
+/// Une ligne sans détails : le pavé, 12 px de part et d'autre, et son filet.
+const ROW_NAME_ONLY: f32 = ICON_BOX + 2.0 * 12.0 + 1.0
+/// Sous la dernière ligne : elle reste au-dessus du message.
+const BOTTOM: f32 = tdj.ui.theme.S16 + tdj.ui.theme.S8
+
+/// L'en-tête reste quand la liste se vide : rien ne saute après la dernière décision.
+pub fn draw_unrecognized(m: Model, cx: tdj.ui.Context, k: tdj.ui.kit.Kit, mut v: ui.View<tdj.ui.Msg>) {
+    let t = cx.texts
+    let programs = m.unrecognized.programs()
+    tdj.ui.kit.scroll_area(mut v, k, Page.Unrecognized.area(), .Plain) { mut v =>
+        tdj.ui.kit.page_column(mut v, tdj.ui.theme.S5, BOTTOM, tdj.ui.theme.S5) { mut v =>
+            draw_header(mut v, k, .Games, t.unrecognized_title(), t.unrecognized_intro())
+            if programs.is_empty() {
+                tdj.ui.kit.notice(mut v, "empty", t.unrecognized_empty(), k.colors.text_secondary)
+                return
+            }
+            v.col("list", ui.Box {}) { mut v =>
+                for program in programs {
+                    tdj.ui.kit.hairline(mut v, "above-${program.id.id}", k.colors.border_subtle)
+                    let details = t.program_details(program, cx.today())
+                    draw_row(mut v, k, program.id, program.name, details, tdj.ui.theme.SIZE_ROW_PROGRAM) { mut v =>
+                        for decision in tdj.ui.logic.DECISIONS {
+                            let b = tdj.ui.kit.Button { label: t.decision(decision), aria: t.decision_aria(decision, program.name) }
+                            row_button(mut v, k, "$decision", b) { by => .Decide { program: program.id, decision, by } }
+                        }
+                    }
+                }
+                tdj.ui.kit.hairline(mut v, "end", k.colors.border_subtle)
+            }
+        }
+    }
+}
+
+/// L'en-tête reste fixe ; son filet marque le bord sous lequel les lignes défilent. La liste
+/// vide n'en a pas.
+pub fn draw_dismissed(m: Model, cx: tdj.ui.Context, k: tdj.ui.kit.Kit, mut v: ui.View<tdj.ui.Msg>) {
+    let t = cx.texts
+    let programs = m.dismissed.programs()
+    tdj.ui.kit.page_column(mut v, tdj.ui.theme.S5, 0.0, tdj.ui.theme.S5) { mut v =>
+        draw_header(mut v, k, .Settings, t.dismissed_title(), t.dismissed_intro())
+        if !programs.is_empty() { tdj.ui.kit.hairline(mut v, "edge", k.colors.border_subtle) }
+    }
+    tdj.ui.kit.scroll_area(mut v, k, Page.Dismissed.area(), .Plain) { mut v =>
+        tdj.ui.kit.page_column(mut v, 0.0, BOTTOM, 0.0) { mut v =>
+            if programs.is_empty() {
+                v.spacer("before-empty", .Fill, .Fixed(tdj.ui.theme.S5))
+                tdj.ui.kit.notice(mut v, "empty", t.dismissed_empty(), k.colors.text_secondary)
+                return
+            }
+            v.col("list", ui.Box {}) { mut v =>
+                for program in programs {
+                    draw_row(mut v, k, program.id, program.name, [], ROW_NAME_ONLY) { mut v =>
+                        let b = tdj.ui.kit.Button { label: t.program_restore(), aria: t.program_restore_aria(program.name) }
+                        row_button(mut v, k, "restore", b) { by => .Restore { program: program.id, by } }
+                    }
+                    tdj.ui.kit.hairline(mut v, "below-${program.id.id}", k.colors.border_subtle)
+                }
+            }
+        }
+    }
+}
+
+/// Un bouton qui dit si le clavier l'a pressé.
+fn row_button(mut v: ui.View<tdj.ui.Msg>, k: tdj.ui.kit.Kit, key: str, b: tdj.ui.kit.Button, press: |By| -> Msg) {
+    tdj.ui.kit.button(mut v, k, key, b, .Programs(press(.Pointer)))
+    v.on_key(.Enter, ui.Mods {}, .Programs(press(.Keyboard)))
+    v.on_key(.Space, ui.Mods {}, .Programs(press(.Keyboard)))
+}
+
+fn draw_header(mut v: ui.View<tdj.ui.Msg>, k: tdj.ui.kit.Kit, back: tdj.ui.logic.Tab, title: str, intro: str) {
+    tdj.ui.kit.back_link(mut v, k, "back", k.texts.tab(back), .Open(.Tab(back)))
+    v.col("intro", ui.Box { max_w: INTRO_MAX_WIDTH, gap: tdj.ui.theme.S2 }) { mut v =>
+        tdj.ui.kit.page_title(mut v, k, "title", title)
+        tdj.ui.kit.text(mut v, "text", intro, tdj.ui.kit.leaded(tdj.ui.kit.font(tdj.ui.theme.TYPE_BODY), 1.5), k.colors.text_secondary)
+    }
+}
+
+/// `height` compte le filet de la ligne, que l'écran trace au-dessus ou au-dessous.
+@inline
+fn draw_row(
+    mut v: ui.View<tdj.ui.Msg>, k: tdj.ui.kit.Kit, id: tdj.ProgramId, name: str, details: Vec<str>, height: f32, buttons: |mut ui.View<tdj.ui.Msg>| -> (),
+) {
+    v.col(row_key(id), ui.Box {}) { mut v =>
+        v.row("row", ui.Box { h: .Fixed(height - 1.0), gap: tdj.ui.theme.S4, align: .Center }) { mut v =>
+            let frame = v.style(ui.Style {
+                radius: tdj.ui.theme.RADIUS_MD, border_w: 1.0, border: .Some(k.colors.border_subtle), bg: .Some(k.colors.bg_raised)
+            })
+            v.row("icon", ui.Box { w: .Fixed(ICON_BOX), h: .Fixed(ICON_BOX), align: .Center, justify: .Center, style: frame }) { mut v =>
+                tdj.ui.kit.icon(mut v, "help", .Help, HELP_SIZE, k.colors.text_secondary)
+            }
+            v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+                let words = tdj.ui.kit.font(tdj.ui.theme.TYPE_LEAD, .Medium)
+                tdj.ui.kit.short_name(mut v, "name", tdj.ui.logic.middle_cut(name), name, words, k.colors.text_primary)
+                if !details.is_empty() { tdj.ui.kit.dots(mut v, k, "details", details) }
+            }
+            v.row("buttons", ui.Box { w: .Hug, gap: tdj.ui.theme.S4 }) { mut v => buttons(mut v) }
+        }
+    }
+}

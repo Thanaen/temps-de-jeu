@@ -1,0 +1,66 @@
+/// Relais de Temps de Jeu : l'app lui demande le nom officiel et la jaquette d'un jeu, et la
+/// dernière version publiée, pour que Steam, GOG et GitHub ne voient jamais l'adresse IP de
+/// l'utilisateur à côté des jeux auxquels il joue. Il renvoie vers GitHub les fichiers d'une
+/// mise à jour. Contrat : specs/001-suivi-temps-de-jeu/contracts/proxy.md.
+///
+/// Le relais ne journalise rien : ni lui ni le serveur HTTP de Blood n'écrivent quoi que ce
+/// soit sur une requête.
+namespace tdj.relay
+
+/// Le port quand `PORT` manque, pour un essai local.
+priv const LOCAL_PORT: u16 = 3000
+
+/// Un fil par place vers l'amont, et autant qui en attendent une ou répondent de mémoire. Les
+/// requêtes suivantes font la queue.
+priv const WORKERS: u64 = SEATS * 2
+
+/// Les requêtes admises à la fois. Au-delà, 503 tout de suite.
+priv const ADMITTED: u64 = 1024
+
+/// La tête d'une requête : Vercel ajoute une trentaine d'en-têtes aux nôtres, plus que les 32
+/// admis par défaut. Elle doit arriver en 10 secondes.
+priv const LIMITS: http.Config = http.Config { max_head: 64 * 1024, max_headers: 256, max_body: 64 * 1024, idle_ms: 10_000 }
+
+@derive(std.Show)
+priv struct BadPort {
+    port: str
+}
+
+pub fn main() fails { BadPort, cache.Error, std.sys.IoError, http.WorkerLimitExceeded, http.RouteConflict } {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live, http.DnsLookup
+        http.Client.Reactor(http.ClientReactorConfig {}), http.Client.DecompressWith(GZIP), Seats.Live, Memo.Live
+    } {
+        serve(port()?)?
+    }
+}
+
+priv fn port() -> u16 needs { std.sys.Env } fails { BadPort } {
+    let .Some(port) = std.sys.Env.var("PORT") else { return LOCAL_PORT }
+    std.num.parse_u16(port) catch { _ => fail BadPort { port } }
+}
+
+/// Sert jusqu'à un SIGTERM (Vercel arrête l'instance) ou un SIGINT, puis laisse 5 secondes
+/// aux réponses en cours.
+priv fn serve(port: u16)
+    needs { http.Client, Seats, Memo, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.tasks.Tasks }
+    fails { std.sys.IoError, http.WorkerLimitExceeded, http.RouteConflict } {
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer signals.close() ?? ()
+    let pool = http.WorkerPool.new(http.WorkerConfig {
+        workers: WORKERS
+        offload: http.OffloadOptions { max_in_flight: ADMITTED, retry_after_secs: .Some(RETRY_AFTER_S) }
+    })?
+    defer http.WorkerPool.release(move pool)
+    let (server, handle) = http.BoundServer.bind(http.ServerConfig { addr: http.ANY_ADDR, port, config: LIMITS })?
+    defer http.ServerHandle.release(move handle)
+    provide { http.SseHub.None, WorkerHandler.Relay } {
+        scope {
+            let workers = fork { pool.run() }
+            defer { pool.close(); workers.join_ok() }
+            provide { http.WorkerLane.FromPool(pool), http.PipeLane.None, http.Ticker.None, Exchange.Relay } {
+                server.run_on_signals(signals)?
+            }
+        }
+    }
+}

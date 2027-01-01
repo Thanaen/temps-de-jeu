@@ -1,0 +1,62 @@
+/// Les noms de jeux et de programmes tels que l'interface les écrit et les cherche.
+namespace tdj.ui.logic
+
+/// Longueur de la saisie redite dans « Aucun jeu ne correspond à … ».
+const QUERY_ECHO_CHARS: u64 = 24
+/// Au-delà, un nom d'exécutable est coupé au milieu.
+const MIDDLE_CUT_MAX: u64 = 44
+/// Ce qui reste de sa fin, qui distingue souvent deux programmes.
+const MIDDLE_CUT_TAIL: u64 = 14
+/// Au-delà, un nom de jeu est coupé par la fin dans un message.
+const MESSAGE_CUT_MAX: u64 = 32
+
+/// La saisie d'une recherche redite à l'écran, coupée à 24 caractères.
+pub fn search_echo(typed: str) -> str {
+    if std.text.char_count(typed) <= QUERY_ECHO_CHARS { typed.clone() } else { ellipsis(typed, QUERY_ECHO_CHARS) }
+}
+
+/// Le jeu répond à la recherche par son nom ou par celui d'un jeu qu'il a absorbé.
+/// `query` est la clé de la saisie (`tdj.search_key`) ; vide, tout passe.
+pub fn game_matches(game: tdj.LibraryGame, query: str) -> bool {
+    query.is_empty() || tdj.search_key(game.name).contains(query)
+        || game.absorbed.any(|absorbed| tdj.search_key(absorbed.name).contains(query))
+}
+
+/// Un nom d'exécutable de 44 caractères au plus : le milieu laisse place à « … », et ses
+/// 14 derniers caractères restent.
+pub fn middle_cut(name: str) -> str {
+    let count = std.text.char_count(name)
+    if count <= MIDDLE_CUT_MAX { return name.clone() }
+    let head = char_offset(name, MIDDLE_CUT_MAX - MIDDLE_CUT_TAIL - 1)
+    let tail = char_offset(name, count - MIDDLE_CUT_TAIL)
+    "${name[..head]}…${name[tail..]}"
+}
+
+/// Un nom de jeu tel qu'un message l'écrit : 32 caractères au plus.
+pub fn message_cut(name: str) -> str { cut_end(name, MESSAGE_CUT_MAX) }
+
+/// `text` en `max` caractères au plus, « … » compris.
+pub fn cut_end(text: str, max: u64) -> str {
+    if std.text.char_count(text) <= max { text.clone() } else { ellipsis(text, max - 1) }
+}
+
+/// Les `kept` premiers caractères et « … », sans espace entre les deux.
+fn ellipsis(text: str, kept: u64) -> str { "${text[..char_offset(text, kept)].trim_end()}…" }
+
+/// « Samedi 28 novembre ».
+pub fn capitalized(text: str) -> str {
+    let first = char_offset(text, 1)
+    "${std.text.upper(text[..first])}${text[first..]}"
+}
+
+/// Où commence le caractère de rang `n`, ou la fin du texte.
+fn char_offset(text: str, n: u64) -> u64 {
+    let rank = 0u64
+    for at in 0..text.len() {
+        if text.is_char_boundary(at) {
+            if rank == n { return at }
+            rank += 1
+        }
+    }
+    text.len()
+}

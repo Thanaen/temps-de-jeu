@@ -303,7 +303,7 @@ Exclu de la v1 :
 ## Hypothèses
 
 - Utilisateur cible : un joueur PC sur sa propre machine, qui veut savoir à quoi il joue.
-- Windows 10+, macOS 13+ et Linux (X11 et Wayland) sont visés dès la v1.
+- Windows 10+, macOS 15+ sur Apple Silicon et Linux (X11 et Wayland) sont visés dès la v1. (macOS 13+ jusqu'au 2026-12-31 : le compilateur de l'app réécrite demande macOS 15, research.md R1.)
 - L'app s'installe sans droits administrateur là où le format de distribution le permet ; le choix des formats relève du plan.
 - L'app Xbox et le Game Pass ne font pas partie de la liste minimale de FR-002 ; leur prise en charge est à évaluer au plan.
 

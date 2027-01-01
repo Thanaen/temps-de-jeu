@@ -1,0 +1,104 @@
+namespace tdj.platform
+
+const FAKE_REQUEST: str = "/org/freedesktop/portal/desktop/request/1/a"
+
+fn put_uris(mut body: std.bytes.Bytes, uris: [str]) {
+    let list = std.bytes.Bytes.new()
+    for uri in uris { put_text(mut list, uri) }
+    put_text(mut body, "uris")
+    put_signature(mut body, "as")
+    pad(mut body, 4)
+    body.push_u32_le(list.len().to_u32())
+    body.push_bytes(list)
+}
+
+/// Ce que répond le portail de GNOME : d'autres champs entourent `uris`.
+fn portal_body(code: u32, uris: [str]) -> Vec<u8> {
+    let body = std.bytes.Bytes.new()
+    body.push_u32_le(code)
+    body.push_u32_le(0)
+    let start = body.len()
+    put_text(mut body, "choices")
+    put_signature(mut body, "a(ss)")
+    pad(mut body, 4)
+    let length_at = body.len()
+    body.push_u32_le(0)
+    pad(mut body, 8)
+    let choices = body.len()
+    put_text(mut body, "encoding")
+    put_text(mut body, "utf8")
+    body.put_u32_le(length_at, (body.len() - choices).to_u32())
+    pad(mut body, 8)
+    put_text(mut body, "writable")
+    put_signature(mut body, "b")
+    pad(mut body, 4)
+    body.push_u32_le(1)
+    pad(mut body, 8)
+    put_uris(mut body, uris)
+    body.put_u32_le(4, (body.len() - start).to_u32())
+    body.into_vec()
+}
+
+test "the portal answer is read among its other fields" {
+    assert portal_answer(portal_body(0, ["file:///home/ana/Mes%20jeux", "file:///tmp/a.png"])) == .Chosen(["/home/ana/Mes jeux", "/tmp/a.png"])
+    assert portal_answer(portal_body(0, ["https://example.org/a"])) == .Closed
+    assert portal_answer(portal_body(1, [])) == .Closed
+    assert portal_answer(portal_body(2, [])) == .NoPicker
+    assert portal_answer([]) == .NoPicker
+}
+
+test "the portal request opens a folder or several files" {
+    let folder = std.text.from_utf8_lossy(open_file(.Folder, "Exporter ici"))
+    assert folder.contains("Exporter ici") && folder.contains("directory") && !folder.contains("multiple")
+    let files = std.text.from_utf8_lossy(open_file(.Files, "Joindre"))
+    assert files.contains("multiple") && !files.contains("directory")
+}
+
+/// Un portail qui donne sa demande, puis le choix.
+fn serve_picker(address: str, ready: std.sync.Atomic<u64>) needs { Ipc, Linux, std.test.Asserts } {
+    let bus = match move Bus.open(address) { .Some(bus) => move bus, .None => { std.test.fail_msg("bus injoignable"); return } }
+    defer bus.close()
+    assert bus.own_name(FILE_CHOOSER.name)
+    let _ = ready.fetch_add(1, .SeqCst)
+    loop {
+        let .Some(bytes) = bus.wire.answer(bus_length) else { std.test.fail_msg("aucune demande"); return }
+        let .Some(call) = BusMessage.decode(bytes) else { continue }
+        if call.field(MEMBER) != "OpenFile" { continue }
+        let handle = std.bytes.Bytes.new()
+        put_text(mut handle, FAKE_REQUEST)
+        let reply = BusMessage { kind: METHOD_RETURN, reply_to: call.serial, body: handle.into_vec() }
+        reply.fields.insert(DESTINATION, call.field(SENDER))
+        reply.fields.insert(SIGNATURE, "o")
+        assert bus.send(move reply)
+        // Une autre demande finit avant.
+        for (path, uri) in [("${FAKE_REQUEST}b", "file:///other"), (FAKE_REQUEST, "file:///home/ana/Export")] {
+            let signal = BusMessage { kind: SIGNAL, body: portal_body(0, [uri.clone()]) }
+            signal.fields.insert(PATH, path.clone())
+            signal.fields.insert(INTERFACE, REQUEST.clone())
+            signal.fields.insert(MEMBER, "Response")
+            signal.fields.insert(SIGNATURE, "ua{sv}")
+            assert bus.send(move signal)
+        }
+        return
+    }
+}
+
+@target(os: "linux")
+test "a folder chosen through the portal" {
+    provide { Native, std.tasks.PoolTasks } {
+        let bus = match move private_bus()? { .Some(bus) => move bus, .None => return }
+        defer bus.stop()
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("DBUS_SESSION_BUS_ADDRESS", bus.address.clone())])?) } {
+            // Aucun portail sur ce bus : l'app s'en passe.
+            assert Picker.wait(Picker.open(.Folder, "Exporter ici")) == .NoPicker
+            let ready: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+            let address = bus.address.clone()
+            scope {
+                let portal = fork { serve_picker(address, ready) }
+                wait_for(ready, 1)
+                assert Picker.wait(Picker.open(.Folder, "Exporter ici")) == .Chosen(["/home/ana/Export"])
+                portal.join_ok()
+            }
+        }
+    }
+}

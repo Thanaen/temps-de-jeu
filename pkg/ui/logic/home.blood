@@ -1,0 +1,131 @@
+/// Ce que l'accueil affiche (T044, T045, FR-010).
+///
+/// Deux sources : les stats de la base, relues à `data_changed` et à chaque minute, et
+/// l'état en direct de l'agent. L'avance du direct (`Aheads`) s'ajoute aux jours, à la
+/// semaine, aux barres et aux jeux, pour que les totaux se recoupent (DESIGN.md, règle 16).
+namespace tdj.ui.logic
+
+@derive(Eq, Show)
+pub struct HomeView {
+    /// Rien n'a encore été mesuré : le bloc « Tout est prêt » remplace les jeux les plus
+    /// joués. C'est le même écran à zéro, pas un autre (DESIGN.md, règle 5).
+    pub first_launch: bool
+    /// La semaine en cours a été lue. Sinon, rien n'est dit d'elle : ni zéro, ni « Tout est prêt ».
+    pub is_read: bool
+    /// `None` : personne n'a dit le temps du jour (DESIGN.md, règle 14).
+    pub today_ms: Option<i64>
+    pub week_ms: Option<i64>
+    pub days: Vec<HomeDay>
+    pub today_games: Vec<tdj.GameTotal>
+    pub week_games: Vec<tdj.GameTotal>
+    /// L'écart avec la semaine d'avant, à ce stade.
+    pub compare: Option<tdj.Gap>
+}
+
+@derive(Eq, Show)
+pub struct HomeDay {
+    pub day: tdj.Day
+    /// `None` : à venir, ou d'avant le début du suivi.
+    pub active_ms: Option<i64>
+    pub today: bool
+    /// Du plus joué au moins joué, l'avance du direct comprise.
+    pub games: Vec<GameTime>
+}
+
+/// La liste des jeux les plus joués : dépliée, elle les montre tous.
+@derive(Copy, Eq, Show)
+pub enum Listing { Top, All }
+
+/// L'accueil tant que cette semaine n'a pas été lue : seul l'état en direct sait le temps du jour.
+pub fn HomeView.unread(week: tdj.Period, live: Option<LiveNow>, today: tdj.Day) -> HomeView {
+    let days = [week.first.plus(i) for i in 0..7i64]
+    .{
+        first_launch: false, is_read: false, today_ms: live_today(live, today), week_ms: .None
+        days: [HomeDay { day, active_ms: .None, today: day == today, games: [] } for day in days]
+        today_games: [], week_games: [], compare: .None
+    }
+}
+
+/// `today` est après `stats.today` quand minuit est passé sans relecture : la semaine lue reste,
+/// mais elle ne dit rien d'aujourd'hui.
+pub fn HomeView.compose(stats: tdj.WeekStats, live: Option<LiveNow>, today: tdj.Day) -> HomeView {
+    let is_fresh = stats.today == today
+    let today_games: [tdj.GameTotal] = if is_fresh { stats.today_games } else { [] }
+    let aheads = Aheads.of(stats.open, day_total(stats.days, today), live, today, Days.of(stats.week))
+    let week_ms = sum([game.active_ms for game in stats.week_games]) + aheads.total()
+    .{
+        first_launch: stats.tracking_start is .None && aheads.total() == 0
+        is_read: true
+        today_ms: if is_fresh { .Some(day_total(stats.days, today) + aheads.on(today)) } else { live_today(live, today) }
+        week_ms: .Some(week_ms)
+        days: [HomeDay.of(stats, aheads, stats.week.first.plus(i), today) for i in 0..7i64]
+        today_games: aheads.only(.one(today)).credit(today_games)
+        week_games: aheads.credit(stats.week_games)
+        compare: if stats.previous is .Some(previous) { previous.gap(week_ms) } else { .None }
+    }
+}
+
+fn HomeDay.of(stats: tdj.WeekStats, aheads: Aheads, day: tdj.Day, today: tdj.Day) -> HomeDay {
+    // Le jour de la lecture est mesuré, même à zéro : l'accueil le montre dès le premier lancement.
+    let measured = day == stats.today || (day < stats.today && tracked_on(stats.tracking_start, day)) || aheads.on(day) > 0
+    let stored = [GameTime { game: g.game, active_ms: g.active_ms } for g in stats.day_games if g.day == day]
+    .{
+        day
+        active_ms: if measured { .Some(day_total(stats.days, day) + aheads.on(day)) } else { .None }
+        today: day == today
+        games: aheads.only(.{ first: day, last: day }).credit_parts(stored)
+    }
+}
+
+/// Combien de jeux la liste montre, sur une fenêtre de cette hauteur : cinq, ou quatre pour
+/// qu'une petite fenêtre ne défile pas.
+pub fn HomeView.shown_games(view: HomeView, listing: Listing, window_height: f64) -> u64 {
+    match listing {
+        .All => view.week_games.len()
+        .Top => std.num.min(view.week_games.len(), top_count(window_height))
+    }
+}
+
+/// Le texte du bouton qui déplie ou replie la liste ; `None` si elle montre déjà tout.
+pub fn Texts.expander(t: Texts, view: HomeView, listing: Listing, window_height: f64) -> Option<str> {
+    let hidden = view.week_games.len() - view.shown_games(.Top, window_height)
+    if hidden == 0 { return .None }
+    .Some(match listing {
+        .All => t.home_collapse()
+        .Top => t.others_week(hidden)
+    })
+}
+
+/// Le graphique de la semaine, ses barres découpées par jeu de la liste visible (#115).
+pub fn Texts.week_chart(t: Texts, view: HomeView, shown: u64, tints: Map<tdj.GameId, [u8; 3]>) -> Chart {
+    let columns: Vec<ChartColumn> = []
+    for day in view.days {
+        let column = ChartColumn.day(t, day.day, day.active_ms, day.today)
+        column.parts = t.split_by_game(day.games, view.week_games, shown, tints)
+        columns.push(column)
+    }
+    .{ title: t.home_chart(), unit: .Day, columns }
+}
+
+/// Ce que lit un lecteur d'écran pour un jeu et sa durée.
+pub fn Texts.game_total_spoken(t: Texts, game: tdj.GameTotal) -> str {
+    t.named_duration(game.name, t.duration_spoken(game.active_ms))
+}
+
+/// La longueur d'une barre de part, de 0 à 1 : le temps d'un jeu rapporté au plus joué.
+pub fn share(active_ms: i64, top_ms: i64) -> f64 {
+    std.f64.clamp(active_ms.to_f64() / std.num.max(top_ms, 1000).to_f64(), 0.0, 1.0)
+}
+
+/// À partir de cette hauteur de fenêtre, la liste montre cinq jeux.
+const FIVE_GAMES_MIN_HEIGHT: f64 = 740.0
+
+fn top_count(window_height: f64) -> u64 { if window_height < FIVE_GAMES_MIN_HEIGHT { 4 } else { 5 } }
+
+/// Le temps d'un jour en base ; un jour sans session n'y a pas de ligne.
+fn day_total(days: Vec<tdj.DayTotal>, day: tdj.Day) -> i64 { sum([d.active_ms for d in days if d.day == day]) }
+
+/// Le suivi avait commencé ce jour-là : zéro y veut dire « rien joué ».
+fn tracked_on(tracking_start: Option<tdj.WallTime>, day: tdj.Day) -> bool {
+    if tracking_start is .Some(start) { start.day() <= day } else { false }
+}

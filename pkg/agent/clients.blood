@@ -1,0 +1,313 @@
+/// Côté agent du socket local (contracts/ipc.md).
+///
+/// Un fil accepte les connexions ; chacune a un fil qui lit et un fil qui écrit. Le suivi
+/// ne touche jamais un socket : il met ses messages dans la file d'écriture de chaque interface,
+/// et reçoit les commandes dans sa boîte.
+///
+/// Ces files ne sont pas bornées : une interface figée rattrape son retard quand elle relit (un
+/// `live` toutes les 10 secondes, quelques Ko par heure).
+namespace tdj.agent
+
+/// Pendant une session, `live` repart au moins à cette cadence (contracts/ipc.md).
+priv const LIVE_EVERY_MS: i64 = 10_000
+/// Temps laissé aux réponses en attente pour partir avant l'arrêt.
+priv const FLUSH_MS: i64 = 1_000
+/// Après une attente de connexion ratée, avant la suivante.
+priv const RETRY_MS: i64 = 1_000
+priv const FLUSH_LOOK_MS: i64 = 10
+/// Une attente sans fin, au plus grand délai que le socket accepte.
+priv const FOREVER_MS: u64 = 24 * 60 * 60_000
+
+/// Les interfaces connectées, vues du suivi.
+linear struct Clients {
+    endpoint: tdj.platform.Endpoint
+    outbox: std.sync.Sink<Message>
+    arrivals: std.sync.Channel<tdj.platform.Connection>
+    stopping: std.sync.Shared<std.sync.Atomic<bool>>
+    acceptor: std.sys.Thread<()>
+    clients: Vec<Client> = []
+    /// Les fils des interfaces parties, à rejoindre une fois finis.
+    ending: Vec<std.sys.Thread<()>> = []
+    next: u64 = 0
+    live: Option<tdj.Live> = .None
+    /// Dernier `live` envoyé, et quand.
+    sent: Option<Sent> = .None
+}
+
+struct Sent { live: tdj.Live, at_ms: i64 }
+
+priv linear struct Client {
+    number: u64
+    outgoing: std.sync.Sink<tdj.AgentMessage>
+    /// L'échange initial est fini : elle reçoit ce qui est publié.
+    greeted: bool = false
+    reader: std.sys.Thread<()>
+    writer: std.sys.Thread<()>
+}
+
+/// Accepte les connexions de l'interface sur `server`, lié à `endpoint`.
+fn Clients.start(endpoint: tdj.platform.Endpoint, move server: tdj.platform.Server, move outbox: std.sync.Sink<Message>) -> Clients
+    needs { tdj.platform.Link, std.sys.Threads } fails { std.sys.IoError } {
+    let arrivals: std.sync.Channel<tdj.platform.Connection> = std.sync.Channel.unbounded()
+    let stopping = std.sync.Shared.new(std.sync.Atomic.new(false))
+    let acceptor = Acceptor { server, arrivals: arrivals.sink(), waker: outbox.share(), stopping: stopping.share() }
+    match std.sys.Thread.spawn(acceptor, { move work => work.run() }) {
+        .Ok(thread) => .{ endpoint: endpoint.clone(), outbox, arrivals, stopping, acceptor: move thread }
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, error } = move refused
+            arg.release()
+            outbox.release()
+            arrivals.close_drain { move connection => connection.close() }
+            stopping.release()
+            fail error
+        }
+    }
+}
+
+priv linear struct Acceptor {
+    server: tdj.platform.Server
+    arrivals: std.sync.Sink<tdj.platform.Connection>
+    waker: std.sync.Sink<Message>
+    stopping: std.sync.Shared<std.sync.Atomic<bool>>
+}
+
+priv fn Acceptor.run(move a: Acceptor) needs { tdj.platform.Link } {
+    let failing = false
+    while !a.stopping.with({ s => s.load(.Acquire) }) {
+        let next = a.server.accept(FOREVER_MS) catch { e => {
+            // Dite une fois : l'échec dure (plus de descripteur libre).
+            if !failing { let _ = a.waker.send(.Trouble("attente des interfaces : $e")) }
+            failing = true
+            std.sys.Clock.sleep(std.time.millis(RETRY_MS))
+            continue
+        } }
+        failing = false
+        let .Some(connection) = move next else { continue }
+        match a.arrivals.send(move connection) {
+            .Ok(()) => { let _ = a.waker.send(.Look) }
+            .Err(.Closed { item } | .Full { item }) => item.close()
+        }
+    }
+    a.release()
+}
+
+priv fn Acceptor.release(move a: Acceptor) needs { tdj.platform.Link } {
+    let Acceptor { server, arrivals, waker, stopping } = move a
+    server.close()
+    arrivals.release()
+    waker.release()
+    stopping.release()
+}
+
+/// À chaque tour du suivi : ouvre leurs fils aux connexions arrivées, et rejoint ceux qui ont
+/// fini.
+fn Clients.welcome(mut c: Clients) needs { tdj.platform.Link, Journal, std.sys.Threads } {
+    while c.arrivals.try_recv() is .Ok(connection) { c.open(move connection) }
+    while c.ending.find_index({ thread => thread.is_finished() }) is .Some(at) {
+        if (try c.ending.swap_remove(at)) is .Ok(thread) { thread.join() }
+    }
+}
+
+priv fn Clients.open(mut c: Clients, move connection: tdj.platform.Connection) needs { tdj.platform.Link, Journal, std.sys.Threads } {
+    let number = c.next
+    c.next += 1
+    let sender = connection.sender() catch { e => {
+        Journal.report("connexion refusée : $e")
+        connection.close()
+        return
+    } }
+    let queue: std.sync.Channel<tdj.AgentMessage> = std.sync.Channel.unbounded()
+    let outgoing = queue.sink()
+    let _ = outgoing.send(.Hello { protocol: tdj.PROTOCOL_VERSION, app_version: tdj.VERSION })
+    let writer = match std.sys.Thread.spawn(Writer { sender, queue, waker: c.outbox.share() }, { move work => work.run() }) {
+        .Ok(thread) => move thread
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, error } = move refused
+            Journal.report("connexion refusée : $error")
+            arg.release()
+            outgoing.release()
+            connection.close()
+            return
+        }
+    }
+    match std.sys.Thread.spawn(Reader { number, connection, outbox: c.outbox.share() }, { move work => work.run() }) {
+        .Ok(reader) => c.clients.push(.{ number, outgoing, reader: move reader, writer })
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, error } = move refused
+            Journal.report("connexion refusée : $error")
+            arg.release()
+            outgoing.close()
+            outgoing.release()
+            c.ending.push(writer)
+        }
+    }
+}
+
+priv linear struct Writer { sender: tdj.platform.Sender, queue: std.sync.Channel<tdj.AgentMessage>, waker: std.sync.Sink<Message> }
+
+/// Écrit jusqu'à la fermeture de la file, ou jusqu'à ce que l'autre bout ait disparu. Une grande
+/// réponse se met en forme ici, pas sur le fil du suivi.
+priv fn Writer.run(move w: Writer) needs { tdj.platform.Link } {
+    while (try w.queue.recv()) is .Ok(message) {
+        if (try w.sender.send(line_of(message))) is .Err(_) { break }
+    }
+    let _ = w.waker.send(.Look)
+    w.release()
+}
+
+priv fn Writer.release(move w: Writer) needs { tdj.platform.Link } {
+    let Writer { sender, queue, waker } = move w
+    sender.close()
+    queue.release()
+    waker.release()
+}
+
+/// La ligne à envoyer. Une réponse trop longue pour le protocole devient un échec : l'interface
+/// ne lirait pas la suite de la connexion.
+fn line_of(message: tdj.AgentMessage, limit: u64 = tdj.platform.MAX_ANSWER) -> str {
+    let line = tdj.encode(message)
+    if line.len() < limit { return line }
+    let .Answer { request_id, .. } = message else { return line }
+    tdj.encode(tdj.AgentMessage.Result { result: tdj.CommandResult.of(request_id, .Failed { code: .Internal }) })
+}
+
+priv linear struct Reader { number: u64, connection: tdj.platform.Connection, outbox: std.sync.Sink<Message> }
+
+priv fn Reader.run(move r: Reader) needs { tdj.platform.Link } {
+    r.serve()
+    let _ = r.outbox.send(.Left { client: r.number })
+    r.release()
+}
+
+priv fn Reader.release(move r: Reader) needs { tdj.platform.Link } {
+    let Reader { number: _, connection, outbox } = move r
+    connection.close()
+    outbox.release()
+}
+
+/// L'échange initial, puis les commandes, jusqu'à la fin de la connexion.
+priv fn Reader.serve(mut r: Reader) needs { tdj.platform.Link } {
+    let .Some(first) = r.read() else { return }
+    let .Hello { protocol, app_version } = first else {
+        let _ = r.outbox.send(.Trouble("échange initial raté"))
+        return
+    }
+    if protocol != tdj.PROTOCOL_VERSION {
+        // L'interface affichera qu'il faut redémarrer l'app ; l'agent continue de suivre et ne
+        // comprend d'elle que `quit`, dont la forme ne change pas d'une version à l'autre
+        // (contracts/ipc.md).
+        let _ = r.outbox.send(.Trouble("interface $app_version au protocole $protocol, agent au protocole ${tdj.PROTOCOL_VERSION}"))
+        if r.read() is .Some(message) && message is .Quit(_) { let _ = r.outbox.send(.Said { client: r.number, message }) }
+        return
+    }
+    let _ = r.outbox.send(.Greeted { client: r.number })
+    while r.read() is .Some(message) { let _ = r.outbox.send(.Said { client: r.number, message }) }
+}
+
+/// Le message suivant ; `None` à la fin de la connexion, ou sur un message illisible.
+priv fn Reader.read(mut r: Reader) -> Option<tdj.UiMessage> needs { tdj.platform.Link } {
+    loop {
+        match r.connection.read_line(FOREVER_MS) {
+            .Got(line) => match try tdj.decode_ui(line) {
+                .Ok(message) => return .Some(message)
+                .Err(e) => { let _ = r.outbox.send(.Trouble("message illisible : $e")); return .None }
+            }
+            .Idle => ()
+            .Closed => return .None
+        }
+    }
+}
+
+/// Une interface est là : elle reçoit l'état d'abord, puis ce qui est publié.
+fn Clients.greeted(mut c: Clients, number: u64) {
+    let .Some(at) = c.position(number) else { return }
+    c.clients[at].greeted = true
+    if c.live is .Some(live) { let _ = c.clients[at].outgoing.send(.Live { live: live.clone() }) }
+}
+
+priv fn Clients.position(c: Clients, number: u64) -> Option<u64> { c.clients.find_index { client => client.number == number } }
+
+fn Clients.left(mut c: Clients, number: u64) {
+    let .Some(at) = c.position(number) else { return }
+    if (try c.clients.swap_remove(at)) is .Ok(client) {
+        let (reader, writer) = client.hang_up()
+        c.ending.push(move reader)
+        c.ending.push(move writer)
+    }
+}
+
+/// Le fil d'écriture finit une fois sa file vidée, celui de lecture quand l'interface ferme.
+priv fn Client.hang_up(move c: Client) -> (std.sys.Thread<()>, std.sys.Thread<()>) {
+    let Client { number: _, outgoing, greeted: _, reader, writer } = move c
+    outgoing.close()
+    outgoing.release()
+    (move reader, move writer)
+}
+
+/// Fenêtre ouverte, ou popover.
+fn Clients.watched(c: Clients) -> bool { !c.clients.is_empty() }
+
+/// Répond à l'interface d'où vient une commande, si elle est encore là.
+fn Clients.reply(c: Clients, to: u64, move message: tdj.AgentMessage) {
+    if c.position(to) is .Some(at) { let _ = c.clients[at].outgoing.send(message) }
+}
+
+/// Publie l'état : `live` part quand il a changé, ou toutes les 10 secondes pendant une
+/// session ; `data_changed` après une écriture.
+fn Clients.publish(mut c: Clients, move live: tdj.Live, wrote: bool) needs { std.sys.Clock } {
+    let now = tdj.mono_ms()
+    let due = if c.sent is .Some(sent) { shape(sent.live) != shape(live) || (live.current is .Some(_) && now - sent.at_ms >= LIVE_EVERY_MS) } else { true }
+    if due {
+        c.broadcast(.Live { live: live.clone() })
+        c.sent = .Some(.{ live: live.clone(), at_ms: now })
+    }
+    c.live = .Some(live)
+    if wrote { c.broadcast(.DataChanged) }
+}
+
+priv fn Clients.broadcast(c: Clients, message: tdj.AgentMessage) {
+    for client in c.clients { if client.greeted { let _ = client.outgoing.send(message.clone()) } }
+}
+
+/// L'état tel que l'interface le voit changer : le temps qui passe n'est pas un changement.
+/// Pendant une session, ni l'heure ni les minutes jouées n'en sont, l'interface les interpole.
+priv fn shape(live: tdj.Live) -> tdj.Live {
+    let shape = tdj.Live { now: .{ ms: 0 }, ..live.clone() }
+    if live.current is .Some(current) {
+        shape.current = .Some(.{ active_ms: 0, ..current.clone() })
+        shape.today_active_ms = 0
+    }
+    shape
+}
+
+/// Avant l'arrêt : laisse partir les messages en attente, sans attendre plus d'une seconde une
+/// interface qui ne lit plus.
+fn Clients.flush(mut c: Clients) needs { std.sys.Clock } {
+    let deadline = tdj.mono_ms() + FLUSH_MS
+    while c.clients.try_pop() is .Some(client) {
+        let (reader, writer) = client.hang_up()
+        c.ending.push(move reader)
+        while !writer.is_finished() && tdj.mono_ms() < deadline { std.sys.Clock.sleep(std.time.millis(FLUSH_LOOK_MS)) }
+        c.ending.push(move writer)
+    }
+}
+
+/// Attend la fin de tous les fils : les interfaces doivent avoir fermé leur connexion. L'agent
+/// finit son processus avant ; seuls les tests vont au bout.
+fn Clients.finish(move c: Clients) needs { tdj.platform.Link, tdj.platform.Ipc } {
+    c.flush()
+    let Clients { endpoint, outbox, arrivals, stopping, acceptor, clients, ending, next: _, live: _, sent: _ } = move c
+    stopping.with { s => s.store(true, .Release) }
+    // Une connexion sort l'autre fil de son attente.
+    if (try tdj.platform.connect(endpoint)) is .Ok(connection) { connection.close() }
+    acceptor.join()
+    ending.drain_with { move thread => thread.join() }
+    clients.drain_with { move client =>
+        let (reader, writer) = client.hang_up()
+        reader.join()
+        writer.join()
+    }
+    outbox.release()
+    arrivals.close_drain { move connection => connection.close() }
+    stopping.release()
+}

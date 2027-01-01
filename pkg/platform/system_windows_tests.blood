@@ -1,0 +1,122 @@
+/// Les adaptateurs Windows contre le vrai système. Rien n'y écrit, sauf le démarrage, dans
+/// des clés de registre à lui.
+namespace tdj.platform
+
+@target(os: "windows")
+test "the agent sees itself once with its executable" {
+    provide { Native } {
+        let source = WindowsProcesses {}
+        let own = std.sys.Process.pid()
+        let exe = std.sys.Process.self_path()?
+        for _ in 0..2 {
+            let processes = source.snapshot()
+            let mine = processes.clone().filter { p => p.pid == own }
+            assert mine.len() == 1
+            assert mine[0].exe_path.lower() == exe.lower()
+            assert mine[0].started_at is .Some(_)
+            assert mine[0].parent_pid is .Some(_)
+            // Le processus du système n'est pas à l'utilisateur.
+            assert processes.all { p => p.pid != 4 }
+        }
+    }
+}
+
+@target(os: "windows")
+test "a process is listed while it lives" {
+    provide { Native } {
+        let source = WindowsProcesses {}
+        let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Null, ..std.sys.SpawnOptions.piped() }
+        let child = std.sys.spawn_io(std.sys.command("sort.exe"), options)?
+        let pid = child.pid()
+        let listed = source.snapshot().find { p => p.pid == pid }
+        std.sys.IoChild.abort(move child)
+        let own = std.sys.Process.pid()
+        assert listed is .Some(sort) && sort.parent_pid == .Some(own) && sort.exe_path.lower().ends_with(r"\sort.exe")
+        assert source.snapshot().all { p => p.pid != pid }
+    }
+}
+
+@target(os: "windows")
+test "the foreground answers" {
+    provide { Native } {
+        if windows_front() is .Process(pid) { assert pid != 0 }
+        assert windows_is_fullscreen(0) == .Some(false)
+    }
+}
+
+@target(os: "windows")
+test "the last input is stable without input" {
+    provide { Native } {
+        let activity = WindowsActivity {}
+        activity.set_gamepads_enabled(true)
+        let first = activity.last_input()
+        assert first is .At(at) && at <= tdj.now()
+        // Au pas suivant du compteur.
+        let tick = Win32.tick_count()
+        while Win32.tick_count() == tick {}
+        // Quelqu'un peut toucher la souris pendant le test : l'heure n'avance qu'alors.
+        assert activity.last_input() is .At(later) && first is .At(at) && later >= at
+        activity.set_gamepads_enabled(false)
+        assert activity.gamepads is .None
+    }
+}
+
+@target(os: "windows")
+test "sleep and wake are seen in order then forgotten" {
+    provide { Native } {
+        let power = WindowsPower.subscribe()
+        defer WindowsPower.unsubscribe(power)
+        assert power.registration != 0
+        assert power.drain().is_empty()
+        for kind in [PBT_APMSUSPEND, 7, PBT_APMRESUMEAUTOMATIC] { let _ = on_power(power.queue, kind, 0) }
+        assert power.drain() == [.Suspending, .Resumed]
+        assert power.drain().is_empty()
+    }
+}
+
+@target(os: "windows")
+test "the autostart entry and its disabling" {
+    provide { Native } {
+        let entry = WindowsAutostart {
+            name: "Temps de Jeu"
+            command: run_command(r"C:\Temps de Jeu\temps-de-jeu.exe", [AGENT_ARG])
+            run_key: r"Software\Temps de Jeu (test)\Run"
+            approved_key: r"Software\Temps de Jeu (test)\Approved"
+        }
+        defer forget(entry)
+        forget(entry)
+        assert entry.state() is .NotRegistered
+        entry.register()?
+        assert registry_text(entry.run_key, entry.name) == .Some(r#""C:\Temps de Jeu\temps-de-jeu.exe" --agent"#)
+        assert entry.state() is .Enabled
+
+        // Ce qu'écrit le Gestionnaire des tâches quand on désactive l'entrée.
+        assert Win32.registry_set(CURRENT_USER, wide(entry.approved_key), wide(entry.name), REG_BINARY, [3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 12) == 0
+        assert entry.state() is .DisabledByUser
+        // S'inscrire de nouveau ne la réactive pas (FR-016).
+        entry.register()?
+        assert entry.state() is .DisabledByUser
+
+        // La désinstallation d'une autre copie n'y touche pas ; celle-ci retire l'entrée et
+        // garde le choix.
+        let other = WindowsAutostart { command: run_command(r"C:\Autre\tdj.exe", [AGENT_ARG]), ..entry.clone() }
+        assert other.unregister()? is .NotRegistered
+        assert entry.state() is .DisabledByUser
+        assert entry.unregister()? is .DisabledByUser
+        assert entry.state() is .NotRegistered
+        entry.register()?
+        assert entry.state() is .DisabledByUser
+    }
+}
+
+const REG_BINARY: u32 = 3
+
+fn forget(entry: WindowsAutostart) needs { Win32 } {
+    let _ = Win32.registry_delete(CURRENT_USER, wide(entry.run_key), wide(entry.name))
+    let _ = Win32.registry_delete(CURRENT_USER, wide(entry.approved_key), wide(entry.name))
+}
+
+@target(os: "windows")
+test "regional settings" {
+    provide { Native } { assert windows_regional().language.contains("-") }
+}

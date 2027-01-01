@@ -1,0 +1,45 @@
+/// Un faux Internet : le relais y demande les vraies adresses de production, chaque adresse
+/// a la réponse que le test lui donne, sinon 404, et chaque requête est notée.
+namespace tdj.relay
+
+priv fn jpeg() -> Vec<u8> { b"\xFF\xD8\xFF\xE0 une jaquette".to_vec() }
+
+/// Un Internet où rien n'existe encore.
+priv fn internet() -> http.ClientStubConfig { http.ClientStubConfig.empty().with_default_reply(.Ok { status: 404 }) }
+
+/// Le relais, avec une horloge qui part de zéro et n'avance que si le test la pousse.
+priv layer Relay = { std.sys.Clock.Test, Seats.Live, Memo.Live, Exchange.Relay }
+
+priv fn on(url: str, body: str) needs { http.ClientStubCtrl } { on_bytes(url, std.bytes.of_str(body)) }
+
+priv fn on_bytes(url: str, move body: Vec<u8>) needs { http.ClientStubCtrl } {
+    http.ClientStubCtrl.on_bytes(.Get, .Url { url: url.clone() }, 200, body)
+}
+
+priv fn on_status(url: str, status: u16) needs { http.ClientStubCtrl } {
+    http.ClientStubCtrl.on(.Get, .Url { url: url.clone() }, status, "")
+}
+
+priv fn on_redirect(url: str, location: str) needs { http.ClientStubCtrl } fails { http.InvalidHeader } {
+    on_location(url, 302, location)?
+}
+
+priv fn on_location(url: str, status: u16, location: str) needs { http.ClientStubCtrl } fails { http.InvalidHeader } {
+    let headers = http.ClientHeaders.new()
+    headers.set("Location", location)?
+    http.ClientStubCtrl.add_route(http.StubRoute.ok(.Get, .Url { url: url.clone() }, status, headers, []))
+}
+
+/// Les adresses demandées à l'amont.
+priv fn asked() -> Vec<str> needs { http.ClientStubCtrl } { [request.url.clone() for request in http.ClientStubCtrl.requests()] }
+
+/// La requête de l'app, comme Vercel la transmet : il y ajoute l'adresse du client.
+priv fn from_app(method: http.Method, path: str) -> http.TestReq {
+    http.TestReq.new(method, path).header("X-Forwarded-For", "203.0.113.7").header("X-Real-Ip", "203.0.113.7")
+        .header("User-Agent", "temps-de-jeu")
+}
+
+priv fn get(path: str) -> http.TestRes needs { http.Exchange } { http.call_exchange(from_app(.Get, path)) }
+
+/// Le statut et le `Cache-Control` d'une réponse.
+priv fn verdict(answer: http.TestRes) -> (u16, str) { (answer.status, (answer.header("Cache-Control") ?? "").to_owned()) }

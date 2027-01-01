@@ -1,0 +1,212 @@
+/// L'agent de Temps de Jeu (research.md R2) : `temps-de-jeu --agent`.
+///
+/// Il tient le socket local, qui fait de lui l'instance unique, sonde les processus, classe les
+/// programmes, suit les sessions, les écrit en base, répond à l'interface et tient l'icône de la
+/// zone de notification.
+///
+/// L'icône est seule sur le fil principal : sous Windows et macOS, son menu ouvert le retient
+/// jusqu'à ce qu'il se ferme. Le suivi et la base ont leur tâche, sur un autre fil
+/// (`running.blood`). Ils se parlent par deux files : `Message` vers le suivi, `TrayNews` vers
+/// l'icône.
+namespace tdj.agent
+
+/// Entre deux essais de prendre la place d'instance unique.
+priv const BIND_EVERY_MS: i64 = 250
+/// Ce que le suivi, une fois fini, laisse au fil principal pour finir le processus.
+priv const LEAVE_MS: i64 = 500
+
+/// Ce que le suivi demande, sur sa tâche : rien que des services partageables.
+bundle Tracking = {
+    Machine, Journal, Gate, Extras, tdj.platform.Calls, tdj.Environment, tdj.Regional, tdj.launchers.Catalogs,
+    tdj.update.Updater, std.sys.Threads, std.sys.Random,
+}
+
+/// Ce que `main` fournit à l'agent.
+pub bundle Host = { Tracking, tdj.platform.Native, tdj.net.Relay, menubar.Host, std.tasks.Tasks }
+
+/// De quoi vit l'agent sur un vrai système, par-dessus `tdj.platform.Native` et
+/// `tdj.Environment` : le même pour l'app publique et le build perso. Chaque `main` y ajoute les
+/// couches à paramètre, son journal, ses `Extras` et sa façon de se mettre à jour.
+pub layer Live = {
+    std.sys.Random.Live, std.sys.Threads.Live, std.tasks.PoolTasks, menubar.Host, tdj.launchers.Native
+    tdj.Processes.Live, tdj.Foreground.Live, tdj.Activity.Live, tdj.Power.Live, tdj.Autostart.Live, tdj.Regional.Live
+    std.sys.Dns.Live, tdj.net.Tls, Gate.Live
+}
+
+/// Suit le temps de jeu jusqu'à « Quitter ». Rend le code de sortie d'un agent qui n'a pas
+/// commencé ; un agent qui a suivi finit lui-même le processus.
+pub fn run() -> u8 needs { Host } {
+    let endpoint = tdj.platform.Endpoint.agent() catch { NotFound {} => return no_data_dir() }
+    let server = bind(endpoint) catch {
+        // Le premier agent continue, celui-ci s'efface.
+        tdj.platform.BindError.AlreadyHeld => {
+            Journal.report("un agent tourne déjà.")
+            return 0
+        }
+        tdj.platform.BindError.Io(e) => return not_started("$e")
+    }
+    let bell = tdj.platform.Bell.new() catch { e => {
+        server.close()
+        return not_started("$e")
+    } }
+    provide { OwnAutostart } { hold(endpoint, server, bell) }
+}
+
+/// Lance le suivi et tient l'icône jusqu'à ce qu'il finisse, puis finit le processus : un fil
+/// peut encore attendre une interface, et seule la fin du processus l'arrête.
+priv fn hold(endpoint: tdj.platform.Endpoint, move server: tdj.platform.Server, bell: tdj.platform.Bell) -> u8 needs { Host } {
+    tdj.platform.prevent_app_nap("Suivi du temps de jeu")
+    let mailbox: std.sync.Channel<Message> = std.sync.Channel.unbounded()
+    let errands: std.sync.Channel<Errand> = std.sync.Channel.unbounded()
+    let readings: std.sync.Channel<Errand> = std.sync.Channel.unbounded()
+    let news: std.sync.Channel<TrayNews> = std.sync.Channel.unbounded()
+    let asked = mailbox.sink()
+    let answers = mailbox.sink()
+    let relay = relay_asks(mailbox.sink())
+    let seat = Seat { endpoint: endpoint.clone(), server, mailbox, errands: ErrandSink.of(errands, readings) }
+    // Une tâche ne prend rien de ce fil : elle reçoit sa place par une file.
+    let start: std.sync.Channel<Work> = std.sync.Channel.unbounded()
+    if start.send(Work { seat, feed: TrayFeed.new(news.sink(), bell) }) is .Err(.Closed { item } | .Full { item }) { item.release() }
+    let code = scope {
+        let tracking = fork { if (try start.recv()) is .Ok(work) { work.run() } }
+        let worker = fork { run_errands(errands, answers) }
+        let reader = fork { if Extras.follows_friends() { run_errands(readings, answers) } }
+        let code = hold_tray(bell, news, asked)
+        std.sys.Process.exit(code)
+        worker.cancel()
+        reader.cancel()
+        tracking.join_ok()
+        code
+    }
+    if move relay is .Some(thread) { thread.join() }
+    start.close_drain { move work => work.release() }
+    asked.release()
+    answers.release()
+    news.release()
+    errands.release()
+    readings.release()
+    code
+}
+
+/// Le suivi, et ce qui le relie à l'icône.
+priv linear struct Work { seat: Seat, feed: TrayFeed }
+
+priv fn Work.run(move w: Work) needs { Tracking } {
+    let Work { seat, feed } = move w
+    provide { tdj.platform.PerThread } {
+        match try follow_games(seat, mut feed) {
+            .Ok(running) => {
+                feed.over(0)
+                leave(0)
+                running.finish()
+            }
+            .Err(NotStarted { why }) => {
+                feed.over(not_started(why))
+                leave(1)
+            }
+        }
+    }
+    feed.release()
+}
+
+priv fn Work.release(move w: Work) needs { tdj.platform.Calls } {
+    let Work { seat, feed } = move w
+    seat.release()
+    feed.release()
+}
+
+/// Le fil principal finit le processus dès qu'il sait le suivi fini, sauf si un menu ouvert ou
+/// la fermeture de la session le retient.
+priv fn leave(code: u8) needs { std.sys.Clock, std.sys.Process } {
+    std.sys.Clock.sleep(std.time.millis(LEAVE_MS))
+    std.sys.Process.exit(code)
+}
+
+/// Pourquoi le suivi n'a pas pu commencer.
+priv struct NotStarted { why: str }
+
+/// Suit jusqu'à l'arrêt. Rend l'agent arrêté, la base fermée.
+priv fn follow_games(move seat: Seat, mut feed: TrayFeed) -> Running needs { Tracking, std.sys.Env, std.sys.Unix } fails { NotStarted } {
+    // Rendue si la base ne s'ouvre pas.
+    let place: Option<Seat> = .Some(move seat)
+    defer { if move place is .Some(unused) { unused.release() } }
+    try {
+        let data = tdj.platform.data_dir()?
+        make_data_dir(data)?
+        provide { sql.sqlite.Open(tdj.platform.database_path()?, tdj.store.options()), tdj.store.Ready } {
+            settle_menu_entry()
+            let agent = Agent.start()?
+            let exe: Option<str> = try tdj.platform.app_executable()
+            let covers = tdj.platform.covers_dir()?
+            let .Some(held) = place.take() else { fail NotFound {} }
+            let running = Running.start(agent, covers, exe, held)?
+            Extras.started()
+            running.follow(mut feed)
+            running.stop()
+            running
+        }
+    } catch {
+        NotFound {} => fail NotStarted { why: "dossier de données introuvable" }
+        std.sys.IoError { path, kind } => fail NotStarted { why: "$path : $kind" }
+        tdj.store.NewerSchema { version } => fail NotStarted { why: "la base vient d'une version plus récente de l'app (schéma $version)" }
+        e => fail NotStarted { why: "base de données : $e" }
+    }
+}
+
+/// Transmet au suivi ce que le système demande (`tdj.platform.SystemAsk`), sur un fil qui ne fait
+/// qu'attendre. `None` : ce système ne demande rien.
+priv fn relay_asks(move to: std.sync.Sink<Message>) -> Option<std.sys.Thread<()>> needs { tdj.platform.Native, std.sys.Threads, Journal } {
+    let asks = tdj.platform.SystemAsks.open() catch { e => {
+        Journal.report("fin de session non surveillée : $e")
+        .None
+    } }
+    let .Some(open) = move asks else {
+        to.release()
+        return .None
+    }
+    match std.sys.Thread.spawn(AskRelay { asks: open, to }, { move relay => relay.run() }) {
+        .Ok(thread) => .Some(move thread)
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, error } = move refused
+            Journal.report("fin de session non surveillée : $error")
+            arg.release()
+            .None
+        }
+    }
+}
+
+priv linear struct AskRelay { asks: tdj.platform.SystemAsks, to: std.sync.Sink<Message> }
+
+priv fn AskRelay.run(move r: AskRelay) needs { tdj.platform.Calls } {
+    while r.asks.next() is .Some(ask) {
+        let _ = r.to.send(match ask { .EndSession => .Stop, .Reopen => .OpenApp })
+    }
+    r.release()
+}
+
+priv fn AskRelay.release(move r: AskRelay) needs { tdj.platform.Calls } {
+    let AskRelay { asks, to } = move r
+    asks.release()
+    to.release()
+}
+
+priv fn no_data_dir() -> u8 needs { Journal } { not_started("dossier de données introuvable") }
+
+priv fn not_started(why: str) -> u8 needs { Journal } {
+    Journal.report(why)
+    1
+}
+
+/// Un agent qui se remplace met quelques instants à sortir : le nouveau réessaie. Sous Windows,
+/// une place qui se libère pendant l'essai donne une erreur d'entrée-sortie plutôt que « déjà
+/// pris » : réessayée aussi.
+priv fn bind(endpoint: tdj.platform.Endpoint) -> tdj.platform.Server needs { Extras, tdj.platform.Ipc } fails { tdj.platform.BindError } {
+    let deadline = tdj.mono_ms() + Extras.bind_patience_ms()
+    loop {
+        match try tdj.platform.Server.bind(endpoint) {
+            .Ok(server) => return server
+            .Err(e) => if tdj.mono_ms() >= deadline { fail e }
+        }
+        std.sys.Clock.sleep(std.time.millis(BIND_EVERY_MS))
+    }
+}

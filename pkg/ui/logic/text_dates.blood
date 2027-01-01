@@ -1,0 +1,223 @@
+/// Les jours et les heures, écrits dans la langue de l'app. Une année s'écrit sans
+/// séparateur de milliers.
+namespace tdj.ui.logic
+
+/// L'heure d'horloge au format du système : « 20:12 », ou « 8:12 PM » avec une espace
+/// insécable (la fine U+202F manque aux fontes, voir `tdj.NBSP`).
+pub fn Texts.clock_time(t: Texts, at: tdj.WallTime) -> str {
+    let minutes = at.seconds_of_day() / 60
+    let (hour, minute) = (minutes / 60, two_digits(minutes % 60))
+    match t.hour_cycle {
+        .H24 => "${two_digits(hour)}:$minute"
+        .H12 => {
+            let shown = if hour % 12 == 0 { 12 } else { hour % 12 }
+            "$shown:$minute\u{a0}${if hour < 12 { "AM" } else { "PM" }}"
+        }
+    }
+}
+
+fn two_digits(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// « vendredi 4 décembre ».
+pub fn Texts.date_long(t: Texts, day: tdj.Day) -> str {
+    match t.lang {
+        .Fr => "${t.weekday_long(day)} ${ordinal_fr(day)}\u{a0}${t.month_name(day)}"
+        .En => "${t.weekday_long(day)}, ${t.month_name(day)} ${day_of_month(day)}"
+    }
+}
+
+/// « 13 oct. », « Oct 13 ».
+pub fn Texts.date_short(t: Texts, day: tdj.Day) -> str {
+    match t.lang {
+        .Fr => "${ordinal_fr(day)}\u{a0}${t.month_short(day)}"
+        .En => "${t.month_short(day)} ${day_of_month(day)}"
+    }
+}
+
+/// « 30 novembre ».
+pub fn Texts.date_month(t: Texts, day: tdj.Day) -> str {
+    match t.lang {
+        .Fr => "${ordinal_fr(day)} ${t.month_name(day)}"
+        .En => "${t.month_name(day)} ${day_of_month(day)}"
+    }
+}
+
+/// `date_short`, avec l'année si ce n'est pas celle de `today` : « 24 oct. 2025 ».
+pub fn Texts.date_short_from(t: Texts, day: tdj.Day, today: tdj.Day) -> str {
+    let year = day.date().year
+    let date = t.date_short(day)
+    if year == today.date().year { date } else { t.date_with_year(date, year) }
+}
+
+pub fn Texts.date_with_year(t: Texts, date: str, year: i32) -> str {
+    match t.lang {
+        .Fr => "$date\u{a0}$year"
+        .En => "$date, $year"
+    }
+}
+
+/// Le jour d'une dernière session, vu de `today` : « aujourd'hui », « hier », « jeudi »
+/// dans les six derniers jours, sinon sa date.
+pub fn Texts.day_from(t: Texts, day: tdj.Day, today: tdj.Day) -> str {
+    match today.number - day.number {
+        0 => t.day_today()
+        1 => t.day_yesterday()
+        2 | 3 | 4 | 5 | 6 => t.weekday_long(day)
+        _ => t.date_short_from(day, today)
+    }
+}
+
+/// Le même jour dans une phrase : « dernière session aujourd'hui », « … le 22 nov. ».
+pub fn Texts.day_phrase(t: Texts, day: tdj.Day, today: tdj.Day) -> str {
+    match today.number - day.number {
+        0 => t.day_today_phrase()
+        1 => t.day_yesterday_phrase()
+        2 | 3 | 4 | 5 | 6 => t.weekday_long(day)
+        _ => t.day_on(t.date_short_from(day, today))
+    }
+}
+
+/// « novembre 2026 ».
+pub fn Texts.month_year(t: Texts, day: tdj.Day) -> str { "${t.month_name(day)} ${day.date().year}" }
+
+/// « lun. 30 », « mar. 1er », « Mon 30 ».
+pub fn Texts.weekday_day(t: Texts, day: tdj.Day) -> str {
+    let number = match t.lang {
+        .Fr => ordinal_fr(day)
+        .En => "${day_of_month(day)}"
+    }
+    "${t.weekday_short(day)} $number"
+}
+
+/// Le premier du mois est « 1er ».
+fn ordinal_fr(day: tdj.Day) -> str {
+    let number = day_of_month(day)
+    if number == 1 { "1er" } else { "$number" }
+}
+
+fn day_of_month(day: tdj.Day) -> u64 { day.date().day.to_u64() }
+
+/// Les jours de la première session d'un programme.
+pub fn Texts.program_seen(t: Texts, sightings: u32, first: tdj.Day, today: tdj.Day) -> str {
+    t.program_seen_on(sightings.to_u64(), t.date_short_from(first, today))
+}
+
+fn Texts.day_today(t: Texts) -> str { match t.lang { .Fr => "aujourd’hui", .En => "Today" } }
+fn Texts.day_yesterday(t: Texts) -> str { match t.lang { .Fr => "hier", .En => "Yesterday" } }
+fn Texts.day_today_phrase(t: Texts) -> str { match t.lang { .Fr => "aujourd’hui", .En => "today" } }
+fn Texts.day_yesterday_phrase(t: Texts) -> str { match t.lang { .Fr => "hier", .En => "yesterday" } }
+fn Texts.day_on(t: Texts, date: str) -> str { match t.lang { .Fr => "le $date", .En => "on $date" } }
+
+pub fn Texts.weekday_long(t: Texts, day: tdj.Day) -> str {
+    match (t.lang, std.time.weekday(day.date())) {
+        (.Fr, .Mon) => "lundi"
+        (.Fr, .Tue) => "mardi"
+        (.Fr, .Wed) => "mercredi"
+        (.Fr, .Thu) => "jeudi"
+        (.Fr, .Fri) => "vendredi"
+        (.Fr, .Sat) => "samedi"
+        (.Fr, .Sun) => "dimanche"
+        (.En, .Mon) => "Monday"
+        (.En, .Tue) => "Tuesday"
+        (.En, .Wed) => "Wednesday"
+        (.En, .Thu) => "Thursday"
+        (.En, .Fri) => "Friday"
+        (.En, .Sat) => "Saturday"
+        (.En, .Sun) => "Sunday"
+    }
+}
+
+pub fn Texts.weekday_short(t: Texts, day: tdj.Day) -> str {
+    match (t.lang, std.time.weekday(day.date())) {
+        (.Fr, .Mon) => "lun."
+        (.Fr, .Tue) => "mar."
+        (.Fr, .Wed) => "mer."
+        (.Fr, .Thu) => "jeu."
+        (.Fr, .Fri) => "ven."
+        (.Fr, .Sat) => "sam."
+        (.Fr, .Sun) => "dim."
+        (.En, .Mon) => "Mon"
+        (.En, .Tue) => "Tue"
+        (.En, .Wed) => "Wed"
+        (.En, .Thu) => "Thu"
+        (.En, .Fri) => "Fri"
+        (.En, .Sat) => "Sat"
+        (.En, .Sun) => "Sun"
+    }
+}
+
+pub fn Texts.month_name(t: Texts, day: tdj.Day) -> str {
+    match (t.lang, day.date().month) {
+        (.Fr, 1) => "janvier"
+        (.Fr, 2) => "février"
+        (.Fr, 3) => "mars"
+        (.Fr, 4) => "avril"
+        (.Fr, 5) => "mai"
+        (.Fr, 6) => "juin"
+        (.Fr, 7) => "juillet"
+        (.Fr, 8) => "août"
+        (.Fr, 9) => "septembre"
+        (.Fr, 10) => "octobre"
+        (.Fr, 11) => "novembre"
+        (.Fr, _) => "décembre"
+        (.En, 1) => "January"
+        (.En, 2) => "February"
+        (.En, 3) => "March"
+        (.En, 4) => "April"
+        (.En, 5) => "May"
+        (.En, 6) => "June"
+        (.En, 7) => "July"
+        (.En, 8) => "August"
+        (.En, 9) => "September"
+        (.En, 10) => "October"
+        (.En, 11) => "November"
+        (.En, _) => "December"
+    }
+}
+
+fn Texts.month_short(t: Texts, day: tdj.Day) -> str {
+    match (t.lang, day.date().month) {
+        (.Fr, 1) => "janv."
+        (.Fr, 2) => "févr."
+        (.Fr, 3) => "mars"
+        (.Fr, 4) => "avr."
+        (.Fr, 5) => "mai"
+        (.Fr, 6) => "juin"
+        (.Fr, 7) => "juil."
+        (.Fr, 8) => "août"
+        (.Fr, 9) => "sept."
+        (.Fr, 10) => "oct."
+        (.Fr, 11) => "nov."
+        (.Fr, _) => "déc."
+        (.En, 1) => "Jan"
+        (.En, 2) => "Feb"
+        (.En, 3) => "Mar"
+        (.En, 4) => "Apr"
+        (.En, 5) => "May"
+        (.En, 6) => "Jun"
+        (.En, 7) => "Jul"
+        (.En, 8) => "Aug"
+        (.En, 9) => "Sep"
+        (.En, 10) => "Oct"
+        (.En, 11) => "Nov"
+        (.En, _) => "Dec"
+    }
+}
+
+/// L'initiale du mois, sous sa barre.
+pub fn Texts.month_initial(t: Texts, day: tdj.Day) -> str {
+    match (t.lang, day.date().month) {
+        (.Fr | .En, 1) => "J"
+        (.Fr | .En, 2) => "F"
+        (.Fr | .En, 3) => "M"
+        (.Fr | .En, 4) => "A"
+        (.Fr | .En, 5) => "M"
+        (.Fr | .En, 6) => "J"
+        (.Fr | .En, 7) => "J"
+        (.Fr | .En, 8) => "A"
+        (.Fr | .En, 9) => "S"
+        (.Fr | .En, 10) => "O"
+        (.Fr | .En, 11) => "N"
+        (.Fr | .En, _) => "D"
+    }
+}

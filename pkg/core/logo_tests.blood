@@ -1,0 +1,89 @@
+namespace tdj
+
+/// Un rendu du logo et la taille de son côté.
+priv struct Picture { rgba: Vec<u8>, side: u32 }
+
+priv fn picture(points: u32, pixels: u32, grid: Grid) -> Picture {
+    .{ rgba: Render { points, pixels, grid }.rgba(), side: pixels }
+}
+
+priv fn full(size: u32) -> Picture { picture(size, size, .Full) }
+
+priv fn Picture.at(p: Picture, x: u32, y: u32) -> [u8; 4] {
+    let i = (y * p.side + x).to_u64() * 4
+    [p.rgba[i], p.rgba[i + 1], p.rgba[i + 2], p.rgba[i + 3]]
+}
+
+/// Part d'encre (de la tuile à l'anneau) dans le canal vert, où les deux couleurs sont les
+/// plus éloignées.
+priv fn ink(pixel: [u8; 4]) -> f32 {
+    (pixel[1].to_f32() - TILE[1].to_f32()) / (INK[1].to_f32() - TILE[1].to_f32())
+}
+
+priv fn is_orange(pixel: [u8; 4]) -> bool { pixel[0].to_u32() > pixel[1].to_u32() + 60 }
+
+priv const DELIVERED: Vec<u32> = [16, 20, 22, 24, 32, 40, 48, 64, 128, 256, 512]
+
+test "the ring edge falls on the pixel grid" {
+    for size in DELIVERED {
+        let p = full(size)
+        // Sous le contour de la tuile, s'il y en a un.
+        let top = size / 16
+        while top < size / 2 && ink(p.at(size / 2, top)) <= 0.05 { top += 1 }
+        assert top < size / 2
+        // Le bord est net : le premier pixel de l'anneau est plein.
+        assert ink(p.at(size / 2, top)) > 0.9
+    }
+}
+
+test "the tile runs to the edge at every size" {
+    for size in DELIVERED {
+        let p = full(size)
+        assert p.at(size / 2, 0)[3] == 255
+        assert p.at(0, size / 2)[3] == 255
+        // Coins arrondis.
+        assert p.at(0, 0)[3] < 128
+    }
+}
+
+test "the hand stays clear of the ring at 16 px" {
+    let p = full(16)
+    // L'orange reste à plus d'un demi-pixel du bord intérieur de l'anneau (rayon 4), et
+    // l'aiguille est bien là, vers deux heures.
+    let center = Point { x: 8.0, y: 8.0 }
+    for y in 0u32..16 {
+        for x in 0u32..16 {
+            let from_center = center.distance(.{ x: x.to_f32() + 0.5, y: y.to_f32() + 0.5 })
+            assert !is_orange(p.at(x, y)) || from_center < 3.5
+        }
+    }
+    // Le bout arrondi ne déborde pas vers huit heures.
+    assert p.at(7, 8) == TILE
+    assert is_orange(p.at(9, 6))
+}
+
+test "the hand points to two o'clock in the accent" {
+    let p = full(64)
+    assert p.at(40, 27) == ACCENT
+    assert p.at(23, 39) == TILE
+}
+
+test "no hub on 20 pixels and below" {
+    // Près du centre, du côté opposé à l'aiguille, hors du bout arrondi de l'aiguille.
+    assert full(20).at(8, 11)[0] == TILE[0]
+    assert full(32).at(14, 17)[0] > TILE[0]
+    // Le 16 points Retina, sur 32 pixels, a le moyeu du 32.
+    assert picture(16, 32, .MacOs).at(14, 17)[0] > TILE[0]
+}
+
+test "the tile edge starts at 48 points" {
+    assert full(40).at(20, 0) != EDGE
+    assert full(48).at(24, 0) == EDGE
+    assert full(256).at(128, 0) == EDGE
+}
+
+test "the macOS grid leaves a transparent margin" {
+    let p = picture(512, 1024, .MacOs)
+    assert p.at(512, 50)[3] == 0
+    assert p.at(512, 105) == EDGE
+}

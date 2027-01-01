@@ -1,0 +1,202 @@
+/// L'Historique à l'écran ; ses calculs sont essayés dans logic/history_tests.blood.
+namespace tdj.ui.tests
+
+fn left_column() -> ui.Id { tdj.ui.kit.area_id(at(["center", "page", "columns", "left"]), "scroll") }
+fn right_list() -> ui.Id { tdj.ui.kit.area_id(at(["center", "page", "columns", "right"]), "list") }
+fn calendar_day(number: u64) -> ui.Id { left_column().child("period").child("calendar").child("days").child("day-$number") }
+fn period_arrow(key: str) -> ui.Id { at(["center", "page", "header", "period", key.clone()]) }
+fn period_view(segment: u64) -> ui.Id { at(["center", "page", "header", "view", "segment-$segment"]) }
+
+fn day_title(text: str) -> str { tdj.ui.logic.capitalized(tdj.ui.logic.Texts { lang: .Fr }.date_long(day(text))) }
+
+fn history_tab(move base: Base, width: f32 = 1080.0, height: f32 = 760.0) -> Bench needs { std.sys.Clock, tdj.World } {
+    let b = Bench.open(move base, width, height)
+    b.click(tab(.History))
+    b
+}
+
+/// Vingt sessions le vendredi, une le samedi.
+fn a_long_friday() -> Base {
+    let played = [Played { game: 1, day: day("2026-12-04"), from: 30 * n, minutes: 20 } for n in 0..20i64]
+    played.push(on("2026-12-05", "10:00", 2, 60))
+    Base { now: saturday_evening(), games: [(1, "Astérie"), (2, "Orbite basse")], played }
+}
+
+test "clicking a day of the calendar lists its sessions" {
+    provide { tdj.World.Test } {
+        let b = history_tab(three_games())
+        assert b.games() == ["Orbite basse"]
+        b.click(calendar_day(4))
+        assert b.games() == ["Cœur de pierre"]
+        assert b.reads(day_title("2026-12-04"))
+    }
+}
+
+test "the calendar follows the arrow keys and is one tab stop" {
+    provide { tdj.World.Test } {
+        let b = history_tab(three_games())
+        assert b.tab_to(calendar_day(5))
+        b.key(.Left)
+        assert b.is_focused(calendar_day(4))
+        assert b.games() == ["Cœur de pierre"]
+        // Demain n'est pas encore là.
+        b.key(.Right)
+        b.key(.Right)
+        assert b.is_focused(calendar_day(5))
+        b.key(.Tab)
+        assert b.is_focused(session_row(0))
+    }
+}
+
+test "the period arrows go to another month and stop at both ends" {
+    provide { tdj.World.Test } {
+        let b = history_tab(three_games())
+        b.click(period_arrow("next"))
+        assert b.reads("Décembre 2026")
+        b.click(period_arrow("previous"))
+        assert b.reads("Novembre 2026")
+        b.click(period_arrow("previous"))
+        assert b.reads("Novembre 2026")
+    }
+}
+
+test "the three views keep the chosen day" {
+    provide { tdj.World.Test } {
+        let b = history_tab(three_games())
+        b.click(calendar_day(4))
+        b.click(period_view(0))
+        assert b.shows(left_column().child("period").child("week"))
+        assert b.reads(day_title("2026-12-04"))
+        b.click(period_view(2))
+        assert b.shows(left_column().child("period").child("year"))
+        assert b.games() == ["Astérie", "Cœur de pierre", "Orbite basse"]
+        b.click(period_view(1))
+        assert b.games() == ["Cœur de pierre"]
+    }
+}
+
+test "a new session is read on data changed" {
+    provide { tdj.World.Test } {
+        let b = history_tab(three_games())
+        b.base.played.push(on("2026-12-05", "20:00", 1, 30))
+        b.data_changed()
+        assert b.games() == ["Orbite basse", "Astérie"]
+        assert b.says("${day_title("2026-12-05")} 1 h 30")
+    }
+}
+
+test "the current period is read again each minute" {
+    provide { tdj.World.Test } {
+        let b = history_tab(three_games())
+        b.asked.clear()
+        b.wait(61_000)
+        assert b.asked.any({ query => query is .History { .. } })
+    }
+}
+
+test "only the session list scrolls, and another day brings it back to the top" {
+    provide { tdj.World.Test } {
+        let b = history_tab(a_long_friday())
+        b.click(calendar_day(4))
+        b.wheel(right_list(), 300.0)
+        assert b.scroll_of(right_list()) == 300.0 && b.scroll_of(left_column()) == 0.0
+        b.click(calendar_day(5))
+        assert b.scroll_of(right_list()) == 0.0
+        b.click(calendar_day(4))
+        assert b.scroll_of(right_list()) == 0.0
+    }
+}
+
+test "the left column scrolls alone in a low window, under an edge that leaves when it grows" {
+    provide { tdj.World.Test } {
+        let b = history_tab(a_long_friday(), 820.0, 440.0)
+        let edge = at(["center", "page", "columns", "left", "edge"])
+        assert !b.shows(edge)
+        b.wheel(left_column(), 120.0)
+        assert b.scroll_of(left_column()) == 120.0 && b.scroll_of(right_list()) == 0.0
+        assert b.shows(edge)
+        b.input(.Resize { width: 820.0, height: 1000.0 })
+        b.wait(100)
+        assert !b.shows(edge)
+    }
+}
+
+test "the year unfolds its games, and tab brings the button into view" {
+    provide { tdj.World.Test } {
+        let b = history_tab(eight_games(), 820.0, 440.0)
+        b.click(period_view(2))
+        assert b.games().len() == 5
+        let expander = right_list().child("games").child("expander")
+        assert b.tab_to(expander)
+        let (list, button) = (b.rect(right_list()), b.rect(expander))
+        assert button.y >= list.y && button.y + button.h <= list.y + list.h
+        b.key(.Enter)
+        assert b.games().len() == 8
+    }
+}
+
+test "an empty base shows the same screen at zero" {
+    provide { tdj.World.Test } {
+        let b = history_tab(nothing_played())
+        assert b.reads("Décembre 2026")
+        assert b.shows(calendar_day(5))
+        assert !b.shows(right_list())
+    }
+}
+
+test "a history that was not read shows no zero" {
+    provide { tdj.World.Test } {
+        let b = history_tab(Base { is_silent: true, ..three_games() })
+        assert !b.says("0 min") && !b.reads("Aucune session aujourd’hui pour l’instant.")
+        b.act(.Feed(.Closed { loss: .AgentGone }))
+        assert b.says("Temps de jeu non disponible")
+        assert !b.says("0 min")
+    }
+}
+
+test "a period arrow that turns off gives the focus to the other" {
+    provide { tdj.World.Test } {
+        let b = history_tab(three_games())
+        assert b.tab_to(period_arrow("previous"))
+        b.key(.Enter)
+        assert b.reads("Novembre 2026") && b.is_focused(period_arrow("next"))
+        b.key(.Enter)
+        assert b.reads("Décembre 2026") && b.is_focused(period_arrow("previous"))
+    }
+}
+
+test "each period is compared with the one before" {
+    provide { tdj.World.Test } {
+        let b = history_tab(.{
+            now: saturday_evening(), games: [(1, "Astérie")]
+            played: [
+                on("2026-10-01", "10:00", 1, 30), on("2026-11-05", "20:00", 1, 90), on("2026-11-20", "10:00", 1, 50)
+                on("2026-12-05", "15:00", 1, 125),
+            ]
+        })
+        // Le 20 novembre vient plus tard dans le mois : il ne compte pas encore.
+        assert b.compare_line() == "35~min~de plus qu’en novembre à ce stade"
+        b.click(period_arrow("previous"))
+        assert b.compare_line() == "1~h~50~de plus qu’en octobre"
+        // Le jour choisi est le 5 : la semaine d’avant n’a rien.
+        b.click(period_view(0))
+        assert b.compare_line() == "1~h~30~de plus que la semaine précédente"
+        // 2025 n'a pas été suivie.
+        b.click(period_view(2))
+        assert b.compare_line() == ""
+    }
+}
+
+test "the week bars leave the list where the calendar left it" {
+    provide { tdj.World.Test } {
+        let b = history_tab(a_long_friday())
+        b.click(calendar_day(4))
+        let month = b.rect(session_row(0))
+        b.click(period_view(0))
+        assert month.h > 0.0 && b.rect(session_row(0)) == month
+    }
+}
+
+fn Bench.compare_line(b: Bench) -> str {
+    b.text_in(left_column().child("period").child("total").child("compare-room")).replace(tdj.NBSP, "~")
+}

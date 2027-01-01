@@ -1,0 +1,81 @@
+/// La bibliothèque : tous les jeux suivis, pour l'onglet Jeux (FR-013).
+///
+/// Un jeu fusionné dans un autre n'y est pas : son temps, son temps d'avant le suivi et
+/// son nom passent au jeu où il a été fusionné. Un jeu en cours d'effacement n'y est pas
+/// non plus. Le temps est le temps actif des sessions comptées, comme sur l'accueil ; le
+/// temps importé des launchers reste à part (FR-032).
+namespace tdj.store
+
+/// Un jeu qui existe pour l'utilisateur.
+@derive(Copy, sql.Row)
+priv struct VisibleRow { id: i64, merged_into: Option<i64> }
+
+/// Temps actif et dernière session d'un jeu d'origine.
+@derive(Copy, sql.Row)
+priv struct LastRow { origin: i64, active_ms: i64, started_at: i64, utc_offset_min: i64 }
+
+@derive(Copy, sql.Row)
+priv struct PriorRow { game: i64, total_ms: i64 }
+
+/// Tous les jeux suivis, sans ordre : l'écran choisit le sien.
+pub fn library() -> Vec<tdj.LibraryGame> needs { sql.Db } fails { sql.Error } {
+    let games = Games.load()?
+    let active: Map<tdj.GameId, i64> = Map.new()
+    let last: Map<tdj.GameId, tdj.LastSession> = Map.new()
+    // `utc_offset_min` est celui de la ligne du maximum : la colonne nue d'un `MAX`.
+    let played: Vec<LastRow> = rows(sql"""
+        SELECT origin_game_id AS origin, SUM(active_ms) AS active_ms,
+               MAX(started_at) AS started_at, utc_offset_min
+        FROM session WHERE ${counted()} GROUP BY origin_game_id
+    """)?
+    for row in played {
+        let game = games.target(row.origin)?
+        add_time(mut active, game, row.active_ms)
+        let at = tdj.Timestamp { ms: row.started_at }
+        if last.lookup(game) is .Some(known) && known.at >= at { continue }
+        last.insert(game, .{ at, wall: .at(at, row.utc_offset_min) })
+    }
+    let before: Map<tdj.GameId, i64> = Map.new()
+    let prior: Vec<PriorRow> = rows(sql"""
+        SELECT p.game_id AS game, p.total_ms AS total_ms
+        FROM prior_time p JOIN game g ON g.id = p.game_id WHERE g.purge_after IS NULL
+    """)?
+    for row in prior { add_time(mut before, games.target(row.game)?, row.total_ms) }
+    let visible: Vec<VisibleRow> = rows(sql"SELECT id, merged_into FROM game g WHERE NOT ${awaits_erasure()} ORDER BY id")?
+    let absorbed: Map<tdj.GameId, Vec<tdj.AbsorbedGame>> = Map.new()
+    for row in visible {
+        if row.merged_into is .Some(target) {
+            absorbed.push_entry(.{ id: target }, .{ id: .{ id: row.id }, name: games.name(.{ id: row.id })? })
+        }
+    }
+    let out: Vec<tdj.LibraryGame> = []
+    for row in visible {
+        if row.merged_into is .Some(_) { continue }
+        let id = tdj.GameId { id: row.id }
+        out.push(.{
+            id
+            name: games.name(id)?
+            active_ms: active.lookup(id) ?? 0
+            last_session: last.lookup(id)
+            before_tracking_ms: before.lookup(id) ?? 0
+            absorbed: absorbed.take_or_default(id)
+        })
+    }
+    out
+}
+
+/// Les jeux fusionnés dans `game`, dans l'ordre de leur création.
+priv fn absorbed_by(game: tdj.GameId, games: Games) -> Vec<tdj.AbsorbedGame> needs { sql.Db } fails { sql.Error } {
+    let ids = sql.column<i64>(sql"SELECT id FROM game g WHERE merged_into = ${game.id} AND NOT ${awaits_erasure()} ORDER BY id")?
+    let out: Vec<tdj.AbsorbedGame> = []
+    for id in ids { out.push(.{ id: .{ id }, name: games.name(.{ id })? }) }
+    out
+}
+
+/// La bibliothèque a un autre jeu que `game`.
+priv fn has_other_game(game: tdj.GameId) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT EXISTS (SELECT 1 FROM game g
+                       WHERE id <> ${game.id} AND merged_into IS NULL AND NOT ${awaits_erasure()})
+    """.scalar()?
+}

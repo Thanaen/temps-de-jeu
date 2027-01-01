@@ -1,0 +1,84 @@
+/// La fiche d'un jeu (FR-011) : son temps, ses sessions et son temps d'avant le suivi.
+///
+/// Mêmes règles que l'accueil et l'onglet Jeux : un jeu reprend les sessions des jeux
+/// fusionnés dans le sien, et rien de ce qui est en cours d'effacement n'est compté. Le
+/// temps importé des launchers reste à part : il n'entre ni dans le temps de jeu, ni dans
+/// la moyenne, ni dans la série (FR-011, FR-032).
+namespace tdj.store
+
+/// La fiche du jeu. `None` si le jeu n'existe pas, est en cours d'effacement, ou a été
+/// fusionné dans un autre (sa fiche est alors celle de cet autre jeu).
+pub fn game_detail(id: tdj.GameId) -> Option<tdj.GameDetail> needs { sql.Db } fails { sql.Error } {
+    if !is_displayed(id)? { return .None }
+    let games = Games.load()?
+    let found = sessions(sql"origin_game_id IN ${under(id)}")?
+    let seen = Seen.in_sessions(found)?
+    let days: Map<tdj.Day, i64> = Map.new()
+    for s in found { add_time(mut days, s.started().day(), s.active_ms) }
+    let by_day = [tdj.DayTotal { day, active_ms } for (day, active_ms) in days.into_entries()]
+    by_day.sort_by_key { d => d.day }
+    let listed = [
+        tdj.GameSession {
+            id: .{ id: s.id }
+            started_at: .{ ms: s.started_at }
+            started: s.started()
+            ended: s.ended()
+            active_ms: s.active_ms
+            launched_ms: s.launched_ms
+            is_open: s.is_open
+            friends: seen.named(s)
+        } for s in found
+    ]
+    listed.reverse()
+    .Some(.{
+        id
+        name: games.name(id)?
+        launchers: launchers_of(id)?
+        active_ms: found.fold(0, { sum, s => sum + s.active_ms })
+        launched_ms: found.fold(0, { sum, s => sum + s.launched_ms })
+        before_tracking: prior_time_of(id)?
+        days: by_day
+        sessions: listed
+        friends: seen.totals()
+        absorbed: absorbed_by(id, games)?
+        has_programs: sql"SELECT EXISTS (SELECT 1 FROM program WHERE ${programs_of(id)})".scalar()?
+        has_other_game: has_other_game(id)?
+    })
+}
+
+/// Le jeu a sa ligne dans l'onglet Jeux.
+priv fn is_displayed(game: tdj.GameId) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT EXISTS (SELECT 1 FROM game g
+                       WHERE id = ${game.id} AND merged_into IS NULL AND NOT ${awaits_erasure()})
+    """.scalar()?
+}
+
+/// Dans l'ordre de `LAUNCHERS`. Catalogue, émulateur ou ajout à la main : pas un launcher.
+priv fn launchers_of(game: tdj.GameId) -> Vec<tdj.Launcher> needs { sql.Db } fails { sql.Error } {
+    let names = sql.column<str>(sql"""
+        SELECT DISTINCT launcher FROM game_source
+        WHERE game_id IN ${under(game)} AND game_id IN (SELECT id FROM game WHERE purge_after IS NULL)
+    """)?
+    [l for l in tdj.LAUNCHERS if names.contains(l.as_str())]
+}
+
+@derive(sql.Row)
+priv struct LauncherTime { launcher: str, total_ms: i64 }
+
+/// Le temps importé du jeu et des jeux fusionnés dans le sien, par launcher. Un launcher
+/// inconnu de cette version est laissé de côté : la fiche s'affiche quand même.
+priv fn prior_time_of(game: tdj.GameId) -> Vec<tdj.PriorTime> needs { sql.Db } fails { sql.Error } {
+    let found: Vec<LauncherTime> = rows(sql"""
+        SELECT launcher, SUM(total_ms) AS total_ms FROM prior_time
+        WHERE game_id IN ${under(game)} AND game_id IN (SELECT id FROM game WHERE purge_after IS NULL)
+        GROUP BY launcher
+    """)?
+    let known: Vec<tdj.PriorTime> = []
+    for launcher in tdj.LAUNCHERS {
+        for row in found {
+            if row.launcher == launcher.as_str() { known.push(.{ launcher, total_ms: row.total_ms }) }
+        }
+    }
+    known
+}

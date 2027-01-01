@@ -1,0 +1,143 @@
+/// La couche `Live` de chaque service de `tdj` : le même contrat sur les trois OS, servi
+/// par le fichier de l'OS (`processes_windows.blood`, `processes_linux.blood`…).
+///
+/// L'état de chaque OS est créé vide partout et ne sert que sur le sien. Les couches se partagent
+/// entre fils : l'agent les appelle du sien.
+namespace tdj.platform
+
+/// Le nom de l'app là où le système liste ce qui démarre avec la session.
+pub const AUTOSTART_NAME: str = "Temps de Jeu"
+
+pub layer tdj.Processes.Live: tdj.Processes needs { Calls, tdj.Environment } {
+    let windows: Mutex<WindowsProcesses> = Mutex.new(WindowsProcesses {})
+    let linux: Mutex<LinuxProcesses> = Mutex.new(LinuxProcesses {})
+    let macos: Mutex<MacProcesses> = Mutex.new(MacProcesses {})
+
+    fn snapshot() -> Vec<tdj.ProcessInfo> {
+        provide { PerThread } {
+            match std.os.target() {
+                .Windows => windows.with { mut w => w.snapshot() }
+                .Linux => linux.with { mut l => l.snapshot() }
+                .MacOs => macos.with { mut m => m.snapshot() }
+                .Wasm => []
+            }
+        }
+    }
+}
+
+pub layer tdj.Foreground.Live: tdj.Foreground needs { Calls, tdj.Environment } {
+    let linux: Mutex<LinuxForeground> = Mutex.new(LinuxForeground.new())
+    defer close_linux_foreground(move linux)
+
+    fn current() -> tdj.Front {
+        provide { PerThread } {
+            match std.os.target() {
+                .Windows => windows_front()
+                .Linux => linux.with { mut l => l.current() }
+                .MacOs => mac_front()
+                .Wasm => .Unknown
+            }
+        }
+    }
+    fn is_fullscreen(pid: u32) -> Option<bool> {
+        provide { PerThread } {
+            match std.os.target() {
+                .Windows => windows_is_fullscreen(pid)
+                .Linux => linux.with { mut l => l.is_fullscreen(pid) }
+                .MacOs => mac_is_fullscreen(pid)
+                .Wasm => .None
+            }
+        }
+    }
+}
+
+pub layer tdj.Activity.Live: tdj.Activity needs { Calls, tdj.Environment } {
+    let windows: Mutex<WindowsActivity> = Mutex.new(WindowsActivity {})
+    let linux: Mutex<LinuxActivity> = Mutex.new(LinuxActivity.new())
+    defer close_linux_activity(move linux)
+    let macos: Mutex<MacActivity> = Mutex.new(MacActivity {})
+
+    fn last_input() -> tdj.LastInput {
+        provide { PerThread } {
+            match std.os.target() {
+                .Windows => windows.with { mut w => w.last_input() }
+                .Linux => linux.with { mut l => l.last_input() }
+                .MacOs => macos.with { mut m => m.last_input() }
+                .Wasm => .Unavailable
+            }
+        }
+    }
+    fn set_gamepads_enabled(enabled: bool) {
+        provide { PerThread } {
+            match std.os.target() {
+                .Windows => windows.with { mut w => w.set_gamepads_enabled(enabled) }
+                .Linux => linux.with { mut l => l.set_gamepads_enabled(enabled) }
+                .MacOs => macos.with { mut m => m.set_gamepads_enabled(enabled) }
+                .Wasm => ()
+            }
+        }
+    }
+}
+
+pub layer tdj.Power.Live: tdj.Power needs { Calls, tdj.Environment } {
+    let windows: WindowsPower = WindowsPower.subscribe()
+    defer WindowsPower.unsubscribe(windows)
+    let linux: Mutex<LinuxPower> = Mutex.new(LinuxPower.new())
+    defer close_linux_power(move linux)
+    let macos: Mutex<MacPower> = Mutex.new(MacPower {})
+
+    fn drain() -> Vec<tdj.PowerEvent> {
+        provide { PerThread } {
+            match std.os.target() {
+                .Windows => windows.drain()
+                .Linux => linux.with { mut l => l.drain() }
+                .MacOs => macos.with { mut m => m.drain() }
+                .Wasm => []
+            }
+        }
+    }
+}
+
+pub layer tdj.Autostart.Live: tdj.Autostart needs { Calls, tdj.Environment } {
+    fn register() -> () fails { std.sys.IoError } {
+        provide { PerThread } {
+            match std.os.target() {
+                .Windows => windows_autostart()?.register()?
+                .Linux => linux_register_autostart()?
+                .MacOs | .Wasm => mac_register_autostart()?
+            }
+        }
+    }
+    fn state() -> tdj.AutostartState {
+        provide { PerThread } {
+            match std.os.target() {
+                .Windows => { let entry = windows_autostart() catch { std.sys.IoError { .. } => return .NotRegistered }; entry.state() }
+                .Linux => linux_autostart_state()
+                .MacOs | .Wasm => mac_autostart_state()
+            }
+        }
+    }
+}
+
+/// Retire l'app de ce qui démarre avec la session, et rend l'état d'avant : la
+/// désinstallation. N'a d'effet que sous Windows, où rien d'autre ne le fait.
+pub fn unregister_autostart() -> tdj.AutostartState needs { Native } fails { std.sys.IoError } {
+    if std.os.target() is .Windows { windows_autostart()?.unregister()? } else { .NotRegistered }
+}
+
+fn windows_autostart() -> WindowsAutostart needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    .{ command: run_command(app_executable()?, [AGENT_ARG]) }
+}
+
+pub layer tdj.Regional.Live: tdj.Regional needs { Calls, tdj.Environment } {
+    fn current() -> tdj.RegionalSettings {
+        provide { PerThread } {
+            match std.os.target() {
+                .Windows => windows_regional()
+                .Linux => linux_regional()
+                .MacOs => mac_regional()
+                .Wasm => .{}
+            }
+        }
+    }
+}

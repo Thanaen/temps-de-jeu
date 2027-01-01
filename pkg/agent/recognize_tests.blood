@@ -1,0 +1,338 @@
+namespace tdj.agent
+
+priv const LONG_MS: i64 = 3 * 60_000
+
+priv fn hades2() -> tdj.ProcessInfo { tdj.process(1, "/jeux/steamapps/common/Hades/Hades2") }
+
+/// Le même, tel que Linux le voit : l'identifiant de Steam, et Wine comme indice.
+priv fn wine_hades() -> tdj.ProcessInfo { .{ steam_app_id: .Some(1145360), runs_under_wine: true, ..hades2() } }
+
+/// Un sondage de l'agent `at_ms` après le départ : l'échéance des catalogues, puis le
+/// programme.
+priv fn Recognizer.poll_at(mut r: Recognizer, process: tdj.ProcessInfo, at_ms: i64, fullscreen_ms: i64 = 0) -> Option<str>
+    needs { tdj.World, sql.Db, tdj.launchers.Catalogs, std.sys.Fs, std.sys.Clock, Journal } {
+    tdj.World.advance(at_ms - tdj.mono_ms())
+    r.refresh_if_due()
+    r.identify(process, fullscreen_ms)
+}
+
+@derive(Eq, Show, sql.Row)
+priv struct ProgramLine { display_name: str, state: str, game_id: Option<i64> }
+
+priv fn program_line() -> ProgramLine needs { sql.Db } fails { sql.Error } { sql"SELECT display_name, state, game_id FROM program".query_one()? }
+
+priv fn decide_for_user() needs { sql.Db } fails { sql.Error } { let _ = sql"UPDATE program SET decided_by_user = 1".exec()? }
+
+test "a catalog game is tracked and written once" {
+    provide { Fakes, tdj.store.Ready } {
+        let r = Recognizer.new()
+        let hades = tdj.process(1, "C:/Jeux/Hades/Hades.exe")
+        let key = r.identify(hades, 0)
+        assert key == .Some("c:/jeux/hades/hades.exe")
+        assert r.tracked("c:/jeux/hades/hades.exe") is .Some(t) && t.detection == .Catalog && t.game is .Some(_)
+        // Un second sondage ne réécrit rien.
+        let changes = tdj.store.total_changes()?
+        assert r.identify(hades, 0) == key
+        assert tdj.store.total_changes()? == changes
+        assert (count("program")?, count("game")?) == (1, 1)
+        assert program_line()?.display_name == "Hades"
+    }
+}
+
+test "a launcher game wins over the catalog and keeps one game" {
+    provide { Fakes, tdj.store.Ready } {
+        Shop.install(hades_on_steam())
+        let r = Recognizer.new()
+        let under_steam = tdj.ProcessInfo { steam_app_id: .Some(1145360), ..tdj.process(1, "/jeux/steamapps/common/Hades/Hades.exe") }
+        assert r.identify(under_steam, 0) == .Some("steam:1145360")
+        let .Some(steam) = r.tracked("steam:1145360") else { fail NotFound {} }
+        assert steam.detection == .Launcher(.Steam)
+        // Le même jeu lancé hors de Steam rejoint le jeu Steam, par son nom.
+        let key = r.identify(tdj.process(2, "C:/Copie/Hades.exe"), 0) ?? ""
+        assert r.tracked(key) is .Some(copy) && copy.game == steam.game
+        assert (count("program")?, count("game")?) == (2, 1)
+    }
+}
+
+test "excluded and dismissed programs are never tracked" {
+    provide { Fakes, tdj.store.Ready } {
+        let r = Recognizer.new()
+        let chrome = tdj.process(1, "C:/Program Files/Google/Chrome/chrome.exe")
+        assert r.identify(chrome, 0) is .None
+        // Un navigateur reste écarté, même en plein écran depuis longtemps.
+        assert r.identify(chrome, LONG_MS) is .None
+        assert (count("program")?, count("game")?) == (0, 0)
+
+        let _ = tdj.store.find_or_create_program("/opt/x/x.bin", "x", .None)?
+        let _ = sql"UPDATE program SET state = 'dismissed'".exec()?
+        // Même avec un indice de jeu, « pas un jeu » l'emporte.
+        assert r.identify(.{ runs_under_wine: true, ..tdj.process(2, "/opt/x/x.bin") }, LONG_MS) is .None
+        assert count("program")? == 1
+    }
+}
+
+test "a program offered again that the lists exclude is not tracked" {
+    provide { Fakes, tdj.store.Ready } {
+        let r = Recognizer.new()
+        let _ = tdj.store.find_or_create_program("c:/program files/google/chrome/chrome.exe", "chrome", .None)?
+        decide_for_user()?
+        assert r.identify(tdj.process(1, "C:/Program Files/Google/Chrome/chrome.exe"), LONG_MS) is .None
+    }
+}
+
+priv const CRASH_HANDLER: str = "/jeux/steamapps/common/Hades/crashpad_handler"
+
+/// Un gestionnaire de plantage qui survit au jeu planté ferait durer sa session.
+test "a game program the lists now exclude is not tracked" {
+    provide { Fakes, tdj.store.Ready } {
+        let r = Recognizer.new()
+        let game = tdj.store.game_for_title(.{ name: "Hades", source: .Launcher(.Steam), external_id: "1145360" }, tdj.now())?
+        let _ = tdj.store.find_or_create_program(CRASH_HANDLER, "crashpad_handler", .Some(game))?
+        assert r.identify(.{ steam_app_id: .Some(1145360), ..tdj.process(1, CRASH_HANDLER) }, LONG_MS) is .None
+    }
+}
+
+test "a crash handler the user filed under a game stays tracked" {
+    provide { Fakes, tdj.store.Ready } {
+        let r = Recognizer.new()
+        let program = tdj.store.find_or_create_program(CRASH_HANDLER, "crashpad_handler", .None)?
+        let _ = tdj.store.mark_game(program.id, .None, tdj.now())?
+        assert r.identify(tdj.process(1, CRASH_HANDLER), 0) is .Some(_)
+    }
+}
+
+/// Java d'un jeu installé n'est exclu que faute de catalogue qui le possède : un catalogue
+/// illisible ne lui retire pas son jeu.
+test "a java game stays tracked without its catalog" {
+    provide { Fakes, tdj.store.Ready } {
+        let r = Recognizer.new()
+        let java = "/jeux/steamapps/common/Hades/jre/bin/java"
+        let game = tdj.store.game_for_title(.{ name: "Hades", source: .Launcher(.Steam), external_id: "1145360" }, tdj.now())?
+        let _ = tdj.store.find_or_create_program(java, "java", .Some(game))?
+        assert r.identify(tdj.process(1, java), 0) is .Some(_)
+    }
+}
+
+test "an unknown program writes nothing until fullscreen lasts" {
+    provide { Fakes, tdj.store.Ready } {
+        let r = Recognizer.new()
+        let tool = tdj.process(1, "/opt/outil/outil")
+        assert r.identify(tool, 0) is .None
+        assert r.identify(tool, tdj.FULLSCREEN_HINT_MS - 1_000) is .None
+        assert (count("program")?, count("game")?) == (0, 0)
+
+        let key = r.identify(tool, tdj.FULLSCREEN_HINT_MS) ?? ""
+        assert r.tracked(key) is .Some(t) && t.detection == .Heuristic && t.game is .None
+        // Non reconnu : proposé dès qu'une session l'aura vu tourner.
+        assert program_line()?.state == "unrecognized"
+    }
+}
+
+test "siblings of the executable are read for hints on the first pass only" {
+    provide { Fakes, tdj.store.Ready } {
+        let r = Recognizer.new()
+        put("/jeux/a/UnityPlayer.dll")?
+        put("/jeux/b/lisez-moi.txt")?
+        let key = r.identify(tdj.process(1, "/jeux/a/jeu.exe"), 0) ?? ""
+        assert r.tracked(key) is .Some(t) && t.detection == .Heuristic && t.game is .None
+
+        let tool = tdj.process(2, "/jeux/b/outil")
+        assert r.identify(tool, 0) is .None
+        put("/jeux/b/UnityPlayer.dll")?
+        assert r.poll_at(tool, CATALOG_REFRESH_MS) is .None
+        assert count("program")? == 1
+        // Le plein écran prolongé le fait toujours suivre.
+        assert r.identify(tool, tdj.FULLSCREEN_HINT_MS) is .Some(_)
+    }
+}
+
+test "the frameworks of a macOS bundle are siblings too" {
+    provide { std.sys.MemFs } {
+        put("/Applications/Jeu.app/Contents/MacOS/Jeu")?
+        put("/Applications/Jeu.app/Contents/Frameworks/UnityPlayer.dylib")?
+        assert siblings_of("/Applications/Jeu.app/Contents/MacOS/Jeu") == ["Jeu", "UnityPlayer.dylib"]
+    }
+}
+
+/// Arrêté, un programme en attente quitte la mémoire ; relancé, il est examiné comme neuf,
+/// voisins compris.
+test "a pending program unseen for a whole refresh is examined anew" {
+    provide { Fakes, tdj.store.Ready } {
+        let r = Recognizer.new()
+        put("/jeux/b/outil")?
+        let tool = tdj.process(1, "/jeux/b/outil")
+        assert r.identify(tool, 0) is .None
+        for _ in 0..2 { tdj.World.advance(CATALOG_REFRESH_MS); r.refresh_if_due() }
+        put("/jeux/b/UnityPlayer.dll")?
+        assert r.identify(tool, 0) is .Some(_)
+    }
+}
+
+test "a user correction is followed and tagged" {
+    provide { Fakes, tdj.store.Ready } {
+        let r = Recognizer.new()
+        let game = tdj.store.game_for_title(.{ name: "Mon jeu", source: .Manual, external_id: "m" }, tdj.now())?
+        let program = tdj.store.find_or_create_program("/opt/x/x.bin", "x", .Some(game))?
+        decide_for_user()?
+        let key = r.identify(tdj.process(1, "/opt/x/x.bin"), 0) ?? ""
+        assert r.tracked(key) == .Some(.{ program: program.id, game: .Some(game), detection: .User })
+        assert count("program")? == 1
+    }
+}
+
+test "a catalog refresh reexamines pending programs" {
+    provide { Fakes, tdj.store.Ready } {
+        let r = Recognizer.new()
+        let hades = tdj.ProcessInfo { runs_under_wine: false, ..wine_hades() }
+        assert r.identify(hades, 0) is .None
+        Shop.install(hades_on_steam())
+        // Sans identifiant Steam, rien ne relit le catalogue avant l'échéance.
+        assert r.poll_at(tdj.process(3, "/opt/y/y"), 14 * 60_000) is .None
+        assert Shop.reads() == 1
+        assert r.poll_at(hades, CATALOG_REFRESH_MS) == .Some("steam:1145360")
+    }
+}
+
+/// Un jeu installé depuis moins de 15 minutes manque aux catalogues déjà lus : un processus
+/// Steam inconnu d'eux les fait relire avant que la ligne ne soit écrite.
+test "a fresh steam game reloads the catalogs before it is written" {
+    provide { Fakes, tdj.store.Ready } {
+        let r = Recognizer.new()
+        Shop.install(hades_on_steam())
+        tdj.World.advance(61_000)
+        assert r.identify(wine_hades(), 0) == .Some("steam:1145360")
+        assert r.tracked("steam:1145360") is .Some(t) && t.detection == .Launcher(.Steam) && t.game is .Some(_)
+        assert program_line()?.state == "game"
+    }
+}
+
+/// Un utilitaire de Wine lancé dans le préfixe du jeu avant lui porte l'identifiant Steam du
+/// jeu. Exclu, il garde son chemin : il ne fait pas ignorer le jeu qui suit.
+test "a wine helper in the game prefix does not hide the game" {
+    provide { Fakes, tdj.store.Ready } {
+        Shop.install(hades_on_steam())
+        let r = Recognizer.new()
+        let helper = tdj.ProcessInfo {
+            exe_path: "/jeux/steamapps/compatdata/1145360/pfx/drive_c/windows/system32/reg.exe"
+            pid: 2
+            ..wine_hades()
+        }
+        assert r.identify(helper, LONG_MS) is .None
+        assert r.identify(wine_hades(), 0) == .Some("steam:1145360")
+        assert program_line()?.state == "game"
+    }
+}
+
+test "catalogs are not reloaded more than once a minute" {
+    provide { Fakes, tdj.store.Ready } {
+        let r = Recognizer.new()
+        Shop.install(hades_on_steam())
+        tdj.World.advance(30_000)
+        assert r.identify(wine_hades(), 0) is .Some(_)
+        assert program_line()?.state == "unrecognized"
+    }
+}
+
+test "a pending steam game reloads the catalogs once the minute is past" {
+    provide { Fakes, tdj.store.Ready } {
+        let r = Recognizer.new()
+        Shop.install(hades_on_steam())
+        let hades = tdj.ProcessInfo { runs_under_wine: false, ..wine_hades() }
+        assert r.poll_at(hades, 30_000) is .None
+        assert r.poll_at(hades, 61_000) == .Some("steam:1145360")
+    }
+}
+
+/// Écrit comme non reconnu faute de mieux, un programme que les catalogues reconnaissent
+/// ensuite devient un jeu, sans l'avis de l'utilisateur.
+test "an unrecognized program becomes a game once a catalog knows it" {
+    provide { Fakes, tdj.store.Ready } {
+        let r = Recognizer.new()
+        let key = r.identify(wine_hades(), 0) ?? ""
+        assert r.tracked(key) is .Some(t) && t.game is .None
+        Shop.install(hades_on_steam())
+        // Entre deux relectures, la décision tient.
+        let _ = r.poll_at(wine_hades(), 14 * 60_000)
+        assert r.tracked(key) is .Some(t) && t.game is .None
+
+        tdj.World.advance(60_000)
+        r.refresh_if_due()
+        // Jusqu'à son réexamen, la décision d'avant sert.
+        assert r.tracked(key) is .Some(_)
+        let _ = r.identify(wine_hades(), 0)
+        let .Some(t) = r.tracked(key) else { fail NotFound {} }
+        assert t.detection == .Launcher(.Steam)
+        assert t.game is .Some(game) && program_line()? == .{ display_name: "Hades2", state: "game", game_id: .Some(game.id) }
+    }
+}
+
+/// Windows ne donne pas l'identifiant Steam du processus : un jeu Unity lancé juste après son
+/// installation est d'abord non reconnu, puis devient un jeu au sondage suivant.
+test "a fresh game without a steam id is recognized on the next poll" {
+    provide { Fakes, tdj.store.Ready } {
+        let r = Recognizer.new()
+        put("/ailleurs/a/UnityPlayer.dll")?
+        Shop.install(.{ install_dirs: ["/ailleurs/a"], ..hades_on_steam() })
+        let game = tdj.process(1, "/ailleurs/a/jeu.exe")
+        let _ = r.poll_at(game, 120_000)
+        assert program_line()?.state == "unrecognized"
+        let _ = r.poll_at(game, 125_000)
+        assert program_line()?.state == "game"
+    }
+}
+
+test "a fresh game in a steam library is recognized without any hint" {
+    provide { Fakes, tdj.store.Ready } {
+        let r = Recognizer.new()
+        Shop.install(hades_on_steam())
+        assert r.poll_at(hades2(), 120_000) is .None
+        assert r.poll_at(hades2(), 130_000) is .Some(_)
+        assert program_line()?.state == "game"
+    }
+}
+
+test "a fresh game tracked for its fullscreen is recognized on the next poll" {
+    provide { Fakes, tdj.store.Ready } {
+        let r = Recognizer.new()
+        Shop.install(.{ install_dirs: ["/jeux/ailleurs/Hades"], ..hades_on_steam() })
+        let game = tdj.process(1, "/jeux/ailleurs/Hades/Hades2")
+        assert r.poll_at(game, 100_000) is .None
+        assert r.poll_at(game, 220_000, tdj.FULLSCREEN_HINT_MS) is .Some(_)
+        let _ = r.poll_at(game, 225_000, tdj.FULLSCREEN_HINT_MS)
+        assert program_line()?.state == "game"
+    }
+}
+
+test "programs no catalog knows reload them only once" {
+    provide { Fakes, tdj.store.Ready } {
+        let r = Recognizer.new()
+        let unknown = tdj.ProcessInfo { runs_under_wine: true, ..tdj.process(1, "/opt/x/x.bin") }
+        for at in [120_000i64, 125_000, 190_000, 260_000, 600_000] {
+            let _ = r.poll_at(unknown, at)
+            let _ = r.identify(tdj.process(2, "/jeux/steamapps/common/Outil/outil"), 0)
+        }
+        // La lecture de départ, et une seule autre.
+        assert Shop.reads() == 2
+    }
+}
+
+test "a user decision is not promoted by a catalog" {
+    provide { Fakes, tdj.store.Ready } {
+        Shop.install(hades_on_steam())
+        let r = Recognizer.new()
+        // L'utilisateur a laissé ce programme non reconnu : sa décision tient.
+        let _ = tdj.store.find_or_create_program("steam:1145360", "Hades2", .None)?
+        decide_for_user()?
+        for at in [61_000i64, 16 * 60_000] {
+            let key = r.poll_at(wine_hades(), at) ?? ""
+            assert r.tracked(key) is .Some(t) && t.game is .None && t.detection == .User
+        }
+        assert program_line()?.state == "unrecognized"
+    }
+}
+
+test "display names keep their case" {
+    assert display_name("C:/Jeux/Hades/Hades.exe", "id") == "Hades"
+    assert display_name("/opt/Factorio/bin/factorio", "id") == "factorio"
+    assert display_name("/Applications/Hades.app/Contents/MacOS/Hades", "id") == "Hades"
+}

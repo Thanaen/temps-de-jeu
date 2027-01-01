@@ -1,0 +1,47 @@
+/// La lecture des lignes.
+namespace tdj.store
+
+/// Les lignes de `query`, dont chaque colonne porte le nom de son champ dans `T`.
+///
+/// La base les rend en une seule ligne, un texte JSON : sous Windows, bsqlite revérifie
+/// l'identité des quatre fichiers de la base à chaque ligne rendue, environ 60 µs, soit
+/// 2 s pour les 30 000 sessions d'un gros historique contre 40 ms ainsi.
+priv fn rows<T: sql.Row>(query: sql.Query) -> Vec<T> needs { sql.Db } fails { sql.Error } {
+    let columns = T.columns()
+    let map = [i.to_u32() for i in 0..columns.len()]
+    let packed: Option<str> = sql"SELECT group_concat(json_array(${sql.frag(std.text.join(columns, ", "))}), ',') FROM (${query})".scalar_opt()?
+    let .Some(text) = packed else { return [] }
+    let records = try { unpack(text)? } catch { std.json.Bad { .. } => fail sql.Error.Decode }
+    let out: Vec<T> = Vec.with_capacity(records.len())
+    for record in records { out.push(T.from_indexed(record, map)?) }
+    out
+}
+
+/// Les enregistrements de `[…],[…]`.
+priv fn unpack(text: str) -> Vec<sql.Record> fails { std.json.Bad } {
+    let list = "[$text]"
+    let pull = std.json.Pull.new(list)
+    let out: Vec<sql.Record> = []
+    pull.enter_array()?
+    while pull.next_elem_kind()? is .Some(_) {
+        let vals: Vec<sql.Val> = []
+        pull.enter_array()?
+        while pull.next_elem_kind()? is .Some(kind) {
+            vals.push(match kind {
+                .Null => { pull.read_null()?; sql.null() }
+                .Str => sql.text(pull.read_str()?)
+                _ => number(pull.read_raw()?)?
+            })
+        }
+        out.push(.{ vals })
+    }
+    out
+}
+
+priv fn number(raw: [u8]) -> sql.Val fails { std.json.Bad } {
+    let whole: Result<i64, std.json.Bad> = try std.json.decode_bytes(raw)
+    match whole {
+        .Ok(n) => sql.int(n)
+        .Err(_) => sql.real(std.json.decode_bytes(raw)?)
+    }
+}

@@ -4,8 +4,7 @@
 # Linux, avec Xvfb et python3.
 #
 # Usage : scripts/bench-interface.sh BINAIRE BASE|vide repos|jeu [EXÉCUTIONS] [SECONDES]
-#   BASE  : base copiée dans un dossier de données neuf à chaque exécution
-#           (par exemple celle que garde `TDJ_BENCH_KEEP=1` avec bench-stats),
+#   BASE  : base copiée dans un dossier de données neuf à chaque exécution,
 #           son historique décalé pour finir aujourd'hui ; « vide » laisse
 #           l'agent la créer.
 #   repos : aucun jeu ouvert ;
@@ -38,7 +37,7 @@ WARMUP = 15.0
 
 def sample(pid):
     """Temps CPU (ns), réveils de tous les fils, réveils du fil principal.
-    Un fil fini pendant la mesure en sort : les pools de GPUI durent."""
+    Un fil fini pendant la mesure en sort : ceux de la fenêtre durent."""
     cpu = wakes = 0
     main = None
     for task in os.listdir(f"/proc/{pid}/task"):

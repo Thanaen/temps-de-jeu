@@ -13,7 +13,7 @@ usage() { echo "usage : $0 BINAIRE DOSSIER_IMAGES orig|small|none [EXÉCUTIONS]"
 [ $# -ge 3 ] || usage
 case $3 in orig | small | none) ;; *) usage ;; esac
 BIN=$(realpath "$1") IMAGES=$(realpath "$2") MODE=$3 RUNS=${4:-1}
-SAVED_WIDTH=192 # tdj_store::COVER_SAVED_WIDTH
+SAVED_WIDTH=192 # tdj.store.COVER_SAVED_WIDTH
 
 # Attend que `$@` réussisse, 10 s au plus.
 wait_for() {

@@ -1,0 +1,6 @@
+namespace tdj
+
+test "an undo stays possible for at least eight seconds" {
+    assert UNDO_DELAY_MS >= 8_000
+    assert purge_deadline(.{ ms: 1_000 }) == .{ ms: 1_000 + UNDO_DELAY_MS }
+}

@@ -1,0 +1,26 @@
+/// Les initiales du visuel de remplacement, et les images gardées.
+namespace tdj.ui.kit
+
+test "initials come from the first two words" {
+    assert initials("Astérie") == "A"
+    assert initials("Rouille & Braise") == "RB"
+    assert initials("Le Dernier Phare") == "LD"
+    assert initials("hades_ii.exe") == "HI"
+    assert initials("éclat") == "É"
+    assert initials("…") == ""
+}
+
+fn cover_size(i: u64) -> CoverSize { CoverSize { path: "$i.jpg", width: 40 } }
+
+test "the cover not shown for the longest is released first" {
+    let covers = Covers {}
+    for i in 0u64..KEPT_COVERS {
+        assert covers.missing([cover_size(i)]) == .Some(cover_size(i))
+        assert covers.keep(cover_size(i), .Some(ui.ImageId { raw: i.to_u32() + 1 })) is .None
+    }
+    // La première, revenue à l'écran, reste ; la deuxième part.
+    assert covers.missing([cover_size(0), cover_size(KEPT_COVERS)]) == .Some(cover_size(KEPT_COVERS))
+    let .Some(released) = covers.keep(cover_size(KEPT_COVERS), .Some(ui.ImageId { raw: 999 })) else { assert false; return }
+    assert released.raw == 2
+    assert covers.missing([cover_size(0), cover_size(1)]) == .Some(cover_size(1))
+}

@@ -1,0 +1,75 @@
+namespace tdj
+
+test "world events happen at their own time and in order" {
+    provide { World.Test } {
+        World.at(10_000, .Stop(1))
+        World.at(5_000, .Start(process(1, "C:/A.exe")))
+        World.at(5_000, .Front(.Process(1)))
+        World.at(8_000, .Input)
+
+        World.advance(6_000)
+        let running = Processes.snapshot()
+        assert running.len() == 1
+        assert running[0].started_at == .Some(.{ ms: WORLD_START.ms + 5_000 })
+        assert Foreground.current() == .Process(1)
+        assert Activity.last_input() == .At(WORLD_START)
+
+        World.advance(6_000)
+        assert Processes.snapshot().is_empty()
+        assert Foreground.current() == .Other
+        assert Activity.last_input() == .At(.{ ms: WORLD_START.ms + 8_000 })
+        assert now() == .{ ms: WORLD_START.ms + 12_000 }
+        assert mono_ms() == 12_000
+    }
+}
+
+test "a wall jump leaves the monotonic clock alone" {
+    provide { World.Test } {
+        World.at(1_000, .WallJump { ms: -3_600_000 })
+        World.at(2_000, .UtcOffset { minutes: -90 })
+        World.advance(2_000)
+        assert now() == .{ ms: WORLD_START.ms + 2_000 - 3_600_000 }
+        assert mono_ms() == 2_000
+        assert utc_offset_min(now()) == -90
+        assert utc_offset_min(.{ ms: now().ms - 1 }) == 0
+    }
+}
+
+test "power events are read once" {
+    provide { World.Test } {
+        World.apply(.Power(.Suspending))
+        World.apply(.Power(.Resumed))
+        assert Power.drain() == [.Suspending, .Resumed]
+        assert Power.drain().is_empty()
+    }
+}
+
+test "a fullscreen window ends with its process" {
+    provide { World.Test } {
+        World.apply(.Start(process(7, "C:/A.exe")))
+        World.apply(.Fullscreen { pid: 7, value: .Some(true) })
+        World.apply(.Fullscreen { pid: 8, value: .None })
+        assert Foreground.is_fullscreen(7) == .Some(true)
+        assert Foreground.is_fullscreen(8) is .None
+        World.apply(.Stop(7))
+        assert Foreground.is_fullscreen(7) == .Some(false)
+    }
+}
+
+test "autostart never undoes a user choice (FR-016)" {
+    provide { World.Test } {
+        World.apply(.Autostart(.DisabledByUser))
+        Autostart.register()?
+        assert Autostart.state() == .DisabledByUser
+        World.apply(.Autostart(.NotRegistered))
+        Autostart.register()?
+        assert Autostart.state() == .Enabled
+    }
+}
+
+test "fixed regional settings are what the test gave" {
+    let settings = RegionalSettings { language: "fr-FR", first_weekday: .Sun, hour_cycle: .H12 }
+    provide { Regional.Fixed(settings.clone()) } {
+        assert Regional.current() == settings
+    }
+}

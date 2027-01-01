@@ -1,0 +1,230 @@
+/// D-Bus, pour ce que l'agent demande au bureau : appeler une méthode dont les arguments
+/// sont des textes, et recevoir un signal.
+///
+/// Chaque valeur d'un message commence à un multiple de sa taille, compté depuis le début.
+namespace tdj.platform
+
+const METHOD_CALL: u8 = 1
+const METHOD_RETURN: u8 = 2
+const SIGNAL: u8 = 4
+
+// Champs de l'en-tête.
+const PATH: u8 = 1
+const INTERFACE: u8 = 2
+const MEMBER: u8 = 3
+const REPLY_TO: u8 = 5
+const DESTINATION: u8 = 6
+const SIGNATURE: u8 = 8
+
+const DBUS: Remote = Remote { name: "org.freedesktop.DBus", path: "/org/freedesktop/DBus", interface: "org.freedesktop.DBus" }
+
+/// L'objet d'un service, et l'interface qu'on lui parle.
+struct Remote { name: str, path: str, interface: str }
+
+struct BusMessage {
+    kind: u8
+    serial: u32 = 0
+    /// Le message auquel celui-ci répond, 0 sans.
+    reply_to: u32 = 0
+    /// Les autres champs de l'en-tête : tous des textes.
+    fields: Map<u8, str> = Map.new()
+    body: Vec<u8> = []
+}
+
+fn BusMessage.field(m: BusMessage, code: u8) -> str { m.fields.get_cloned(code) ?? "" }
+
+fn bus_length(received: [u8]) -> Option<u64> {
+    if received.len() < 16 { return .None }
+    // Le bus répond dans l'ordre des octets de la machine.
+    if received[0] != 'l' { return .Some(0) }
+    .Some((u32_at(received, 12)?.to_u64() + 7) / 8 * 8 + 16 + u32_at(received, 4)?.to_u64())
+}
+
+fn put_text(mut message: std.bytes.Bytes, text: str) {
+    pad(mut message, 4)
+    message.push_u32_le(text.len().to_u32())
+    message.push_str(text)
+    message.push_byte(0)
+}
+
+fn put_signature(mut message: std.bytes.Bytes, signature: str) {
+    message.push_byte(signature.len().to_u8())
+    message.push_str(signature)
+    message.push_byte(0)
+}
+
+fn BusMessage.encode(m: BusMessage) -> std.bytes.Bytes {
+    let message = std.bytes.Bytes.new()
+    message.push_bytes(['l', m.kind, 0, 1])
+    message.push_u32_le(m.body.len().to_u32())
+    message.push_u32_le(m.serial)
+    message.push_u32_le(0)
+    for (code, value) in m.fields.entries() {
+        pad(mut message, 8)
+        message.push_byte(code)
+        match code {
+            PATH => { put_signature(mut message, "o"); put_text(mut message, value) }
+            SIGNATURE => { put_signature(mut message, "g"); put_signature(mut message, value) }
+            _ => { put_signature(mut message, "s"); put_text(mut message, value) }
+        }
+    }
+    if m.reply_to != 0 {
+        pad(mut message, 8)
+        message.push_byte(REPLY_TO)
+        put_signature(mut message, "u")
+        message.push_u32_le(m.reply_to)
+    }
+    message.put_u32_le(12, (message.len() - 16).to_u32())
+    pad(mut message, 8)
+    message.push_bytes(m.body)
+    message
+}
+
+/// Lit les valeurs d'un message, chacune à sa place.
+struct BusReader { bytes: Vec<u8>, at: u64 = 0 }
+
+fn BusReader.align(mut r: BusReader, to: u64) { r.at = (r.at + to - 1) / to * to }
+
+fn BusReader.byte(mut r: BusReader) -> Option<u8> {
+    let value = r.bytes.get_cloned(r.at)
+    r.at += 1
+    value
+}
+
+fn BusReader.number(mut r: BusReader) -> Option<u32> {
+    r.align(4)
+    r.at += 4
+    u32_at(r.bytes, r.at - 4)
+}
+
+fn BusReader.flag(mut r: BusReader) -> Option<bool> { .Some(r.number()? != 0) }
+
+fn BusReader.long(mut r: BusReader) -> Option<u64> {
+    r.align(8)
+    let low = r.number()?
+    .Some(low.to_u64() | r.number()?.to_u64() << 32)
+}
+
+fn BusReader.text(mut r: BusReader) -> Option<str> {
+    let length = r.number()?.to_u64()
+    r.characters(length)
+}
+
+fn BusReader.signature(mut r: BusReader) -> Option<str> {
+    let length = r.byte()?.to_u64()
+    r.characters(length)
+}
+
+fn BusReader.characters(mut r: BusReader, length: u64) -> Option<str> {
+    let from = r.at
+    r.at += length + 1
+    if r.at > r.bytes.len() { return .None }
+    .Some(std.text.from_utf8_lossy(r.bytes[from..from + length]))
+}
+
+/// `None` pour autre chose qu'un message entier et bien formé.
+fn BusMessage.decode(bytes: [u8]) -> Option<BusMessage> {
+    if bus_length(bytes) != .Some(bytes.len()) { return .None }
+    let end = 16 + u32_at(bytes, 12)?.to_u64()
+    let message = BusMessage { kind: bytes[1], serial: u32_at(bytes, 8)?, body: bytes[bytes.len() - u32_at(bytes, 4)?.to_u64()..].to_vec() }
+    let reader = BusReader { bytes: bytes[..end].to_vec(), at: 16 }
+    while reader.at < end {
+        reader.align(8)
+        let code = reader.byte()?
+        match reader.signature()? {
+            "s" | "o" => message.fields.insert(code, reader.text()?)
+            "g" => message.fields.insert(code, reader.signature()?)
+            "u" => {
+                let value = reader.number()?
+                if code == REPLY_TO { message.reply_to = value }
+            }
+            _ => return .None
+        }
+    }
+    .Some(message)
+}
+
+/// Une connexion au bus. Une réponse manquante n'y met pas fin : chaque réponse porte le
+/// numéro de sa question.
+linear struct Bus { wire: Wire, last_serial: u32 = 0 }
+
+fn session_bus() -> Option<Bus> needs { Native } {
+    let runtime = env_var("XDG_RUNTIME_DIR")
+    Bus.open(env_var("DBUS_SESSION_BUS_ADDRESS") ?? "unix:path=${runtime?}/bus")
+}
+
+fn system_bus() -> Option<Bus> needs { Native } { Bus.open(env_var("DBUS_SYSTEM_BUS_ADDRESS") ?? "unix:path=/var/run/dbus/system_bus_socket") }
+
+/// `address` peut donner plusieurs adresses, essayées dans l'ordre.
+fn Bus.open(address: str) -> Option<Bus> needs { Ipc, Linux } {
+    for path in bus_paths(address) {
+        let bus = match move Wire.open(path) { .Some(wire) => Bus { wire: move wire }, .None => continue }
+        if bus.greet() { return .Some(move bus) }
+        bus.close()
+    }
+    .None
+}
+
+/// Les sockets d'une adresse `unix:path=/run/user/1000/bus,guid=…;…`. Les autres
+/// transports (TCP, espace de noms abstrait) ne servent plus à un bus de session.
+fn bus_paths(address: str) -> Vec<str> {
+    let paths: Vec<str> = []
+    for one in address.split(";") {
+        let keys = one.strip_prefix("unix:") ?? continue
+        for key in keys.split(",") {
+            let path = std.enc.percent_decode_bytes(std.bytes.of_str(key.strip_prefix("path=") ?? continue)) ?? continue
+            paths.push(std.text.from_utf8_lossy(path))
+        }
+    }
+    paths
+}
+
+fn Bus.close(move b: Bus) needs { Link } {
+    let Bus { wire, last_serial: _ } = move b
+    wire.close()
+}
+
+/// S'identifie par le compte du processus, que le bus vérifie, puis se présente.
+fn Bus.greet(mut b: Bus) -> bool needs { Ipc, Linux } {
+    let account = std.enc.hex_str(std.bytes.of_str("${user_id()}"))
+    if !b.wire.send(std.bytes.of_str("\0AUTH EXTERNAL $account\r\n")) { return false }
+    let .Some(answer) = b.wire.answer(line_length) else { return false }
+    std.text.from_utf8_lossy(answer).starts_with("OK ") && b.wire.send(std.bytes.of_str("BEGIN\r\n")) && b.call(DBUS, "Hello", []) is .Some(_)
+}
+
+fn line_length(received: [u8]) -> Option<u64> { .Some(received.find_index({ byte => byte == '\n' })? + 1) }
+
+fn Bus.send(mut b: Bus, move message: BusMessage) -> bool needs { Link } {
+    b.last_serial += 1
+    message.serial = b.last_serial
+    b.wire.send(message.encode())
+}
+
+/// La réponse d'une méthode, prête à lire. `None` si elle répond par une erreur, ou pas à
+/// temps : un service bloqué ne doit pas bloquer le sondage.
+fn Bus.call(mut b: Bus, to: Remote, method: str, arguments: [str]) -> Option<BusReader> needs { Link } {
+    let body = std.bytes.Bytes.new()
+    for argument in arguments { put_text(mut body, argument) }
+    b.ask(to, method, "s".repeat(arguments.len()), body.into_vec())
+}
+
+/// Comme `call`, pour des arguments déjà écrits selon `signature`.
+fn Bus.ask(mut b: Bus, to: Remote, method: str, move signature: str, move body: Vec<u8>) -> Option<BusReader> needs { Link } {
+    let message = BusMessage { kind: METHOD_CALL, body }
+    message.fields.insert(DESTINATION, to.name.clone())
+    message.fields.insert(PATH, to.path.clone())
+    message.fields.insert(INTERFACE, to.interface.clone())
+    message.fields.insert(MEMBER, method.clone())
+    if !signature.is_empty() { message.fields.insert(SIGNATURE, signature) }
+    if !b.send(move message) { return .None }
+    loop {
+        let reply = BusMessage.decode(b.wire.answer(bus_length)?)?
+        if reply.reply_to == b.last_serial { return if reply.kind == METHOD_RETURN { .Some(.{ bytes: reply.body }) } else { .None } }
+    }
+}
+
+/// Le nom est pris sur le bus : l'appeler ne lancera pas de service.
+fn Bus.has_owner(mut b: Bus, name: str) -> bool needs { Link } {
+    let .Some(reply) = b.call(DBUS, "NameHasOwner", [name.clone()]) else { return false }
+    reply.flag() ?? false
+}

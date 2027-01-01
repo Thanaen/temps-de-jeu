@@ -1,0 +1,12 @@
+/// La base de l'app (data-model.md) : schéma, migrations, écritures de l'agent et
+/// lectures que `tdj.Query` demande. L'agent est le seul processus qui l'ouvre.
+Package {
+    name: "tdj.store"
+    caps: [.Clock, .Fs, .Random, .Stdio]
+    test_caps: [.Clock, .Env, .Fs, .Random, .Stdio]
+    deps: [
+        Dep { name: "tdj" }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
+    ]
+}

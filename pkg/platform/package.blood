@@ -1,0 +1,68 @@
+/// Ce qui touche au système : une couche `Live` par OS pour chaque service de `tdj`,
+/// le socket local (research.md R12) et le lancement de l'agent.
+Package {
+    name: "tdj.platform"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [Dep { name: "tdj" }]
+    ffi: Ffi {
+        symbols: [
+            // Windows (win32.blood).
+            "CloseHandle", "GetLastError", "CreateEventW", "WaitForSingleObject", "LocalFree",
+            "CreateNamedPipeW", "ConnectNamedPipe", "DisconnectNamedPipe", "WaitNamedPipeW", "CreateFileW",
+            "ReadFile", "WriteFile", "GetOverlappedResult", "CancelIoEx", "DuplicateHandle",
+            "ConvertStringSecurityDescriptorToSecurityDescriptorW", "GetCurrentProcess",
+            "CreateToolhelp32Snapshot", "Process32FirstW", "Process32NextW", "OpenProcess",
+            "QueryFullProcessImageNameW", "GetProcessTimes", "OpenProcessToken", "GetTokenInformation",
+            "GetForegroundWindow", "GetWindowThreadProcessId", "IsZoomed", "GetWindowLongW", "GetWindowRect",
+            "MonitorFromWindow", "GetMonitorInfoW", "AllowSetForegroundWindow",
+            "GetLastInputInfo", "GetTickCount", "XInputGetState", "PowerRegisterSuspendResumeNotification",
+            "PowerUnregisterSuspendResumeNotification", "CreateIoCompletionPort",
+            "PostQueuedCompletionStatus", "GetQueuedCompletionStatus", "RegGetValueW", "RegSetKeyValueW",
+            "RegDeleteKeyValueW", "GetUserPreferredUILanguages", "GetLocaleInfoEx", "SystemParametersInfoW",
+            "tdj_on_power",
+            "SetStdHandle", "SetEvent", "MsgWaitForMultipleObjectsEx", "PeekMessageW", "DispatchMessageW", "CreateWindowExW",
+            "SetWindowLongPtrW", "GetWindowLongPtrW", "DefWindowProcW", "GetMessageW", "Sleep",
+            "tdj_on_window_message",
+            // Steam (steam_windows.c).
+            "tdj_steam_*",
+            // Sélecteur de fichiers (picker_windows.c).
+            "tdj_pick",
+            // Presse-papiers (clipboard_windows.blood).
+            "OpenClipboard", "CloseClipboard", "RegisterClipboardFormatW", "GetClipboardData", "GlobalSize",
+            "GlobalLock", "GlobalUnlock", "RtlMoveMemory",
+            // Linux et macOS (ipc_unix.blood, stderr.blood).
+            "fcntl", "dup2",
+            // Linux (libc_linux.blood).
+            "geteuid", "lstat", "clock_gettime", "newlocale", "freelocale", "nl_langinfo_l", "ioctl", "eventfd",
+            "poll", "read",
+            // macOS (cocoa_macos.blood).
+            "objc_autoreleasePoolPush", "objc_autoreleasePoolPop", "objc_retain", "objc_release",
+            "sel_registerName", "getuid", "proc_listallpids", "proc_pidinfo", "proc_pidpath",
+            "CGEventSourceSecondsSinceLastEventType",
+            "new", "NSString", "stringWithUTF8String:", "UTF8String", "count", "objectAtIndex:",
+            "NSWorkspace", "sharedWorkspace", "frontmostApplication", "processIdentifier",
+            "accessibilityDisplayShouldReduceMotion", "isVoiceOverEnabled", "notificationCenter",
+            "addObserver:selector:name:object:", "removeObserver:", "NSOperation", "isCancelled",
+            "postNotificationName:object:", // live_macos_tests.blood
+            "GCController", "controllers", "setShouldMonitorBackgroundEvents:", "physicalInputProfile",
+            "lastEventTimestamp", "SMAppService", "agentServiceWithPlistName:", "status",
+            "registerAndReturnError:", "code", "NSLocale", "preferredLanguages", "currentLocale",
+            "NSCalendar", "currentCalendar", "firstWeekday", "NSDateFormatter",
+            "dateFormatFromTemplate:options:locale:", "NSProcessInfo", "processInfo",
+            "beginActivityWithOptions:reason:", "NSThread", "isMainThread", "NSApplication",
+            "sharedApplication", "windows", "level", "screen", "frame", "deviceDescription", "objectForKey:",
+            "unsignedIntValue", "NSEvent", "modifierFlags", "NSOpenPanel", "openPanel",
+            "setCanChooseDirectories:", "setCanChooseFiles:", "setAllowsMultipleSelection:",
+            "setCanCreateDirectories:", "setPrompt:", "runModal", "URLs", "path",
+            "finishLaunching", "sendEvent:", "postEvent:atStart:", "nextEventMatchingMask:untilDate:inMode:dequeue:",
+            "NSDate", "dateWithTimeIntervalSinceNow:",
+            "otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:",
+            "NSObject", "setDelegate:", "objc_allocateClassPair", "class_addIvar", "class_addMethod",
+            "objc_registerClassPair", "object_getClass", "class_getInstanceVariable", "object_setIvar",
+            "object_getIvar", "write", "usleep", "tdj_on_terminate", "tdj_on_reopen",
+        ]
+        macos: Link { frameworks: ["AppKit", "CoreGraphics", "Foundation", "GameController", "ServiceManagement"] }
+        windows: Link { c_sources: ["picker_windows.c", "steam_windows.c"], libs: ["advapi32", "ole32", "powrprof", "user32", "uuid", "xinput"] }
+    }
+}

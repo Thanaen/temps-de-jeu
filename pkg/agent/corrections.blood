@@ -1,0 +1,141 @@
+/// Corrections demandées par l'interface (contracts/ipc.md).
+///
+/// La base fait l'écriture (`pkg/store/corrections.blood`). L'agent garde les jetons
+/// d'annulation, purge à l'échéance que la base retient (FR-020, FR-023, FR-026), et oublie
+/// ce qu'il avait conclu des programmes touchés : le sondage suivant les réexamine, ouvre ou
+/// clôt leurs sessions.
+namespace tdj.agent
+
+const PURGE_RETRY_MS: i64 = 60_000
+
+/// Effacements encore annulables, par jeton.
+struct Undos {
+    /// Début de l'agent : un jeton d'un agent d'avant ne vaut rien ici.
+    epoch: tdj.Timestamp
+    next: u64 = 0
+    pending: Map<str, tdj.store.Erasure> = Map.new()
+}
+
+fn Undos.new(epoch: tdj.Timestamp) -> Undos { .{ epoch } }
+
+fn Undos.add(mut u: Undos, move erasure: tdj.store.Erasure, now: tdj.Timestamp) -> tdj.Undo {
+    u.pending.retain { _, kept => now < kept.until }
+    u.next += 1
+    let undo = tdj.Undo { token: "u-${u.epoch.ms}-${u.next}", until: erasure.until }
+    u.pending.insert(undo.token.clone(), erasure)
+    undo
+}
+
+/// Les corrections que l'agent applique lui-même. Les autres commandes sont à la boucle
+/// (`running.blood`).
+@derive(Eq, Show)
+enum Correction {
+    Dismiss(tdj.NotGame)
+    DeleteSession(tdj.SessionId)
+    DeleteGame(tdj.GameId)
+    Rename { game: tdj.GameId, name: str }
+    Merge { source: tdj.GameId, target: tdj.GameId }
+    Split(tdj.GameId)
+    MarkGame { program: tdj.ProgramId, game: Option<tdj.GameId> }
+    Restore(tdj.ProgramId)
+    Undo(str)
+}
+
+/// Ce qu'une correction appliquée laisse à faire.
+struct Applied {
+    /// Identités dont la décision est à revoir.
+    forget: Vec<str> = []
+    undo: Option<tdj.Undo> = .None
+}
+
+/// Applique une correction. Le sondage suivant en tire les sessions et l'état en direct.
+fn Agent.correct(mut a: Agent, correction: Correction) -> tdj.Outcome needs { sql.Db, std.sys.Clock, Journal } {
+    let applied = a.apply(correction) catch {
+        tdj.store.Refused.NotFound => return .Failed { code: .NotFound }
+        tdj.store.Refused.Invalid => return .Failed { code: .Invalid }
+        e => { Journal.report("correction : $e"); return .Failed { code: .Internal } }
+    }
+    // Leur session se clôt ou continue au sondage suivant, qui les réexamine : leur ligne
+    // existe encore. Un jeu dont le programme de tête est écarté prend la clé d'un autre
+    // (`key_of`).
+    for identity in applied.forget { a.recognizer.forget(identity) }
+    // Une fusion ou une séparation change le jeu pour les stats des programmes qui tournent :
+    // il est relu tout de suite, pour que le sondage suivant les regroupe avant d'écrire.
+    a.reread_names()
+    a.corrected = true
+    .Done { undo: applied.undo }
+}
+
+fn Agent.apply(mut a: Agent, correction: Correction) -> Applied needs { sql.Db, std.sys.Clock } fails { sql.Error, tdj.store.Refused } {
+    let now = tdj.now()
+    match correction {
+        .Dismiss(target) => a.erased(tdj.store.dismiss(target, now)?, now)
+        .DeleteSession(session) => a.erased(tdj.store.delete_session(session, now)?, now)
+        .DeleteGame(game) => a.erased(tdj.store.delete_game(game, now)?, now)
+        .Rename { game, name } => { tdj.store.rename_game(game, name)?; .{} }
+        .Merge { source, target } => { tdj.store.merge_games(source, target)?; .{} }
+        .Split(game) => { tdj.store.split_game(game)?; .{} }
+        .MarkGame { program, game } => .{ forget: [tdj.store.mark_game(program, game, now)?] }
+        .Restore(program) => .{ forget: [tdj.store.restore_dismissed(program)?] }
+        .Undo(token) => a.undo(token, now)?
+    }
+}
+
+/// Un effacement appliqué : la purge est attendue à son échéance, et son jeton l'annule
+/// jusque-là.
+fn Agent.erased(mut a: Agent, move erasure: tdj.store.Erasure, now: tdj.Timestamp) -> Applied {
+    if !(a.next_purge is .Some(at) && at <= erasure.until) { a.next_purge = .Some(erasure.until) }
+    .{ forget: erasure.identities(), undo: .Some(a.undos.add(erasure, now)) }
+}
+
+/// Un jeton échu, inconnu ou déjà servi est refusé. Après un échec de la base, il reste
+/// valable jusqu'à son échéance.
+fn Agent.undo(mut a: Agent, token: str, now: tdj.Timestamp) -> Applied needs { sql.Db } fails { sql.Error, tdj.store.Refused } {
+    let .Some(erasure) = a.undos.pending.get_view(token) else { fail .Invalid }
+    if now >= erasure.until || !tdj.store.undo_erasure(erasure)? { fail .Invalid }
+    let forget = erasure.identities()
+    let _ = a.undos.pending.remove(token)
+    .{ forget }
+}
+
+/// Purge les échéances passées (FR-020), même celles d'un agent d'avant. Un échec est retenté
+/// une minute plus tard.
+fn Agent.purge_due(mut a: Agent) needs { sql.Db, std.sys.Clock, Journal } {
+    let now = tdj.now()
+    if !(a.next_purge is .Some(at) && at <= now) { return }
+    a.next_purge = .Some(.{ ms: now.ms + PURGE_RETRY_MS })
+    let .Some(purged) = or_report("purge", try tdj.store.purge_expired(now)) else { return }
+    // La purge est écrite : ce qu'elle a effacé s'oublie, même si la lecture de l'échéance
+    // suivante échoue ensuite.
+    for identity in purged.deleted_identities { a.drop_program(identity) }
+    if or_report("échéance de purge", try tdj.store.next_purge_at()) is .Some(next) { a.next_purge = next }
+}
+
+/// La purge a effacé le programme `key`, avec son jeu (FR-026) : l'agent oublie ce qu'il en
+/// avait conclu, et sa session ouverte, dont la ligne n'existe plus. S'il tourne encore, il
+/// est détecté de nouveau au sondage suivant, et sa session repart de zéro.
+fn Agent.drop_program(mut a: Agent, key: str) {
+    a.recognizer.forget(key)
+    a.tracker.forget(key)
+    let _ = a.open.remove(key)
+    let _ = a.unopened.remove(key)
+    a.leads.retain { _, lead => lead != key }
+}
+
+/// « Tout effacer » (FR-026) : la base est vidée, et l'agent oublie ce qu'il en avait conclu,
+/// effacements annulables compris. Le suivi continue : un jeu qui tourne est détecté de
+/// nouveau au sondage suivant, et sa session repart de zéro.
+fn Agent.wipe_all(mut a: Agent) needs { sql.Db, sql.sqlite.Sqlite, std.sys.Clock, Journal } fails { sql.Error } {
+    tdj.store.wipe_all(tdj.now())?
+    let _ = or_report("tout effacer, nettoyage du fichier", try tdj.store.scrub())
+    a.recognizer.forget_all()
+    a.tracker.forget_all()
+    a.open.clear()
+    a.unopened.clear()
+    a.leads.clear()
+    a.names.clear()
+    a.grouping.clear()
+    a.undos.pending.clear()
+    a.next_purge = .None
+    a.corrected = true
+}

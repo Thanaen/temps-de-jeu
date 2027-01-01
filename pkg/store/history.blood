@@ -1,0 +1,68 @@
+/// Ce que l'onglet Historique lit (FR-012) : le temps de chaque jour d'une période, les
+/// jeux les plus joués ou les sessions d'un jour.
+namespace tdj.store
+
+/// La période `period`, vue à `now`, avec ce que `detail` demande.
+pub fn history_period(period: tdj.Period, now: tdj.WallTime, detail: tdj.HistoryDetail) -> tdj.HistoryPeriod needs { sql.Db } fails { sql.Error } {
+    let games = Games.load()?
+    let tracking_start = tracking_start()?
+    let played = Played.load(period.first, period.last, games)?
+    let (ranked, sessions): (Vec<tdj.GameTotal>, Vec<tdj.DaySession>) = match detail {
+        .Games => (played.totals(period.first, period.last, games)?, [])
+        .Day { day } => ([], day_sessions(day, games)?)
+    }
+    .{
+        period
+        tracking_start
+        days: played.days
+        games: ranked
+        sessions
+        previous: previous(period, now, tracking_start)?
+        open: open_sessions(games)?
+    }
+}
+
+/// Une session, telle que la base la garde.
+@derive(Copy, sql.Row)
+struct SessionRow {
+    id: i64
+    origin_game_id: i64
+    started_at: i64
+    ended_at: i64
+    utc_offset_min: i64
+    active_ms: i64
+    launched_ms: i64
+    is_open: bool
+}
+
+fn SessionRow.started(s: SessionRow) -> tdj.WallTime { .at(.{ ms: s.started_at }, s.utc_offset_min) }
+fn SessionRow.ended(s: SessionRow) -> tdj.WallTime { .at(.{ ms: s.ended_at }, s.utc_offset_min) }
+
+/// Les sessions comptées que `filter` garde, dans l'ordre où elles ont commencé.
+priv fn sessions(filter: sql.Query) -> Vec<SessionRow> needs { sql.Db } fails { sql.Error } {
+    rows(sql"""
+        SELECT id, origin_game_id, started_at, ended_at, utc_offset_min, active_ms, launched_ms, is_open
+        FROM session WHERE ${counted()} AND ${filter} ORDER BY started_at, id
+    """)?
+}
+
+priv fn day_sessions(day: tdj.Day, games: Games) -> Vec<tdj.DaySession> needs { sql.Db } fails { sql.Error } {
+    let found = sessions(sql"local_date = ${day.to_text()}")?
+    let seen = Seen.in_sessions(found)?
+    let out: Vec<tdj.DaySession> = []
+    for s in found {
+        let game = games.target(s.origin_game_id)?
+        out.push(.{
+            id: .{ id: s.id }
+            game
+            name: games.name(game)?
+            started_at: .{ ms: s.started_at }
+            started: s.started()
+            ended: s.ended()
+            active_ms: s.active_ms
+            is_open: s.is_open
+            friends: seen.named(s)
+        })
+    }
+    out
+}

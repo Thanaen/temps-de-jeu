@@ -1,0 +1,54 @@
+namespace tdj.platform
+
+/// Une valeur dont le type voyage avec elle, comme la rend le portail.
+fn variant(signature: str, put: (mut std.bytes.Bytes) -> ()) -> Vec<u8> {
+    let body = std.bytes.Bytes.new()
+    put_signature(mut body, signature)
+    put(mut body)
+    body.into_vec()
+}
+
+/// Format de l'heure et animations lus dans les Paramètres de GNOME ; sans portail, rien
+/// n'est lu.
+@target(os: "linux")
+test "GNOME clock format and animations" {
+    provide { Native, std.tasks.PoolTasks } {
+        let bus = match move private_bus()? { .Some(bus) => move bus, .None => return }
+        defer bus.stop()
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("DBUS_SESSION_BUS_ADDRESS", bus.address.clone()), ("XDG_CURRENT_DESKTOP", "ubuntu:GNOME"), ("LANG", "fr_FR.UTF-8")])?) } {
+            assert gnome_settings() == GnomeSettings {}
+            let ready: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+            let done: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+            let address = bus.address.clone()
+            scope {
+                defer done.store(true, .SeqCst)
+                let portal = fork {
+                    serve_fake(address, PORTAL.name, [
+                        .{ method: "ReadOne", key: "clock-format", signature: "v", body: variant("s", { mut body => put_text(mut body, "12h") }) }
+                        .{ method: "ReadOne", key: "enable-animations", signature: "v", body: variant("b", { mut body => pad(mut body, 4); body.push_u32_le(0) }) }
+                    ], ready, done)
+                }
+                wait_for(ready, 1)
+                let settings = linux_regional()
+                assert settings.hour_cycle == .H12
+                assert settings.reduce_motion
+                assert settings.language == "fr-FR"
+                done.store(true, .SeqCst)
+                portal.join_ok()
+            }
+        }
+    }
+}
+
+@target(os: "linux")
+test "KDE animations" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("XDG_CONFIG_HOME", dir.path().clone()), ("XDG_CURRENT_DESKTOP", "KDE")])?) } {
+            assert linux_regional() == tdj.RegionalSettings {}
+            std.sys.Fs.write_atomic("${dir.path()}/kdeglobals", "[KDE]\nAnimationDurationFactor=0\n")?
+            assert linux_regional().reduce_motion
+        }
+    }
+}

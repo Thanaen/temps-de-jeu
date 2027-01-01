@@ -1,0 +1,66 @@
+/// Les adresses du contrat, et le relais plein.
+namespace tdj.relay
+
+test "the home page says what the relay is" {
+    provide { http.Client.Stub(internet()), Relay } {
+        let answer = get("/")
+        assert verdict(answer) == (200, "no-store")
+        assert answer.body_text()?.contains("sans journal")
+    }
+}
+
+test "only the addresses of the contract answer" {
+    provide { http.Client.Stub(internet()), Relay } {
+        for (path, status) in [
+            ("/v1/steam/01145360", 404u16), ("/v1/steam/0", 404), ("/v1/steam/abc", 404), ("/v1/steam/-1", 404)
+            ("/v1/steam/+1", 404), ("/v1/steam/99999999999999", 404), ("/v1/steam/99999999999999999999999", 404)
+            ("/v1/epic/1", 404), ("/v1/steam/1145360/", 404), ("/v1/steam/1145360/covers", 404), ("/favicon.ico", 404)
+            ("/v1/steam/1145360?x=1", 400), ("/v1/steam/1145360?", 400), ("/v1/st%65am/1145360", 400)
+            ("/v1/steam/%31145360", 400), ("/v1/steam/1145360/c%6Fver", 400)
+        ] {
+            assert verdict(get(path)) == (status, "no-store")
+        }
+        let posted = http.call_exchange(from_app(.Post, "/v1/steam/1145360"))
+        assert verdict(posted) == (405, "no-store")
+        assert posted.header("Allow") == .Some("GET, HEAD")
+        assert asked().is_empty()
+    }
+}
+
+test "a path with dots or double slashes redirects to its only spelling" {
+    provide { http.Client.Stub(internet()), Relay } {
+        for (path, clean) in [
+            ("/https://example.org/", "/https:/example.org/"), ("/v1/steam/1145360/../../..", "/")
+            ("//example.org", "/example.org"), ("/v1//steam/1", "/v1/steam/1"), ("/v1/./steam/1/", "/v1/steam/1/")
+        ] {
+            let answer = get(path)
+            assert verdict(answer) == (307, "no-store")
+            assert answer.header("Location") == .Some(clean)
+        }
+        assert asked().is_empty()
+    }
+}
+
+test "a full relay answers 503, then answers again" {
+    provide { http.Client.Stub(internet()), Relay } {
+        for _ in 0..SEATS { assert Seats.take(0) }
+        // La requête est arrivée à l'instant zéro : sa patience est à bout.
+        std.sys.Clock.Test.advance(std.time.nanos(PATIENCE_NS))
+        let full = get("/v1/gog/2")
+        assert verdict(full) == (503, "no-store")
+        assert full.header("Retry-After") == .Some("60")
+        assert asked().is_empty()
+        for _ in 0..SEATS { Seats.leave() }
+        assert get("/v1/gog/3").status == 200
+    }
+}
+
+test "a failed fetch gives its seat back" {
+    provide { http.Client.Stub(internet()), Relay } {
+        for id in 0..SEATS * 2 {
+            on_status("https://api.gog.com/v2/games/${id + 1}", 500)
+            assert get("/v1/gog/${id + 1}").status == 502
+        }
+        for _ in 0..SEATS { assert Seats.take(0) }
+    }
+}

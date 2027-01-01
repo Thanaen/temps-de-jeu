@@ -1,0 +1,10 @@
+namespace tdj.platform
+
+test "only the appimage that holds the executable launches the app" {
+    let image = "/home/a/Apps/TempsDeJeu.AppImage"
+    let mount = "/tmp/.mount_TempsDabc"
+    assert holds(image, mount, "/tmp/.mount_TempsDabc/usr/bin/temps-de-jeu")
+    // Lancée par l'AppImage d'un autre programme.
+    assert !holds(image, mount, "/opt/tdj/temps-de-jeu")
+    assert !holds(image, "", "/opt/tdj/temps-de-jeu")
+}

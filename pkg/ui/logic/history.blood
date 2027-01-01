@@ -1,0 +1,418 @@
+/// L'onglet Historique (T059, FR-012) : le temps de jeu d'une semaine, d'un mois ou d'une
+/// année, et ce qu'a été un jour.
+///
+/// L'état de l'écran tient en deux valeurs : la vue et le jour choisi. La période montrée est
+/// celle de la vue qui contient ce jour ; changer de vue garde le jour, et les flèches le
+/// déplacent d'une période, ramené entre le début du suivi et aujourd'hui.
+///
+/// Deux sources, comme l'accueil : la période lue dans la base et l'état en direct de
+/// l'agent, dont l'avance (`Aheads`) s'ajoute aux jours, au total, aux lignes et aux jeux.
+namespace tdj.ui.logic
+
+/// Les vues, dans l'ordre du segmenté.
+pub const HISTORY_VIEWS: [tdj.PeriodKind; 3] = [.Week, .Month, .Year]
+
+/// Les jeux montrés pour une année.
+const TOP_GAMES: u64 = 5
+
+pub struct History {
+    pub view: tdj.PeriodKind = .Month
+    pub selected: tdj.Day
+    /// À minuit, le jour choisi suit aujourd'hui s'il l'était.
+    pub today: tdj.Day
+    pub first_weekday: std.time.Weekday
+    /// Les jeux de l'année : les cinq premiers, ou tous.
+    pub listing: Listing = .Top
+    pub reading: Reading = .{}
+}
+
+/// L'écran s'ouvre sur le mois en cours, aujourd'hui choisi.
+pub fn History.new(now: tdj.WallTime, first_weekday: std.time.Weekday) -> History {
+    .{ selected: now.day(), today: now.day(), first_weekday }
+}
+
+/// Avance l'horloge de l'écran. Rend vrai si le jour a changé.
+pub fn History.turn(mut h: History, now: tdj.WallTime) -> bool {
+    if now.day() == h.today { return false }
+    let was_today = h.selected == h.today
+    h.today = now.day()
+    if was_today { h.select(h.today) }
+    true
+}
+
+/// La période montrée.
+pub fn History.period(h: History) -> tdj.Period { .containing(h.view, h.selected, h.first_weekday) }
+
+/// Ce que l'écran demande à l'agent. La période d'avant s'arrête à la minute pour la période
+/// en cours, qui se relit donc chaque minute ; une période finie ne dépend plus de l'heure,
+/// et ne se relit qu'à `data_changed`.
+pub fn History.query(h: History, now: tdj.WallTime) -> tdj.Query {
+    let period = h.period()
+    .History {
+        period, now: if period.contains(now.day()) { to_minute(now) } else { .of(period.last.plus(1), 0) }
+        detail: h.detail()
+    }
+}
+
+fn History.detail(h: History) -> tdj.HistoryDetail {
+    match h.view {
+        .Year => .Games
+        .Week | .Month => .Day { day: h.selected }
+    }
+}
+
+/// La minute commencée : dans une même minute, une lecture ne se refait pas.
+pub fn to_minute(now: tdj.WallTime) -> tdj.WallTime { .{ seconds: now.seconds.div_floor(60) * 60 } }
+
+pub fn History.select(mut h: History, day: tdj.Day) {
+    if h.selected == day { return }
+    h.selected = day
+    h.listing = .Top
+}
+
+pub fn History.show(mut h: History, view: tdj.PeriodKind) {
+    if h.view == view { return }
+    h.view = view
+    h.listing = .Top
+}
+
+/// Le jour choisi dans la période voisine, ou `None` quand la flèche est désactivée : rien
+/// avant le début du suivi, rien après la période en cours.
+pub fn History.neighbour(h: History, step: Step) -> Option<tdj.Day> {
+    let period = h.period()
+    let tracked = h.tracked()
+    let (open, by): (bool, i64) = match step {
+        .Back => (tracked.first < period.first, -1)
+        .Forward => (tracked.last > period.last, 1)
+    }
+    if !open { return .None }
+    let shifted = h.view.shift(h.selected, by)
+    .Some(.{ number: std.num.clamp(shifted.number, tracked.first.number, tracked.last.number) })
+}
+
+/// Les jours qu'on peut choisir : du début du suivi à aujourd'hui.
+fn History.tracked(h: History) -> Days {
+    let start: Option<tdj.WallTime> = match h.reading.answer() {
+        .Some(.History { history }) => history.tracking_start
+        _ => .None
+    }
+    tracked_days(start, h.today)
+}
+
+/// Aujourd'hui en est toujours, même avant la première session.
+fn tracked_days(start: Option<tdj.WallTime>, today: tdj.Day) -> Days {
+    if start is .Some(at) && at.day() < today { .{ first: at.day(), last: today } } else { .one(today) }
+}
+
+/// Ce que l'agent a dit du choix.
+struct Loaded {
+    history: tdj.HistoryPeriod
+    /// Les jours qu'il a pu mesurer vont jusqu'à celui-ci ; `None` : rien n'a été lu.
+    until: Option<tdj.Day>
+    /// Les sessions du jour, ou les jeux de l'année, sont ceux du choix.
+    has_detail: bool
+}
+
+/// La période lue. Une lecture ratée ou en route laisse l'ancienne : elle ne se dessine pas
+/// sous un autre choix, qui ne dit rien en attendant.
+fn History.loaded(h: History) -> Loaded {
+    if h.reading.held is .Some(held) {
+        match (held.ask.query, held.answer) {
+            (.History { period, now, detail }, .History { history }) if period == h.period() => {
+                let loaded = Loaded { history: history.clone(), until: .Some(now.day()), has_detail: detail == h.detail() }
+                if !loaded.has_detail { loaded.history.sessions.clear() }
+                return loaded
+            }
+            _ => ()
+        }
+    }
+    .{
+        history: .{ period: h.period(), tracking_start: .None, days: [], games: [], sessions: [], previous: .None, open: [] }
+        until: .None, has_detail: false
+    }
+}
+
+/// La ligne de cette session.
+pub fn History.row_of(h: History, session: tdj.SessionId) -> Option<u64> {
+    h.loaded().history.sessions.find_index({ s => s.id == session })
+}
+
+/// Ce que l'écran dessine : le choix, ou celui d'avant tant que sa lecture est en route. Un jour
+/// choisi ne passe pas par zéro en attendant ses sessions.
+pub fn History.drawn(h: History) -> History {
+    let drawn = h.clone()
+    if h.reading.asking is .Some(_) && h.reading.held is .Some(held) {
+        if held.ask.query is .History { period, detail, .. } {
+            drawn.view = period.kind
+            drawn.selected = match detail {
+                .Day { day } => day
+                .Games => if period.contains(h.selected) { h.selected } else { period.first }
+            }
+        }
+    }
+    drawn
+}
+
+pub fn History.compose(h: History, live: Option<LiveNow>) -> HistoryView {
+    HistoryView.compose(h.loaded(), live, h.selected, h.today)
+}
+
+/// Un jour de la semaine ou du mois, ou un mois de l'année.
+@derive(Copy, Eq, Show)
+pub struct Slot {
+    /// Le jour, ou le premier jour du mois.
+    pub day: tdj.Day
+    /// `None` : à venir, d'avant le début du suivi, ou pas lu (DESIGN.md, règle 14).
+    pub active_ms: Option<i64>
+    /// Aujourd'hui, ou le mois en cours.
+    pub current: bool
+    pub selected: bool
+}
+
+/// Une session du jour choisi, avec l'avance du direct qui lui revient.
+@derive(Eq, Show)
+pub struct SessionRow {
+    pub session: tdj.DaySession
+    /// « – en cours » : seulement la session que l'agent mesure, pas une session restée
+    /// ouverte quand l'agent ne répond plus.
+    pub ongoing: bool
+}
+
+/// Ce que l'Historique affiche.
+@derive(Eq, Show)
+pub struct HistoryView {
+    pub period: tdj.Period
+    pub today: tdj.Day
+    pub selected: tdj.Day
+    pub tracking_start: Option<tdj.WallTime>
+    /// La période a été lue. Sinon, rien n'est dit de ses jours.
+    pub is_read: bool
+    /// Ses sessions, ou ses jeux, aussi : une liste vide veut dire « rien joué ».
+    pub has_detail: bool
+    pub total_ms: Option<i64>
+    /// Les jours de la semaine ou du mois, les douze mois de l'année.
+    pub slots: Vec<Slot>
+    pub selected_ms: Option<i64>
+    pub rows: Vec<SessionRow>
+    /// Les jeux de l'année, du plus joué au moins joué.
+    pub games: Vec<tdj.GameTotal>
+    /// L'écart avec la période d'avant (FR-012), avance du direct comprise.
+    pub compare: Option<tdj.Gap>
+}
+
+fn HistoryView.compose(loaded: Loaded, live: Option<LiveNow>, selected: tdj.Day, today: tdj.Day) -> HistoryView {
+    let history = loaded.history
+    let period = history.period
+    let aheads = Aheads.of(history.open, day_total(history.days, today), live, today, Days.of(period))
+    let total_ms = sum([d.active_ms for d in history.days]) + aheads.total()
+    let is_read = loaded.until is .Some(_)
+    let selected_ms: Option<i64> = if loaded.until is .Some(day) && selected <= day {
+        .Some(day_total(history.days, selected) + aheads.on(selected))
+    } else if selected == today {
+        live_today(live, today)
+    } else {
+        .None
+    }
+    .{
+        period, today, selected, tracking_start: history.tracking_start, is_read, has_detail: loaded.has_detail
+        total_ms: if is_read { .Some(total_ms) } else { .None }
+        slots: slots(loaded, aheads, selected, today), selected_ms
+        rows: [SessionRow.of(s, aheads, live) for s in history.sessions]
+        games: aheads.credit(history.games)
+        compare: if history.previous is .Some(previous) { previous.gap(total_ms) } else { .None }
+    }
+}
+
+fn slots(loaded: Loaded, aheads: Aheads, selected: tdj.Day, today: tdj.Day) -> Vec<Slot> {
+    let history = loaded.history
+    let first = history.period.first
+    let spans: Vec<Days> = match history.period.kind {
+        .Week | .Month => [Days.one(tdj.Day { number }) for number in first.number..history.period.last.number + 1]
+        .Year => [Days.of(tdj.Period.containing(.Month, first.plus_months(month), .Mon)) for month in 0..12i64]
+    }
+    let tracked = tracked_days(history.tracking_start, today)
+    let slots: Vec<Slot> = []
+    for span in spans {
+        let is_read = if loaded.until is .Some(day) { span.first <= day } else { false }
+        let measured = is_read && tracked.first <= span.last && span.first <= tracked.last
+        let played = sum([d.active_ms for d in history.days if span.contains(d.day)]) + aheads.only(span).total()
+        slots.push(.{
+            day: span.first, active_ms: if measured { .Some(played) } else { .None }, current: span.contains(today)
+            selected: !(history.period.kind is .Year) && span.first == selected
+        })
+    }
+    slots
+}
+
+fn SessionRow.of(session: tdj.DaySession, aheads: Aheads, live: Option<LiveNow>) -> SessionRow {
+    let row: SessionRow = .{ session: session.clone(), ongoing: false }
+    row.session.active_ms += aheads.of_session(session.started_at)
+    if live is .Some(message) && message.playing is .Some(playing) {
+        row.ongoing = session.is_open && measures(playing.session, session.started_at)
+    }
+    row
+}
+
+/// La teinte d'un jour du calendrier, de 0 (case creuse) à 4 : quatre paliers égaux jusqu'à
+/// la plus grosse journée du mois, avec une échelle d'au moins 2 h (design-system.md,
+/// « Calendrier »).
+pub fn HistoryView.heat(v: HistoryView, active_ms: i64) -> i64 {
+    let scale_ms = 2 * HOUR_MS
+    for slot in v.slots { scale_ms = std.num.max(scale_ms, slot.active_ms ?? 0) }
+    -(-4 * active_ms).div_floor(scale_ms)
+}
+
+/// Cases vides avant le premier jour du mois, sous les noms des jours de la semaine.
+pub fn History.blanks(h: History) -> i64 {
+    let first = h.period().first
+    first.number - tdj.Period.week(first, h.first_weekday).first.number
+}
+
+/// Le jour à `by` cases du jour choisi (±1 pour les flèches gauche et droite, ±7 pour haut
+/// et bas), s'il se choisit et reste dans la période.
+pub fn HistoryView.day_beside(v: HistoryView, by: i64) -> Option<tdj.Day> {
+    let target = v.selected.plus(by)
+    let at = v.slots.find_index({ slot => slot.day == target && slot.active_ms is .Some(_) })
+    at.map { move _ => target }
+}
+
+/// Le titre : « Semaine du 30 novembre », « Décembre 2026 », « 2026 ».
+pub fn Texts.history_title(t: Texts, view: HistoryView) -> str {
+    let first = view.period.first
+    let year = first.date().year
+    match view.period.kind {
+        .Week => {
+            let date = t.date_month(first)
+            capitalized(t.week_of(if year == view.today.date().year { date } else { t.date_with_year(date, year) }))
+        }
+        .Month => capitalized(t.month_year(first))
+        .Year => "$year"
+    }
+}
+
+/// Le nom de la vue dans le segmenté.
+pub fn Texts.history_view(t: Texts, view: tdj.PeriodKind) -> str {
+    match view {
+        .Week => t.history_week()
+        .Month => t.history_month()
+        .Year => t.history_year()
+    }
+}
+
+/// Le nom d'une flèche.
+pub fn Texts.history_step(t: Texts, view: tdj.PeriodKind, step: Step) -> str {
+    match (view, step) {
+        (.Week, .Back) => t.history_prev_week()
+        (.Week, .Forward) => t.history_next_week()
+        (.Month, .Back) => t.history_prev_month()
+        (.Month, .Forward) => t.history_next_month()
+        (.Year, .Back) => t.history_prev_year()
+        (.Year, .Forward) => t.history_next_year()
+    }
+}
+
+/// Les sept barres de la semaine, ou les douze de l'année.
+pub fn Texts.history_chart(t: Texts, view: HistoryView) -> Chart {
+    match view.period.kind {
+        .Week | .Month => .{
+            title: t.history_chart_days(), unit: .Day
+            columns: [
+                ChartColumn {
+                    label: t.weekday_day(slot.day), name: t.date_long(slot.day), active_ms: slot.active_ms
+                    current: slot.current, selected: slot.selected, parts: []
+                } for slot in view.slots
+            ]
+        }
+        .Year => .{
+            title: t.history_chart_months(), unit: .Month
+            columns: [
+                ChartColumn {
+                    label: t.month_initial(slot.day), name: t.month_name(slot.day), active_ms: slot.active_ms
+                    current: slot.current, selected: false, parts: []
+                } for slot in view.slots
+            ]
+        }
+    }
+}
+
+/// Le suivi a commencé cette année : les mois d'avant n'ont pas de mesure, la phrase dit
+/// pourquoi.
+pub fn Texts.history_since(t: Texts, view: HistoryView) -> Option<str> {
+    let .Some(start) = view.tracking_start else { return .None }
+    let day = start.day()
+    if !view.period.contains(day) { return .None }
+    .Some(t.history_tracking_since(t.date_with_year(t.date_month(day), day.date().year)))
+}
+
+/// Ce qu'un jour du calendrier dit à l'écran (infobulle) ou à un lecteur d'écran.
+pub fn Texts.calendar_day(t: Texts, slot: Slot, view: HistoryView, wording: Wording) -> str {
+    let date = t.date_long(slot.day)
+    let .Some(active_ms) = slot.active_ms else {
+        return if slot.day > view.today {
+            t.history_day_future(date)
+        } else if view.is_read && slot.day != view.today && !tracked_on(view.tracking_start, slot.day) {
+            t.history_day_untracked(date)
+        } else {
+            // Pas lu : rien à en dire.
+            date
+        }
+    }
+    let duration = t.worded(active_ms, wording)
+    if slot.current { t.chart_day_today(date, duration) } else { t.chart_day(date, duration) }
+}
+
+/// La phrase de la colonne de droite quand elle n'a rien à lister.
+pub fn Texts.history_empty(t: Texts, view: HistoryView) -> Option<str> {
+    if !view.has_detail { return .None }
+    let year = view.period.first.date().year
+    match view.period.kind {
+        .Year => if !view.games.is_empty() {
+            .None
+        } else if view.period.last >= view.today {
+            .Some(t.history_no_games_year_current(year))
+        } else {
+            .Some(t.history_no_games_year(year))
+        }
+        .Week | .Month => if !view.rows.is_empty() {
+            .None
+        } else if view.selected == view.today {
+            .Some(t.history_no_session_today())
+        } else {
+            .Some(t.history_no_session_day())
+        }
+    }
+}
+
+/// « 14:10 – 16:02 », ou « 14:10 – en cours ».
+pub fn Texts.history_hours(t: Texts, row: SessionRow) -> str {
+    let ended = if row.ongoing { t.game_ongoing() } else { t.clock_time(row.session.ended) }
+    "${t.clock_time(row.session.started)} – $ended"
+}
+
+/// La ligne d'une session lue, amis compris.
+pub fn Texts.history_row_spoken(t: Texts, row: SessionRow) -> str {
+    let s = row.session
+    let spoken = if row.ongoing {
+        t.history_session_aria_ongoing(s.name, s.started, s.active_ms)
+    } else {
+        t.history_session_aria(s.name, s.started, s.ended, s.active_ms)
+    }
+    t.spoken_with_friends(spoken, s.friends)
+}
+
+/// Les jeux de l'année à montrer.
+pub fn HistoryView.shown_games(v: HistoryView, listing: Listing) -> u64 {
+    match listing {
+        .All => v.games.len()
+        .Top => std.num.min(v.games.len(), TOP_GAMES)
+    }
+}
+
+/// « et 2 autres jeux en 2026 », ou « Réduire la liste » ; `None` quand la liste tient.
+pub fn Texts.history_expander(t: Texts, view: HistoryView, listing: Listing) -> Option<str> {
+    if view.games.len() <= TOP_GAMES { return .None }
+    .Some(match listing {
+        .All => t.home_collapse()
+        .Top => t.others_year(view.games.len() - TOP_GAMES, view.period.first.date().year)
+    })
+}

@@ -1,0 +1,34 @@
+/// Ce que les autres fils disent au suivi : sa boîte est un `std.sync.Channel<Message>`, et
+/// l'attente entre deux sondages finit dès qu'un message y arrive. Lui seul tient la base et
+/// l'état : ils n'y touchent jamais. Il s'arrête sans vider sa boîte : un message de trop se perd.
+namespace tdj.agent
+
+enum Message {
+    /// Une connexion attend dans `Clients`, ou un fil d'interface vient de finir.
+    Look
+    /// Une interface a fini l'échange initial.
+    Greeted { client: u64 }
+    Said { client: u64, message: tdj.UiMessage }
+    /// Sa connexion est finie.
+    Left { client: u64 }
+    /// La réponse à une `CoverQuestion`.
+    Cover { number: u64, answer: CoverAnswer }
+    /// Ce que `catch_up` a lu.
+    Tints(Vec<Tinted>)
+    /// La réponse à une `UpdateQuestion`.
+    Release(Result<tdj.net.Release, tdj.net.Error>)
+    /// La version téléchargée, prête à installer.
+    Downloaded(Result<Option<str>, tdj.net.Error>)
+    /// Le relevé que `Friends.wants` a demandé.
+    Friends(Option<tdj.FriendsReading>)
+    Popover(PopoverReport)
+    /// Un travail d'`Extras` est fini.
+    Extra
+    /// Clic principal sur l'icône, à l'endroit où ouvrir le popover.
+    IconClicked { anchor: Option<tdj.platform.Anchor> }
+    OpenApp
+    /// « Quitter » dans le menu de l'icône, ou la session de l'utilisateur se ferme.
+    Stop
+    /// Une erreur à dire au journal.
+    Trouble(str)
+}

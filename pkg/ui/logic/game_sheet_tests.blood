@@ -1,0 +1,461 @@
+namespace tdj.ui.logic
+
+const ASTERIE_DELETED: str = "Astérie supprimé avec son historique. Il sera de nouveau suivi s’il est relancé."
+
+fn named(id: tdj.GameId, move name: str) -> Named<tdj.GameId> { .{ id, name } }
+fn orbite() -> Named<tdj.GameId> { named(ORBITE, "Orbite basse") }
+fn coeur() -> Named<tdj.GameId> { named(COEUR, "Cœur de pierre") }
+
+fn session_spot(id: i64) -> Option<Focus> { .Some(.{ spot: .Session(.{ id }) }) }
+
+fn Window.delete_session(mut w: Window, id: i64) needs { Agent, std.sys.Fs, std.sys.Stdio } {
+    w.react(w.sheet.delete_session(.{ id }))
+}
+
+fn Window.rename(mut w: Window, typed: str) needs { Agent, std.sys.Fs, std.sys.Stdio } {
+    if w.sheet.rename(typed) is .Some(order) { w.send(order.clone()) }
+}
+
+fn Window.absorbed(w: Window) -> Vec<str> {
+    if w.sheet.detail() is .Some(detail) { [a.name.clone() for a in detail.absorbed] } else { [] }
+}
+
+/// Cœur de pierre déjà fusionné avec Astérie.
+fn coeur_in_asterie() -> Base {
+    let base = three_games()
+    base.games[2].into = .Some(ASTERIE)
+    base
+}
+
+test "renaming sends the trimmed name and shows it" {
+    provide { TestAgent(three_games()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = asterie_sheet()
+        w.rename("  Astérie : édition complète ")
+        assert Script.asked() == [.RenameGame { request_id: 1, game_id: ASTERIE, name: "Astérie : édition complète" }]
+        assert w.sheet.name() == .Some("Astérie : édition complète")
+        assert w.message() == ""
+    }
+}
+
+test "an empty or unchanged name keeps the old one" {
+    provide { TestAgent(three_games()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = asterie_sheet()
+        w.rename("")
+        w.rename("   ")
+        w.rename("Astérie")
+        assert Script.asked() == []
+        assert w.sheet.name() == .Some("Astérie")
+        assert w.message() == ""
+    }
+}
+
+test "a refused rename says so and keeps the name" {
+    provide { TestAgent(three_games()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = asterie_sheet()
+        Script.answer(.Refuse)
+        w.rename("Astéroïde")
+        assert w.sheet.name() == .Some("Astérie")
+        assert w.message() == "Astérie garde son nom~: le changement n’a pas pu être enregistré."
+    }
+}
+
+test "merging opens the kept game and can be undone" {
+    provide { TestAgent(three_games()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = asterie_sheet()
+        w.react(w.sheet.merge(coeur()))
+        assert Script.asked() == [.MergeGames { request_id: 1, source_id: ASTERIE, target_id: COEUR }]
+        assert w.screen == .Game { game: COEUR, back: .Games }
+        assert w.absorbed() == ["Astérie"]
+        assert w.message() == "Astérie fusionné avec Cœur de pierre."
+        assert w.button() == "Annuler"
+        w.undo()
+        assert Script.asked()[1] == .SplitGame { request_id: 1, game_id: ASTERIE }
+        assert w.message() == ""
+        assert w.absorbed() == []
+    }
+}
+
+test "merging a game that absorbed others says how to undo it" {
+    provide { TestAgent(coeur_in_asterie()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = asterie_sheet()
+        w.react(w.sheet.merge(orbite()))
+        assert w.screen == .Game { game: ORBITE, back: .Games }
+        assert w.message() == "Astérie fusionné avec Orbite basse. «~Séparer~», dans Corriger, le défait."
+        assert w.button() == ""
+    }
+}
+
+test "splitting gives an absorbed game back and can be undone" {
+    provide { TestAgent(coeur_in_asterie()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = asterie_sheet()
+        w.react(w.sheet.split(coeur()))
+        assert Script.asked() == [.SplitGame { request_id: 1, game_id: COEUR }]
+        assert w.message() == "Cœur de pierre et Astérie sont de nouveau séparés."
+        assert w.absorbed() == []
+        assert w.focus == .Some(.{ spot: .GameMenu })
+        assert w.button() == "Annuler"
+        w.undo()
+        assert Script.asked()[1] == .MergeGames { request_id: 1, source_id: COEUR, target_id: ASTERIE }
+        assert w.message() == ""
+        assert w.absorbed() == ["Cœur de pierre"]
+    }
+}
+
+/// Sans cet ordre, la fusion serait défaite sur un jeu en cours d'effacement, et refusée.
+test "undo all undoes the newest first" {
+    provide { TestAgent(three_games()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = asterie_sheet()
+        w.react(w.sheet.merge(coeur()))
+        w.react(w.sheet.delete(.None))
+        assert w.button() == "Tout annuler"
+        w.undo()
+        assert w.message() == ""
+        w.show(.Game { game: ASTERIE, back: .Games })
+        assert w.session_rows() == [14, 12, 11]
+    }
+}
+
+test "undoing a split and the merge back reports both undone" {
+    provide { TestAgent(coeur_in_asterie()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = asterie_sheet()
+        w.react(w.sheet.split(coeur()))
+        w.show(.Game { game: COEUR, back: .Games })
+        w.react(w.sheet.merge(named(ASTERIE, "Astérie")))
+        assert w.button() == "Tout annuler"
+        w.undo()
+        assert w.message() == ""
+        w.show(.Game { game: ASTERIE, back: .Games })
+        assert w.absorbed() == ["Cœur de pierre"]
+    }
+}
+
+test "deleted sessions leave with the focus on a neighbour and come back" {
+    provide { TestAgent(three_games()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = asterie_sheet()
+        assert w.session_rows() == [14, 12, 11]
+        w.delete_session(12)
+        assert w.session_rows() == [14, 11]
+        assert w.focus == session_spot(11)
+        assert w.message() == "Session supprimée."
+        assert w.button() == "Annuler"
+        // La dernière : le focus remonte à la précédente.
+        w.delete_session(11)
+        assert w.session_rows() == [14]
+        assert w.focus == session_spot(14)
+        assert w.message() == "2~sessions supprimées."
+        assert w.button() == "Tout annuler"
+        w.undo()
+        assert w.session_rows() == [14, 12, 11]
+        assert w.message() == ""
+        assert w.focus == .Some(.{ spot: .Session(.{ id: 12 }), moved: .IfLost })
+    }
+}
+
+test "the last session of the list gives the focus to the menu of the sheet" {
+    provide { TestAgent(three_games()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Game { game: ORBITE, back: .Games })
+        w.delete_session(13)
+        assert w.focus == .Some(.{ spot: .GameMenu })
+    }
+}
+
+test "an open session cannot be deleted" {
+    let base = three_games()
+    base.sessions[4].is_open = true
+    provide { TestAgent(base), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = asterie_sheet()
+        w.delete_session(14)
+        assert Script.asked() == []
+        assert w.session_rows() == [14, 12, 11]
+    }
+}
+
+test "a second click deletes one session" {
+    provide { TestAgent(three_games()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = asterie_sheet()
+        w.is_holding = true
+        w.delete_session(14)
+        w.delete_session(14)
+        assert w.held.len() == 1
+        assert w.session_rows() == [12, 11]
+    }
+}
+
+test "deleting the game returns to its tab and can be undone" {
+    provide { TestAgent(three_games()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = Window.open(.Game { game: ASTERIE, back: .Home })
+        w.react(w.sheet.delete(.None))
+        assert Script.asked() == [.DeleteGame { request_id: 1, game_id: ASTERIE }]
+        assert w.screen == .Tab(.Home)
+        assert w.message() == ASTERIE_DELETED
+        assert w.button() == "Annuler"
+        w.undo()
+        assert w.message() == ""
+        w.show(.Game { game: ASTERIE, back: .Games })
+        assert w.session_rows().len() == 3
+    }
+}
+
+test "not a game leaves the sheet and can be undone" {
+    provide { TestAgent(coeur_in_asterie()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = asterie_sheet()
+        w.react(w.sheet.not_a_game())
+        assert Script.asked() == [.MarkNotGame { request_id: 1, target: tdj.NotGameTarget.of(.Game(ASTERIE)) }]
+        assert w.screen == .Tab(.Games)
+        assert w.message() == "Astérie n’est plus suivi. Sessions effacées."
+        assert w.button() == "Annuler"
+        w.undo()
+        assert w.message() == ""
+        w.show(.Game { game: ASTERIE, back: .Games })
+        assert w.absorbed() == ["Cœur de pierre"]
+    }
+}
+
+test "a refused session deletion brings its row back" {
+    provide { TestAgent(three_games()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = asterie_sheet()
+        Script.answer(.Refuse)
+        w.delete_session(14)
+        assert w.session_rows() == [14, 12, 11]
+        assert w.message() == "La session n’a pas été supprimée~: la demande n’a pas pu être enregistrée."
+        assert w.button() == ""
+    }
+}
+
+test "a refusal while an undo is offered leaves the message" {
+    provide { TestAgent(three_games()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = asterie_sheet()
+        w.delete_session(14)
+        w.is_holding = true
+        Script.answer(.Refuse)
+        w.delete_session(12)
+        assert w.session_rows() == [11]
+        w.answer_held()
+        assert w.session_rows() == [12, 11]
+        assert w.message() == "Session supprimée."
+        assert w.button() == "Annuler"
+        // Le focus resté sur « Annuler » n'est pas pris.
+        assert w.focus == .Some(.{ spot: .GameMenu, moved: .IfLost })
+    }
+}
+
+test "a refused game deletion stays on the sheet" {
+    provide { TestAgent(three_games()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = asterie_sheet()
+        Script.answer(.Refuse)
+        w.react(w.sheet.delete(.None))
+        assert w.screen == .Game { game: ASTERIE, back: .Games }
+        assert w.sheet.can_correct()
+        assert w.message() == "Astérie n’a pas été supprimé~: la demande n’a pas pu être enregistrée."
+    }
+}
+
+test "a refused merge or split says so" {
+    provide { TestAgent(coeur_in_asterie()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = asterie_sheet()
+        Script.answer(.Refuse)
+        w.react(w.sheet.merge(orbite()))
+        assert w.screen == .Game { game: ASTERIE, back: .Games }
+        assert w.message() == "Astérie n’a pas été fusionné avec Orbite basse~: la demande n’a pas pu être enregistrée."
+        w.react(w.sheet.split(coeur()))
+        w.wait(8_120)
+        assert w.message() == "Cœur de pierre est resté fusionné avec Astérie~: la demande n’a pas pu être enregistrée."
+    }
+}
+
+test "a split refused because the game has gone says so" {
+    provide { TestAgent(coeur_in_asterie()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = asterie_sheet()
+        Script.write(.DeleteGame { request_id: 1, game_id: ASTERIE })
+        w.react(w.sheet.split(coeur()))
+        assert w.message() == "Cœur de pierre est resté fusionné avec Astérie~: la demande n’a pas pu être enregistrée."
+    }
+}
+
+test "a late answer speaks of its own game" {
+    provide { TestAgent(three_games()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = asterie_sheet()
+        w.is_holding = true
+        w.react(w.sheet.delete(.None))
+        assert !w.sheet.can_correct()
+        w.show(.Game { game: ORBITE, back: .Games })
+        w.answer_held()
+        assert w.screen == .Game { game: ORBITE, back: .Games }
+        assert w.message() == ASTERIE_DELETED
+        assert w.button() == "Annuler"
+        assert w.sheet.name() == .Some("Orbite basse")
+    }
+}
+
+test "a late rename is not a refusal" {
+    provide { TestAgent(three_games()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = asterie_sheet()
+        w.is_holding = true
+        w.rename("Astéroïde")
+        w.show(.Game { game: ORBITE, back: .Games })
+        w.answer_held()
+        assert w.message() == ""
+        assert w.sheet.name() == .Some("Orbite basse")
+        w.show(.Game { game: ASTERIE, back: .Games })
+        assert w.sheet.name() == .Some("Astéroïde")
+    }
+}
+
+/// `data_changed` avant la réponse : la fiche l'attend pour savoir où aller.
+test "a data change before the answer waits for it" {
+    provide { TestAgent(three_games()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = asterie_sheet()
+        w.is_holding = true
+        w.react(w.sheet.merge(orbite()))
+        // L'agent a écrit et publié ; sa réponse n'est pas arrivée.
+        let report = (w.held.remove(0) ?? fail NotFound {}).run()
+        w.refresh()
+        assert w.screen == .Game { game: ASTERIE, back: .Games }
+        w.receive(report)
+        assert w.screen == .Game { game: ORBITE, back: .Games }
+        assert w.message() == "Astérie fusionné avec Orbite basse."
+
+        w.react(w.sheet.delete(.None))
+        let deleted = (w.held.remove(0) ?? fail NotFound {}).run()
+        w.refresh()
+        assert w.screen == .Game { game: ORBITE, back: .Games }
+        w.receive(deleted)
+        assert w.screen == .Tab(.Games)
+        assert w.message() == "2~modifications effectuées."
+        assert w.button() == "Tout annuler"
+    }
+}
+
+test "a game deleted elsewhere returns to the tab of the sheet" {
+    provide { TestAgent(three_games()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = asterie_sheet()
+        Script.write(.DeleteGame { request_id: 1, game_id: ASTERIE })
+        w.refresh()
+        assert w.screen == .Tab(.Games)
+        assert w.message() == ""
+    }
+}
+
+test "an unreadable base does not lose a success" {
+    provide { TestAgent(three_games()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = asterie_sheet()
+        Script.answer(.ApplyThenUnreadable)
+        w.delete_session(14)
+        assert w.session_rows() == [12, 11]
+        assert w.message() == "Session supprimée."
+        assert w.button() == "Annuler"
+        w.react(w.sheet.delete(.None))
+        assert w.screen == .Tab(.Games)
+        assert w.button() == "Tout annuler"
+    }
+}
+
+test "an unreadable base does not lose a deleted game" {
+    provide { TestAgent(three_games()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = asterie_sheet()
+        Script.answer(.ApplyThenUnreadable)
+        w.react(w.sheet.delete(.None))
+        assert w.screen == .Tab(.Games)
+        assert w.message() == ASTERIE_DELETED && w.button() == "Annuler"
+    }
+}
+
+test "corrections speak of the name sent" {
+    provide { TestAgent(three_games()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = asterie_sheet()
+        w.is_holding = true
+        w.rename("Astéroïde")
+        assert w.sheet.name() == .Some("Astéroïde")
+        w.react(w.sheet.delete(.None))
+        w.answer_held()
+        w.answer_held()
+        assert w.message() == "Astéroïde supprimé avec son historique. Il sera de nouveau suivi s’il est relancé."
+    }
+}
+
+/// Même quand le dernier nom reprend le premier.
+test "an answer does not clear a newer name" {
+    provide { TestAgent(three_games()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = asterie_sheet()
+        w.is_holding = true
+        for name in ["Astéroïde", "Comète", "Astéroïde"] { w.rename(name) }
+        for _ in 0..3 {
+            w.answer_held()
+            assert w.sheet.name() == .Some("Astéroïde")
+        }
+        assert Script.asked().len() == 3
+        assert w.message() == ""
+    }
+}
+
+test "deleting the running game among others says it restarts" {
+    provide { TestAgent(three_games()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = asterie_sheet()
+        w.react(w.sheet.delete(.Some(ASTERIE)))
+        w.show(.Game { game: ORBITE, back: .Games })
+        w.react(w.sheet.delete(.Some(ASTERIE)))
+        assert w.message() == "2~jeux supprimés avec leur historique. Celui qui tourne repart de zéro~; les autres seront de nouveau suivis s’ils sont relancés."
+    }
+}
+
+/// L'échéance se lit au clic, et le jeton le plus ancien part le premier.
+test "undo all sends the oldest token first" {
+    provide { TestAgent(three_games()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = asterie_sheet()
+        w.delete_session(14)
+        w.wait(5_000)
+        w.delete_session(12)
+        w.wait(500)
+        w.undo()
+        assert undo_tokens(Script.asked()) == ["u-1", "u-2"]
+        assert w.session_rows() == [14, 12, 11]
+    }
+}
+
+test "undo all reads a deleted session after undoing the later merge" {
+    provide { TestAgent(three_games()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = asterie_sheet()
+        w.delete_session(14)
+        w.react(w.sheet.merge(orbite()))
+        w.undo()
+        assert w.message() == ""
+        w.show(.Game { game: ASTERIE, back: .Games })
+        assert w.session_rows() == [14, 12, 11]
+    }
+}
+
+test "undo all reads a deleted session after undoing the later split" {
+    provide { TestAgent(coeur_in_asterie()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = asterie_sheet()
+        w.delete_session(10)
+        w.react(w.sheet.split(coeur()))
+        assert w.button() == "Tout annuler"
+        w.undo()
+        assert w.message() == ""
+        assert w.session_rows() == [14, 12, 11, 10]
+    }
+}
+
+test "sessions that stay deleted are counted" {
+    provide { TestAgent(three_games()), std.sys.SystemFs, std.sys.SystemStdio } {
+        let w = asterie_sheet()
+        w.delete_session(14)
+        w.delete_session(12)
+        Script.answer(.Refuse)
+        w.undo()
+        assert w.message() == "2~sessions sont restées supprimées~: l’annulation n’a pas abouti."
+    }
+}
+
+test "the base decides, and the answer when it cannot be read" {
+    let undo: tdj.Undo = .{ token: "u", until: .{ ms: 9 } }
+    let done: Option<tdj.Outcome> = .Some(.Done { undo: .Some(undo.clone()) })
+    let refused: Option<tdj.Outcome> = .Some(.Failed { code: .Internal })
+    assert Verdict.of(.Some(false), done) == .Refused
+    assert Verdict.of(.Some(true), done) == .Done { undo: .Some(undo.clone()) }
+    assert Verdict.of(.Some(true), .None) == .Done { undo: .None }
+    assert Verdict.of(.Some(true), refused) == .Done { undo: .None }
+    assert Verdict.of(.None, done) == .Done { undo: .Some(undo) }
+    assert Verdict.of(.None, refused) == .Refused
+    assert Verdict.of(.None, .None) == .Unknown
+}

@@ -1,0 +1,144 @@
+/// Les agrégats de l'accueil et de l'Historique (FR-010, FR-012) : temps actif par jour,
+/// par jeu et par période.
+///
+/// Le temps est celui de `session.active_ms`, rangé au jour local où la session a
+/// commencé (FR-054) : une session à cheval sur minuit compte en entier ce jour-là. Le
+/// jeu d'une session est celui où son jeu d'origine a été fusionné, s'il l'a été.
+namespace tdj.store
+
+/// Temps actif d'un jeu d'origine un jour donné.
+@derive(sql.Row)
+priv struct PlayedRow { day: str, origin: i64, active_ms: i64 }
+
+/// Le temps joué de `first` à `last` inclus, d'où viennent tous les totaux de la période.
+struct Played { days: Vec<tdj.DayTotal>, games: Vec<tdj.DayGame> }
+
+fn Played.load(first: tdj.Day, last: tdj.Day, games: Games) -> Played needs { sql.Db } fails { sql.Error } {
+    let found: Vec<PlayedRow> = rows(sql"""
+        SELECT local_date AS day, origin_game_id AS origin, SUM(active_ms) AS active_ms
+        FROM session WHERE ${counted()} AND local_date BETWEEN ${first.to_text()} AND ${last.to_text()}
+        GROUP BY local_date, origin_game_id ORDER BY local_date
+    """)?
+    let days: Vec<tdj.DayTotal> = []
+    let by_game: Map<(tdj.Day, tdj.GameId), i64> = Map.new()
+    for row in found {
+        let day = parse_day(row.day)?
+        if days.is_empty() || days[days.len() - 1].day != day { days.push(.{ day, active_ms: 0 }) }
+        days[days.len() - 1].active_ms += row.active_ms
+        add_time(mut by_game, (day, games.target(row.origin)?), row.active_ms)
+    }
+    let played = [
+        tdj.DayGame { day: key.0, game: key.1, active_ms }
+        for (key, active_ms) in by_game.into_entries() if active_ms > 0
+    ]
+    played.sort_by_key { p => (p.day, -p.active_ms, p.game.id) }
+    .{ days, games: played }
+}
+
+/// Temps actif de chaque jeu joué de `first` à `last` inclus, rangé par `tdj.rank_games`. Un jeu
+/// sans temps actif n'y est pas.
+fn Played.totals(p: Played, first: tdj.Day, last: tdj.Day, games: Games) -> Vec<tdj.GameTotal> fails { sql.Error } {
+    let by_game: Map<tdj.GameId, i64> = Map.new()
+    for part in p.games {
+        if first <= part.day && part.day <= last { add_time(mut by_game, part.game, part.active_ms) }
+    }
+    let totals: Vec<tdj.GameTotal> = []
+    for (game, active_ms) in by_game.into_entries() {
+        totals.push(.{ game, name: games.name(game)?, active_ms })
+    }
+    tdj.rank_games(mut totals)
+    totals
+}
+
+/// Ajoute `ms` au total de `key`.
+priv fn add_time<K: Eq + std.Hash>(mut totals: Map<K, i64>, move key: K, ms: i64) {
+    let at = totals.ensure(key, 0)
+    totals.with_value_mut(at) { mut total => total += ms }
+}
+
+/// Tout ce que l'accueil lit pour la semaine `week`, vue à `now`.
+pub fn week_stats(week: tdj.Period, now: tdj.WallTime) -> tdj.WeekStats needs { sql.Db } fails { sql.Error } {
+    let games = Games.load()?
+    let today = now.day()
+    let tracking_start = tracking_start()?
+    let played = Played.load(week.first, week.last, games)?
+    .{
+        today
+        week
+        tracking_start
+        today_games: played.totals(today, today, games)?
+        week_games: played.totals(week.first, week.last, games)?
+        days: played.days
+        day_games: played.games
+        previous: previous(week, now, tracking_start)?
+        open: open_sessions(games)?
+    }
+}
+
+@derive(sql.Row)
+priv struct OpenRow { origin: i64, started_at: i64, local_date: str, active_ms: i64 }
+
+/// Les sessions encore ouvertes, quel que soit leur jour : celle d'une partie commencée
+/// avant la période affichée y est aussi.
+priv fn open_sessions(games: Games) -> Vec<tdj.OpenSession> needs { sql.Db } fails { sql.Error } {
+    let found: Vec<OpenRow> = rows(sql"""
+        SELECT origin_game_id AS origin, started_at, local_date, active_ms
+        FROM session WHERE is_open = 1 AND ${counted()} ORDER BY started_at
+    """)?
+    let open: Vec<tdj.OpenSession> = []
+    for row in found {
+        let game = games.target(row.origin)?
+        open.push(.{
+            started_at: .{ ms: row.started_at }
+            game
+            name: games.name(game)?
+            day: parse_day(row.local_date)?
+            active_ms: row.active_ms
+        })
+    }
+    open
+}
+
+/// Le temps de la période d'avant `period`, vue à `now` (`tdj.Period.baseline`).
+priv fn previous(period: tdj.Period, now: tdj.WallTime, tracking_start: Option<tdj.WallTime>) -> Option<tdj.Previous> needs { sql.Db } fails { sql.Error } {
+    let .Some(baseline) = period.baseline(now, tracking_start) else { return .None }
+    .Some(.{ baseline, total_ms: baseline_total(baseline)? })
+}
+
+/// Temps actif de la période de `baseline`, jusqu'à son instant de coupure s'il y en a
+/// un : une session commencée après n'est pas comptée, et une session en cours à cet
+/// instant n'est comptée que jusqu'à lui, son temps actif étant réparti linéairement sur
+/// sa durée (FR-012, data-model.md).
+priv fn baseline_total(baseline: tdj.Baseline) -> i64 needs { sql.Db } fails { sql.Error } {
+    let until = if baseline.until is .Some(wall) { wall.seconds * 1000 } else { std.i64.MAX }
+    sql"""
+        SELECT COALESCE(SUM(CASE
+            WHEN $until >= ended_at + utc_offset_min * 60000 THEN active_ms
+            WHEN $until <= started_at + utc_offset_min * 60000 THEN 0
+            ELSE active_ms * ($until - (started_at + utc_offset_min * 60000)) / (ended_at - started_at)
+        END), 0)
+        FROM session WHERE ${counted()}
+            AND local_date BETWEEN ${baseline.period.first.to_text()} AND ${baseline.period.last.to_text()}
+    """.scalar()?
+}
+
+/// Le début du suivi : l'heure murale du début de la première session comptée. Elle tombe
+/// le jour local le plus ancien, puisque `local_date` est la date murale du début d'une
+/// session (FR-054) : ce jour se trouve par l'index des dates, et le minimum ne lit que
+/// ses sessions, au lieu de tout l'historique à chaque ouverture de l'accueil
+/// (docs/perf/agregats.md).
+priv fn tracking_start() -> Option<tdj.WallTime> needs { sql.Db } fails { sql.Error } {
+    // En une seule requête, bsqlite lirait toute la table : il ne cherche pas dans l'index un
+    // jour qu'une sous-requête donne.
+    let day: Option<str> = sql"SELECT local_date FROM session WHERE ${counted()} ORDER BY local_date LIMIT 1".scalar_opt()?
+    let .Some(day) = day else { return .None }
+    let ms: i64 = sql"""
+        SELECT MIN(started_at + utc_offset_min * 60000) FROM session WHERE ${counted()} AND local_date = $day
+    """.scalar()?
+    .Some(.at(.{ ms }, 0))
+}
+
+priv fn parse_day(text: str) -> tdj.Day fails { sql.Error } {
+    let .Some(day) = tdj.Day.parse(text) else { fail .Decode }
+    day
+}

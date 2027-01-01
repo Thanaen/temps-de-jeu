@@ -1,0 +1,30 @@
+/// Le popover de la zone de notification (FR-014) : ce qu'il dit du suivi et du temps du
+/// jour, à la place du bandeau de la fenêtre.
+namespace tdj.ui.logic
+
+/// Le haut du popover : le bandeau, en plus court.
+pub fn Texts.popover_state(t: Texts, now: FeedNow, today: tdj.Day) -> Strip {
+    match now {
+        .Lost { loss: .AgentGone, .. } => .Resting {
+            dot: .Stopped, title: t.live_lost_title(), detail: t.popover_lost_detail(), aria: t.live_lost_aria()
+        }
+        .Lost { loss: .ProtocolMismatch, .. } => .Resting {
+            dot: .Tracking, title: t.live_idle_title(), detail: t.popover_mismatch_detail(), aria: t.live_mismatch_aria()
+        }
+        .Waiting | .Live { .. } => t.strip(now, today)
+    }
+}
+
+/// Le temps du jour : celui du dernier état s'il est d'aujourd'hui, sinon celui de la base : `stored` est la
+/// réponse à `Query.Week`, à demander quand `needs_stored_today` le dit.
+pub fn popover_today(now: FeedNow, today: tdj.Day, stored: Option<tdj.Answer>) -> KnownTime {
+    let known = live_today(now.live(), today)
+    if known is .None && stored is .Some(.Week { stats }) && stats.today == today { known = .Some(day_total(stats.days, today)) }
+    KnownTime.of(known, now)
+}
+
+/// L'état en direct ne donne pas le temps du jour : agent injoignable, ou dernier état d'un
+/// autre jour.
+pub fn needs_stored_today(now: FeedNow, today: tdj.Day) -> bool {
+    !(now is .Waiting) && live_today(now.live(), today) is .None
+}

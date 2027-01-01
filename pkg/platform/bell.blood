@@ -1,0 +1,48 @@
+/// L'attente du fil principal de l'agent, et ce qui l'interrompt : un clic sur l'icône, ou un
+/// autre fil qui sonne.
+///
+/// Sous Windows et macOS, l'icône reçoit ses clics dans la file de messages de ce fil, et macOS
+/// n'y met à jour le premier plan que si elle est servie : attendre, c'est la servir. Sous Linux,
+/// les clics arrivent sur la connexion D-Bus de l'icône.
+namespace tdj.platform
+
+/// Une par processus. La fin du processus la rend au système.
+@derive(Copy)
+pub struct Bell {
+    /// L'événement de Windows, ou le descripteur de Linux. macOS réveille par la file de l'app.
+    priv event: u64 = 0
+}
+
+pub fn Bell.new() -> Bell needs { Calls } fails { std.sys.IoError } {
+    match std.os.target() {
+        .Windows => .{ event: windows_bell()? }
+        .Linux => .{ event: linux_bell()? }
+        .MacOs => {
+            mac_finish_launching()
+            .{}
+        }
+        .Wasm => .{}
+    }
+}
+
+/// Attend au plus `ms` : une sonnerie, même d'avant l'attente, ou un message pour l'icône, que le
+/// prochain `menubar.Tray.update` lira. `icon` est sa connexion, sous Linux.
+pub fn Bell.wait(b: Bell, icon: Option<i32>, ms: i64) needs { Calls } {
+    let limit = std.num.clamp(ms, 0, 3_600_000)
+    match std.os.target() {
+        .Windows => windows_wait_for_messages(b.event, limit)
+        .Linux => linux_wait(b.event, icon, limit)
+        .MacOs => mac_wait_for_event(limit)
+        .Wasm => ()
+    }
+}
+
+/// Fait finir l'attente en cours, ou la prochaine. De n'importe quel fil.
+pub fn Bell.ring(b: Bell) needs { Calls } {
+    match std.os.target() {
+        .Windows => windows_ring(b.event)
+        .Linux => linux_ring(b.event)
+        .MacOs => mac_ring()
+        .Wasm => ()
+    }
+}

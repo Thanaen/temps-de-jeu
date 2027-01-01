@@ -1,0 +1,201 @@
+/// Lecture des fichiers texte VDF de Valve (KeyValues), clés comparées sans casse : Steam
+/// écrit `libraryfolders` ou `LibraryFolders` selon l'âge du fichier.
+namespace tdj.launchers
+
+enum Vdf {
+    Text(str)
+    Object(Vec<VdfEntry>)
+}
+
+struct VdfEntry { key: str, value: Vdf }
+
+/// L'objet racine d'un fichier VDF. Un octet qui n'est pas de l'UTF-8 (nom d'ami dans
+/// `localconfig.vdf`) ne fait pas perdre le fichier.
+fn read_vdf(path: str) -> Vec<VdfEntry> needs { std.sys.Fs } fails { CatalogError } {
+    read_vdf_at(path, [])? ?? []
+}
+
+/// L'objet atteint par `keys` depuis la racine d'un fichier VDF.
+fn read_vdf_at(path: str, keys: [str]) -> Option<Vec<VdfEntry>> needs { std.sys.Fs } fails { CatalogError } {
+    let bytes = std.sys.Fs.read(path) catch { e => fail .Io(e) }
+    vdf_at(std.text.from_utf8_lossy(bytes), keys) catch {
+        std.Malformed { at } => fail .Format { path: path.clone(), message: "VDF illisible à l'octet $at" }
+    }
+}
+
+/// L'objet atteint par la première valeur de chaque clé de `keys`. Seul cet objet est
+/// construit : `localconfig.vdf` pèse plusieurs mégaoctets, amis et discussions compris,
+/// pour quelques centaines de kilooctets d'applis (docs/perf/import-temps.md). Le reste
+/// n'est que survolé : abîmé hors de cet objet, le texte le rend quand même.
+///
+/// Steam échappe les `\` qu'il écrit ; un fichier retouché à la main peut contenir
+/// `"D:\SteamLibrary"`. Il est alors relu en prenant `\` tel quel.
+fn vdf_at(text: str, keys: [str]) -> Option<Vec<VdfEntry>> fails { std.Malformed } {
+    let escaped = VdfReader { text, literal: false }
+    escaped.object_at(keys) catch {
+        std.Malformed { .. } => {
+            let literal = VdfReader { text, literal: true }
+            literal.object_at(keys)?
+        }
+    }
+}
+
+fn vdf_text(entries: [VdfEntry], key: str) -> Option<view str> {
+    for entry in entries {
+        if entry.key.eq_ignore_ascii_case(key) {
+            return if entry.value is .Text(text) { .Some(text) } else { .None }
+        }
+    }
+    .None
+}
+
+@derive(Copy)
+priv struct VdfReader {
+    text: view str
+    /// `\` est un caractère comme un autre.
+    literal: bool
+    pos: u64 = 0
+}
+
+@derive(Copy)
+priv enum VdfToken {
+    /// Une chaîne, guillemets exclus.
+    Text { from: u64, to: u64 }
+    Open
+    Close
+    End
+}
+
+priv fn VdfReader.object_at(mut r: VdfReader, keys: [str]) -> Option<Vec<VdfEntry>> fails { std.Malformed } {
+    let _ = r.key()?
+    if !(r.next()? is .Open) { fail std.Malformed { at: r.pos } }
+    for i in 0..keys.len() {
+        if !r.enter(keys[i])? { return .None }
+    }
+    .Some(r.object()?)
+}
+
+/// Avance dans l'objet que la première valeur de `wanted` contient ; faux s'il n'y en a
+/// pas.
+priv fn VdfReader.enter(mut r: VdfReader, wanted: str) -> bool fails { std.Malformed } {
+    loop {
+        let (from, to) = match r.next()? {
+            .Text { from, to } => (from, to)
+            .Close => return false
+            .Open | .End => fail std.Malformed { at: r.pos }
+        }
+        let found = r.text[from..to].eq_ignore_ascii_case(wanted)
+        match r.next()? {
+            .Open => if found { return true } else { r.skip_object()? }
+            .Text { .. } => if found { return false }
+            .Close | .End => fail std.Malformed { at: r.pos }
+        }
+    }
+}
+
+/// Passe l'objet dont l'accolade ouvrante vient d'être lue.
+priv fn VdfReader.skip_object(mut r: VdfReader) fails { std.Malformed } {
+    let depth: u64 = 1
+    while depth > 0 {
+        match r.next()? {
+            .Open => { depth += 1 }
+            .Close => { depth -= 1 }
+            .Text { .. } => ()
+            .End => fail std.Malformed { at: r.pos }
+        }
+    }
+}
+
+/// L'objet dont l'accolade ouvrante vient d'être lue.
+priv fn VdfReader.object(mut r: VdfReader) -> Vec<VdfEntry> fails { std.Malformed } {
+    let entries: Vec<VdfEntry> = []
+    loop {
+        let key = match r.next()? {
+            .Text { from, to } => r.unescape(from, to)?
+            .Close => return entries
+            .Open | .End => fail std.Malformed { at: r.pos }
+        }
+        let value: Vdf = match r.next()? {
+            .Text { from, to } => .Text(r.unescape(from, to)?)
+            .Open => .Object(r.object()?)
+            .Close | .End => fail std.Malformed { at: r.pos }
+        }
+        entries.push(VdfEntry { key, value })
+    }
+}
+
+priv fn VdfReader.key(mut r: VdfReader) -> (u64, u64) fails { std.Malformed } {
+    if r.next()? is .Text { from, to } { (from, to) } else { fail std.Malformed { at: r.pos } }
+}
+
+priv fn VdfReader.next(mut r: VdfReader) -> VdfToken fails { std.Malformed } {
+    let bytes: [u8] = r.text
+    r.skip_blanks()
+    if r.pos == bytes.len() { return .End }
+    let start = r.pos
+    match bytes[start] {
+        '{' => {
+            r.pos += 1
+            .Open
+        }
+        '}' => {
+            r.pos += 1
+            .Close
+        }
+        '"' => {
+            let end = start + 1
+            while end < bytes.len() && bytes[end] != '"' {
+                end += if bytes[end] == '\\' && !r.literal { 2 } else { 1 }
+            }
+            if end >= bytes.len() { fail std.Malformed { at: start } }
+            r.pos = end + 1
+            .Text { from: start + 1, to: end }
+        }
+        _ => {
+            while r.pos < bytes.len() && !ends_bare_text(bytes[r.pos]) { r.pos += 1 }
+            .Text { from: start, to: r.pos }
+        }
+    }
+}
+
+/// Blancs et commentaires `// …`.
+priv fn VdfReader.skip_blanks(mut r: VdfReader) {
+    let bytes: [u8] = r.text
+    while r.pos < bytes.len() {
+        if std.text.is_ascii_space(bytes[r.pos]) {
+            r.pos += 1
+        } else if bytes[r.pos..].starts_with("//") {
+            while r.pos < bytes.len() && bytes[r.pos] != '\n' { r.pos += 1 }
+        } else {
+            return
+        }
+    }
+}
+
+priv fn ends_bare_text(b: u8) -> bool {
+    std.text.is_ascii_space(b) || b == '{' || b == '}' || b == '"'
+}
+
+priv fn VdfReader.unescape(r: VdfReader, from: u64, to: u64) -> str fails { std.Malformed } {
+    let raw: view str = r.text[from..to]
+    if r.literal || !raw.contains("\\") { return raw.to_owned() }
+    let out = ""
+    let start: u64 = 0
+    loop {
+        let at = raw.find_from("\\", start) catch { std.NotFound { .. } => break }
+        out.push(raw[start..at])
+        // Un texte sans guillemets peut finir par `\`.
+        if at + 1 == raw.len() { fail std.Malformed { at: from + at } }
+        out.push(match raw.byte(at + 1) {
+            'n' => "\n"
+            'r' => "\r"
+            't' => "\t"
+            '\\' => "\\"
+            '"' => "\""
+            _ => fail std.Malformed { at: from + at }
+        })
+        start = at + 2
+    }
+    out.push(raw[start..])
+    out
+}

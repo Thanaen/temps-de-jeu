@@ -1,0 +1,128 @@
+/// Les amis vus dans la partie Steam en cours (specs/002-amis-de-jeu).
+///
+/// Une fois par minute, tant qu'un jeu Steam a une session ouverte, l'agent se relance avec
+/// `READ_ARG` : ce processus fait un relevé, l'écrit en JSON sur sa sortie et finit. L'agent ne
+/// charge donc jamais la bibliothèque de Steam, et n'attend pas.
+///
+/// Le temps joué entre deux relevés va à la session et aux amis du second : le temps actif,
+/// comme partout ailleurs, pour qu'un ami n'ait jamais plus de temps que la session. Un ami qui
+/// n'est pas dans la liste n'est nommé nulle part, journal compris.
+///
+/// En essai : seulement dans le build perso, sous Windows (`Extras.follows_friends`).
+namespace tdj.agent
+
+/// Fait de l'exécutable de l'app un relevé des amis.
+pub const READ_ARG: str = "--steam-friends"
+
+/// Entre deux relevés.
+priv const FRIENDS_EVERY_MS: i64 = 60_000
+/// Au-delà, l'ordinateur dormait ou Steam ne répondait plus : ce temps n'est donné à personne.
+priv const LONGEST_GAP_MS: i64 = 150_000
+/// Un relevé prend quelques dizaines de millisecondes.
+priv const READ_TIMEOUT_MS: u64 = 10_000
+/// Le fil qui tient ce délai ne fait que dormir.
+priv const WATCH_STACK: u64 = 65_536
+
+/// La session ouverte d'un jeu Steam.
+@derive(Eq, Show)
+struct Playing {
+    /// Les identifiants Steam du jeu : plusieurs s'il en réunit d'autres.
+    apps: Vec<u32>
+    session: tdj.SessionId
+    /// Distingue deux sessions au même numéro : la base redonne celui de la dernière effacée.
+    started_at: tdj.Timestamp
+    /// Temps actif acquis : il ne recule jamais.
+    active_ms: i64
+}
+
+@derive(Copy)
+struct Friends {
+    pending: bool = false
+    /// Départ du dernier relevé, à l'horloge monotone.
+    asked_at: Option<i64> = .None
+    last: Option<LastReading> = .None
+}
+
+/// Le dernier relevé reçu.
+@derive(Copy)
+struct LastReading { session: tdj.SessionId, started_at: tdj.Timestamp, active_ms: i64, asked_at: i64 }
+
+/// Les sessions ouvertes de jeux Steam.
+fn Agent.steam_sessions(a: Agent) -> Vec<Playing> needs { sql.Db, Journal } {
+    let out: Vec<Playing> = []
+    for key in a.open.keys() {
+        let .Some(open) = a.open.get_view(key) else { continue }
+        let .Some(game) = open.game else { continue }
+        let apps = or_report("amis", try tdj.store.steam_apps(game)) ?? []
+        let .Some(active_ms) = a.tracker.settled_active_ms(key) else { continue }
+        if !apps.is_empty() { out.push(.{ apps, session: open.id, started_at: open.start.started_at, active_ms }) }
+    }
+    out
+}
+
+/// À chaque sondage : vrai quand un relevé est à lancer.
+fn Friends.wants(mut f: Friends, agent: Agent) -> bool needs { sql.Db, std.sys.Clock, Journal } {
+    let now = tdj.mono_ms()
+    if f.pending || (f.asked_at is .Some(at) && now - at < FRIENDS_EVERY_MS) || agent.steam_sessions().is_empty() { return false }
+    f.asked_at = .Some(now)
+    f.pending = true
+    true
+}
+
+/// `None` : Steam ne répond pas, ou aucun jeu Steam ne tourne.
+fn Friends.arrived(mut f: Friends, move reading: Option<tdj.FriendsReading>, playing: [Playing]) needs { sql.Db, Journal } {
+    f.pending = false
+    let (.Some(seen), .Some(asked_at)) = (reading, f.asked_at) else { return }
+    for session in playing {
+        if session.apps.contains(seen.app) {
+            f.add(session, seen, asked_at)
+            return
+        }
+    }
+}
+
+/// Le premier relevé d'une session ne compte pas de temps : il n'y a rien avant lui à quoi le
+/// rapporter.
+priv fn Friends.add(mut f: Friends, playing: Playing, reading: tdj.FriendsReading, asked_at: i64) needs { sql.Db, Journal } {
+    let elapsed_ms = 0
+    if f.last is .Some(last) && last.session == playing.session && last.started_at == playing.started_at {
+        let gap = asked_at - last.asked_at
+        // Des minutes sans action, comptées d'un coup au retour du joueur, datent d'avant le
+        // relevé précédent : un ami arrivé depuis n'y était pas.
+        if gap <= LONGEST_GAP_MS { elapsed_ms = std.num.min(playing.active_ms - last.active_ms, gap) }
+    }
+    // Un échec ne retient pas ce relevé : le suivant rattrape ce temps.
+    if or_report("amis", try tdj.store.add_friends(playing.session, reading, elapsed_ms)) is .Some(_) {
+        f.last = .Some(.{ session: playing.session, started_at: playing.started_at, active_ms: playing.active_ms, asked_at })
+    }
+}
+
+/// La commande d'un relevé, fait par un processus à part. Lancé par Steam, l'agent a dans son
+/// environnement l'identifiant d'un jeu, que la bibliothèque prendrait pour le sien.
+fn reading_command(exe: str) -> std.sys.Command needs { std.sys.Env } {
+    let env: Vec<str> = []
+    for entry in std.sys.Env.vars_bytes() {
+        let line = "${entry.key.clone().into_str_lossy()}=${entry.value.clone().into_str_lossy()}"
+        if !line.lower().starts_with("steam") { env.push(line) }
+    }
+    .{ args: [READ_ARG], env: .Some(env), stderr: .Null, timeout_ns: READ_TIMEOUT_MS * 1_000_000, ..std.sys.command(exe) }
+}
+
+fn read_apart(command: std.sys.Command) -> Option<tdj.FriendsReading> needs { std.sys.Process } {
+    let output = std.sys.Process.run(command) catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => return .None }
+    std.json.decode<Option<tdj.FriendsReading>>(output.stdout) ?? .None
+}
+
+/// Avec `READ_ARG` : fait un relevé, l'écrit, et finit le processus. L'agent tue un relevé qui
+/// n'en finit pas, sauf s'il s'est arrêté entre-temps : le relevé tient donc aussi ce délai.
+pub fn print_friends() needs { tdj.platform.Native, std.sys.Threads, std.sys.Stdio } {
+    let watch: Option<std.sys.Thread<()>> = std.sys.Thread.spawn((), .{ stack_bytes: .Some(WATCH_STACK) }, { move _ => give_up() }).ok()
+    let written: Option<()> = try std.sys.Stdio.write_out(std.json.encode(tdj.platform.read_friends()))
+    std.sys.Process.exit(if written is .Some(_) { 0 } else { 1 })
+    if move watch is .Some(thread) { thread.join() }
+}
+
+priv fn give_up() needs { std.sys.Clock, std.sys.Process } {
+    std.sys.Clock.sleep(std.time.millis(READ_TIMEOUT_MS.to_i64()))
+    std.sys.Process.exit(1)
+}

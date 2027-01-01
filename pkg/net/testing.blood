@@ -1,0 +1,10 @@
+/// Couche factice pour les tests des paquets qui passent par le réseau.
+namespace tdj.net
+
+/// Le transport vers un serveur local du test.
+pub const LOCAL_HTTP: http.ClientReactorConfig = http.ClientReactorConfig { allow_http: true, ..HTTPS }
+
+/// « Accès à Internet », permis ou coupé pendant tout le test.
+pub layer Internet.Fixed(on: bool): Internet {
+    fn allowed() -> bool { on }
+}

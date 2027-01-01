@@ -1,0 +1,71 @@
+/// Le délégué de l'app sous macOS : la fin de la session, et l'app relancée pendant qu'elle
+/// tourne. AppKit l'appelle sur le fil principal ; il écrit un octet que `MacEar.next` attend
+/// ailleurs.
+namespace tdj.platform
+
+/// `NSTerminateNow`.
+const TERMINATE_NOW: u64 = 1
+
+linear struct MacEar { heard: std.os.Fd, mouth: std.os.Fd }
+
+fn MacEar.open() -> MacEar needs { Mac, std.sys.Unix } fails { std.sys.IoError } {
+    let (heard, mouth) = std.sys.Unix.pair()?
+    mac_listen(mouth.borrow().raw_fd())
+    .{ heard: move heard, mouth: move mouth }
+}
+
+fn MacEar.next(e: MacEar) -> Option<SystemAsk> needs { std.sys.Net } {
+    let said = std.bytes.Bytes.new()
+    if (std.sys.Net.recv(e.heard, mut said) ?? 0) == 0 { return .None }
+    // Une fin de session l'emporte sur ce qui est arrivé avec elle.
+    .Some(if said.view_of().any({ byte => byte == byte_of(.EndSession) }) { .EndSession } else { .Reopen })
+}
+
+fn MacEar.release(move e: MacEar) needs { std.sys.Net } {
+    let MacEar { heard, mouth } = move e
+    std.sys.Net.close_quiet(move heard)
+    std.sys.Net.close_quiet(move mouth)
+}
+
+fn byte_of(ask: SystemAsk) -> u8 { match ask { .EndSession => 'q', .Reopen => 'r' } }
+
+/// Donne à l'app un délégué qui écrit sur `mouth`. Un délégué n'est pas retenu par l'app : celui-ci
+/// n'est jamais rendu.
+fn mac_listen(mouth: i32) needs { Mac } {
+    if !(std.os.target() is .MacOs) { return }
+    let pool = Mac.pool_push()
+    defer Mac.pool_pop(pool)
+    let .Some(class) = Mac.new_class(Mac.object_class(), c"TDJAgentDelegate", 0) else { return }
+    // Le descripteur à écrire.
+    let _ = Mac.add_field(class, c"mouth", 8, 3, c"Q")
+    let _ = Mac.add_method(class, Mac.selector(c"applicationShouldTerminate:"), Mac.on_terminate().raw(), c"Q@:@")
+    let _ = Mac.add_method(class, Mac.selector(c"applicationShouldHandleReopen:hasVisibleWindows:"), Mac.on_reopen().raw(), c"B@:@B")
+    Mac.register_class(class)
+    let delegate = Mac.new(class)
+    if Mac.field(class, c"mouth") is .Some(field) { Mac.set_field(delegate, field, mouth.to_u64()) }
+    Mac.set_delegate(Mac.shared_app(Mac.app_class()), delegate)
+}
+
+priv fn mac_say(delegate: Obj, ask: SystemAsk) needs { Mac } {
+    if !(std.os.target() is .MacOs) { return }
+    let .Some(field) = Mac.field(Mac.class_of(delegate), c"mouth") else { return }
+    let _ = Mac.write(Mac.field_value(delegate, field).to_i32(), [byte_of(ask)], 1)
+}
+
+/// AppKit finit le processus dès que cette fonction rend la main : elle attend donc que l'agent
+/// ait fini de lui-même.
+@target(os: "macos")
+@c_fn("tdj_on_terminate")
+fn on_terminate(delegate: Obj, _selector: Obj, _app: Obj) -> u64 needs { Mac } {
+    mac_say(delegate, .EndSession)
+    let _ = Mac.micro_sleep(GRACE_MS * 1_000)
+    TERMINATE_NOW
+}
+
+/// Ni fenêtre ni image dans le Dock : AppKit n'a rien à rouvrir.
+@target(os: "macos")
+@c_fn("tdj_on_reopen")
+fn on_reopen(delegate: Obj, _selector: Obj, _app: Obj, _visible: bool) -> bool needs { Mac } {
+    mac_say(delegate, .Reopen)
+    false
+}

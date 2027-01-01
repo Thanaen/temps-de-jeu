@@ -1,0 +1,29 @@
+/// Catalogue Battle.net (research.md R7) : chaque jeu installé a son entrée de
+/// désinstallation, que retire `Blizzard Uninstaller.exe` avec l'identifiant du jeu
+/// (`--uid=fenris`). L'app Battle.net elle-même a son propre désinstalleur.
+namespace tdj.launchers
+
+fn battlenet_games() -> Vec<tdj.InstalledGame> needs { Registry } {
+    let games: Vec<tdj.InstalledGame> = []
+    for entry in uninstall_entries() {
+        if !entry.command.contains("Blizzard Uninstaller") { continue }
+        let .Some(uid) = blizzard_uid(entry.command) else { continue }
+        let .Some(location) = entry.location else { continue }
+        games.push(tdj.InstalledGame {
+            launcher: .BattleNet
+            external_id: uid
+            name: entry.name.clone()
+            install_dirs: [location.clone()]
+            executables: []
+        })
+    }
+    games
+}
+
+priv fn blizzard_uid(command: str) -> Option<str> {
+    for arg in command.split_whitespace() {
+        let uid: Option<str> = try arg.trim_matches("\"").strip_prefix("--uid=")
+        if uid is .Some(id) { return .Some(id.clone()) }
+    }
+    .None
+}

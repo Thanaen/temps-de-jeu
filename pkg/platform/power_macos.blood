@@ -1,0 +1,53 @@
+/// Mise en veille et réveil sous macOS (research.md R9), par les notifications de
+/// `NSWorkspace`. Le système les envoie par la boucle d'événements du fil principal.
+namespace tdj.platform
+
+/// L'abonnement commence au premier `drain` et dure autant que le processus.
+@derive(Copy)
+struct MacPower { watch: Option<MacSleepWatch> = .None }
+
+/// Une notification annule une `NSOperation` qui ne sert qu'à ça : elle passe d'un fil à
+/// l'autre sans verrou, et sans rappel dans le code de l'app.
+@derive(Copy)
+struct MacSleepWatch {
+    slept: Obj
+    woke: Obj
+    /// La veille est annoncée, pas encore le réveil.
+    asleep: bool = false
+}
+
+const WILL_SLEEP: str = "NSWorkspaceWillSleepNotification"
+const DID_WAKE: str = "NSWorkspaceDidWakeNotification"
+
+fn MacPower.drain(mut p: MacPower) -> Vec<tdj.PowerEvent> needs { Native } {
+    if !(std.os.target() is .MacOs) { return [] }
+    let pool = Mac.pool_push()
+    defer Mac.pool_pop(pool)
+    let watch = p.watch ?? MacSleepWatch { slept: notice_of(WILL_SLEEP), woke: notice_of(DID_WAKE) }
+    let slept = seen(mut watch.slept, WILL_SLEEP)
+    let woke = seen(mut watch.woke, DID_WAKE)
+    let events = sleep_events(watch.asleep, slept, woke)
+    if slept != woke { watch.asleep = slept }
+    p.watch = .Some(watch)
+    events
+}
+
+/// Une opération qu'annule la notification `name`.
+fn notice_of(name: str) -> Obj needs { Mac } {
+    let operation = Mac.new(Mac.operation_class())
+    Mac.observe(mac_notices(), operation, Mac.selector(std.ffi.cstr_static("cancel")), mac_string(name), .None)
+    operation
+}
+
+/// La notification est passée depuis la dernière fois. La suivante est guettée avant que
+/// celle-ci soit oubliée.
+fn seen(mut operation: Obj, name: str) -> bool needs { Mac } {
+    if !Mac.is_cancelled(operation) { return false }
+    let next = notice_of(name)
+    Mac.unobserve(mac_notices(), operation)
+    Mac.release(operation)
+    operation = next
+    true
+}
+
+fn mac_notices() -> Obj needs { Mac } { Mac.notices(Mac.workspace(Mac.workspace_class())) }

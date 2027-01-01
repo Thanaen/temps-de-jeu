@@ -1,0 +1,94 @@
+/// Le bandeau « En cours » (design-system.md, section 4 et planche « Bandeau ») : toujours
+/// présent, de 60 px, pour que rien ne bouge quand un jeu démarre.
+namespace tdj.ui.kit
+
+const DOT: f32 = 8.0
+/// Le battement du point : l'opacité descend jusque-là.
+const PULSE_LOW: f32 = 0.35
+
+/// Le battement du point d'une session : trois cycles, puis plus rien.
+@derive(Copy)
+struct Pulse { session: i64, is_beating: bool }
+
+/// `signals` s'ajoute au repos quand le suivi tourne : ce qui le gêne, le démarrage
+/// automatique désactivé.
+@inline
+pub fn strip<Msg>(mut v: ui.View<Msg>, k: Kit, s: tdj.ui.logic.Strip, signals: |mut ui.View<Msg>| -> ()) {
+    v.col("strip", ui.Box { style: v.style(ui.Style { bg: .Some(k.colors.bg_surface) }) }) { mut v =>
+        v.row("live", ui.Box { h: .Fixed(tdj.ui.theme.SIZE_LIVE_STRIP_HEIGHT), justify: .Center }) { mut v =>
+            let pad = ui.Insets.xy(tdj.ui.theme.SIZE_PAGE_MARGIN, 0.0)
+            v.row("page", ui.Box { h: .Fill, max_w: tdj.ui.theme.SIZE_CONTENT_MAX_WIDTH, pad, gap: tdj.ui.theme.S3, align: .Center }) { mut v =>
+                strip_content(mut v, k, s)
+                if s is .Resting { dot: .Tracking, .. } { signals(mut v) }
+            }
+        }
+        hairline(mut v, "edge", k.colors.border_subtle)
+    }
+}
+
+fn strip_content<Msg>(mut v: ui.View<Msg>, k: Kit, s: tdj.ui.logic.Strip) {
+    match s {
+        .Waiting => ()
+        .Resting { dot, title, detail, aria } => {
+            v.describe_label(aria)
+            v.describe_live_polite()
+            tracking_dot(mut v, k, dot)
+            line(mut v, "title", title, .Semibold, k.colors.text_primary)
+            line(mut v, "detail", detail, .Regular, k.colors.text_secondary)
+        }
+        .Playing { session, text: words } => {
+            v.describe_label(words.aria)
+            v.describe_live_polite()
+            live_dot(mut v, k, session.session_started_at.ms)
+            line(mut v, "now", k.texts.live_now(), .Semibold, k.colors.accent_text)
+            cover(mut v, k, "cover", session.game_id, session.name, 28.0)
+            // Toute la hauteur du bandeau : l'infobulle s'ouvre dessous, sans couvrir le temps.
+            v.row("game", ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v =>
+                name(mut v, "name", session.name, font(tdj.ui.theme.TYPE_LEAD, .Semibold), k.colors.text_primary)
+            }
+            duration(mut v, k, "active", session.active_ms, .Lead(.Medium))
+            line(mut v, "since", words.since, .Regular, k.colors.text_secondary)
+        }
+    }
+}
+
+/// Un texte du bandeau, déjà dit par son nom.
+fn line<Msg>(mut v: ui.View<Msg>, key: str, words: str, weight: Weight, ink: ui.Color) {
+    text(mut v, key, words, font(tdj.ui.theme.TYPE_SMALL, weight), ink)
+    v.decorative()
+}
+
+/// Le point « En cours » : trois battements d'opacité sur 6 s, puis fixe. Il repart avec
+/// chaque session ; en mouvement réduit, il reste fixe.
+pub fn live_dot<Msg>(mut v: ui.View<Msg>, k: Kit, session: i64) {
+    let is_beating = !k.reduced_motion && k.pulse is .Some(pulse) && pulse.session == session && pulse.is_beating
+    let period_ns = tdj.ui.theme.PULSE_CYCLE_MS.to_u64() * 1_000_000
+    let drift: ui.canvas.Drift = if is_beating { .Breathe { period_ns, low: PULSE_LOW } } else { .Still }
+    v.canvas("live-dot", ui.Size { w: DOT, h: DOT }) { mut c, _ =>
+        c.line(ui.canvas.Pt.new(DOT / 2.0, DOT / 2.0), ui.canvas.Pt.new(DOT / 2.0, DOT / 2.0),
+            ui.canvas.StrokeStyle { width: DOT, ink: k.colors.accent, caps: ui.CAP_ROUND, drift })
+    }
+    v.decorative()
+    note(mut v, .Pulse, "$session")
+}
+
+/// Le suivi tourne : plein ; il est à l'arrêt : creux.
+pub fn tracking_dot<Msg>(mut v: ui.View<Msg>, k: Kit, dot: tdj.ui.logic.Dot) {
+    let style = match dot {
+        .Tracking => ui.Style { corners: .Circle, bg: .Some(k.colors.data_bar) }
+        .Stopped => ui.Style { corners: .Circle, border_w: 1.5, border: .Some(k.colors.data_bar) }
+    }
+    v.rect("dot", ui.Box { w: .Fixed(DOT), h: .Fixed(DOT), style: v.style(style) })
+    v.decorative()
+}
+
+/// Un signal du bandeau : ce qui gêne le suivi, expliqué en infobulle.
+pub fn signal<Msg>(mut v: ui.View<Msg>, k: Kit, key: str, label: str, explained: str) {
+    v.row(key, ui.Box { w: .Hug, gap: tdj.ui.theme.S1, align: .Center }) { mut v =>
+        v.describe_label(label)
+        v.describe(0, explained)
+        icon(mut v, "icon", .Help, 14.0, k.colors.text_secondary)
+        line(mut v, "label", label, .Regular, k.colors.text_secondary)
+    }
+    tip(mut v, explained)
+}

@@ -1,0 +1,49 @@
+namespace tdj.platform
+
+/// Une `struct input_event` : l'heure, puis type, code et valeur.
+fn input_event(kind: u16, code: u16, value: u32) -> std.bytes.Bytes {
+    let event = std.bytes.Bytes.new()
+    for _ in 0..4 { event.push_u32_le(0) }
+    event.push_u16_le(kind)
+    event.push_u16_le(code)
+    event.push_u32_le(value)
+    event
+}
+
+/// Une manette dont les événements viennent d'un tube : `EVIOCGABS` et la détection se
+/// vérifient sur le matériel.
+@target(os: "linux")
+test "buttons and sticks are actions" {
+    provide { Native } {
+        let (reader, writer) = std.sys.Unix.pair_nonblocking()?
+        errdefer std.sys.Net.close_quiet(move writer)
+        let stick = Axis { code: 0, minimum: -100, maximum: 100, at: 0.0 }
+        let pad = Gamepad { fd: move reader, name: "event7", axes: [stick] }
+        defer pad.close()
+        assert pad.read() == .Still
+
+        // Le séparateur, un stick au repos qui dérive, un axe inconnu.
+        for event in [input_event(0, 0, 0), input_event(3, 0, 5), input_event(3, 9, 100)] { std.sys.Net.send(writer, event)? }
+        assert pad.read() == .Still
+        std.sys.Net.send(writer, input_event(3, 0, 60))?
+        assert pad.read() == .Acted
+        assert pad.read() == .Still
+        std.sys.Net.send(writer, input_event(1, 0x130, 1))?
+        assert pad.read() == .Acted
+
+        std.sys.Net.close_quiet(move writer)
+        assert pad.read() == .Unplugged
+    }
+}
+
+@target(os: "linux")
+test "no gamepad action before listening" {
+    provide { Native } {
+        let pads = Gamepads.new()
+        defer pads.close()
+        assert pads.last_action(.{ ms: 1 }) is .None
+        pads.set_enabled(true)
+        pads.set_enabled(false)
+        assert pads.last_action(.{ ms: 2 }) is .None
+    }
+}

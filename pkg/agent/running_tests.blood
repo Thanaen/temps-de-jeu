@@ -1,0 +1,257 @@
+/// L'agent en marche, commandé par une interface à travers son vrai socket ; le système et les
+/// launchers sont simulés, la base est en mémoire.
+namespace tdj.agent
+
+/// Une mise à jour déjà téléchargée, et ce que l'agent en a installé.
+service Installed { fn applied() -> Vec<(str, tdj.update.Restart)> }
+
+layer Posed: Installed, tdj.update.Updater {
+    let installs: std.sync.Mutex<Vec<(str, tdj.update.Restart)>> = std.sync.Mutex.new([])
+
+    fn applied() -> Vec<(str, tdj.update.Restart)> { installs.with { mut i => i.clone() } }
+    fn fetch() -> Option<str> fails { tdj.net.Error } { .None }
+    fn waiting() -> Option<str> { .Some("9.9.9") }
+    fn apply(version: str, restart: tdj.update.Restart) fails { std.sys.IoError } { installs.with { mut i => i.push((version.clone(), restart)) } }
+}
+
+layer Around = { tdj.World.Test, std.sys.Random.Fixed, sql.sqlite.Memory, Shelves }
+layer Within = { Real, Gate.Live, Extras.None, Posed }
+
+/// Un agent qui suit, et une interface connectée.
+linear struct Session {
+    running: Running
+    errands: std.sync.Channel<Errand>
+    readings: std.sync.Channel<Errand>
+    window: tdj.platform.Connection
+}
+
+fn Session.open(dir: str, name: str) -> Session needs { Loops, std.sys.Unix } fails { std.sys.IoError, tdj.platform.BindError, sql.Error } {
+    let endpoint: tdj.platform.Endpoint = if std.os.target() is .Windows { .{ name: "\\\\.\\pipe\\tdj-running-test-${std.sys.Process.pid()}-$name" } } else { .{ name: "$dir/$name.sock" } }
+    let agent = Agent.start()?
+    let server = tdj.platform.Server.bind(endpoint)?
+    let errands: std.sync.Channel<Errand> = std.sync.Channel.unbounded()
+    errdefer errands.release()
+    let readings: std.sync.Channel<Errand> = std.sync.Channel.unbounded()
+    errdefer readings.release()
+    let running = Running.start(agent, "$dir/covers", .None, Seat { endpoint: endpoint.clone(), server, mailbox: std.sync.Channel.unbounded(), errands: ErrandSink.of(errands, readings) })?
+    errdefer running.finish()
+    let window = tdj.platform.connect(endpoint)?
+    errdefer window.close()
+    window.send(tdj.encode(tdj.UiMessage.Hello { protocol: tdj.PROTOCOL_VERSION, app_version: "ui" }))?
+    .{ running, errands, readings, window }
+}
+
+/// Envoie `message`, laisse l'agent le traiter, et rend sa réponse et ce qu'il fait ensuite.
+fn Session.ask(mut s: Session, message: tdj.UiMessage) -> (tdj.AgentMessage, Flow) needs { Loops } fails { std.sys.IoError, Silence } {
+    s.window.send(tdj.encode(message))?
+    let deadline = tdj.mono_ms() + 5_000
+    let flow = loop {
+        if tdj.mono_ms() > deadline { fail Silence {} }
+        s.running.clients.welcome()
+        let .Ok(arrived) = s.running.mailbox.recv_timeout(100_000_000) else { continue }
+        let said = arrived is .Said { .. }
+        let flow = s.running.handle(move arrived)
+        if said { break flow }
+    }
+    loop {
+        let .Got(line) = s.window.read_line(5_000) else { fail Silence {} }
+        let .Ok(heard) = try tdj.decode_agent(line) else { fail Silence {} }
+        match heard {
+            .Hello { .. } | .Live { .. } | .DataChanged => ()
+            answer => return (answer, flow)
+        }
+    }
+}
+
+fn Session.close(move s: Session) needs { Loops, std.sys.Unix } {
+    let Session { running, errands, readings, window } = move s
+    window.close()
+    running.finish()
+    errands.release()
+    readings.release()
+}
+
+fn refused(request_id: u64, code: tdj.ErrorCode) -> tdj.AgentMessage { .Result { result: tdj.CommandResult.of(request_id, .Failed { code }) } }
+
+test "a setting is written both ways and seen at once by a request under way" {
+    provide { Around, tdj.store.Ready } { provide { Within } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let session = Session.open(dir.path(), "settings")?
+        defer session.close()
+        let _ = session.running.tick()
+        assert tdj.net.Internet.allowed()
+        for (on, value) in [(false, "0"), (true, "1")] {
+            let (answer, flow) = session.ask(.SetSetting { request_id: 1, key: "internet_access", value: value.clone() })?
+            assert answer == done(1) && flow == .Continue
+            assert tdj.store.internet_access()? == on
+            assert tdj.net.Internet.allowed() == on
+        }
+        // L'accès rendu avance le sondage, qui demande les jaquettes en attente.
+        assert session.running.due <= tdj.mono_ms()
+    } }
+}
+
+test "an unknown setting is refused and writes nothing" {
+    provide { Around, tdj.store.Ready } { provide { Within } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let session = Session.open(dir.path(), "unknown")?
+        defer session.close()
+        let before = count("app_state")?
+        for (key, value) in [("theme", "1"), ("internet_access", "oui")] {
+            let (answer, _) = session.ask(.SetSetting { request_id: 2, key: key.clone(), value: value.clone() })?
+            assert answer == refused(2, .Invalid)
+        }
+        assert count("app_state")? == before
+        assert tdj.store.internet_access()?
+    } }
+}
+
+test "a downloaded update is installed on request but not while internet access is off" {
+    provide { Around, tdj.store.Ready } { provide { Within } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        // Une vérification du jour a trouvé la version que l'agent a déjà téléchargée.
+        tdj.store.set_app_state("update_latest", "v9.9.9")?
+        tdj.store.set_app_state("update_checked_at", "${tdj.now().ms}")?
+        let session = Session.open(dir.path(), "update")?
+        defer session.close()
+
+        let _ = session.ask(.SetSetting { request_id: 1, key: "internet_access", value: "0" })?
+        assert !session.running.live().update_ready
+        let (off, _) = session.ask(.InstallUpdate { request_id: 2 })?
+        assert off == refused(2, .Invalid)
+
+        let _ = session.ask(.SetSetting { request_id: 3, key: "internet_access", value: "1" })?
+        assert session.running.live().update_ready
+        let (answer, flow) = session.ask(.InstallUpdate { request_id: 4 })?
+        assert answer == done(4) && flow == .Stop
+        assert Installed.applied() == [("9.9.9", .Window)]
+    } }
+}
+
+// Une session coupée par l'arrêt de l'agent vaudrait une partie mal mesurée (FR-038).
+test "a downloaded update waits for the end of the game" {
+    provide { Around, tdj.store.Ready } { provide { Within } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        tdj.store.set_app_state("update_latest", "v9.9.9")?
+        tdj.store.set_app_state("update_checked_at", "${tdj.now().ms}")?
+        start_games()
+        let session = Session.open(dir.path(), "waiting")?
+        defer session.close()
+        let _ = session.running.tick()
+        assert !session.running.live().update_ready
+        let (answer, _) = session.ask(.InstallUpdate { request_id: 1 })?
+        assert answer == refused(1, .Invalid)
+        assert Installed.applied() == []
+    } }
+}
+
+test "an interface reads the base erases it and quits" {
+    provide { Around, tdj.store.Ready } { provide { Within } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        start_games()
+        let session = Session.open(dir.path(), "reads")?
+        defer session.close()
+        let _ = session.running.tick()
+        let (library, _) = session.ask(.Read { request_id: 1, query: .Library })?
+        let .Answer { request_id, answer: .Library { games } } = library else { fail Silence {} }
+        assert request_id == 1
+        assert [game.name.clone() for game in games].contains("Hades")
+
+        let (wiped, _) = session.ask(.WipeAll { request_id: 2, confirmed: true })?
+        assert wiped == done(2)
+        assert count("session")? == 0
+        let (quit, flow) = session.ask(.Quit { request_id: 3 })?
+        assert quit == done(3) && flow == .Stop
+    } }
+}
+
+/// L'icône dont le menu reste ouvert : sous Windows et macOS, `menubar` ne rend la main au fil
+/// principal qu'à sa fermeture. Elle lit une nouvelle, puis plus rien jusqu'à `close`.
+linear struct OpenMenu { news: std.sync.Channel<TrayNews>, close: std.sync.Channel<()> }
+
+fn OpenMenu.hold(move m: OpenMenu) -> u64 {
+    let OpenMenu { news, close } = move m
+    let _ = try news.recv()
+    let _ = try close.recv()
+    let late: u64 = 0
+    while news.try_recv() is .Ok(_) { late += 1 }
+    news.release()
+    close.release()
+    late
+}
+
+test "tracking goes on while the tray menu is open" {
+    provide { Around, tdj.store.Ready } { provide { Within, tdj.Regional.Fixed(.{}) } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let bell = tdj.platform.Bell.new()?
+        let news: std.sync.Channel<TrayNews> = std.sync.Channel.unbounded()
+        let feed = TrayFeed.new(news.sink(), bell)
+        defer feed.release()
+        let close: std.sync.Channel<()> = std.sync.Channel.unbounded()
+        let closing = close.sink()
+        defer closing.release()
+        let menu = match std.sys.Thread.spawn(OpenMenu { news, close }, { move menu => menu.hold() }) {
+            .Ok(thread) => move thread
+            .Err(refused) => {
+                let std.sys.Thread.SpawnError { arg, error } = move refused
+                let _ = closing.send(())
+                let _ = arg.hold()
+                fail error
+            }
+        }
+        defer {
+            let _ = closing.send(())
+            let _ = menu.join()
+        }
+
+        let session = Session.open(dir.path(), "menu")?
+        defer session.close()
+        let _ = session.running.tick()
+        feed.show(session.running.live(), false)
+        // Hades démarre, menu ouvert.
+        start(1, "C:/Jeux/Hades/Hades.exe")
+        tdj.World.apply(.Front(.Process(1)))
+        for _ in 0..3 {
+            tdj.World.apply(.Input)
+            session.running.due = tdj.mono_ms()
+            assert session.running.turn(mut feed) == .Continue
+        }
+        assert open_lines()? == 1
+        assert session.running.live().current is .Some(_)
+        let (library, _) = session.ask(.Read { request_id: 1, query: .Library })?
+        assert library is .Answer { .. }
+    } }
+}
+
+/// Windows et macOS arrêtent le processus aussitôt l'annonce traitée.
+test "the end of the user session closes the game session in the base" {
+    provide { Around, tdj.store.Ready } { provide { Within, tdj.Regional.Fixed(.{}) } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let bell = tdj.platform.Bell.new()?
+        let news: std.sync.Channel<TrayNews> = std.sync.Channel.unbounded()
+        defer news.release()
+        let feed = TrayFeed.new(news.sink(), bell)
+        defer feed.release()
+        start(1, "C:/Jeux/Hades/Hades.exe")
+        tdj.World.apply(.Front(.Process(1)))
+        let session = Session.open(dir.path(), "end")?
+        defer session.close()
+        let _ = session.running.tick()
+        assert open_lines()? == 1
+        // Ce que `relay_asks` transmet de `SystemAsk.EndSession`.
+        let system = session.running.mailbox.sink()
+        defer system.release()
+        let _ = system.send(.Stop)
+        session.running.follow(mut feed)
+        session.running.stop()
+        assert open_lines()? == 0
+        assert count("session")? == 1
+    } }
+}

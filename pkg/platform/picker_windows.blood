@@ -1,0 +1,25 @@
+/// Le sélecteur de fichiers sous Windows : `IFileOpenDialog`, par picker_windows.c.
+namespace tdj.platform
+
+@target(os: "windows")
+pub shareable extern service Dialog {
+    priv fn pick(@ptr accept: [u16], files: i32, @ptr mut into: [u16], size: u32) -> i32 = "tdj_pick"
+}
+
+/// La place de tous les chemins choisis : bien plus qu'il n'en faut.
+const PICKED_SIZE: u64 = 32_768
+
+fn windows_pick(what: PickKind, accept: str) -> PickedPaths needs { Dialog } {
+    if !(std.os.target() is .Windows) { return .NoPicker }
+    let chosen: Vec<u16> = Vec.filled(PICKED_SIZE, 0)
+    let length = Dialog.pick(wide(accept), if what == .Files { 1 } else { 0 }, mut chosen, PICKED_SIZE.to_u32())
+    if length < 0 { return .NoPicker }
+    let paths: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..length.to_u64() {
+        if chosen[i] != 0 { continue }
+        paths.push(narrow(chosen[start..i]))
+        start = i + 1
+    }
+    PickedPaths.of(move paths)
+}

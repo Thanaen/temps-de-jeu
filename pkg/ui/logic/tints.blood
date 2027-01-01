@@ -1,0 +1,138 @@
+/// Couleur de chaque jeu dans les barres de l'accueil (#115, design-system.md, section 4,
+/// « Barres par jeu »).
+///
+/// La couleur vient de la jaquette, que l'agent a lue (`tdj.CoverTint`) ; le thème la
+/// ramène à une même clarté et à une chroma de 0,07 à 0,11, pour que les jeux pèsent autant
+/// les uns que les autres et que l'accent reste à aujourd'hui :
+/// - une teinte à moins de 25° de l'accent passe à 0,07 de chroma au plus, un peu plus
+///   sombre (un brun rouille, jamais un orange vif) ;
+/// - un jeu sans jaquette, ou à jaquette presque grise, prend une teinte d'une palette fixe
+///   sans orange ni jaune, choisie par son identifiant pour rester la même d'une semaine à
+///   l'autre ;
+/// - deux jeux trop proches : le moins joué change de clarté, ou prend la palette de repli
+///   si aucune clarté ne suffit.
+///
+/// Le gris reste aux jeux hors de la liste, réunis en un seul morceau.
+namespace tdj.ui.logic
+
+/// Ce que les couleurs des jeux regardent du thème, en sRGB.
+@derive(Copy, Eq, Show)
+pub struct TintTheme {
+    pub background: [u8; 3]
+    pub accent: [u8; 3]
+    /// Le gris des autres jeux : il compte comme une couleur prise.
+    pub others: [u8; 3]
+}
+
+/// Clarté OKLCH commune, sur fond sombre et sur fond clair.
+const LIGHTNESS_DARK: f64 = 0.72
+const LIGHTNESS_LIGHT: f64 = 0.59
+const CHROMA_MIN: f64 = 0.07
+const CHROMA_MAX: f64 = 0.11
+/// Une jaquette moins colorée que ça n'a pas de couleur à elle : un brun grisé ou un kaki ne
+/// distinguerait pas son jeu.
+const FAINT_CHROMA: f64 = 0.07
+/// Une teinte plus proche de l'accent que cet angle est ramenée au brun.
+const NEAR_ACCENT_DEGREES: f64 = 25.0
+const NEAR_ACCENT_CHROMA: f64 = 0.07
+const NEAR_ACCENT_DARKER: f64 = 0.04
+/// Sous cet écart OKLab, mesuré sur ce que l'écran montre, deux jeux se confondent…
+const DISTINCT: f64 = 0.08
+/// … et pour un deutéranope, sous celui-ci.
+const DISTINCT_DEUTAN: f64 = 0.05
+/// Ce que change la clarté d'un jeu trop proche d'un autre, dans l'ordre.
+const LIGHTNESS_SHIFTS: [f64; 3] = [0.0, -0.12, 0.12]
+/// Palette de repli : bleu, indigo, rose, vert, violet, bleu ciel.
+const FALLBACK_HUES: [f64; 6] = [200.0, 265.0, 350.0, 150.0, 320.0, 235.0]
+const FALLBACK_CHROMA: f64 = 0.11
+
+/// La couleur de chaque jeu de `ranked`, du plus joué au moins joué.
+pub fn game_tints(ranked: [tdj.GameId], covers: [tdj.Cover], theme: TintTheme) -> Map<tdj.GameId, [u8; 3]> {
+    let lightness = if tdj.Oklch.from_srgb(theme.background).l < 0.5 { LIGHTNESS_DARK } else { LIGHTNESS_LIGHT }
+    let accent_hue = tdj.Oklch.from_srgb(theme.accent).h
+    let tints: Map<tdj.GameId, [u8; 3]> = Map.new()
+    let taken: Vec<[u8; 3]> = [theme.others]
+    for game in ranked {
+        let candidates = candidates(cover_tint(covers, game), fallback(game, lightness), lightness, accent_hue)
+        // Comparée telle que l'écran la montre : hors de sRGB, la chroma baisse, et l'écart
+        // se mesure sur ce qui reste.
+        let shown = [color.to_srgb() for color in candidates]
+        let rgb = shown.find { rgb => distinct(rgb, taken) } ?? shown[0]
+        taken.push(rgb)
+        tints.insert(game, rgb)
+    }
+    tints
+}
+
+/// La teinte de la jaquette, si elle est assez colorée pour distinguer son jeu.
+fn cover_tint(covers: [tdj.Cover], game: tdj.GameId) -> Option<tdj.CoverTint> {
+    for cover in covers {
+        if cover.game == game {
+            return cover.tint.filter { tint => tint.chroma >= FAINT_CHROMA }
+        }
+    }
+    .None
+}
+
+/// Les couleurs qu'un jeu peut prendre, dans l'ordre : la sienne, plus claire ou plus sombre,
+/// puis la palette ; sans couleur à lui, la palette, puis sa teinte plus claire ou plus sombre.
+fn candidates(
+    cover: Option<tdj.CoverTint>, move palette: Vec<tdj.Oklch>, lightness: f64, accent_hue: f64,
+) -> Vec<tdj.Oklch> {
+    match cover {
+        .Some(tint) => {
+            let chroma = std.f64.clamp(tint.chroma, CHROMA_MIN, CHROMA_MAX)
+            let colors = shifted(away_from_accent(.{ l: lightness, c: chroma, h: tint.hue }, accent_hue))
+            colors.append_move(palette)
+            colors
+        }
+        .None => {
+            let shifts = shifted(palette[0])
+            palette.append_move(shifts)
+            palette
+        }
+    }
+}
+
+/// Une teinte proche de l'accent devient un brun, un peu plus sombre.
+fn away_from_accent(color: tdj.Oklch, accent_hue: f64) -> tdj.Oklch {
+    if turn(color.h, accent_hue) >= NEAR_ACCENT_DEGREES { return color }
+    .{ l: color.l - NEAR_ACCENT_DARKER, c: std.f64.min(color.c, NEAR_ACCENT_CHROMA), h: color.h }
+}
+
+fn shifted(color: tdj.Oklch) -> Vec<tdj.Oklch> {
+    [tdj.Oklch { l: color.l + shift, ..color } for shift in LIGHTNESS_SHIFTS]
+}
+
+/// La palette de repli, à partir de la teinte de l'identifiant du jeu.
+fn fallback(game: tdj.GameId, lightness: f64) -> Vec<tdj.Oklch> {
+    let count = FALLBACK_HUES.len()
+    let start = game.id.rem_floor(count.to_i64()).to_u64()
+    [tdj.Oklch { l: lightness, c: FALLBACK_CHROMA, h: FALLBACK_HUES[(start + k) % count] } for k in 0..count]
+}
+
+/// Assez loin de chaque couleur déjà prise, pour tous et pour un deutéranope (le daltonisme
+/// le plus courant).
+fn distinct(rgb: [u8; 3], taken: [[u8; 3]]) -> bool {
+    taken.all { other => distance(rgb, other) >= DISTINCT
+        && distance(deuteranopia(rgb), deuteranopia(other)) >= DISTINCT_DEUTAN }
+}
+
+fn distance(a: [u8; 3], b: [u8; 3]) -> f64 { tdj.Oklch.from_srgb(a).distance(tdj.Oklch.from_srgb(b)) }
+
+/// La couleur vue par un deutéranope (Machado, Oliveira et Fernandes, 2009, sévérité 1).
+fn deuteranopia(rgb: [u8; 3]) -> [u8; 3] {
+    let linear = tdj.to_linear(rgb)
+    let (r, g, b) = (linear[0], linear[1], linear[2])
+    tdj.to_srgb([
+        0.367_322 * r + 0.860_646 * g - 0.227_968 * b,
+        0.280_085 * r + 0.672_501 * g + 0.047_413 * b,
+        -0.011_820 * r + 0.042_940 * g + 0.968_881 * b,
+    ])
+}
+
+/// L'angle entre deux teintes, de 0 à 180°.
+fn turn(a: f64, b: f64) -> f64 {
+    let d = std.f64.rem_euclid(a - b, 360.0)
+    std.f64.min(d, 360.0 - d)
+}

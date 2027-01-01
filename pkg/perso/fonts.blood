@@ -1,0 +1,45 @@
+/// Les polices du build perso. L'app les lit à côté de son exécutable, que la mise à jour
+/// remplace seul : elles viennent d'un second fichier de la même version. Une installation qui
+/// n'en a pas, comme celle que laisse l'app d'avant, les reçoit ainsi à la première recherche.
+namespace tdj.perso
+
+/// Nom du paquet de polices dans chaque version publiée (`.github/workflows/perso.yml`).
+const FONTS_ASSET: str = "fonts.zip"
+
+/// Le dossier où l'app lit ses polices, à côté de l'exécutable `exe`.
+fn fonts_dir(exe: str) -> str { tdj.join_path(tdj.parent_path(exe), "fonts") }
+
+/// Pose dans `dir` les polices de `published` qui manquent ou qui diffèrent. Le paquet reste à
+/// côté du journal : il n'est téléchargé que s'il change.
+fn install_fonts(home: Home, published: tdj.perso_net.Asset, dir: str) needs { tdj.perso_net.Repository, std.sys.Fs, std.sys.Clock } fails {
+    tdj.net.Error, std.sys.IoError
+} {
+    let kept = tdj.join_path(home.dir, FONTS_ASSET)
+    let package = std.sys.Fs.read(kept) ?? []
+    if !published.matches(package) {
+        package = tdj.perso_net.Repository.download(published)?
+        std.sys.Fs.write_atomic(kept, package)?
+    }
+    let installed = unpack_fonts(package, dir) catch {
+        std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind }
+        _ => fail std.sys.IoError { path: kept, kind: .Invalid }
+    }
+    if installed > 0 { log(home.dir, "$installed police(s) installée(s)") }
+}
+
+/// Rend le nombre de polices écrites.
+priv fn unpack_fonts(package: [u8], dir: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, zip.Error } {
+    let archive = zip.Archive.from_bytes(package)?
+    let installed: u64 = 0
+    std.sys.Fs.make_dir_all(dir)?
+    for entry in archive.entries() {
+        // Rien ne s'écrit hors de `dir`.
+        if entry.path.contains("/") || entry.path.contains("\\") { continue }
+        let path = tdj.join_path(dir, entry.path)
+        let font = archive.bytes(entry.path, zip.Options {})?
+        if (try std.sys.Fs.read(path)) is .Ok(bytes) && bytes == font { continue }
+        std.sys.Fs.write_atomic(path, font)?
+        installed += 1
+    }
+    installed
+}

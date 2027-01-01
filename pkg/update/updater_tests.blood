@@ -1,0 +1,111 @@
+namespace tdj.update
+
+/// Un relais qui n'offre que des mises à jour : les fichiers de `/feed`. Une demande
+/// d'un fichier absent échoue.
+priv layer Published: tdj.net.Relay needs { std.sys.Fs } {
+    fn game(_shop: tdj.net.Shop, _id: str) -> tdj.net.Game fails { tdj.net.Error } { .Unknown }
+    fn latest_release(_etag: Option<str>) -> tdj.net.Release fails { tdj.net.Error } { .NoRelease }
+    fn feed(channel: str) -> str fails { tdj.net.Error } {
+        std.sys.Fs.read_text("/feed/releases.$channel.json") catch { _ => fail .Status { code: 404 } }
+    }
+    fn download(name: str, to: str) fails { tdj.net.Error } {
+        try { let _ = std.sys.Fs.copy_file("/feed/$name", to)? } catch { _ => fail .Status { code: 404 } }
+    }
+}
+
+priv fn app() -> Installed {
+    Installed {
+        id: "Essai.App", version: Version { major: 1, minor: 2, patch: 3, released: true }, channel: "win", app_user_model_id: "velopack.Essai.App"
+        root: "/app", updater: "/app/Update.exe", packages: "/app/packages"
+    }
+}
+
+/// Un paquet publié, et sa ligne dans la liste.
+priv fn publish(id: str, version: str, kind: str, content: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let name = "$id-$version-${kind.lower()}.nupkg"
+    put("/feed", "$name", content)?
+    let digest = std.enc.hex_32(std.crypto.sha256(content)).upper()
+    "{\"PackageId\":\"$id\",\"Version\":\"$version\",\"Type\":\"$kind\",\"FileName\":\"$name\",\"SHA1\":\"\",\"SHA256\":\"$digest\",\"Size\":${content.len()}}"
+}
+
+priv fn announce(assets: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    put("/feed", "releases.win.json", "{\"Assets\":[${std.text.join(assets, ",")}]}")?
+}
+
+priv fn packages() -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let names = [entry.name.clone() for entry in std.sys.Fs.list("/app/packages")?]
+    names.sort()
+    names
+}
+
+test "the newest full package of this app is downloaded" {
+    provide { std.sys.MemFs(), std.sys.Process.Test, Published, Updater.Velopack(.Some(app())) } {
+        assert Updater.waiting() is .None
+        announce([
+            publish("Essai.App", "1.10.0", "Full", "dix")?
+            publish("Essai.App", "1.9.0", "Full", "neuf")?
+            publish("Essai.App", "1.11.0", "Delta", "onze")?
+            publish("Essai.App", "2.0.0-beta.1", "Full", "beta")?
+            publish("Autre.App", "3.0.0", "Full", "autre")?
+        ])?
+        put("/app/packages", "Essai.App-1.2.3-full.nupkg", "actuelle")?
+        put("/app/packages", "Essai.App-1.8.0-full.nupkg.partial", "coupé")?
+        assert Updater.fetch()? == .Some("1.10.0")
+        assert packages()? == ["Essai.App-1.10.0-full.nupkg"]
+        assert Updater.waiting() == .Some("1.10.0")
+    }
+}
+
+test "a package already there is not downloaded again" {
+    provide { std.sys.MemFs(), std.sys.Process.Test, Published, Updater.Velopack(.Some(app())) } {
+        announce([publish("Essai.App", "2.0.0", "Full", "deux")?])?
+        assert Updater.fetch()? == .Some("2.0.0")
+        std.sys.Fs.remove("/feed/Essai.App-2.0.0-full.nupkg")?
+        assert Updater.fetch()? == .Some("2.0.0")
+    }
+}
+
+test "nothing newer downloads nothing" {
+    provide { std.sys.MemFs(), std.sys.Process.Test, Published, Updater.Velopack(.Some(app())) } {
+        announce([publish("Essai.App", "1.2.3", "Full", "même")?])?
+        assert Updater.fetch()? is .None
+        assert Updater.waiting() is .None
+    }
+}
+
+test "a package that is not the announced one is refused" {
+    provide { std.sys.MemFs(), std.sys.Process.Test, Published, Updater.Velopack(.Some(app())) } {
+        announce([publish("Essai.App", "2.0.0", "Full", "deux")?])?
+        put("/feed", "Essai.App-2.0.0-full.nupkg", "faux")?
+        let answer = try Updater.fetch()
+        assert answer is .Err(.Digest)
+        assert packages()?.is_empty()
+        assert Updater.waiting() is .None
+    }
+}
+
+test "an unreadable list is refused" {
+    provide { std.sys.MemFs(), std.sys.Process.Test, Published, Updater.Velopack(.Some(app())) } {
+        let missing = try Updater.fetch()
+        assert missing is .Err(.Status { code: 404 })
+        put("/feed", "releases.win.json", "<html>")?
+        let unreadable = try Updater.fetch()
+        assert unreadable is .Err(.Body { .. })
+    }
+}
+
+test "a development build installs nothing" {
+    provide { std.sys.MemFs(), std.sys.Process.Test, Published, Updater.Velopack(.None) } {
+        assert Updater.fetch()? is .None
+        assert Updater.waiting() is .None
+        let refused = try Updater.apply("2.0.0", .Agent)
+        assert refused is .Err(_)
+    }
+}
+
+test "a package whose name has no version is not waiting" {
+    provide { std.sys.MemFs(), std.sys.Process.Test, Published, Updater.Velopack(.Some(app())) } {
+        put("/app/packages", "Essai.App-full.nupkg", "sans version")?
+        assert Updater.waiting() is .None
+    }
+}

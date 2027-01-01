@@ -1,0 +1,45 @@
+/// Les manettes sous macOS (research.md R6), par GameController : l'heure du dernier
+/// événement de chacune, jamais quel bouton ni de combien (FR-042).
+namespace tdj.platform
+
+struct MacGamepads {
+    listening: bool = false
+    /// Vides sans écoute.
+    pads: Vec<MacGamepad> = []
+    /// L'action est datée du sondage qui la lit : 5 s de retard au plus.
+    last: Option<tdj.Timestamp> = .None
+}
+
+/// Une manette branchée, et l'heure de son dernier événement, dans l'horloge du système.
+@derive(Copy, Eq)
+struct MacGamepad { controller: Obj, at: f64 }
+
+fn MacGamepads.set_enabled(mut g: MacGamepads, enabled: bool) needs { Native } {
+    if !(std.os.target() is .MacOs) || enabled == g.listening { return }
+    g.listening = enabled
+    // L'app n'est pas au premier plan pendant un jeu.
+    let pool = Mac.pool_push()
+    defer Mac.pool_pop(pool)
+    Mac.listen_in_background(Mac.controller_class(), enabled)
+    g.pads = if enabled { mac_gamepads() } else { [] }
+}
+
+/// Un bouton ou un stick qui bouge, ou une manette qui se branche.
+fn MacGamepads.last_action(mut g: MacGamepads, now: tdj.Timestamp) -> Option<tdj.Timestamp> needs { Native } {
+    if g.listening {
+        let pads = mac_gamepads()
+        if pads.any({ pad => !g.pads.contains(pad) }) { g.last = .Some(now) }
+        g.pads = pads
+    }
+    g.last
+}
+
+fn mac_gamepads() -> Vec<MacGamepad> needs { Mac } {
+    if !(std.os.target() is .MacOs) { return [] }
+    let pool = Mac.pool_push()
+    defer Mac.pool_pop(pool)
+    let controllers = Mac.controllers(Mac.controller_class())
+    [mac_gamepad(Mac.at(controllers, i)) for i in 0..Mac.count(controllers)]
+}
+
+fn mac_gamepad(controller: Obj) -> MacGamepad needs { Mac } { .{ controller, at: Mac.last_event(Mac.inputs(controller)) } }

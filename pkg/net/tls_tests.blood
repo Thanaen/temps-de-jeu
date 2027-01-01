@@ -1,0 +1,95 @@
+/// Le certificat du serveur est toujours vérifié, avec les certificats racine du
+/// système.
+namespace tdj.net
+
+priv const AUTHORITY_KEY: [u8; 32] = [7; 32]
+priv const SERVER_KEY: [u8; 32] = [9; 32]
+
+priv const VALIDITY: tls.CertValidity = tls.CertValidity {
+    not_before: std.time.Timestamp { ns: 1_600_000_000_000_000_000 }
+    not_after: std.time.Timestamp { ns: 4_000_000_000_000_000_000 }
+}
+
+priv fn authority() -> Vec<u8> fails { tls.CertWriteError } {
+    tls.cert_ca_p256(tls.CertAuthority {
+        common_name: "autorité de test", key: AUTHORITY_KEY, serial: [1; 16], validity: VALIDITY,
+    })?
+}
+
+priv fn local_server() -> tls.Server
+    needs { tls.Tls } fails { tls.CertWriteError, tls.ServerConfigError, tls.Error } {
+    let root = authority()?
+    let leaf = tls.cert_leaf_p256("127.0.0.1", VALIDITY, root, AUTHORITY_KEY, SERVER_KEY, [2; 16])?
+    let identity = tls.ServerIdentity.from_pem(tls.cert_pem(leaf), tls.p256_pkcs8_pem(SERVER_KEY)?, ["localhost"])?
+    tls.Tls.open_server(tls.ServerConfig { identities: [identity], fallback: .Some(0), alpn: ["http/1.1"] })?
+}
+
+@derive(Copy)
+priv struct NoRelease {}
+
+impl http.Handler for NoRelease {
+    fn check_head(mut _h: Self, _head: http.RequestHead, _rx: [u8], _date: [u8], mut _tx: std.bytes.Bytes) -> bool { true }
+    fn handle(mut _h: Self, _req: http.WireRequest, _rx: [u8], _date: [u8], _close: bool, mut tx: std.bytes.Bytes) {
+        tx.push_bytes(json("{\"tag\":null}"))
+    }
+}
+
+/// La dernière version, demandée en HTTPS à un serveur local signé par [[authority]].
+priv fn ask_over_tls() -> Result<Release, Error>
+    needs { std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, http.Client, Internet }
+    fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener)?
+    scope {
+        let served = fork { let _served: Option<()> = try serve_tls(listener) }
+        let release = try fetch_release("https://127.0.0.1:$port/", .None)
+        std.tasks.Task.join_ok(move served)
+        release
+    }
+}
+
+/// Échoue quand le client refuse le certificat.
+priv fn serve_tls(listener: std.os.Fd)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+    fails { std.sys.IoError, http.FetchError, tls.CertWriteError, tls.ServerConfigError, tls.Error } {
+    let server = local_server()?
+    defer tls.Tls.close_server(move server)
+    let until = http.read_deadline(std.sys.Clock.now(), 5_000)
+    let fd = std.sys.Net.accept(listener)?
+    match http.accept_tls(move fd, server, http.H2Config.streaming(), until)? {
+        .Http1 { peer } => {
+            let app = NoRelease {}
+            http.H1Server.serve(move peer, mut app, http.Config {})?
+        }
+        .Http2 { peer } => http.H2Socket.close(move peer)
+    }
+}
+
+priv layer Socket = {
+    std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, http.LiteralLookup,
+    tls.awslc.Sys, tls.awslc.Live,
+}
+
+test "a self-signed server is refused with the roots of the system" {
+    provide { Socket, std.sys.TlsRoots.Live, http.Client.Reactor(HTTPS), Internet.Fixed(true) } {
+        let release = ask_over_tls()?
+        assert release is .Err(.Request { detail }) && detail.contains("UnknownCa")
+    }
+}
+
+// L'autorité d'un proxy d'entreprise, installée dans le magasin du système, suffit.
+test "the same server is accepted once its authority is among the roots" {
+    provide { Socket, std.sys.TlsRoots.Test, http.Client.Reactor(HTTPS), Internet.Fixed(true) } {
+        std.sys.TlsRoots.Test.set_der([authority()?])
+        assert ask_over_tls()? == .Ok(.NoRelease)
+    }
+}
+
+test "plain http is refused in production" {
+    provide { Loopback, http.Client.Reactor(HTTPS), Internet.Fixed(true) } {
+        let (release, asked) = with_relay([]) { base => try fetch_release(base, .None) }?
+        assert release is .Err(.Request { .. })
+        assert asked.is_empty()
+    }
+}

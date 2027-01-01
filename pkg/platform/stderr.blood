@@ -1,0 +1,23 @@
+/// La sortie d'erreur d'un processus que personne ne regarde. Un plantage n'écrit que là : c'est
+/// le système d'exécution de Blood qui l'écrit, pas le code de l'app.
+namespace tdj.platform
+
+const FILE_APPEND_DATA: u32 = 4
+const SHARE_ALL: u32 = 7
+const OPEN_ALWAYS: u32 = 4
+/// `STD_ERROR_HANDLE`, -12.
+const ERROR_OUTPUT: u32 = 0xFFFF_FFF4
+const ERROR_OUTPUT_FD: i32 = 2
+
+/// Envoie la sortie d'erreur à la fin du fichier `path`, jusqu'à la fin du processus. Le fichier
+/// peut être renommé entre-temps : la suite y va encore.
+pub fn redirect_stderr(path: str) needs { Link } fails { std.sys.IoError } {
+    if std.os.target() is .Windows {
+        let .Some(file) = opened(Win32.open_file(wide(path), FILE_APPEND_DATA, SHARE_ALL, .None, OPEN_ALWAYS, 0, 0)) else { fail windows_error(path) }
+        if Win32.set_standard(ERROR_OUTPUT, file) == 0 { fail windows_error(path) }
+        return
+    }
+    let file = std.sys.Fs.open(path, .Append)?
+    defer std.sys.Fs.close_quiet(move file)
+    let _ = Posix.dup2(file.borrow().raw_fd(), ERROR_OUTPUT_FD) catch { std.os.Errno { code } => fail std.sys.io_of(code, path) }
+}

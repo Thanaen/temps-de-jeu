@@ -1,0 +1,109 @@
+/// Les fichiers `.desktop` de l'app : le démarrage à l'ouverture de session (FR-001,
+/// spécification XDG Autostart), et l'entrée de l'AppImage dans le menu des applications.
+namespace tdj.platform
+
+/// Le fichier de `~/.config/autostart` qui lance l'agent.
+struct LinuxAutostart { path: str, entry: str }
+
+fn LinuxAutostart.of_this_app() -> LinuxAutostart needs { Native } fails { std.sys.IoError } {
+    let dir = xdg_dir("XDG_CONFIG_HOME", ".config") catch { NotFound {} => fail std.sys.io_of(std.os.ENOENT, "autostart") }
+    LinuxAutostart.within(dir, app_executable()?)
+}
+
+fn LinuxAutostart.within(config: str, exe: str) -> LinuxAutostart {
+    .{ path: tdj.join_path(config, "autostart/${desktop_file_name(AUTOSTART_NAME)}"), entry: autostart_entry(AUTOSTART_NAME, exe, [AGENT_ARG]) }
+}
+
+/// Crée le fichier, ou le met à jour s'il est actif et ne lance plus le bon exécutable
+/// (app déplacée, mise à jour). Désactivé par la personne, il n'est jamais touché (FR-016).
+fn LinuxAutostart.register(l: LinuxAutostart) needs { Native } fails { std.sys.IoError } {
+    match text_of(l.path)? {
+        .Some(current) => {
+            let follows = desktop_exec(current) == desktop_exec(l.entry)
+            if !follows && desktop_autostart_state(.Some(current)) is .Enabled { write_whole(l.path, l.entry)? }
+        }
+        // Un fichier apparu entre-temps est gardé.
+        .None => {
+            make_parent(l.path)?
+            let fd = std.sys.Fs.open(l.path, .CreateNew) catch {
+                std.sys.IoError { kind: .Exists, .. } => return
+                _ => ?
+            }
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, l.entry)?
+        }
+    }
+}
+
+fn LinuxAutostart.state(l: LinuxAutostart) -> tdj.AutostartState needs { Native } {
+    let current: Option<Option<str>> = try text_of(l.path)
+    desktop_autostart_state(current ?? .None)
+}
+
+fn linux_register_autostart() needs { Native } fails { std.sys.IoError } { LinuxAutostart.of_this_app()?.register()? }
+
+fn linux_autostart_state() -> tdj.AutostartState needs { Native } {
+    let entry: Option<LinuxAutostart> = try LinuxAutostart.of_this_app()
+    if entry is .Some(entry) { entry.state() } else { .NotRegistered }
+}
+
+/// L'AppImage dans le menu des applications (research.md R15) : aucun installeur ne le
+/// fait à sa place.
+pub struct MenuEntry {
+    priv path: str
+    priv entry: str
+    priv icon: str
+}
+
+/// `id` est l'`app_id` des fenêtres. `None` hors d'une AppImage, ou sans dossier personnel.
+pub fn MenuEntry.of_this_appimage(id: str) -> Option<MenuEntry> needs { Native } {
+    if !(std.os.target() is .Linux) { return .None }
+    let image = app_executable() ?? return .None
+    if (std.sys.Process.self_path() ?? return .None) == image { return .None }
+    .Some(MenuEntry.within(xdg_dir("XDG_DATA_HOME", ".local/share") ?? return .None, id, image))
+}
+
+fn MenuEntry.within(data: str, id: str, image: str) -> MenuEntry {
+    .{
+        path: tdj.join_path(data, "applications/$id.desktop")
+        entry: menu_entry(AUTOSTART_NAME, id, image)
+        icon: tdj.join_path(data, "icons/hicolor/256x256/apps/$id.png")
+    }
+}
+
+/// Au premier lancement (`first`), ajoute l'entrée et son icône, un PNG de 256 px.
+/// Ensuite, réécrit seulement une entrée qui lance un autre fichier (AppImage déplacée) :
+/// retirée du menu, elle le reste.
+pub fn MenuEntry.settle(m: MenuEntry, first: bool, icon: [u8]) needs { Native } fails { std.sys.IoError } {
+    match text_of(m.path)? {
+        .Some(current) => if desktop_exec(current) == desktop_exec(m.entry) { return }
+        .None => if !first { return }
+    }
+    write_whole(m.icon, icon)?
+    write_whole(m.path, m.entry)?
+}
+
+/// Un dossier de base XDG. La norme veut ignorer un chemin relatif.
+fn xdg_dir(variable: str, usual: str) -> str needs { std.sys.Env } fails { NotFound } {
+    if env_var(variable) is .Some(dir) && dir.starts_with("/") { return dir.clone() }
+    tdj.join_path(home()?, usual)
+}
+
+/// Le texte d'un fichier, `None` s'il n'existe pas.
+fn text_of(path: str) -> Option<str> needs { Ipc } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None
+        _ => ?
+    }
+    .Some(std.text.from_utf8_lossy(bytes))
+}
+
+/// Écrit d'un coup : jamais à moitié.
+fn write_whole(path: str, content: [u8]) needs { Ipc } fails { std.sys.IoError } {
+    make_parent(path)?
+    std.sys.Fs.write_atomic(path, content)?
+}
+
+fn make_parent(path: str) needs { Ipc } fails { std.sys.IoError } {
+    if std.path.parent_view_in(.Posix, path) is .Some(dir) { std.sys.Fs.make_dir_all(dir.to_owned())? }
+}

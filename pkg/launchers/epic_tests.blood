@@ -1,0 +1,21 @@
+/// Catalogue Epic sur `tests/fixtures/epic/`.
+namespace tdj.launchers
+
+test "epic games but not extras, engines or unfinished installs" {
+    provide { TestMachine } {
+        let install = r"C:\Program Files\Epic Games\ValleeBrumeuse"
+        assert epic_games(fixture_path("epic"))? == [installed(
+            .Epic,
+            "Brume",
+            "La Vallée brumeuse",
+            [install.clone()],
+            [tdj.join_path(install, "Vallee/Binaries/Win64/Vallee-Win64-Shipping.exe")],
+        )]
+    }
+}
+
+test "without its folder epic is not installed" {
+    provide { TestMachine } {
+        assert is_not_installed(try epic_games(fixture_path("epic/absent")))
+    }
+}

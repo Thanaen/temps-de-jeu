@@ -1,0 +1,232 @@
+/// Les programmes non reconnus et écartés, et le focus quand une ligne part. Les messages et leur file sont essayés dans `tdj.ui.logic`.
+namespace tdj.ui.tests
+
+const TERRA: i64 = 1
+const BLENDER: i64 = 2
+const DISCORD: i64 = 11
+const OBS: i64 = 12
+const PROTON: i64 = 13
+
+fn two_unrecognized() -> Book {
+    .{ programs: [
+        .{ id: TERRA, name: "TerraNova.x86_64", minutes: 200, sightings: 4, since: day("2026-11-28") }
+        .{ id: BLENDER, name: "blender.exe", minutes: 95, sightings: 2, since: day("2026-12-01") }
+    ] }
+}
+
+fn three_dismissed() -> Book {
+    .{ programs: [.{ id: DISCORD, name: "Discord.exe", fate: .Away }, .{ id: OBS, name: "obs64.exe", fate: .Away }, .{ id: PROTON, name: "Proton.exe", fate: .Away }] }
+}
+
+fn programs_of(move book: Book, screen: tdj.ui.logic.Screen) -> Bench needs { std.sys.Clock, tdj.World } {
+    let b = Bench.open(.{ now: saturday_evening(), book: .Some(move book) })
+    b.act(.Open(screen))
+    b
+}
+
+fn decision(program: i64, decision: tdj.ui.logic.Decision) -> ui.Id { tdj.ui.programs.decision_id(.{ id: program }, decision) }
+fn restore(program: i64) -> ui.Id { tdj.ui.programs.Page.Dismissed.spot(.Restore(.{ id: program })) }
+fn programs_back(page: tdj.ui.programs.Page) -> ui.Id { page.header().child("back") }
+fn programs_undo() -> ui.Id { tdj.ui.kit.undo_button(.Programs) }
+
+/// Amène le focus sur ce bouton, puis Entrée ; l'agent répond.
+fn Bench.enter_on(mut b: Bench, id: ui.Id) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    if !b.tab_to(id) { return false }
+    b.key(.Enter)
+    b.obey()
+    true
+}
+
+test "a dismissed program leaves the focus to the next row and comes back with it" {
+    provide { tdj.World.Test, std.sys.SystemFs, std.sys.SystemStdio } {
+        let b = programs_of(two_unrecognized(), .Unrecognized)
+        assert b.enter_on(decision(TERRA, .NotGame))
+        assert !b.shows(decision(TERRA, .NotGame))
+        assert b.is_focused(decision(BLENDER, .NotGame))
+        assert b.reads("Annuler")
+        assert b.enter_on(programs_undo())
+        assert b.is_focused(decision(TERRA, .NotGame))
+        assert b.message() == ""
+        assert b.received() == [
+            .MarkNotGame { request_id: 1, target: tdj.NotGameTarget.of(.Program(.{ id: TERRA })) }
+            .Undo { request_id: 1, undo_token: "0" }
+        ]
+    }
+}
+
+test "ctrl z gives the focus back to the row it restores" {
+    provide { tdj.World.Test, std.sys.SystemFs, std.sys.SystemStdio } {
+        let b = programs_of(two_unrecognized(), .Unrecognized)
+        assert b.enter_on(decision(TERRA, .NotGame))
+        b.with_ctrl(.Char { ch: 'z' })
+        b.obey()
+        assert b.is_focused(decision(TERRA, .NotGame))
+        // Le délai passé, Ctrl+Z n'envoie plus rien.
+        assert b.enter_on(decision(BLENDER, .NotGame))
+        b.wait(9000)
+        b.with_ctrl(.Char { ch: 'z' })
+        assert b.orders == [] && !b.shows(decision(BLENDER, .NotGame))
+    }
+}
+
+test "an expired undo gives the focus back to the list" {
+    provide { tdj.World.Test, std.sys.SystemFs, std.sys.SystemStdio } {
+        let b = programs_of(two_unrecognized(), .Unrecognized)
+        assert b.enter_on(decision(TERRA, .NotGame))
+        assert b.tab_to(programs_undo())
+        b.wait(9000)
+        assert !b.shows(programs_undo())
+        assert b.is_focused(decision(BLENDER, .NotGame))
+    }
+}
+
+test "it is a game takes the focus to the previous row, without undo" {
+    provide { tdj.World.Test, std.sys.SystemFs, std.sys.SystemStdio } {
+        let b = programs_of(two_unrecognized(), .Unrecognized)
+        assert b.enter_on(decision(BLENDER, .Game))
+        assert b.is_focused(decision(TERRA, .Game))
+        assert !b.shows(programs_undo())
+        assert b.received()[0] is .MarkGame { .. }
+    }
+}
+
+test "a double click decides one program, not the one that comes under the pointer" {
+    provide { tdj.World.Test } {
+        let b = programs_of(two_unrecognized(), .Unrecognized)
+        let at = b.rect(decision(TERRA, .Game))
+        b.double_click(decision(TERRA, .Game))
+        assert b.orders.len() == 1
+        assert b.rect(decision(BLENDER, .Game)) == at
+        let b = programs_of(three_dismissed(), .Dismissed)
+        let at = b.rect(restore(OBS))
+        b.double_click(restore(OBS))
+        assert b.orders.len() == 1
+        assert b.rect(restore(PROTON)) == at
+    }
+}
+
+test "a fast triage loses no decision" {
+    provide { tdj.World.Test } {
+        // Au clavier, sur la ligne qui vient de prendre la place.
+        let b = programs_of(two_unrecognized(), .Unrecognized)
+        b.click(decision(TERRA, .NotGame))
+        assert b.is_focused(decision(BLENDER, .NotGame))
+        b.key(.Enter)
+        assert b.orders.len() == 2
+        // À la souris, sur une autre ligne ou l'autre bouton.
+        let b = programs_of(three_dismissed(), .Dismissed)
+        b.click(restore(OBS))
+        b.click(restore(DISCORD))
+        assert b.orders.len() == 2
+        // Et au même endroit, passé le délai d'un double clic.
+        b.wait(400)
+        b.click(restore(PROTON))
+        assert b.orders.len() == 3
+    }
+}
+
+test "the unrecognized screen opens on its back link, before its first row" {
+    provide { tdj.World.Test } {
+        let b = programs_of(two_unrecognized(), .Tab(.Games))
+        b.live(live(2, .Enabled))
+        assert b.tab_to(tdj.ui.kit.id_of(UNRECOGNIZED))
+        b.key(.Enter)
+        assert screen(b) == .Unrecognized
+        assert b.is_focused(programs_back(.Unrecognized))
+        b.key(.Tab)
+        assert b.is_focused(decision(TERRA, .Game))
+        b.shift_tab()
+        b.key(.Enter)
+        assert screen(b) == .Tab(.Games)
+    }
+}
+
+test "undo from another screen leaves the focus there" {
+    provide { tdj.World.Test, std.sys.SystemFs, std.sys.SystemStdio } {
+        let b = programs_of(two_unrecognized(), .Unrecognized)
+        assert b.enter_on(decision(TERRA, .NotGame))
+        b.act(.Open(.Tab(.Games)))
+        assert b.enter_on(programs_undo())
+        assert screen(b) == .Tab(.Games)
+        assert !b.is_focused(decision(TERRA, .NotGame))
+        assert b.received().len() == 2
+    }
+}
+
+test "the programs are listed from the first seen" {
+    provide { tdj.World.Test } {
+        let b = programs_of(two_unrecognized(), .Unrecognized)
+        assert b.rect(decision(TERRA, .Game)).y < b.rect(decision(BLENDER, .Game)).y
+    }
+}
+
+test "an unrecognized program says how long and how often it was seen" {
+    provide { tdj.World.Test } {
+        let b = programs_of(two_unrecognized(), .Unrecognized)
+        assert b.says("TerraNova.x86_64")
+        assert b.text_in(decision(TERRA, .Game)) == "C’est un jeu"
+        assert b.text_in(decision(TERRA, .NotGame)) == "Ce n’est pas un jeu"
+    }
+}
+
+test "the settings link opens the dismissed list and takes the focus back" {
+    provide { tdj.World.Test } {
+        let b = programs_of(three_dismissed(), .Tab(.Settings))
+        let link = tdj.ui.settings.control_id("dismissed", "open")
+        assert b.text_in(link).replace("\u{a0}", "~") == "3~programmes"
+        assert b.tab_to(link)
+        b.key(.Enter)
+        assert screen(b) == .Dismissed
+        assert b.is_focused(programs_back(.Dismissed))
+        b.key(.Tab)
+        assert b.is_focused(restore(DISCORD))
+        b.shift_tab()
+        b.key(.Enter)
+        assert screen(b) == .Tab(.Settings) && b.is_focused(link)
+    }
+}
+
+test "the focus follows the dismissed list down to the back link" {
+    provide { tdj.World.Test, std.sys.SystemFs, std.sys.SystemStdio } {
+        let b = programs_of(three_dismissed(), .Dismissed)
+        assert b.enter_on(restore(PROTON))
+        assert b.is_focused(restore(OBS))
+        assert b.enter_on(restore(DISCORD))
+        assert b.is_focused(restore(OBS))
+        assert b.enter_on(restore(OBS))
+        assert b.is_focused(programs_back(.Dismissed))
+        // La liste vidée, son lien quitte les Réglages.
+        b.data_changed()
+        b.key(.Enter)
+        assert screen(b) == .Tab(.Settings)
+        assert b.is_focused(tdj.ui.settings.title_id())
+        b.key(.Tab)
+        assert b.is_focused(tdj.ui.settings.control_id("internet", "toggle"))
+    }
+}
+
+test "emptied after the return, the list gives the focus to the settings title" {
+    provide { tdj.World.Test } {
+        let b = programs_of(three_dismissed(), .Dismissed)
+        b.key(.Enter)
+        assert b.is_focused(tdj.ui.settings.control_id("dismissed", "open"))
+        b.base.book = .Some(two_unrecognized())
+        b.data_changed()
+        assert b.is_focused(tdj.ui.settings.title_id())
+    }
+}
+
+test "a long dismissed list follows the focus" {
+    provide { tdj.World.Test, std.sys.SystemFs, std.sys.SystemStdio } {
+        let b = programs_of(.{ programs: [.{ id: i, name: "programme-$i.exe", fate: .Away } for i in 100i64..237] }, .Dismissed)
+        assert b.is_in_view(restore(100)) && !b.is_in_view(restore(236))
+        assert b.enter_on(restore(236))
+        assert b.is_focused(restore(235)) && b.is_in_view(restore(235))
+    }
+}
+
+/// Entre l'en-tête et le bas de la fenêtre.
+fn Bench.is_in_view(b: Bench, id: ui.Id) -> bool {
+    let r = b.rect(id)
+    r.y > 0.0 && r.y + r.h < 760.0 && b.shows(id)
+}

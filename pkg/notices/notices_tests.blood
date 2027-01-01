@@ -1,0 +1,81 @@
+namespace tdj.notices
+
+const MIT: str = "Copyright (c) Jane Doe
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software.
+"
+
+fn part(name: str, texts: [str]) -> Part {
+    Part { name: name.clone(), version: "1.0.0", source: "https://example.com", license: "MIT", texts: texts.to_vec() }
+}
+
+fn count(text: str, sought: str) -> u64 { text.split(sought).len() - 1 }
+
+test "a shared text is printed once for every component it covers" {
+    let text = render(.Linux, [part("one", ["SHARED TEXT\n", "OWN\n"]), part("two", ["SHARED\r\n   TEXT\n"])], "")
+    assert count(text, "SHARED") == 1
+    assert text.contains("Used by one 1.0.0, two 1.0.0\n$RULE\n\nSHARED TEXT\n")
+    assert text.contains("Used by one 1.0.0\n$RULE\n\nOWN\n")
+}
+
+test "long headings wrap at the rule and keep each name beside its version" {
+    let out = ""
+    heading(mut out, "Used by ${std.text.join(["package 1.0.0" for _i in 0..20], ", ")}")
+    assert out.lines().all({ line => line.len() <= RULE.len() })
+    assert count(out, "package 1.0.0") == 20
+}
+
+test "each platform names its executable and what only it contains" {
+    let windows = render(.Windows, [part("ui", [MIT])], "")
+    assert windows.contains("\ntemps-de-jeu.exe, the Temps de Jeu app, contains")
+    assert windows.contains("vcruntime140.dll")
+    assert !windows.contains("wgpu-native")
+    let linux = render(.Linux, [part("ui", [MIT])], "THE CRATES\n")
+    assert linux.contains("\ntemps-de-jeu, the Temps de Jeu app, contains")
+    assert linux.contains("wgpu-native\n$RULE\n\nTHE CRATES\n")
+    assert !linux.contains("vcruntime140.dll")
+}
+
+test "the license of a component is read from its text" {
+    assert Part.new("ui", "1.0.0", "", [MIT])?.license == "MIT"
+    let both = [MIT, "Apache License\n        Version 2.0, January 2004"]
+    assert Part.new("both", "1.0.0", "", both)?.license == "Apache-2.0, MIT"
+}
+
+test "a component without an admitted license is refused by name" {
+    assert (try Part.new("bare", "1.0.0", "", [])) is .Err(.NoLicense { part: "bare" })
+    let lgpl = "GNU LESSER GENERAL PUBLIC LICENSE\nVersion 2.1, February 1999"
+    assert (try Part.new("copyleft", "1.0.0", "", [lgpl])) is .Err(.NotAdmitted { part: "copyleft" })
+}
+
+test "a package of the tests or of another executable is not in the app" {
+    let known = std.json.decode<Known>(r#"{"ok":true,"version":"0.1.0","source":{"kind":"git","url":"u"},"chains":[
+        {"test_only":true,"nodes":["temps-de-jeu","tdj","image"],"hops":[]},
+        {"test_only":false,"nodes":["temps-de-jeu-perso","tdj.agent","image"],"hops":[]}]}"#)?
+    assert !known.is_in("temps-de-jeu")
+    assert known.is_in("temps-de-jeu-perso")
+}
+
+test "the lock and the manifests are read field by field" {
+    let lock = "Lock {\n  deps: [\n    LockedDep {\n      name: \"ui\"\n      path: \"pkg/ui\"\n    }\n    LockedDep {\n      name: \"xml\"\n    }\n  ]\n}\n"
+    assert locked_names(lock) == ["ui", "xml"]
+    assert archive_hashes("Archive {\n    target: \"linux-x64\"\n    sha256: \"ab12\"\n}") == ["ab12"]
+}
+
+// Un autre wgpu-native a d'autres crates : relancer scripts/make-wgpu-notices.py.
+test "the wgpu-native notices are those of the installed version" {
+    provide { std.sys.SystemFs } {
+        let setup = std.sys.Fs.read_text("scripts/setup-blood-linux.sh")?
+        let installed = [line["WGPU_VERSION=".len()..].clone() for line in setup.lines() if line.starts_with("WGPU_VERSION=")]
+        assert installed.len() == 1
+        assert std.sys.Fs.read_text(WGPU)?.starts_with("wgpu-native ${installed[0]} is linked")
+    }
+}
+
+test "a library built for another platform is not in the app" {
+    let windows = Archive { name: "awslc", version: "5.19.0-1", target: "windows-x64" }
+    assert windows.is_for("win-x64") && !windows.is_for("linux-x64")
+    let linux = Archive { target: "linux-arm64", ..windows.clone() }
+    assert linux.is_for("linux-arm64") && !linux.is_for("linux-x64")
+}

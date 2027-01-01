@@ -1,0 +1,35 @@
+/// Ce que l'agent lit pour l'état en direct (contracts/ipc.md).
+namespace tdj.store
+
+/// Un jeu tel que les stats le comptent.
+@derive(Eq, Show)
+pub struct ShownGame {
+    /// Le jeu où il a été fusionné, s'il l'a été ; sinon lui-même.
+    pub id: tdj.GameId
+    pub name: str
+}
+
+/// Temps actif écrit des sessions comptées d'un jour local.
+pub fn day_active_ms(day: tdj.Day) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COALESCE(SUM(active_ms), 0) FROM session WHERE ${counted()} AND local_date = ${day.to_text()}".scalar()?
+}
+
+/// Le jeu pour les stats et son nom affiché. `None` si le jeu n'existe plus ou attend sa
+/// suppression (FR-026) : il n'est plus le jeu en cours.
+pub fn shown_game(game: tdj.GameId) -> Option<ShownGame> needs { sql.Db } fails { sql.Error } {
+    let found: Option<NamedRow> = sql"""
+        SELECT g.id AS id, ${game_name()} AS name
+        FROM game g LEFT JOIN game_metadata md ON md.game_id = g.id
+        WHERE g.purge_after IS NULL AND g.id = (
+            SELECT COALESCE(merged_into, id) FROM game WHERE id = ${game.id} AND purge_after IS NULL)
+    """.query_opt()?
+    if move found is .Some(row) { .Some(.{ id: .{ id: row.id }, name: row.name }) } else { .None }
+}
+
+/// Le jeu pour les stats, qu'il attende sa suppression ou non : le regroupement des
+/// sessions en cours ne change pas pendant le délai d'annulation. `None` si le jeu
+/// n'existe plus.
+pub fn stats_game(game: tdj.GameId) -> Option<tdj.GameId> needs { sql.Db } fails { sql.Error } {
+    let id: Option<i64> = sql"SELECT COALESCE(merged_into, id) FROM game WHERE id = ${game.id}".scalar_opt()?
+    if id is .Some(id) { .Some(.{ id }) } else { .None }
+}

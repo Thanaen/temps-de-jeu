@@ -1,0 +1,124 @@
+/// L'onglet Jeux (T053) : l'ordre, la recherche, le compte et les lignes. La même liste,
+/// rangée du plus joué au moins joué, sert à « Fusionner avec… ».
+namespace tdj.ui.logic
+
+@derive(Copy, Eq, Show)
+pub enum LibraryOrder {
+    /// Du plus joué au moins joué.
+    Time
+    /// De la session la plus récente à la plus ancienne, les jeux sans session à la fin.
+    LastSession
+}
+
+/// Les jeux lus, rangés et filtrés.
+@derive(Eq, Show)
+pub struct Library {
+    games: Vec<tdj.LibraryGame> = []
+    order: LibraryOrder = .Time
+    /// La saisie, telle qu'on la lit dans le champ.
+    typed: str = ""
+    /// Les places dans `games` des jeux que la recherche garde.
+    shown: Vec<u64> = []
+}
+
+/// Ce qu'une ligne écrit à côté du nom et du temps de jeu.
+@derive(Eq, Show)
+pub struct LibraryRow {
+    /// « Aujourd'hui », « 4 déc. », « aucune ».
+    pub last: str
+    /// « + 118 h avant le suivi » ; `None` si aucun launcher n'en a compté.
+    pub before: Option<str>
+    pub aria: str
+}
+
+pub fn Library.new() -> Library { .{} }
+
+/// Les jeux que l'agent vient de rendre.
+pub fn Library.receive(mut l: Library, move games: Vec<tdj.LibraryGame>) {
+    l.games = games
+    l.arrange()
+}
+
+pub fn Library.sort(mut l: Library, order: LibraryOrder) {
+    l.order = order
+    l.arrange()
+}
+
+pub fn Library.search(mut l: Library, typed: str) {
+    l.typed = typed.clone()
+    l.filter()
+}
+
+pub fn Library.order(l: Library) -> LibraryOrder { l.order }
+
+/// Le nombre de lignes à montrer.
+pub fn Library.len(l: Library) -> u64 { l.shown.len() }
+
+/// Le nombre de jeux suivis, recherche ou non.
+pub fn Library.count(l: Library) -> u64 { l.games.len() }
+
+/// Le jeu de la ligne `row`.
+pub fn Library.row(l: Library, row: u64) -> Option<tdj.LibraryGame> {
+    if row < l.shown.len() { .Some(l.games[l.shown[row]].clone()) } else { .None }
+}
+
+/// La ligne de ce jeu, si la recherche le garde.
+pub fn Library.row_of(l: Library, game: tdj.GameId) -> Option<u64> {
+    l.shown.find_index({ i => l.games[i].id == game })
+}
+
+/// La ligne à montrer au retour de la fiche de `game`, dont la ligne était `was` : la
+/// sienne ; s'il a été supprimé ou fusionné, celle qui prend sa place, ou la précédente
+/// s'il était le dernier. `None` sans ligne où aller.
+pub fn Library.row_back_from(l: Library, game: tdj.GameId, was: Option<u64>) -> Option<u64> {
+    if l.shown.is_empty() { return .None }
+    .Some(l.row_of(game) ?? std.num.min(was ?? 0, l.shown.len() - 1))
+}
+
+/// Le champ de recherche se montre dès deux jeux, et reste tant qu'il filtre ou qu'il a le
+/// focus : une fusion pendant une recherche ne doit laisser ni un filtre sans champ, ni le
+/// focus sur un champ disparu.
+pub fn Library.has_search(l: Library, focused: bool) -> bool {
+    l.games.len() > 1 || !l.typed.is_empty() || focused
+}
+
+/// « 9 jeux », ou « 2 sur 9 jeux » pendant une recherche.
+pub fn Texts.library_count(t: Texts, library: Library) -> str {
+    let total = t.games_count(library.games.len())
+    if library.typed.is_empty() { total } else { t.games_found(t.number(library.shown.len()), total) }
+}
+
+/// « Aucun jeu ne correspond à … ».
+pub fn Texts.library_no_match(t: Texts, library: Library) -> str { t.games_no_match(search_echo(library.typed)) }
+
+pub fn Texts.library_row(t: Texts, game: tdj.LibraryGame, today: tdj.Day) -> LibraryRow {
+    let last = match game.last_session {
+        .Some(session) => t.day_from(session.wall.day(), today)
+        .None => t.games_never()
+    }
+    if game.before_tracking_ms == 0 {
+        let aria = t.games_row_aria(game.name, game.active_ms, last)
+        return .{ last, before: .None, aria }
+    }
+    let spoken = t.approximate_spoken(game.before_tracking_ms)
+    let aria = t.games_row_aria_before(game.name, game.active_ms, last, spoken)
+    .{ last, before: .Some(t.games_before(t.approximate(game.before_tracking_ms))), aria }
+}
+
+/// À égalité, par nom sans casse ni accents (« Écho » avant « Fable »), puis par
+/// identifiant : l'ordre ne change pas d'une lecture à l'autre.
+fn Library.arrange(mut l: Library) {
+    match l.order {
+        .Time => l.games.sort_by_key { g => (-g.active_ms, tdj.search_key(g.name), g.id.id) }
+        .LastSession => l.games.sort_by_key { g => {
+            let last = if g.last_session is .Some(session) { -session.at.ms } else { std.i64.MAX }
+            (last, tdj.search_key(g.name), g.id.id)
+        } }
+    }
+    l.filter()
+}
+
+fn Library.filter(mut l: Library) {
+    let query = tdj.search_key(l.typed)
+    l.shown = [i for i in 0..l.games.len() if game_matches(l.games[i], query)]
+}

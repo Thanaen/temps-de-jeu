@@ -1,0 +1,237 @@
+/// Les écritures du suivi : programmes, jeux et sessions.
+namespace tdj.store
+
+/// Un programme tel que la base le connaît.
+@derive(Copy, Eq, Show)
+pub struct Program {
+    pub id: tdj.ProgramId
+    pub state: tdj.ProgramState
+    pub game: Option<tdj.GameId>
+    /// L'état vient d'une correction : la détection ne le contredit jamais (principe II).
+    pub decided_by_user: bool
+}
+
+@derive(sql.Row)
+priv struct ProgramRow { id: i64, state: str, game_id: Option<i64>, decided_by_user: bool }
+
+/// Début d'une session. Son jeu d'origine est celui du programme à cet instant
+/// (data-model.md), et son jour, la date murale du début (FR-054).
+@derive(Copy, Eq, Show)
+pub struct NewSession {
+    pub program: tdj.ProgramId
+    pub started_at: tdj.Timestamp
+    pub utc_offset_min: i64
+    pub detection: tdj.Detection
+    pub precision: tdj.Precision
+}
+
+/// Mesures d'une session en cours, à son point de contrôle ou à sa clôture.
+@derive(Copy, Eq, Show)
+pub struct SessionProgress {
+    pub ended_at: tdj.Timestamp
+    pub active_ms: i64
+    pub launched_ms: i64
+    pub precision: tdj.Precision
+}
+
+/// Session demandée pour un programme que la base ne connaît pas.
+@derive(Copy, Eq, Show)
+pub struct UnknownProgram { pub program: tdj.ProgramId }
+
+/// Point de contrôle ou clôture d'une session absente ou déjà close.
+@derive(Copy, Eq, Show)
+pub struct SessionNotOpen { pub session: tdj.SessionId }
+
+/// Le programme enregistré sous cette identité, s'il y en a un.
+pub fn program(identity: str) -> Option<Program> needs { sql.Db } fails { sql.Error } {
+    let found: Option<ProgramRow> = sql"""
+        SELECT id, state, game_id, decided_by_user FROM program WHERE identity = $identity
+    """.query_opt()?
+    let .Some(row) = found else { return .None }
+    .Some(.{
+        id: .{ id: row.id }
+        state: parse_state(row.state)?
+        game: game_id(row.game_id)
+        decided_by_user: row.decided_by_user
+    })
+}
+
+priv fn game_id(id: Option<i64>) -> Option<tdj.GameId> {
+    if id is .Some(n) { .Some(.{ id: n }) } else { .None }
+}
+
+/// Retrouve un programme par son identité, ou l'enregistre : comme jeu de `game` s'il est
+/// donné, sinon comme non reconnu (FR-008).
+///
+/// Un programme déjà connu est rendu tel quel : la détection ne change jamais un état
+/// existant, en particulier une correction ou un programme écarté.
+pub fn find_or_create_program(identity: str, name: str, game: Option<tdj.GameId>) -> Program needs { sql.Db } fails { sql.Error } {
+    if program(identity)? is .Some(known) { return known }
+    let state: tdj.ProgramState = if game is .Some(_) { .Game } else { .Unrecognized }
+    let origin: Option<i64> = if game is .Some(g) { .Some(g.id) } else { .None }
+    let id: i64 = sql.tx_write { tx =>
+        tx.scalar(sql"""
+            INSERT INTO program (identity, display_name, state, game_id)
+            VALUES ($identity, $name, ${state.as_str()}, $origin) RETURNING id
+        """)?
+    }?
+    .{ id: .{ id }, state, game, decided_by_user: false }
+}
+
+/// Le jeu d'un titre reconnu (FR-003). L'identifiant de la source d'abord ; sinon un jeu
+/// déjà connu de même nom (Steam puis catalogue embarqué), auquel on ajoute ce lien ;
+/// sinon un nouveau jeu.
+///
+/// Les jeux en cours d'effacement et ceux fusionnés dans un autre ne reçoivent pas de
+/// nouveau titre par leur nom.
+pub fn game_for_title(title: tdj.Title, now: tdj.Timestamp) -> tdj.GameId needs { sql.Db } fails { sql.Error } {
+    sql.tx_write { tx => provide { sql.InTx(tx.id()) } { join_title(title, now)? } }?
+}
+
+/// `game_for_title`, dans la transaction en cours.
+priv fn join_title(title: tdj.Title, now: tdj.Timestamp) -> tdj.GameId needs { sql.Db } fails { sql.Error } {
+    let known = known_games()?
+    join_known(title, mut known, now)?
+}
+
+/// `known` : les jeux déjà lus (`known_games`), tenus à jour de ce qui s'ajoute. Un import de
+/// centaines de titres ne relit pas la base à chacun (docs/perf/import-temps.md).
+priv fn join_known(title: tdj.Title, mut known: Vec<tdj.KnownGame>, now: tdj.Timestamp) -> tdj.GameId needs { sql.Db } fails { sql.Error } {
+    let source = title.source.as_str()
+    // Dans la base : `known` n'a ni les jeux fusionnés, ni ceux en cours d'effacement.
+    let exact: Option<i64> = sql"""
+        SELECT game_id FROM game_source WHERE launcher = $source AND external_id = ${title.external_id}
+    """.scalar_opt()?
+    if exact is .Some(id) { return .{ id } }
+    let id = match tdj.find_game(title, known) {
+        .Some(id) => id
+        .None => {
+            let id: i64 = sql"INSERT INTO game (detected_name, created_at) VALUES (${title.name}, ${now.ms}) RETURNING id".scalar()?
+            known.push(.{ id: .{ id }, name: title.name.clone(), sources: [] })
+            tdj.GameId { id }
+        }
+    }
+    let _ = sql"INSERT INTO game_source (game_id, launcher, external_id) VALUES (${id.id}, $source, ${title.external_id})".exec()?
+    for game in mut known {
+        if game.id == id { game.sources.push(.{ kind: title.source, external_id: title.external_id.clone() }) }
+    }
+    id
+}
+
+@derive(sql.Row)
+priv struct KnownRow { id: i64, name: str, launcher: Option<str>, external_id: Option<str> }
+
+/// Les jeux auxquels un titre peut se rattacher par son nom : ni effacés, ni fusionnés,
+/// avec leurs sources.
+priv fn known_games() -> Vec<tdj.KnownGame> needs { sql.Db } fails { sql.Error } {
+    let found: Vec<KnownRow> = rows(sql"""
+        SELECT g.id AS id, g.detected_name AS name, s.launcher AS launcher, s.external_id AS external_id
+        FROM game g LEFT JOIN game_source s ON s.game_id = g.id
+        WHERE g.purge_after IS NULL AND g.merged_into IS NULL
+        ORDER BY g.id
+    """)?
+    let games: Vec<tdj.KnownGame> = []
+    for row in move found {
+        if games.is_empty() || games[games.len() - 1].id.id != row.id {
+            games.push(.{ id: .{ id: row.id }, name: row.name, sources: [] })
+        }
+        if row.launcher is .Some(launcher) && row.external_id is .Some(external_id) {
+            let .Some(kind) = tdj.SourceKind.parse(launcher) else { fail .Decode }
+            games[games.len() - 1].sources.push(.{ kind, external_id })
+        }
+    }
+    games
+}
+
+/// Un programme non reconnu que le catalogue ou un launcher reconnaît désormais devient
+/// un jeu, et ses sessions déjà écrites prennent ce jeu pour origine (data-model.md). Une
+/// décision de l'utilisateur n'est jamais touchée (principe II), pas plus qu'un programme
+/// écarté. Rend vrai si le programme a été promu.
+pub fn promote_to_game(program: tdj.ProgramId, game: tdj.GameId) -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx_write { tx =>
+        let promoted = tx.exec(sql"""
+            UPDATE program SET state = 'game', game_id = ${game.id}
+            WHERE id = ${program.id} AND state = 'unrecognized' AND decided_by_user = 0
+        """)? > 0
+        if promoted { provide { sql.InTx(tx.id()) } { attribute_sessions(program, game)? } }
+        promoted
+    }?
+}
+
+/// Les sessions du programme qui n'ont pas de jeu prennent `game` pour origine.
+priv fn attribute_sessions(program: tdj.ProgramId, game: tdj.GameId) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE session SET origin_game_id = ${game.id} WHERE program_id = ${program.id} AND origin_game_id IS NULL".exec()?
+}
+
+@derive(sql.Row)
+priv struct IdentityRow { id: i64, identity: str }
+
+/// Oublie les programmes non reconnus que personne n'a tranchés et que `excluded` écarte
+/// d'office : ce que les listes embarquées d'une version plus récente excluent (l'écran
+/// de verrouillage de Windows, #109). Le programme et ses sessions sont supprimés, comme
+/// s'il avait été exclu dès le départ (FR-042). `excluded` reçoit l'identité du programme
+/// (`steam:<id>` pour un jeu Steam, que la règle 5 n'exclut jamais). Rend le nombre de
+/// programmes oubliés.
+pub fn forget_excluded(excluded: str -> bool) -> u64 needs { sql.Db } fails { sql.Error } {
+    let candidates: Vec<IdentityRow> = rows(sql"""
+        SELECT id, identity FROM program WHERE state = 'unrecognized' AND decided_by_user = 0
+    """)?
+    let forgotten = [p.id for p in candidates if excluded(p.identity)]
+    if forgotten.is_empty() { return 0 }
+    sql.tx_write { tx =>
+        for id in forgotten {
+            let _ = tx.exec(sql"DELETE FROM session WHERE program_id = $id")?
+            let _ = tx.exec(sql"DELETE FROM program WHERE id = $id")?
+        }
+    }?
+    forgotten.len()
+}
+
+/// Ouvre une session à l'instant de lancement, sans durée encore.
+pub fn open_session(session: NewSession) -> tdj.SessionId needs { sql.Db } fails { sql.Error, UnknownProgram } {
+    let at = session.started_at.ms
+    let day = tdj.WallTime.at(session.started_at, session.utc_offset_min).day().to_text()
+    let opened: Option<i64> = sql.tx_write { tx =>
+        tx.scalar_opt(sql"""
+            INSERT INTO session (program_id, origin_game_id, started_at, ended_at, local_date,
+                                 utc_offset_min, active_ms, launched_ms, detection, precision, is_open)
+            SELECT id, CASE WHEN state = 'game' THEN game_id END, $at, $at, $day, ${session.utc_offset_min},
+                   0, 0, ${session.detection.to_text()}, ${session.precision.as_str()}, 1
+            FROM program WHERE id = ${session.program.id}
+            RETURNING id
+        """)?
+    }?
+    let .Some(id) = opened else { fail UnknownProgram { program: session.program } }
+    .{ id }
+}
+
+/// Point de contrôle d'une session ouverte (toutes les 60 s, R3) : un arrêt brutal ne perd
+/// que ce qui suit le dernier point.
+pub fn checkpoint_session(session: tdj.SessionId, progress: SessionProgress) needs { sql.Db } fails { sql.Error, SessionNotOpen } {
+    // `is_open` hors du `SET` : la citer, même à valeur égale, réécrit l'index partiel
+    // `session_open` à chaque point (docs/perf/ecritures-du-suivi.md).
+    update_open_session(session, progress, sql"")?
+}
+
+/// Clôt une session ouverte à la fermeture du programme.
+pub fn close_session(session: tdj.SessionId, progress: SessionProgress) needs { sql.Db } fails { sql.Error, SessionNotOpen } {
+    update_open_session(session, progress, sql", is_open = 0")?
+}
+
+/// `MAX` : une horloge murale qui recule ne place pas la fin avant le début.
+priv fn update_open_session(session: tdj.SessionId, progress: SessionProgress, also: sql.Query) needs { sql.Db } fails { sql.Error, SessionNotOpen } {
+    let updated = sql.tx_write { tx =>
+        tx.exec(sql"""
+            UPDATE session SET ended_at = MAX(${progress.ended_at.ms}, started_at), active_ms = ${progress.active_ms},
+                               launched_ms = ${progress.launched_ms}, precision = ${progress.precision.as_str()} ${also}
+            WHERE id = ${session.id} AND is_open = 1
+        """)?
+    }?
+    if updated == 0 { fail SessionNotOpen { session } }
+}
+
+/// Clôt à leur dernier point de contrôle les sessions restées ouvertes après un arrêt
+/// brutal (FR-007).
+priv fn close_open_sessions() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.tx_write { tx => tx.exec(sql"UPDATE session SET is_open = 0 WHERE is_open = 1")? }?
+}

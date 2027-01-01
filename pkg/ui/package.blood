@@ -1,0 +1,20 @@
+/// L'interface (DESIGN.md) : la fenêtre principale et le popover. Elle n'ouvre pas la
+/// base et ne va pas sur Internet : tout passe par l'agent.
+Package {
+    name: "tdj.ui"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "tdj" }
+        Dep { name: "tdj.ui.logic", caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "tdj.platform", caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler], allow_ffi: true }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "motion", source: .Blood }
+        Dep { name: "svg", source: .Blood }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+    // Le réveil de la fenêtre depuis un autre fil (`Wakeup`) ; le code C est celui de `ui`.
+    ffi: Ffi { symbols: ["blood_ui_post_event"] }
+}

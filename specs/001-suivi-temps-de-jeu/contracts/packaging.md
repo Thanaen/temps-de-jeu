@@ -17,21 +17,33 @@ Le titre « Temps de Jeu » nomme le raccourci et l'entrée des applications ins
 
 ## Numéro de version
 
-`<majeur>.<mineur>.<nombre de commits de main>`, calculé par `scripts/release-version.sh`. Les deux premiers nombres viennent de `Cargo.toml`. Le script de publication passe ce numéro à la compilation (`TDJ_VERSION`) ; sans lui, l'app porte la version de `Cargo.toml` et signale toute version publiée comme plus récente. Le build perso et une construction depuis les sources (README) le passent aussi.
+`<majeur>.<mineur>.<nombre de commits de main>`, calculé par `scripts/release-version.sh`. Les deux premiers nombres viennent de `VERSION`, dans `pkg/core/version.blood`. Une compilation Blood ne reçoit aucune valeur du dehors : `scripts/set-version.sh` écrit donc le numéro dans les sources avant `blood build`. Sans lui, l'app porte la version du dépôt et signale toute version publiée comme plus récente. Le build perso et une construction depuis les sources (README) l'écrivent aussi.
 
 ## Fichiers publiés
 
 | Fichier | Rôle |
 | --- | --- |
 | `TempsDeJeu-Setup.exe` | installeur Windows, sans droits administrateur |
-| `TempsDeJeu-Portable.zip` | la même app sans installation, qui se met aussi à jour |
+| `TempsDeJeu-Portable.zip` | la même app sans installation, qui se met aussi à jour ; dans un dossier protégé en écriture, les paquets et `Update.exe` vont dans `%LOCALAPPDATA%\Thanaen.TempsDeJeu`, comme le fait Velopack |
 | `TempsDeJeu-x86_64.AppImage`, `TempsDeJeu-aarch64.AppImage` | app Linux |
-| `*.nupkg` | paquets de mise à jour, complet et différentiel |
+| `*.nupkg` | paquets de mise à jour, complet et différentiel ; l'app ne télécharge que le complet |
 | `releases.<canal>.json` | liste des paquets d'un canal, que lisent les copies installées |
 
 Une version sort pour toutes les plateformes, ou pas du tout. Elle reste un brouillon jusqu'à ce que tous ses fichiers soient envoyés. Chaque fichier a une attestation de provenance : `gh attestation verify <fichier> --repo Thanaen/temps-de-jeu`.
 
-L'app contient aussi `LICENSE.txt`, les licences des icônes et des polices, et `THIRD-PARTY-NOTICES.txt` (`crates/notices`). Une dépendance dont la licence n'est pas admise fait échouer les tests.
+## Contenu d'un paquet
+
+- L'exécutable, compilé avec `BLOOD_CPU=generic`. Sans ce réglage, il demanderait un processeur AVX2.
+- `fonts/` : les polices, que l'app lit à côté de l'exécutable. Sans ce dossier, elle prend une police du système.
+- Windows : `vcruntime140.dll` et `vcruntime140_1.dll`, qu'un Windows neuf n'a pas.
+- Linux : wgpu-native est lié dans l'exécutable. `scripts/release.sh` échoue s'il reste une bibliothèque à part.
+- `LICENSE.txt`, les licences des icônes et des polices, et `THIRD-PARTY-NOTICES.txt`, écrit par `pkg/notices`. Une dépendance dont la licence n'est pas admise fait échouer la construction.
+
+## Fenêtre et bureau
+
+- Windows : la fenêtre prend l'icône de l'exécutable (ressource 1).
+- Linux : l'identifiant de la fenêtre est `temps-de-jeu`, tiré du titre sous Wayland et du nom de l'exécutable sous X11 (`WM_CLASS`).
+- Écart sous Linux : Blood UI 0.0.28 ne sait ni donner une icône à la fenêtre (`_NET_WM_ICON`) ni changer cet identifiant, et `vpk` écrit `StartupWMClass=Thanaen.TempsDeJeu` dans l'entrée de menu. Le bureau peut donc montrer une icône générique pour la fenêtre.
 
 ## Emplacements
 
@@ -42,7 +54,7 @@ L'app contient aussi `LICENSE.txt`, les licences des icônes et des polices, et 
 
 Les deux dossiers sont distincts : ni une mise à jour ni une désinstallation ne touche aux données. Sous Linux, les paquets téléchargés vont dans `updates/`, dans le dossier de données.
 
-L'AppImage demande glibc 2.35 ou plus (Ubuntu 22.04) et les bibliothèques d'un bureau courant : fontconfig, freetype, xkbcommon, libudev, un pilote Vulkan.
+L'AppImage demande glibc 2.35 ou plus (Ubuntu 22.04) et les bibliothèques d'un bureau courant : wayland-client, xkbcommon, xcb, fontconfig, freetype, harfbuzz, dbus et un pilote Vulkan.
 
 ## Publier
 
@@ -52,7 +64,7 @@ L'AppImage demande glibc 2.35 ou plus (Ubuntu 22.04) et les bibliothèques d'un 
 - Une PR qui touche à la publication construit les paquets sans rien publier.
 - Les notes viennent des fichiers de `changes/` ajoutés depuis la version précédente.
 
-`vpk` a toujours la version de la crate `velopack` : le workflow la lit dans `Cargo.lock`.
+La version de `vpk` est épinglée dans `.github/workflows/release.yml` (1.2.161). L'app ne lie pas la bibliothèque de Velopack : `pkg/update` parle son contrat directement (arguments `--veloapp-*`, `releases.<canal>.json`, `Update.exe` ou `UpdateNix`). Avant de changer de version, vérifier que ce contrat tient et rejouer « Installation et mise à jour » du [guide de validation](../quickstart.md).
 
 ## Essayer sans publier
 

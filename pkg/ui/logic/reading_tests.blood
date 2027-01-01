@@ -1,0 +1,42 @@
+namespace tdj.ui.logic
+
+fn empty_library() -> Option<tdj.Answer> { .Some(.Library { games: [] }) }
+
+test "a question already answered or on its way is not asked again" {
+    let reading = Reading.new()
+    let .Some(first) = reading.ask(.Library, 1) else { assert false; return }
+    assert reading.ask(.Library, 1) == .None
+    assert reading.receive(first, empty_library())
+    assert reading.ask(.Library, 1) == .None
+    assert reading.ask(.Library, 2) is .Some(_)
+}
+
+test "a data change during a read is not lost" {
+    let reading = Reading.new()
+    let .Some(first) = reading.ask(.Library, 1) else { assert false; return }
+    let .Some(second) = reading.ask(.Library, 2) else { assert false; return }
+    // La réponse d'avant le changement ne passe pas pour celle d'après.
+    assert !reading.receive(first, empty_library())
+    assert reading.answer() is .None
+    assert reading.receive(second, empty_library())
+    assert reading.ask(.Library, 2) == .None
+}
+
+test "a failed read keeps what was there and is asked again" {
+    let reading = Reading.new()
+    let .Some(first) = reading.ask(.Library, 1) else { assert false; return }
+    let _ = reading.receive(first, empty_library())
+    let .Some(second) = reading.ask(.Library, 2) else { assert false; return }
+    assert !reading.receive(second, .None)
+    assert reading.answer() is .Some(_)
+    assert reading.ask(.Library, 2) == .Some(second)
+}
+
+test "coming back to the held question drops the one on its way" {
+    let reading = Reading.new()
+    let .Some(library) = reading.ask(.Library, 1) else { assert false; return }
+    let _ = reading.receive(library, empty_library())
+    let .Some(other) = reading.ask(.Dismissed, 1) else { assert false; return }
+    assert reading.ask(.Library, 1) == .None
+    assert !reading.receive(other, .Some(.Dismissed { programs: [] }))
+}

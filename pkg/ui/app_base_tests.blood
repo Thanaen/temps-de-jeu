@@ -1,0 +1,184 @@
+/// Une base d'essai : des sessions, et ce que l'agent en répond. Les démos sont celles des
+/// maquettes (docs/design/maquettes/src/data-*.mjs).
+namespace tdj.ui.tests
+
+/// Une session comptée, à l'heure locale.
+@derive(Copy)
+pub struct Played { pub game: i64, pub day: tdj.Day, pub from: i64, pub minutes: i64, pub is_open: bool = false }
+
+pub struct Base {
+    /// L'heure de la démo.
+    pub now: tdj.WallTime
+    pub games: Vec<(i64, str)> = []
+    /// Dans l'ordre où elles ont commencé.
+    pub played: Vec<Played> = []
+    /// La liste Jeux, si elle dit autre chose que les sessions.
+    pub library: Vec<tdj.LibraryGame> = []
+    pub covers: Vec<tdj.Cover> = []
+    pub friends: Option<tdj.SessionFriends> = .None
+    /// Ce que les corrections changent, à la place de ce que disent les sessions.
+    pub book: Option<Book> = .None
+    /// L'agent ne répond plus aux lectures.
+    pub is_silent: bool = false
+}
+
+pub fn day(text: str) -> tdj.Day { tdj.Day.parse(text) ?? tdj.Day { number: 0 } }
+
+/// « 20:12 », en minutes depuis minuit.
+pub fn clock(text: str) -> i64 {
+    let at = text.split(":")
+    (std.num.parse_i64(at[0]) ?? 0) * 60 + (std.num.parse_i64(at[1]) ?? 0)
+}
+
+pub fn on(day_text: str, at: str, game: i64, minutes: i64) -> Played { Played { game, day: day(day_text), from: clock(at), minutes } }
+
+const MINUTE: i64 = 60_000
+
+fn Played.started(p: Played) -> tdj.WallTime { .of(p.day, p.from * 60) }
+
+/// Le lieu des essais est à l'heure de Greenwich.
+fn Played.at(p: Played) -> tdj.Timestamp { .{ ms: p.started().seconds * 1000 } }
+
+pub fn Base.name(b: Base, game: i64) -> str {
+    for (id, name) in b.games { if id == game { return name.clone() } }
+    "?"
+}
+
+pub fn Base.answer(b: Base, query: tdj.Query) -> Option<tdj.Answer> {
+    if b.is_silent { return .None }
+    if b.book is .Some(book) && book.answer(query) is .Some(answer) { return .Some(answer) }
+    let start: Option<tdj.WallTime> = if b.played.is_empty() { .None } else { .Some(b.played[0].started()) }
+    match query {
+        .Week { week, now } => {
+            let inside = b.within(week)
+            .Some(.Week { stats: .{
+                today: now.day(), week, tracking_start: start, days: day_totals(inside)
+                day_games: [tdj.DayGame { day: p.day, game: .{ id: p.game }, active_ms: p.minutes * MINUTE } for p in inside]
+                today_games: b.totals([p for p in inside if p.day == now.day()]), week_games: b.totals(inside)
+                previous: b.previous(week, now, start), open: b.open()
+            } })
+        }
+        .History { period, now, detail } => {
+            let inside = b.within(period)
+            let sessions: Vec<tdj.DaySession> = match detail {
+                .Day { day } => [b.session(p) for p in inside if p.day == day]
+                .Games => []
+            }
+            let games: Vec<tdj.GameTotal> = match detail {
+                .Day { .. } => []
+                .Games => if b.library.is_empty() { b.totals(inside) } else {
+                    [tdj.GameTotal { game: g.id, name: g.name.clone(), active_ms: g.active_ms } for g in b.library if g.active_ms > 0]
+                }
+            }
+            .Some(.History { history: .{
+                period, tracking_start: start, days: day_totals(inside), games, sessions, previous: b.previous(period, now, start), open: b.open()
+            } })
+        }
+        .Library => .Some(.Library { games: if b.library.is_empty() { b.every_game() } else { b.library.clone() } })
+        .Covers => .Some(.Covers { covers: b.covers.clone() })
+        .Unrecognized => .Some(.Unrecognized { programs: [] })
+        .Dismissed => .Some(.Dismissed { programs: [] })
+        .Settings => .Some(.Settings { settings: .{ internet_access: true, dismissed: 3, has_data: true, has_export: true } })
+        .Game { game } => .Some(.Game { detail: b.detail(game) })
+        .Program { .. } | .Export { .. } => .None
+    }
+}
+
+/// L'état en direct que publie l'agent : la dernière session, si elle est ouverte.
+pub fn Base.live(b: Base) -> tdj.Live {
+    let current: Option<tdj.CurrentSession> = .None
+    for p in b.played {
+        if p.is_open {
+            current = .Some(.{ game_id: .{ id: p.game }, name: b.name(p.game), session_started_at: p.at(), active_ms: p.minutes * MINUTE })
+        }
+    }
+    .{
+        now: .{ ms: b.now.seconds * 1000 }, current, today_active_ms: total([p for p in b.played if p.day == b.now.day()])
+        unrecognized_pending: 0, precision: .Full, autostart: .Enabled, update_available: .None
+    }
+}
+
+fn Base.within(b: Base, period: tdj.Period) -> Vec<Played> { [p for p in b.played if period.contains(p.day)] }
+
+fn total(played: Vec<Played>) -> i64 {
+    let sum: i64 = 0
+    for p in played { sum += p.minutes * MINUTE }
+    sum
+}
+
+fn day_totals(played: Vec<Played>) -> Vec<tdj.DayTotal> {
+    let days: Vec<tdj.DayTotal> = []
+    for p in played {
+        match days.find_index({ d => d.day == p.day }) {
+            .Some(at) => days[at].active_ms += p.minutes * MINUTE
+            .None => days.push(.{ day: p.day, active_ms: p.minutes * MINUTE })
+        }
+    }
+    days
+}
+
+fn Base.totals(b: Base, played: Vec<Played>) -> Vec<tdj.GameTotal> {
+    let games: Vec<tdj.GameTotal> = []
+    for p in played {
+        match games.find_index({ g => g.game.id == p.game }) {
+            .Some(at) => games[at].active_ms += p.minutes * MINUTE
+            .None => games.push(.{ game: .{ id: p.game }, name: b.name(p.game), active_ms: p.minutes * MINUTE })
+        }
+    }
+    games.sort_by_key { g => -g.active_ms }
+    games
+}
+
+fn Base.previous(b: Base, period: tdj.Period, now: tdj.WallTime, start: Option<tdj.WallTime>) -> Option<tdj.Previous> {
+    let baseline = period.baseline(now, start)?
+    let counted = [p for p in b.within(baseline.period) if p.started() <= (baseline.until ?? p.started())]
+    .Some(.{ baseline, total_ms: total(counted) })
+}
+
+fn Base.open(b: Base) -> Vec<tdj.OpenSession> {
+    [
+        tdj.OpenSession { started_at: p.at(), game: .{ id: p.game }, name: b.name(p.game), day: p.day, active_ms: p.minutes * MINUTE }
+        for p in b.played if p.is_open
+    ]
+}
+
+fn Base.session(b: Base, p: Played) -> tdj.DaySession {
+    let started = p.started()
+    .{
+        id: .{ id: started.seconds }, game: .{ id: p.game }, name: b.name(p.game), started_at: p.at(), started
+        ended: .{ seconds: started.seconds + p.minutes * 60 }, active_ms: p.minutes * MINUTE, is_open: p.is_open, friends: b.friends.clone()
+    }
+}
+
+/// `None` pour un jeu qui n'est plus dans `games`.
+fn Base.detail(b: Base, game: tdj.GameId) -> Option<tdj.GameDetail> {
+    if !b.games.any({ known => known.0 == game.id }) { return .None }
+    let own: Vec<Played> = [p for p in b.played if p.game == game.id]
+    let sessions = [b.game_session(p) for p in own]
+    sessions.reverse()
+    .Some(.{
+        id: game, name: b.name(game.id), launchers: [], active_ms: total(own), launched_ms: total(own), before_tracking: [], days: day_totals(own)
+        sessions, friends: [], absorbed: [], has_programs: true, has_other_game: b.games.len() > 1
+    })
+}
+
+fn Base.game_session(b: Base, p: Played) -> tdj.GameSession {
+    let s = b.session(p)
+    .{
+        id: s.id, started_at: s.started_at, started: s.started, ended: s.ended, active_ms: s.active_ms, launched_ms: s.active_ms, is_open: s.is_open
+        friends: s.friends.clone()
+    }
+}
+
+/// Un jeu sans session n'a joué aucun temps.
+fn Base.every_game(b: Base) -> Vec<tdj.LibraryGame> {
+    [b.library_game(id, name) for (id, name) in b.games]
+}
+
+fn Base.library_game(b: Base, id: i64, name: str) -> tdj.LibraryGame {
+    let own: Vec<Played> = [p for p in b.played if p.game == id]
+    let last_session: Option<tdj.LastSession> = if own.is_empty() { .None } else { .Some(last_on(own[own.len() - 1].started())) }
+    .{ id: .{ id }, name: name.clone(), active_ms: total(own), last_session, before_tracking_ms: 0, absorbed: [] }
+}
+
+fn last_on(wall: tdj.WallTime) -> tdj.LastSession { .{ at: .{ ms: wall.seconds * 1000 }, wall } }

@@ -1,0 +1,194 @@
+namespace tdj.net
+
+priv const JPEG: [u8; 10] = b"\xff\xd8\xff\xe0\x00\x10JFIF"
+
+priv const HADES: str = "{\"known\":true,\"name\":\"Hades\",\"cover\":true}"
+
+priv fn hades() -> Vec<Route> {
+    [
+        Route { path: "/v1/steam/1145360", answer: json(HADES) }
+        Route { path: "/v1/steam/1145360/cover", answer: reply("200 OK", [("Content-Type", "image/jpeg")], JPEG) }
+    ]
+}
+
+/// Le jeu `id`, demandé à un relais qui sert `routes`, et ce que ce relais a reçu.
+priv fn ask(routes: Vec<Route>, shop: Shop, id: str) -> (Result<Game, Error>, Vec<Asked>)
+    needs { Loopback, http.Client, Internet } fails { std.sys.IoError } {
+    with_relay(routes) { base => try fetch_game(base, shop, id) }?
+}
+
+priv fn named(name: str) -> Result<Game, Error> {
+    .Ok(.Found { official_name: .Some(name.clone()), cover: .None })
+}
+
+test "a game brings its name and its cover" {
+    provide { Loopback, http.Client.Reactor(LOCAL_HTTP), Internet.Fixed(true) } {
+        let (game, asked) = ask(hades(), .Steam, "1145360")?
+        assert game == .Ok(.Found {
+            official_name: .Some("Hades")
+            cover: .Some(Cover { bytes: JPEG.to_vec(), format: .Jpeg })
+        })
+        // FR-034 : la boutique et l'identifiant du jeu, rien d'autre.
+        assert lines(asked) == ["GET /v1/steam/1145360 HTTP/1.1", "GET /v1/steam/1145360/cover HTTP/1.1"]
+        for one in asked {
+            assert header_names(one) == ["accept", "connection", "host", "user-agent"]
+            assert one.headers.contains(("user-agent", "temps-de-jeu"))
+        }
+    }
+}
+
+test "a gog game is asked under gog" {
+    provide { Loopback, http.Client.Reactor(LOCAL_HTTP), Internet.Fixed(true) } {
+        let sheet = json("{\"known\":true,\"name\":\"The Witcher: Enhanced Edition\",\"cover\":false}")
+        let (game, asked) = ask([Route { path: "/v1/gog/1207658924", answer: sheet }], .Gog, "1207658924")?
+        assert game == named("The Witcher: Enhanced Edition")
+        assert lines(asked) == ["GET /v1/gog/1207658924 HTTP/1.1"]
+    }
+}
+
+test "a game sheet without cover field has no cover" {
+    provide { Loopback, http.Client.Reactor(LOCAL_HTTP), Internet.Fixed(true) } {
+        let sheet = json("{\"known\":true,\"name\":\"Portal\"}")
+        let (game, asked) = ask([Route { path: "/v1/steam/7", answer: sheet }], .Steam, "7")?
+        assert game == named("Portal")
+        assert asked.len() == 1
+    }
+}
+
+// FR-034 : une redirection du relais mènerait peut-être chez une boutique avec
+// l'adresse IP de l'ordinateur.
+test "a redirect is never followed" {
+    provide { Loopback, http.Client.Reactor(LOCAL_HTTP), Internet.Fixed(true) } {
+        let moved = reply("302 Found", [("Location", "/v1/steam/8")], b"")
+        let (game, asked) = ask([Route { path: "/v1/steam/7", answer: moved }], .Steam, "7")?
+        assert game == .Err(.Status { code: 302 })
+        assert lines(asked) == ["GET /v1/steam/7 HTTP/1.1"]
+    }
+}
+
+test "a game the shop does not know is unknown" {
+    provide { Loopback, http.Client.Reactor(LOCAL_HTTP), Internet.Fixed(true) } {
+        let (game, _) = ask([Route { path: "/v1/steam/7", answer: json("{\"known\":false}") }], .Steam, "7")?
+        assert game == .Ok(.Unknown)
+    }
+}
+
+test "a game without name or cover is still found" {
+    provide { Loopback, http.Client.Reactor(LOCAL_HTTP), Internet.Fixed(true) } {
+        let sheet = json("{\"known\":true,\"name\":\"  \",\"cover\":false}")
+        let (game, asked) = ask([Route { path: "/v1/gog/3", answer: sheet }], .Gog, "3")?
+        assert game == .Ok(.Found { official_name: .None, cover: .None })
+        assert asked.len() == 1
+    }
+}
+
+// Le relais absent, en panne ou plein : à redemander plus tard, jamais un jeu inconnu.
+test "a relay that does not answer well is an error to retry" {
+    provide { Loopback, http.Client.Reactor(LOCAL_HTTP), Internet.Fixed(true) } {
+        let refusals: Vec<(str, u16)> = [
+            ("404 Not Found", 404)
+            ("502 Bad Gateway", 502)
+            ("503 Service Unavailable", 503)
+            ("429 Too Many Requests", 429)
+        ]
+        for (status, code) in refusals {
+            let (game, _) = ask([Route { path: "/v1/steam/7", answer: bare(status) }], .Steam, "7")?
+            assert game == .Err(.Status { code })
+        }
+        let (game, _) = ask([Route { path: "/v1/steam/7", answer: json("<html>") }], .Steam, "7")?
+        assert game is .Err(.Body { .. })
+    }
+}
+
+test "an answer larger than its limit is an error to retry" {
+    provide { Loopback, http.Client.Reactor(LOCAL_HTTP), Internet.Fixed(true) } {
+        let padded = json("{\"known\":true,\"name\":\"${"x".repeat(JSON_LIMIT)}\"}")
+        let (game, _) = ask([Route { path: "/v1/steam/7", answer: padded }], .Steam, "7")?
+        assert game is .Err(.Body { .. })
+    }
+}
+
+test "nobody listening is an error to retry" {
+    provide { Loopback, http.Client.Reactor(LOCAL_HTTP), Internet.Fixed(true) } {
+        let port = unused_port()?
+        let game = try fetch_game("http://127.0.0.1:$port/", .Steam, "7")
+        assert game is .Err(.Request { .. })
+    }
+}
+
+test "a missing cover is no cover" {
+    provide { Loopback, http.Client.Reactor(LOCAL_HTTP), Internet.Fixed(true) } {
+        for cover in [bare("404 Not Found"), reply("200 OK", [("Content-Type", "text/html")], b"<html>")] {
+            let routes = hades()
+            routes[1].answer = cover.clone()
+            let (game, _) = ask(routes, .Steam, "1145360")?
+            assert game == named("Hades")
+        }
+    }
+}
+
+test "a cover refused by the relay is an error to retry" {
+    provide { Loopback, http.Client.Reactor(LOCAL_HTTP), Internet.Fixed(true) } {
+        let routes = hades()
+        routes[1].answer = bare("503 Service Unavailable")
+        let (game, _) = ask(routes, .Steam, "1145360")?
+        assert game == .Err(.Status { code: 503 })
+    }
+}
+
+test "an id that is not a number never reaches the network" {
+    provide { Loopback, http.Client.Reactor(LOCAL_HTTP), Internet.Fixed(true) } {
+        for id in ["", "0", "000", "12a", "1/../2", "-3", "+3", "1099511627776", "99999999999999999999999"] {
+            for shop in [Shop.Steam, Shop.Gog] {
+                let (game, asked) = ask([], shop, id)?
+                assert game == .Ok(.Unknown)
+                assert asked.is_empty()
+            }
+        }
+    }
+}
+
+// Le relais n'accepte qu'une écriture par jeu.
+test "an id is written without leading zeros" {
+    provide { Loopback, http.Client.Reactor(LOCAL_HTTP), Internet.Fixed(true) } {
+        let (game, asked) = ask([Route { path: "/v1/steam/42", answer: json("{\"known\":false}") }], .Steam, "0042")?
+        assert game == .Ok(.Unknown)
+        assert lines(asked) == ["GET /v1/steam/42 HTTP/1.1"]
+    }
+}
+
+priv fn format(bytes: [u8]) -> Option<ImageFormat> {
+    if Cover.from_bytes(bytes.to_vec()) is .Some(cover) { .Some(cover.format) } else { .None }
+}
+
+test "formats are recognized by their first bytes" {
+    assert format(JPEG) == .Some(.Jpeg)
+    assert format(b"\x89PNG\r\n\x1a\n....") == .Some(.Png)
+    assert format(b"RIFF\x00\x00\x00\x00WEBPVP8 ") == .Some(.WebP)
+    assert format(b"GIF89a") is .None
+    assert format(b"") is .None
+}
+
+/// Permis pour la première requête seulement.
+priv layer Internet.Once: Internet {
+    let asked: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+
+    fn allowed() -> bool { asked.fetch_add(1, .Relaxed) == 0 }
+}
+
+// FR-036 : l'accès coupé pendant que la fiche arrive, l'image ne part pas.
+test "no cover is asked once internet access is off" {
+    provide { Loopback, http.Client.Reactor(LOCAL_HTTP), Internet.Once } {
+        let (game, asked) = ask(hades(), .Steam, "1145360")?
+        assert game == .Err(.Cut)
+        assert lines(asked) == ["GET /v1/steam/1145360 HTTP/1.1"]
+    }
+}
+
+test "nothing leaves while internet access is off" {
+    provide { Loopback, http.Client.Reactor(LOCAL_HTTP), Internet.Fixed(false) } {
+        let (game, asked) = ask(hades(), .Steam, "1145360")?
+        assert game == .Err(.Cut)
+        assert asked.is_empty()
+    }
+}

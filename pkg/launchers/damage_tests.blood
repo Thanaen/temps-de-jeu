@@ -1,0 +1,74 @@
+/// Des fichiers de launchers abîmés : le catalogue en perd des jeux, l'agent continue.
+namespace tdj.launchers
+
+/// Abîme tour à tour chaque fichier de `files` (son fixture, sa place), les autres intacts.
+priv fn damage_each(files: [(str, str)], read: || -> ()) needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    for (rel, path) in files { copy_fixture_to(rel, path)? }
+    for (rel, path) in files {
+        let whole = provide { std.sys.SystemFs } { std.sys.Fs.read(fixture_path(rel))? }
+        tdj.each_damage(whole, { bytes =>
+            let _: Option<()> = try std.sys.Fs.write(path, bytes.to_vec())
+            read()
+        })
+        std.sys.Fs.write(path, whole)?
+    }
+}
+
+/// Lit le vrai fixture, écrit dans le système de fichiers du test.
+priv fn copy_fixture_to(rel: str, path: str) needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    let text = provide { std.sys.SystemFs } { fixture(rel)? }
+    write_file(path, text)?
+}
+
+test "damaged steam files never stop the agent" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.MemFs } {
+        let steam = Steam { roots: ["/steam"] }
+        damage_each([
+            ("steam/legacy-libraryfolders.vdf", "/steam/steamapps/libraryfolders.vdf")
+            ("steam/linux/libraryfolders.vdf", "/steam/config/libraryfolders.vdf")
+            ("steam/appmanifest_1145360.acf", "/steam/steamapps/appmanifest_1145360.acf")
+            ("steam/loginusers.vdf", "/steam/config/loginusers.vdf")
+            ("steam/localconfig.vdf", "/steam/userdata/39734273/config/localconfig.vdf")
+        ], { =>
+            let _ = try steam.installed_games()
+            let _ = try steam.prior_playtime()
+        })?
+    }
+}
+
+test "a bare text ending in a backslash is kept as is" {
+    let entries = vdf_at("racine { chemin D:\\Jeux\\ \"nom\" \"Hades\" }", [])? ?? []
+    assert vdf_text(entries, "chemin") is .Some("D:\\Jeux\\")
+    assert vdf_text(entries, "nom") is .Some("Hades")
+}
+
+test "damaged json files never stop the agent" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.MemFs } {
+        let heroic = Heroic { roots: ["/heroic"] }
+        damage_each(
+            [(file.clone(), "/$file") for file in [
+                "heroic/gog_store/installed.json", "heroic/legendaryConfig/legendary/installed.json", "heroic/sideload_apps/library.json"
+                "heroic/store/timestamp.json", "heroic/store_cache/gog_library.json"
+            ]],
+            { =>
+                let _ = try heroic.installed_games()
+                let _ = try heroic.prior_playtime()
+            },
+        )?
+        damage_each([("epic/1A2B3C4D5E6F.item", "/epic/1A2B3C4D5E6F.item")], { => let _ = try epic_games("/epic") })?
+    }
+}
+
+test "damaged property lists and lutris settings never stop the agent" {
+    provide { TestMachine } {
+        for rel in ["mac_app_store/app-Info.plist", "mac_app_store/game-Info.plist"] {
+            tdj.each_damage(std.sys.Fs.read(fixture_path(rel))?, { bytes => let _ = plist_texts(bytes) })
+        }
+        tdj.each_damage(BINARY_PLIST, { bytes => let _ = plist_texts(bytes) })
+        for rel in ["ville-engloutie-1700000010", "forge-lointaine-1700000001"] {
+            tdj.each_damage(std.sys.Fs.read(fixture_path("lutris/games/$rel.yml"))?, { bytes => let _ = game_exe(bytes) })
+        }
+    }
+}

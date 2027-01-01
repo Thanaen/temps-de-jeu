@@ -1,0 +1,12 @@
+/// Ce que l'agent dit d'une erreur qui ne l'arrête pas.
+namespace tdj.agent
+
+/// Une erreur est dite, et l'agent continue : il n'a pas d'autre voie qu'un journal.
+pub shareable service Journal {
+    fn report(text: str)
+}
+
+/// Sur la sortie d'erreur, que personne ne lit hors d'un terminal.
+pub layer Journal.Stderr: Journal needs { std.sys.Stdio } {
+    fn report(text: str) { std.sys.Stdio.eprintln("temps-de-jeu : $text") }
+}

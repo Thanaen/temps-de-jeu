@@ -1,0 +1,72 @@
+/// Les textes de l'interface (FR-015, research.md R13), une fonction par texte.
+///
+/// Chaque fonction choisit par un `match` sur la langue : un texte oublié dans une langue
+/// ne compile pas, et ses paramètres font partie de sa signature. Les fonctions sont
+/// rangées par écran, dans les fichiers `text_*.blood`. L'espace entre un nombre et son
+/// mot est insécable (DESIGN.md, règle 22), écrite `\u{a0}` pour se voir ici.
+namespace tdj.ui.logic
+
+/// La langue de l'app et le format des heures du système : ce qu'il faut pour écrire.
+@derive(Copy, Eq, Show)
+pub struct Texts { pub lang: tdj.Lang, pub hour_cycle: tdj.HourCycle = .H24 }
+
+/// Ce que le système dit au lancement (FR-015).
+pub fn Texts.of(settings: tdj.RegionalSettings) -> Texts {
+    .{ lang: tdj.Lang.from_tag(settings.language), hour_cycle: settings.hour_cycle }
+}
+
+@derive(Copy, Eq)
+priv enum Plural { One, Other }
+
+/// En français, zéro et un sont au singulier ; en anglais, un seulement.
+fn Texts.plural(t: Texts, n: u64) -> Plural {
+    match t.lang {
+        .Fr => if n < 2 { .One } else { .Other }
+        .En => if n == 1 { .One } else { .Other }
+    }
+}
+
+/// Un nombre avec ses milliers : « 12 345 », « 12,345 ».
+pub fn Texts.number(t: Texts, n: u64) -> str { tdj.number(n.to_i64(), t.lang) }
+
+/// « A, B et C ».
+pub fn Texts.list(t: Texts, items: [str]) -> str {
+    if items.is_empty() { return "" }
+    let last = items.len() - 1
+    if last == 0 { items[0].clone() } else { t.list_and(std.text.join(items[..last].to_vec(), ", "), items[last]) }
+}
+
+/// Des éléments qui ont chacun leurs virgules : « A ; B ; C ».
+pub fn Texts.list_semicolon(t: Texts, items: [str]) -> str {
+    let written = ""
+    for item in items {
+        written = if written.is_empty() { item.clone() } else { t.list_next(written, item) }
+    }
+    written
+}
+
+/// Une durée écrite, comme l'écran l'affiche : « 2 h 05 », « 41 min », « moins de
+/// 1 min », « 0 min ».
+pub fn Texts.duration(t: Texts, ms: i64) -> str { tdj.duration_text(ms, t.lang, t.duration_less_than()) }
+
+/// Une durée lue par un lecteur d'écran : « 1 heure 24 minutes ».
+pub fn Texts.duration_spoken(t: Texts, ms: i64) -> str {
+    match tdj.DurationParts.of(ms) {
+        .Zero => t.minutes(0)
+        .UnderMinute => t.duration_spoken_under_minute()
+        .Minutes(minutes) => t.minutes(minutes.to_u64())
+        .HoursMinutes { hours, minutes: 0 } => t.hours(hours.to_u64())
+        .HoursMinutes { hours, minutes } => "${t.hours(hours.to_u64())} ${t.minutes(minutes.to_u64())}"
+    }
+}
+
+/// Une durée, écrite ou lue.
+@derive(Copy, Eq, Show)
+pub enum Wording { Written, Spoken }
+
+fn Texts.worded(t: Texts, ms: i64, wording: Wording) -> str {
+    match wording {
+        .Written => t.duration(ms)
+        .Spoken => t.duration_spoken(ms)
+    }
+}

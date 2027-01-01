@@ -1,0 +1,123 @@
+/// La galerie des composants : `blood run tdj.ui.gallery.main -- --page games --light`.
+///
+/// Elle montre aussi comment une fenêtre s'écrit : un état, un message, un dessin, une mise à
+/// jour. `--covers <dossier>` prend ses jaquettes (`1.png`, `2.png`…) dans ce dossier.
+namespace tdj.ui.gallery
+
+pub enum Msg {
+    Kit(tdj.ui.kit.Event)
+    Open(tdj.ui.logic.Tab)
+    Search(tdj.ui.kit.SearchEvent)
+    /// Ctrl+F.
+    Find
+    Pick(u64)
+    Period(u64)
+    Internet
+    Menu(Menu)
+    Say(tdj.ui.logic.Notice)
+    Nothing
+}
+
+impl tdj.ui.kit.Carries for Msg { fn kit(move event: tdj.ui.kit.Event) -> Msg { .Kit(move event) } }
+
+/// Ce qui est ouvert sous le bouton « … ».
+@derive(Copy, Eq)
+pub enum Menu { Closed, Actions, Merge }
+
+pub struct Gallery {
+    tab: tdj.ui.logic.Tab = .Home
+    search: tdj.ui.kit.Search = tdj.ui.kit.Search {}
+    picked: u64 = 5
+    period: u64 = 0
+    has_internet: bool = true
+    menu: Menu = .Closed
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let args = std.os.args()
+    let theme: ui.tokens.Theme = if has(args, "--light") { .Light } else { .Dark }
+    let model = Gallery { tab: opening_tab(args), menu: if has(args, "--menu") { .Actions } else { .Closed } }
+    let app = tdj.ui.App<Gallery> { kit: tdj.ui.kit.Kit.new(tdj.ui.theme.Colors.of(theme), tdj.ui.logic.Texts { lang: .Fr }), model }
+    app.kit.set_covers(value_of(args, "--covers"), [tdj.Cover { game: .{ id: i }, file: "$i.png", tint: .None } for i in 1i64..4])
+    if has(args, "--message") {
+        app.kit.notice(.Show(.{ subject: .Game, text: "« Rouille & Braise » a été supprimé, avec ses 31 sessions.", undo: .Some(.One) }))
+    }
+    provide { ui.WindowHost } {
+        let w = tdj.ui.AppWindow.main<Msg>("Galerie", theme, has(args, "--reduced"))
+        defer w.close()
+        while w.turn(mut app, draw, update) {}
+    }
+    0
+}
+
+fn opening_tab(args: [str]) -> tdj.ui.logic.Tab {
+    match value_of(args, "--page") {
+        "history" => .History
+        "games" => .Games
+        "settings" => .Settings
+        _ => .Home
+    }
+}
+
+fn has(args: [str], name: str) -> bool { args.any { arg => arg == name } }
+
+fn value_of(args: [str], name: str) -> str {
+    for i in 1..args.len() { if args[i - 1] == name { return args[i].clone() } }
+    ""
+}
+
+fn update(mut app: tdj.ui.App<Gallery>, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Kit(event) => app.kit.on(move event, mut cmds)
+        .Open(tab) => app.model.tab = tab
+        .Search(event) => app.model.search.on(move event, mut cmds)
+        .Find => app.model.search.focus(tdj.ui.kit.id_of(SEARCH), mut cmds)
+        .Pick(index) => app.model.picked = index
+        .Period(index) => app.model.period = index
+        .Internet => app.model.has_internet = !app.model.has_internet
+        .Menu(menu) => app.model.menu = menu
+        .Say(notice) => {
+            app.model.menu = .Closed
+            app.kit.notice(move notice)
+        }
+        .Nothing => ()
+    }
+}
+
+fn draw(app: tdj.ui.App<Gallery>, mut v: ui.View<Msg>) {
+    let k = app.kit
+    tdj.ui.kit.window_root(mut v, k, { mut v => menus(mut v, app) }) { mut v =>
+        tdj.ui.kit.tab_bar(mut v, k, app.model.tab, { tab => Msg.Open(tab) }) { mut v =>
+            tdj.ui.kit.text_link(mut v, k, "unrecognized", "3 programmes non reconnus", .Nothing)
+        }
+        tdj.ui.kit.strip(mut v, k, now(app)) { mut v =>
+            tdj.ui.kit.signal(mut v, k, "degraded", k.texts.signal_degraded(), k.texts.signal_degraded_tip())
+        }
+        match app.model.tab {
+            .Home => home(mut v, k)
+            .History => history(mut v, app)
+            .Games => games(mut v, app)
+            .Settings => settings(mut v, app)
+        }
+    }
+}
+
+fn menus(mut v: ui.View<Msg>, app: tdj.ui.App<Gallery>) {
+    let k = app.kit
+    match app.model.menu {
+        .Closed => ()
+        .Actions => tdj.ui.kit.menu(mut v, k, "actions", "Actions", actions(), .Menu(.Closed))
+        .Merge => tdj.ui.kit.dropdown(mut v, k, "merge", "Fusionner", ui.Size { w: 320.0, h: 160.0 }, .Menu(.Closed)) { mut v =>
+            tdj.ui.kit.small(mut v, "help", "Un panneau sous le bouton qui l'ouvre.", k.colors.text_secondary)
+        }
+    }
+}
+
+fn now(app: tdj.ui.App<Gallery>) -> tdj.ui.logic.Strip {
+    let session = tdj.CurrentSession { game_id: .{ id: 1 }, name: NAMES[0].clone(), session_started_at: .{ ms: 1 }, active_ms: 5_025_000 }
+    match app.model.tab {
+        .Home | .Games => .Playing { session, text: .{ since: "depuis 20:12", aria: "En cours" } }
+        .History => .Resting { dot: .Tracking, title: app.kit.texts.live_idle_title(), detail: app.kit.texts.live_idle_detail(), aria: "" }
+        .Settings => .Resting { dot: .Stopped, title: app.kit.texts.live_lost_title(), detail: app.kit.texts.live_lost_detail(), aria: "" }
+    }
+}

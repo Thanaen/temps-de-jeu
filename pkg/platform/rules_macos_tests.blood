@@ -1,0 +1,47 @@
+namespace tdj.platform
+
+test "last input from idle seconds" {
+    let now = tdj.Timestamp { ms: 1_000_000 }
+    assert last_input_at(now, 2.5) == .Some(.{ ms: 997_500 })
+    assert last_input_at(now, 0.0) == .Some(now)
+    assert last_input_at(now, 1000.0) == .Some(.{ ms: 0 })
+    for absurd in [-1.0f64, 0.0 / 0.0, 1.0 / 0.0, 1e300] { assert last_input_at(now, absurd) == .None }
+}
+
+test "first day of the week in macos" {
+    assert mac_first_weekday(1) == .Sun
+    assert mac_first_weekday(2) == .Mon
+    assert mac_first_weekday(7) == .Sat
+    assert mac_first_weekday(0) == .Mon
+}
+
+test "process record" {
+    let record: Vec<u8> = Vec.filled(BSD_INFO_SIZE, 0)
+    assert BsdInfo.decode(record) == BsdInfo { parent: .None, user: 0, started_at: .None }
+    // Parent 1, compte effectif 0, compte réel 501, 1 700 000 000 s.
+    record[16] = 1
+    for (at, byte) in [(28u64, 0xF5u8), (29, 0x01), (121, 0xF1), (122, 0x53), (123, 0x65)] { record[at] = byte }
+    assert BsdInfo.decode(record) == BsdInfo { parent: .Some(1), user: 501, started_at: .Some(.{ ms: 1_700_000_000_000 }) }
+    for i in 120..128 { record[i] = 0xFF }
+    assert BsdInfo.decode(record).started_at is .None
+}
+
+test "sleep and wake in one poll keep their order" {
+    assert sleep_events(false, false, false).is_empty()
+    assert sleep_events(false, true, false) == [.Suspending]
+    assert sleep_events(true, false, true) == [.Resumed]
+    assert sleep_events(false, true, true) == [.Suspending, .Resumed]
+    assert sleep_events(true, true, true) == [.Resumed, .Suspending]
+}
+
+test "launch agent status" {
+    for (status, state) in [(0i64, tdj.AutostartState.NotRegistered), (1, .Enabled), (2, .DisabledByUser), (3, .NotRegistered)] {
+        assert mac_autostart_of(status) == state
+    }
+}
+
+test "the menu bar icon is placed from the top left of its screen" {
+    // Un écran de 1080 points placé à droite et au-dessus du principal, qui fait 900.
+    let icon = MacRect { x: 1_500.0, y: 1_956.0, width: 30.0, height: 24.0 }
+    assert from_top_left(icon, .{ x: 1_440.0, y: 900.0, width: 1_920.0, height: 1_080.0 }) == .{ x: 60.0, y: 0.0, width: 30.0, height: 24.0 }
+}

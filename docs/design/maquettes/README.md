@@ -9,7 +9,7 @@ cd src
 for d in worst one lundi vide; do TDJ_DATA=$d node build.mjs; done   # jeux de données extrêmes
 node build.mjs                                                       # écrans et planches dans ../out/
 node measure.mjs && node build.mjs                                   # mesure les hauteurs des planches (../out/heights.json), puis reconstruit avec
-node export-tokens.mjs ../..                                         # régénère docs/design/tokens.json et theme.rs
+node export-tokens.mjs                                               # régénère docs/design/tokens.json et pkg/ui/theme/theme.blood
 ```
 
 - `cadran.mjs` : les écrans. `ds.mjs` : les planches du design system. `themes.mjs` : les tokens.

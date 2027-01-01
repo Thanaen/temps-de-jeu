@@ -1,0 +1,62 @@
+/// La mise en veille et le réveil sous Windows (research.md R9), sans fenêtre.
+///
+/// Le système appelle `on_power` sur un fil à lui. Le rappel dépose l'événement dans une
+/// file d'achèvement, que l'agent vide à son sondage : ni mémoire partagée, ni événement
+/// perdu, ni ordre inversé.
+namespace tdj.platform
+
+const DEVICE_NOTIFY_CALLBACK: u32 = 2
+const PBT_APMSUSPEND: u32 = 4
+/// Envoyé à chaque réveil, que quelqu'un soit là ou non.
+const PBT_APMRESUMEAUTOMATIC: u32 = 18
+
+struct WindowsPower {
+    /// 0 sans abonnement : le cœur détecte alors la veille par les sauts d'horloge seuls.
+    registration: u64 = 0
+    queue: u64 = 0
+    /// Le rappel et son contexte. Le système garde l'adresse de ce tampon jusqu'au
+    /// désabonnement.
+    recipient: Vec<u64> = []
+}
+
+fn WindowsPower.subscribe() -> WindowsPower needs { Win32 } {
+    if !(std.os.target() is .Windows) { return .{} }
+    let queue = Win32.create_queue(INVALID_HANDLE, 0, 0, 1)
+    if queue == 0 { return .{} }
+    let power = WindowsPower { queue, recipient: [Win32.on_power().raw(), queue] }
+    if Win32.subscribe_power(DEVICE_NOTIFY_CALLBACK, power.recipient, mut power.registration) != 0 { power.registration = 0 }
+    power
+}
+
+fn WindowsPower.unsubscribe(w: WindowsPower) needs { Win32 } {
+    if !(std.os.target() is .Windows) { return }
+    if w.registration != 0 { let _ = Win32.unsubscribe_power(w.registration) }
+    if w.queue != 0 { let _ = Win32.close_handle(w.queue) }
+}
+
+fn WindowsPower.drain(w: WindowsPower) -> Vec<tdj.PowerEvent> needs { Win32 } {
+    if !(std.os.target() is .Windows) || w.queue == 0 { return [] }
+    let events: Vec<tdj.PowerEvent> = []
+    let kind: u32 = 0
+    let key: u64 = 0
+    let overlapped: u64 = 0
+    while Win32.take(w.queue, mut kind, mut key, mut overlapped, 0) != 0 {
+        if power_event(kind) is .Some(event) { events.push(event) }
+    }
+    events
+}
+
+fn power_event(kind: u32) -> Option<tdj.PowerEvent> {
+    match kind {
+        PBT_APMSUSPEND => .Some(.Suspending)
+        PBT_APMRESUMEAUTOMATIC => .Some(.Resumed)
+        _ => .None
+    }
+}
+
+@target(os: "windows")
+@c_fn("tdj_on_power")
+fn on_power(queue: u64, kind: u32, _setting: u64) -> u32 needs { Win32 } {
+    let _ = Win32.post(queue, kind, 0, 0)
+    0
+}

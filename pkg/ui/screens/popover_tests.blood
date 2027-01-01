@@ -1,0 +1,126 @@
+/// Le popover : ce qu'il montre, et comment il se ferme (FR-014).
+namespace tdj.ui.tests
+
+struct PopoverBench {
+    scene: ui.Scene<tdj.ui.popover.Msg>
+    shell: ui.Window
+    s: OnePopover
+    base: Base
+}
+
+struct OnePopover { app: tdj.ui.App<tdj.ui.popover.Model>, is_closed: bool = false }
+
+fn OnePopover.answer(mut s: OnePopover, move msg: tdj.ui.popover.Msg, move cmds: ui.Cmds<tdj.ui.popover.Msg>) -> ui.Cmds<tdj.ui.popover.Msg> {
+    tdj.ui.popover.handle(mut s.app, move msg, mut cmds)
+    let kept: ui.Cmds<tdj.ui.popover.Msg> = ui.Cmds.new()
+    cmds.drain { move effect =>
+        s.is_closed = s.is_closed || effect is .Quit
+        kept.push(move effect)
+    }
+    move kept
+}
+
+fn OnePopover.draw(s: OnePopover, mut v: ui.View<tdj.ui.popover.Msg>) { tdj.ui.popover.draw(s.app, mut v) }
+
+fn PopoverBench.open(move base: Base) -> PopoverBench needs { std.sys.Clock, tdj.World } {
+    tdj.World.apply(.WallJump { ms: base.now.seconds * 1000 - tdj.now().ms })
+    let texts: tdj.ui.logic.Texts = .{ lang: .Fr }
+    let bench = PopoverBench {
+        scene: ui.Scene.open<tdj.ui.popover.Msg>(64, 312.0, 228.0)
+        shell: ui.Window.headless(.Dark)
+        s: .{ app: .{
+            kit: tdj.ui.kit.Kit.new(tdj.ui.theme.Colors.dark(), texts)
+            model: tdj.ui.popover.Model.new(tdj.ui.Context.new(texts, .Mon), "")
+        } }
+        base: move base
+    }
+    bench.scene.prefer(.Instant)
+    bench.act(.Tick)
+    bench
+}
+
+fn PopoverBench.input(mut b: PopoverBench, input: ui.Input) needs { std.sys.Clock } {
+    b.s.app.model.cx.tick()
+    b.scene.input_with(mut b.s, input, OnePopover.draw, OnePopover.answer)
+    let _ = b.scene.step_with(b.s, mut b.shell, ui.OutlineText {}, OnePopover.draw)
+    let asks = std.mem.take(mut b.s.app.model.cx.asks)
+    for ask in asks { b.act(.Answered(.{ ask, answer: b.base.answer(ask.query) })) }
+}
+
+fn PopoverBench.act(mut b: PopoverBench, move msg: tdj.ui.popover.Msg) needs { std.sys.Clock } {
+    let now_ns = std.sys.Clock.now()
+    b.scene.later.push(ui.engine.Later<tdj.ui.popover.Msg> { due_ns: now_ns, msg: move msg })
+    b.input(.Tick { now_ns })
+}
+
+/// L'agent publie son état, `late_ms` avant l'heure ronde de la partie en cours.
+fn PopoverBench.live(mut b: PopoverBench, late_ms: i64 = 0) needs { std.sys.Clock } {
+    let live = b.base.live()
+    if live.current.clone() is .Some(session) { live.current = .Some(tdj.CurrentSession { active_ms: session.active_ms - late_ms, ..session }) }
+    b.act(.Feed(.Live { live: tdj.ui.logic.LiveNow.of(live) }))
+}
+
+fn PopoverBench.says(b: PopoverBench, text: str) -> bool { std.text.join(shown_texts(b.scene), " ").contains(text) }
+
+fn popover_action(key: str) -> ui.Id { tdj.ui.kit.id_of(["root", "panel", "actions", key.clone()]) }
+
+/// Samedi soir, une partie en cours depuis 48 minutes.
+fn playing_now() -> Base {
+    let base = three_games()
+    base.played.push(Played { game: 1, day: day("2026-12-05"), from: clock("20:48"), minutes: 48, is_open: true })
+    base
+}
+
+test "at rest the popover says so and gives the time of the day" {
+    provide { tdj.World.Test } {
+        let b = PopoverBench.open(three_games())
+        b.live()
+        assert b.says("Suivi actif Aucun jeu en cours")
+        assert b.says("Aujourd’hui 1 h")
+        assert b.s.app.model.height() == tdj.ui.popover.HEIGHT_RESTING
+    }
+}
+
+test "the game in progress counts up while the popover stays open" {
+    provide { tdj.World.Test } {
+        let b = PopoverBench.open(playing_now())
+        b.live(10_000)
+        assert b.says("En cours") && b.says("Astérie") && b.says("47 min")
+        assert b.s.app.model.height() == tdj.ui.popover.HEIGHT_PLAYING
+        for _ in 0..10u64 {
+            tdj.World.advance(1000)
+            b.input(.Tick { now_ns: std.sys.Clock.now() })
+        }
+        assert b.says("48 min Aujourd’hui")
+    }
+}
+
+test "an agent that stopped leaves the time of the day written in the base" {
+    provide { tdj.World.Test } {
+        let b = PopoverBench.open(three_games())
+        b.act(.Feed(.Closed { loss: .AgentGone }))
+        assert b.says("Aujourd’hui 1 h")
+    }
+}
+
+test "an action closes the popover, then is done" {
+    provide { tdj.World.Test } {
+        for (tabs, key, errand) in [(1u64, "open", tdj.ui.popover.Errand.OpenApp), (2, "quit", .StopTracking)] {
+            let b = PopoverBench.open(three_games())
+            b.live()
+            for _ in 0..tabs { b.input(.Key { key: .Tab }) }
+            assert b.scene.focused() == popover_action(key) && !b.s.is_closed
+            b.input(.Key { key: .Enter })
+            assert b.s.is_closed && b.s.app.model.errand == errand
+        }
+    }
+}
+
+test "escape closes the popover and does nothing else" {
+    provide { tdj.World.Test } {
+        let b = PopoverBench.open(three_games())
+        b.live()
+        b.input(.Key { key: .Escape })
+        assert b.s.is_closed && b.s.app.model.errand == .Nothing
+    }
+}

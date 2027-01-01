@@ -1,0 +1,97 @@
+/// Les instants, les jours et les heures murales.
+///
+/// Deux horloges qu'on ne mélange pas : l'heure murale place une session dans le
+/// calendrier, l'horloge monotone (`mono_ms`) mesure les durées. Si
+/// l'heure murale recule, les durées restent justes (data-model.md, `session`).
+/// Partout, une durée est un nombre de millisecondes, dans un champ `*_ms`.
+namespace tdj
+
+/// Instant en millisecondes UTC depuis l'époque Unix.
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+@std.Json(transparent)
+pub struct Timestamp { pub ms: i64 }
+
+/// Un jour du calendrier local, en jours depuis le 1er janvier 1970. Sur le fil et
+/// en base, `AAAA-MM-JJ`.
+@derive(Copy, Eq, Ord, Hash)
+pub struct Day { pub number: i64 }
+
+pub fn Day.of(date: std.time.Date) -> Day {
+    .{ number: std.time.days_from_civil(date) }
+}
+
+pub fn Day.parse(s: str) -> Option<Day> {
+    let date: Option<std.time.Date> = try std.time.parse_date(s)
+    if date is .Some(d) { .Some(Day.of(d)) } else { .None }
+}
+
+pub fn Day.date(d: Day) -> std.time.Date {
+    std.time.civil_from_days(std.num.clamp(d.number, std.time.CIVIL_MIN_DAY, std.time.CIVIL_MAX_DAY))
+}
+
+pub fn Day.plus(d: Day, days: i64) -> Day { .{ number: d.number + days } }
+
+/// Le même jour, `months` mois plus tard, ramené au dernier jour d'un mois trop court.
+pub fn Day.plus_months(d: Day, months: i64) -> Day { Day.of(std.time.add_months(d.date(), months)) }
+
+pub fn Day.to_text(d: Day) -> str { std.time.format_date(d.date()) }
+
+impl std.Show for Day {
+    fn show(d: Day, mut out: str) { std.time.push_date(mut out, d.date()) }
+}
+
+/// Une heure murale : ce qu'affichait l'horloge du lieu, sans fuseau. En secondes
+/// depuis le 1er janvier 1970 à minuit, heure du lieu.
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+@std.Json(transparent)
+pub struct WallTime { pub seconds: i64 }
+
+pub const DAY_SECONDS: i64 = 86_400
+
+pub fn WallTime.of(day: Day, seconds: i64) -> WallTime {
+    .{ seconds: day.number * DAY_SECONDS + seconds }
+}
+
+/// L'heure murale d'un instant, sous le décalage local donné en minutes.
+pub fn WallTime.at(t: Timestamp, utc_offset_min: i64) -> WallTime {
+    .{ seconds: t.ms.div_floor(1000) + utc_offset_min * 60 }
+}
+
+pub fn WallTime.day(w: WallTime) -> Day { .{ number: w.seconds.div_floor(DAY_SECONDS) } }
+
+/// Secondes écoulées depuis minuit.
+pub fn WallTime.seconds_of_day(w: WallTime) -> i64 { w.seconds.rem_floor(DAY_SECONDS) }
+
+impl std.Json for Day {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        std.json.put_str(mut out, mut at, x.to_text())
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Day fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Day fails { std.json.Bad } {
+        let start = at
+        let text: str = std.Json.from_json_at(bytes, mut at, depth)?
+        let .Some(day) = Day.parse(text) else {
+            fail std.json.Bad { at: start, field: .None, expected: "AAAA-MM-JJ", found: .Str }
+        }
+        day
+    }
+    fn absent() -> Day fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "AAAA-MM-JJ", found: .Missing }
+    }
+}
+
+/// L'instant présent, à l'heure murale du système.
+pub fn now() -> Timestamp needs { std.sys.Clock } {
+    .{ ms: std.sys.Clock.wall().ns.div_floor(1_000_000) }
+}
+
+/// L'horloge monotone, en millisecondes depuis une origine quelconque : seules les
+/// différences entre deux lectures ont un sens.
+pub fn mono_ms() -> i64 needs { std.sys.Clock } { (std.sys.Clock.now() / 1_000_000).to_i64() }
+
+/// Le décalage local à cet instant, en minutes ; zéro si le système ne sait pas le dire.
+pub fn utc_offset_min(at: Timestamp) -> i64 needs { std.sys.Clock } {
+    (std.sys.Clock.zone_offset(.{ ns: at.ms * 1_000_000 }) ?? 0).div_floor(60)
+}

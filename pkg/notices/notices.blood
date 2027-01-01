@@ -1,0 +1,182 @@
+/// Le texte des notices, sans rien lire du disque.
+namespace tdj.notices
+
+/// Les plateformes de `scripts/release.sh`.
+@derive(Copy, Eq)
+pub enum Target { Windows, Linux }
+
+pub fn Target.parse(name: str) -> Option<Target> {
+    match name {
+        "win-x64" => .Some(.Windows)
+        "linux-x64" | "linux-arm64" => .Some(.Linux)
+        _ => .None
+    }
+}
+
+@derive(Eq)
+pub enum Failure {
+    NoLicense { part: str }
+    /// Aucun texte de licence de [[ADMITTED]].
+    NotAdmitted { part: str }
+    /// Le paquet de l'app a changé de nom, ou `package.lock` de forme.
+    NothingLinked
+}
+
+impl std.Show for Failure {
+    fn show(failure: Self, mut out: str) {
+        out.push(match failure {
+            .NoLicense { part } => "$part est livré sans texte de licence"
+            .NotAdmitted { part } => "la licence de $part n'est pas admise"
+            .NothingLinked => "aucun paquet de package.lock n'est dans l'exécutable"
+        })
+    }
+}
+
+/// Les licences dont une notice jointe à l'app remplit les conditions, et ce qui les
+/// reconnaît : un paquet Blood ne déclare pas la sienne.
+const ADMITTED: [(str, str); 5] = [
+    ("Apache-2.0", "Apache License Version 2.0")
+    ("MIT", "Permission is hereby granted, free of charge, to any person obtaining a copy")
+    ("ISC", "Permission to use, copy, modify, and/or distribute this software for any purpose with or without fee")
+    ("BSD", "Redistribution and use in source and binary forms, with or without modification, are permitted")
+    ("Zlib", "This software is provided 'as-is', without any express or implied warranty")
+]
+
+/// Un composant de l'exécutable, avec les textes de sa licence.
+pub struct Part {
+    pub name: str
+    pub version: str
+    pub source: str
+    pub license: str
+    pub texts: Vec<str>
+}
+
+pub fn Part.new(name: str, version: str, source: str, texts: [str]) -> Part fails { Failure } {
+    if texts.is_empty() { fail .NoLicense { part: name.clone() } }
+    let all = words(std.text.join(texts.to_vec(), " "))
+    let found = [license.clone() for (license, phrase) in ADMITTED if all.contains(phrase)]
+    if found.is_empty() { fail .NotAdmitted { part: name.clone() } }
+    Part {
+        name: name.clone(), version: version.clone(), source: source.clone(), license: std.text.join(found, ", "), texts: texts.to_vec(),
+    }
+}
+
+/// Ce que répond `blood --json pkg why`.
+@derive(std.Json)
+struct Known {
+    version: str
+    source: Source
+    chains: Vec<Chain>
+}
+
+@derive(std.Json)
+struct Source { url: str }
+
+@derive(std.Json)
+struct Chain { test_only: bool, nodes: Vec<str> }
+
+/// Faux pour une dépendance des seuls tests de `app`.
+fn Known.is_in(known: Known, app: str) -> bool {
+    known.chains.any({ chain => !chain.test_only && chain.nodes.len() > 0 && chain.nodes[0] == app })
+}
+
+/// Ce que répond `blood --json pkg info`.
+@derive(std.Json)
+struct Fetched { cache_path: str }
+
+/// `metadata.json`, dans une archive de bibliothèque C.
+@derive(std.Json)
+struct Archive { name: str, version: str, target: str }
+
+/// `runtime` : le nom de la plateforme dans `scripts/release.sh`.
+fn Archive.is_for(archive: Archive, runtime: str) -> bool { archive.target == runtime.replace("win-", "windows-") }
+
+/// Les paquets de `package.lock`, que `blood pkg lock` écrit un champ par ligne.
+fn locked_names(lock: str) -> Vec<str> { quoted_fields(lock, "name") }
+
+/// Les empreintes des archives que nomme un manifeste, tous systèmes confondus.
+fn archive_hashes(manifest: str) -> Vec<str> { quoted_fields(manifest, "sha256") }
+
+fn quoted_fields(text: str, field: str) -> Vec<str> {
+    let start = "$field: \""
+    let values: Vec<str> = []
+    for line in text.lines() {
+        let line = line.trim()
+        if line.starts_with(start) {
+            let value = line[start.len()..].clone()
+            values.push(value[..value.find("\"") ?? value.len()].clone())
+        }
+    }
+    values
+}
+
+const RULE: str = "================================================================================"
+
+/// En anglais, comme les licences citées. `wgpu` : le texte de `wgpu-native.txt`, que
+/// l'exécutable Windows, qui dessine avec Direct3D, ne contient pas.
+fn render(target: Target, parts: [Part], wgpu: str) -> str {
+    let exe = match target { .Windows => "temps-de-jeu.exe", .Linux => "temps-de-jeu" }
+    let out = "THIRD-PARTY NOTICES FOR TEMPS DE JEU
+
+$exe, the Temps de Jeu app, contains the following third-party software.
+Each line gives the component, its version, its license and where it comes from. The
+license texts follow, each one once, with the components it covers. The fonts and the
+icons have their own files, LICENSE-fonts.txt and LICENSE-icons.txt.
+
+"
+    for part in parts { out.push("${part.name} ${part.version} — ${part.license} — ${part.source}\n") }
+    if target is .Windows {
+        out.push("\nvcruntime140.dll and vcruntime140_1.dll are redistributable files of Microsoft Visual C++.\n")
+    }
+    for (text, users) in shared_texts(parts) {
+        heading(mut out, "Used by ${std.text.join(users, ", ")}")
+        out.push("${text.trim()}\n")
+    }
+    if !wgpu.is_empty() {
+        heading(mut out, "wgpu-native")
+        out.push(wgpu)
+    }
+    out
+}
+
+/// Chaque texte une fois, avec ceux qui s'en servent. Deux copies qui ne diffèrent que par
+/// les blancs n'en font qu'une.
+fn shared_texts(parts: [Part]) -> Vec<(str, Vec<str>)> {
+    let users: Map<str, Vec<str>> = Map.new()
+    let texts: Map<str, str> = Map.new()
+    for part in parts {
+        for text in part.texts {
+            let key = words(text)
+            let names = users.lookup(key) ?? []
+            names.push("${part.name} ${part.version}")
+            users.insert(key.clone(), names)
+            if !texts.contains(key) { texts.insert(key, text.replace("\r\n", "\n")) }
+        }
+    }
+    [(texts.lookup(key) ?? "", users.lookup(key) ?? []) for key in texts.keys_view()]
+}
+
+fn words(text: str) -> str {
+    std.text.join([word.clone() for word in text.replace("\r", " ").replace("\n", " ").replace("\t", " ").split(" ") if !word.is_empty()], " ")
+}
+
+/// Le titre entre deux filets, replié après une virgule : un nom reste à côté de sa version.
+fn heading(mut out: str, title: str) {
+    out.push("\n\n$RULE\n")
+    let width: u64 = 0
+    for item in title.split(", ") {
+        if width > 0 {
+            out.push(",")
+            if width + item.len() + 3 > RULE.len() {
+                out.push("\n")
+                width = 0
+            } else {
+                out.push(" ")
+                width += 2
+            }
+        }
+        out.push(item)
+        width += item.len()
+    }
+    out.push("\n$RULE\n\n")
+}

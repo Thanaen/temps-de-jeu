@@ -1,0 +1,26 @@
+/// Ce que l'app doit à Velopack au tout début de `main`.
+namespace tdj.update
+
+/// Une étape où Velopack lance l'app : elle agit, puis sort aussitôt avec le code 0.
+@derive(Copy, Eq, Show)
+pub enum Hook {
+    Installed
+    Updated
+    /// L'app va être remplacée.
+    Obsolete
+    /// L'app va être retirée : elle enlève son démarrage automatique. L'historique
+    /// reste.
+    Uninstalled
+}
+
+/// `args` sans le nom du programme. `None` pour un lancement ordinaire.
+pub fn Hook.of(args: [str]) -> Option<Hook> {
+    if args.len() < 2 { return .None }
+    match args[0].lower() {
+        "--veloapp-install" => .Some(.Installed)
+        "--veloapp-updated" => .Some(.Updated)
+        "--veloapp-obsolete" => .Some(.Obsolete)
+        "--veloapp-uninstall" => .Some(.Uninstalled)
+        _ => .None
+    }
+}

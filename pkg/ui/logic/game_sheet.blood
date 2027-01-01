@@ -1,0 +1,397 @@
+/// La fiche d'un jeu, ouverte : ce qu'elle montre, et le menu Corriger (FR-022, FR-023,
+/// FR-025, FR-026 ; design-system.md, « Corriger en un geste », « Défaire une fusion »).
+///
+/// La fiche relit la base à la réponse de chaque correction : c'est la base qui dit ce qui a
+/// eu lieu, pour le jeu que visait la demande, même si une autre fiche est ouverte
+/// entre-temps. Une demande refusée ou sans réponse le dit dans un message, jamais en
+/// silence.
+namespace tdj.ui.logic
+
+/// Une demande du menu Corriger, du crayon ou d'une session.
+@derive(Eq, Show)
+pub enum Correction {
+    /// `sent` distingue deux envois du même nom.
+    Rename { game: tdj.GameId, old: str, name: str, sent: u64 }
+    /// `is_exact` : la source n'avait absorbé aucun jeu, la séparer rend l'état d'avant.
+    Merge { source: Named<tdj.GameId>, target: Named<tdj.GameId>, is_exact: bool }
+    /// `game` quitte `target`. Se défait toujours : un jeu absorbé n'en a jamais absorbé
+    /// d'autres (contracts/ipc.md, `merge_games`).
+    Split { game: Named<tdj.GameId>, target: Named<tdj.GameId> }
+    Delete { game: Named<tdj.GameId>, playing: bool }
+    NotGame { game: Named<tdj.GameId> }
+    DeleteSession { session: tdj.SessionId, game: tdj.GameId }
+}
+
+/// Une correction, une fois sa réponse arrivée et son jeu relu.
+@derive(Eq, Show)
+pub struct Corrected {
+    pub correction: Correction
+    pub outcome: Option<tdj.Outcome>
+    pub page: Reread
+}
+
+fn Correction.message(c: Correction) -> tdj.UiMessage {
+    match c {
+        .Rename { game, name, .. } => .RenameGame { request_id: 1, game_id: game, name: name.clone() }
+        .Merge { source, target, .. } => .MergeGames { request_id: 1, source_id: source.id, target_id: target.id }
+        .Split { game, .. } => .SplitGame { request_id: 1, game_id: game.id }
+        .Delete { game, .. } => .DeleteGame { request_id: 1, game_id: game.id }
+        .NotGame { game } => .MarkNotGame { request_id: 1, target: tdj.NotGameTarget.of(.Game(game.id)) }
+        .DeleteSession { session, .. } => .DeleteSession { request_id: 1, session_id: session }
+    }
+}
+
+/// Le jeu de la fiche d'où elle est partie, celui que la réponse fait relire.
+fn Correction.sheet(c: Correction) -> tdj.GameId {
+    match c {
+        .Rename { game, .. } | .DeleteSession { game, .. } => game
+        .Merge { source: game, .. } | .Split { target: game, .. } | .Delete { game, .. } | .NotGame { game } => game.id
+    }
+}
+
+/// Le jeu quitte la fiche s'il l'accepte : fusion, suppression, « Ce n'est pas un jeu ».
+fn Correction.takes_the_game_away(c: Correction) -> bool {
+    match c {
+        .Merge { .. } | .Delete { .. } | .NotGame { .. } => true
+        .Rename { .. } | .Split { .. } | .DeleteSession { .. } => false
+    }
+}
+
+fn Correction.run(move c: Correction, ask: Ask) -> Corrected needs { Agent } {
+    let outcome = Agent.send(c.message())
+    .{ correction: c, outcome, page: ask.reread() }
+}
+
+/// Ce qu'une demande a fait. La base le dit quand elle est lisible, quoi qu'ait répondu
+/// l'agent ; sinon, c'est sa réponse qui décide : une lecture manquée n'efface pas un
+/// succès.
+@derive(Eq, Show)
+enum Verdict {
+    /// Écrite, avec le jeton qui la défait s'il est arrivé.
+    Done { undo: Option<tdj.Undo> }
+    Refused
+    /// Ni réponse ni base lisible : rien à dire.
+    Unknown
+}
+
+/// `written` : ce que dit la base relue, `None` si elle est illisible.
+fn Verdict.of(written: Option<bool>, outcome: Option<tdj.Outcome>) -> Verdict {
+    match (written, outcome) {
+        (.Some(false), _) => .Refused
+        (_, .Some(.Done { undo })) => .Done { undo: undo.clone() }
+        // Refusée ou sans réponse, et pourtant écrite.
+        (.Some(true), _) => .Done { undo: .None }
+        (.None, .Some(.Failed { .. })) => .Refused
+        (.None, .None) => .Unknown
+    }
+}
+
+/// Ce que la base relue dit de la demande ; `None` si elle est illisible, ou si la fiche où
+/// le lire n'existe plus.
+fn Corrected.written(c: Corrected) -> Option<bool> {
+    let .Some(.Game { detail }) = c.page.answer else { return .None }
+    match (c.correction, detail) {
+        (.Rename { name, .. }, .Some(read)) => .Some(read.name == name)
+        (.Split { game, .. }, .Some(read)) => .Some(!read.absorbed.any { a => a.id == game.id })
+        (.DeleteSession { session, .. }, .Some(read)) => .Some(!read.sessions.any { s => s.id == session })
+        (.Merge { .. } | .Delete { .. } | .NotGame { .. }, .Some(_)) => .Some(false)
+        (.Rename { .. } | .Split { .. }, .None) => .None
+        (.Merge { .. } | .Delete { .. } | .NotGame { .. } | .DeleteSession { .. }, .None) => .Some(true)
+    }
+}
+
+@derive(Eq, Show)
+pub struct GameSheet {
+    texts: Texts
+    /// `None` quand la fiche est fermée : elle ne relit plus rien.
+    game: Option<tdj.GameId> = .None
+    /// L'onglet d'où elle a été ouverte.
+    back: Tab = .Games
+    reading: Reading
+    /// La version des données à la dernière lecture demandée.
+    version: u64 = 0
+    /// Par semaine d'abord : c'est l'évolution dans le temps que la fiche raconte (FR-011).
+    pub grouping: Grouping = .Weeks
+    /// Combien de sessions se montrent.
+    shown: u64 = SHOWN_SESSIONS
+    pub friends_open: bool = false
+    /// Les sessions closes montrées, chacune avec son « … ».
+    sessions: Rows<tdj.SessionId>
+    /// Supprimées sans que la base ait pu être relue : la fiche lue les a encore.
+    forgotten: Vec<tdj.SessionId> = []
+    pending_name: Option<SentName> = .None
+    sent: u64 = 0
+    /// Une suppression, un écart ou une fusion du jeu attend sa réponse.
+    leaving: bool = false
+    undoing: bool = false
+    speaker: Speaker
+}
+
+/// Le dernier nom envoyé, montré en attendant sa réponse.
+@derive(Eq, Show)
+struct SentName { name: str, sent: u64 }
+
+pub fn GameSheet.new(texts: Texts) -> GameSheet {
+    .{ texts, reading: Reading.new(), sessions: Rows.new(), speaker: Speaker.new(.Game, texts) }
+}
+
+/// Ouvre la fiche de `game`, par semaine, les listes repliées.
+pub fn GameSheet.show(mut s: GameSheet, game: tdj.GameId, back: Tab) {
+    s = .{
+        game: .Some(game), back, version: s.version, sent: s.sent
+        // Les demandes en route gardent leurs lignes ; le message affiché survit à la fiche.
+        sessions: s.sessions.clone(), speaker: s.speaker.clone(), undoing: s.undoing
+        ..GameSheet.new(s.texts)
+    }
+    s.sync()
+}
+
+/// La fiche n'est plus à l'écran : elle cesse de suivre la base.
+pub fn GameSheet.close(mut s: GameSheet) { s.game = .None }
+
+pub fn GameSheet.game(s: GameSheet) -> Option<tdj.GameId> { s.game }
+
+/// Où mène le lien de retour.
+pub fn GameSheet.back(s: GameSheet) -> Tab { s.back }
+
+/// À appeler à l'ouverture et à chaque événement du flux.
+pub fn GameSheet.ask(mut s: GameSheet, version: u64) -> Option<Ask> {
+    s.version = version
+    s.reading.ask(.Game { game: s.game? }, version)
+}
+
+/// Un jeu effacé ou fusionné pendant qu'on le regarde renvoie à l'onglet d'où la fiche a été
+/// ouverte ; une base absente ou illisible laisse ce qu'on avait.
+pub fn GameSheet.receive(mut s: GameSheet, move read: Reread) -> Reaction {
+    let gone = read.answer is .Some(.Game { detail: .None })
+    // Une suppression ou une fusion demandée d'ici : sa réponse dit où aller, et quoi en
+    // dire.
+    if gone && s.leaving {
+        let _ = s.reading.receive(read.ask, .None)
+        return .{}
+    }
+    if !s.reading.receive(read.ask, read.answer) { return .{} }
+    s.adopted()
+    if gone { .{ open: .Some(.Tab(s.back)) } } else { .{} }
+}
+
+/// La fiche telle que la base la dit.
+pub fn GameSheet.detail(s: GameSheet) -> Option<view tdj.GameDetail> from { s } { s.reading.game() }
+
+fn GameSheet.adopted(mut s: GameSheet) {
+    s.forgotten.clear()
+    s.sync()
+}
+
+fn GameSheet.sync(mut s: GameSheet) {
+    let closed: Vec<tdj.SessionId> = []
+    if s.detail() is .Some(detail) {
+        for i in 0..std.num.min(s.shown, detail.sessions.len()) {
+            if !detail.sessions[i].is_open { closed.push(detail.sessions[i].id) }
+        }
+    }
+    s.sessions.set(closed)
+}
+
+pub fn GameSheet.shown_sessions(s: GameSheet) -> u64 { s.shown }
+
+pub fn GameSheet.show_sessions(mut s: GameSheet, shown: u64) {
+    s.shown = shown
+    s.sync()
+}
+
+/// Sa suppression attend sa réponse, ou vient d'être acceptée : la ligne est déjà partie.
+pub fn GameSheet.hides(s: GameSheet, session: tdj.SessionId) -> bool {
+    s.sessions.is_asked(session) || s.forgotten.any { gone => gone == session }
+}
+
+/// Le nom affiché : celui envoyé à l'agent tant qu'il n'a pas répondu.
+pub fn GameSheet.name(s: GameSheet) -> Option<str> {
+    if s.pending_name is .Some(sent) { return .Some(sent.name.clone()) }
+    if s.detail() is .Some(detail) { .Some(detail.name.clone()) } else { .None }
+}
+
+/// Le crayon et le menu répondent : la fiche est lue, et le jeu ne part pas.
+pub fn GameSheet.can_correct(s: GameSheet) -> bool { !s.leaving && s.detail() is .Some(_) }
+
+/// « Annuler » attend ses réponses : le focus resté sur le bouton du message ira à ce qui
+/// revient.
+pub fn GameSheet.is_undoing(s: GameSheet) -> bool { s.undoing }
+
+/// Un nom vide ou inchangé garde l'ancien, sans rien dire.
+pub fn GameSheet.rename(mut s: GameSheet, typed: str) -> Option<Order> {
+    let game = s.game?
+    let old = s.name()?
+    let name = std.text.trim(typed)
+    if name.is_empty() || name == old { return .None }
+    s.sent += 1
+    s.pending_name = .Some(.{ name: name.clone(), sent: s.sent })
+    .Some(s.order(.Rename { game, old, name, sent: s.sent }))
+}
+
+/// Le jeu de la fiche rejoint `target`, qui garde son nom et sa jaquette.
+pub fn GameSheet.merge(mut s: GameSheet, move target: Named<tdj.GameId>) -> Reaction {
+    let is_exact = if s.detail() is .Some(detail) { detail.absorbed.is_empty() } else { false }
+    let .Some(source) = s.named() else { return .{} }
+    s.leaving = true
+    s.correct(.Merge { source, target, is_exact })
+}
+
+/// « Séparer <jeu> » : il retrouve son nom, sa jaquette et ses sessions.
+pub fn GameSheet.split(mut s: GameSheet, move game: Named<tdj.GameId>) -> Reaction {
+    let .Some(target) = s.named() else { return .{} }
+    s.correct(.Split { game, target })
+}
+
+/// `playing` : le jeu que l'agent mesure en ce moment.
+pub fn GameSheet.delete(mut s: GameSheet, playing: Option<tdj.GameId>) -> Reaction {
+    let .Some(game) = s.named() else { return .{} }
+    s.leaving = true
+    s.correct(.Delete { playing: playing == .Some(game.id), game })
+}
+
+pub fn GameSheet.not_a_game(mut s: GameSheet) -> Reaction {
+    let .Some(game) = s.named() else { return .{} }
+    s.leaving = true
+    s.correct(.NotGame { game })
+}
+
+/// La ligne part tout de suite, et le focus passe au « … » de la suivante, ou de la
+/// précédente si c'était la dernière, ou à celui de l'en-tête.
+pub fn GameSheet.delete_session(mut s: GameSheet, session: tdj.SessionId) -> Reaction {
+    let .Some(game) = s.game else { return .{} }
+    let .Now { next } = s.sessions.take(session) else { return .{} }
+    let spot: Spot = if next is .Some(row) { .Session(row) } else { .GameMenu }
+    .{ order: .Some(s.order(.DeleteSession { session, game })), focus: .Some(.{ spot }) }
+}
+
+/// Le menu se ferme, et rend le focus au « … » de l'en-tête.
+fn GameSheet.correct(s: GameSheet, move correction: Correction) -> Reaction {
+    .{ order: .Some(s.order(move correction)), focus: .Some(.{ spot: .GameMenu }) }
+}
+
+fn GameSheet.order(s: GameSheet, move correction: Correction) -> Order {
+    let ask: Ask = .{ query: .Game { game: correction.sheet() }, version: s.version }
+    .Correct { correction, ask }
+}
+
+fn GameSheet.named(s: GameSheet) -> Option<Named<tdj.GameId>> {
+    .Some(.{ id: s.game?, name: s.name()? })
+}
+
+/// La réponse à une correction, même si une autre fiche est ouverte depuis.
+pub fn GameSheet.corrected(mut s: GameSheet, move c: Corrected, now: tdj.Timestamp) -> Reaction {
+    let is_here = s.game == .Some(c.correction.sheet())
+    let gone = c.page.answer is .Some(.Game { detail: .None })
+    if is_here && c.correction.takes_the_game_away() { s.leaving = false }
+    if c.correction is .DeleteSession { session, .. } { s.sessions.answered(session) }
+    if c.correction is .Rename { sent, .. } {
+        if s.pending_name is .Some(pending) && pending.sent == sent { s.pending_name = .None }
+    }
+    if is_here && !gone && c.page.answer is .Some(answer) {
+        s.reading.adopt(c.page.ask, answer.clone())
+        s.adopted()
+    }
+    match Verdict.of(c.written(), c.outcome) {
+        .Done { undo } => s.done(c, undo.clone(), is_here, now)
+        // Un jeu renommé et parti entre-temps : son nom ne se lit plus nulle part.
+        .Refused => if gone && c.correction is .Rename { .. } { .{} } else { s.refused(c.correction, is_here) }
+        .Unknown => .{}
+    }
+}
+
+fn GameSheet.done(mut s: GameSheet, c: Corrected, move undo: Option<tdj.Undo>, is_here: bool, now: tdj.Timestamp) -> Reaction {
+    let back: Option<Screen> = if is_here { .Some(.Tab(s.back)) } else { .None }
+    match c.correction {
+        .Rename { .. } => .{}
+        .Merge { source, target, is_exact } => {
+            let notices = if is_exact {
+                s.offer(.Merged { source: source.clone(), target: target.clone() }, .Split { game: source.id }, tdj.purge_deadline(now), now)
+            } else {
+                s.speaker.tell(.MergedForGood { source: source.name.clone(), target: target.name.clone() })
+            }
+            .{ notices, open: if is_here { .Some(.Game { game: target.id, back: s.back }) } else { .None } }
+        }
+        .Split { game, target } => .{
+            notices: s.offer(
+                .Split { game: game.clone(), target: target.clone() }
+                .Merge { source: game.id, target: target.id }
+                tdj.purge_deadline(now)
+                now
+            )
+        }
+        .Delete { game, playing } => .{ notices: s.erased(.GameDeleted { game: game.clone(), playing }, move undo, now), open: back }
+        .NotGame { game } => .{ notices: s.erased(.NotGame { game: game.clone() }, move undo, now), open: back }
+        .DeleteSession { session, game } => {
+            if is_here && c.page.answer is .None {
+                s.forgotten.push(session)
+                s.sessions.ids.retain { id => id != session }
+            }
+            .{ notices: s.erased(.SessionDeleted { session, game }, move undo, now) }
+        }
+    }
+}
+
+fn GameSheet.refused(mut s: GameSheet, correction: Correction, is_here: bool) -> Reaction {
+    let told: Told = match correction {
+        .Rename { old, .. } => .RenameRefused(old.clone())
+        .Merge { source, target, .. } => .MergeRefused { source: source.name.clone(), target: target.name.clone() }
+        .Split { game, target } => .SplitRefused { name: game.name.clone(), target: target.name.clone() }
+        .Delete { game, .. } => .DeleteRefused(game.name.clone())
+        .NotGame { game } => .DismissRefused(game.name.clone())
+        .DeleteSession { .. } => .SessionDeleteRefused
+    }
+    let focus: Option<Focus> = if is_here { .Some(.{ spot: .GameMenu, moved: .IfLost }) } else { .None }
+    .{ notices: s.speaker.tell(move told), focus }
+}
+
+/// Propose de défaire avec le jeton, ou dit seulement ce qui a eu lieu s'il s'est perdu.
+fn GameSheet.erased(mut s: GameSheet, move change: Change, move undo: Option<tdj.Undo>, now: tdj.Timestamp) -> Vec<Notice> {
+    if undo is .Some(token) {
+        s.offer(move change, .Token(token.token.clone()), token.until, now)
+    } else {
+        s.speaker.tell(.Done(change))
+    }
+}
+
+fn GameSheet.offer(mut s: GameSheet, move change: Change, move reverse: Reverse, until: tdj.Timestamp, now: tdj.Timestamp) -> Vec<Notice> {
+    s.speaker.offer(.{ change, reverse, until }, now, Rows.new())
+}
+
+/// Le message de la fiche est parti, défait ou de lui-même.
+pub fn GameSheet.event(mut s: GameSheet, event: MessageEvent, now: tdj.Timestamp) -> Reaction {
+    let (offers, notices) = s.speaker.event(event, Rows.new())
+    if offers.is_empty() { return .{ notices } }
+    s.undoing = true
+    let page: Option<Ask> = if s.game is .Some(game) { .Some(.{ query: .Game { game }, version: s.version }) } else { .None }
+    .{ notices, order: .Some(.Undo(.{ subject: .Game, offers, at: now, page })) }
+}
+
+/// Quand rappeler `expire`.
+pub fn GameSheet.next_expiry(s: GameSheet) -> Option<tdj.Timestamp> { s.speaker.next_expiry() }
+
+pub fn GameSheet.expire(mut s: GameSheet, now: tdj.Timestamp) -> Vec<Notice> { s.speaker.expire(now, Rows.new()) }
+
+/// Les réponses de « Annuler » : le focus resté sur son bouton va à la première session
+/// rendue, sinon au « … » de l'en-tête.
+pub fn GameSheet.undone(mut s: GameSheet, move undone: Undone) -> Reaction {
+    s.undoing = false
+    let notices = if undone.still.is_empty() { [] } else { s.speaker.tell(.NotUndone(undone.still.clone())) }
+    let .Some(game) = s.game else { return .{ notices } }
+    if undone.page is .Some(page) && page.ask.query == (.Game { game }) {
+        if page.answer is .Some(answer) {
+            // Une séparation défaite a pu fusionner de nouveau le jeu montré.
+            if answer is .Game { detail: .None } { return .{ notices, open: .Some(.Tab(s.back)) } }
+            s.reading.adopt(page.ask, answer.clone())
+            s.adopted()
+        }
+    }
+    let spot: Spot = .GameMenu
+    for change in undone.back {
+        if change is .SessionDeleted { session, .. } && s.sessions.listed(session) {
+            spot = .Session(session)
+            break
+        }
+    }
+    .{ notices, focus: .Some(.{ spot, moved: .IfLost }) }
+}

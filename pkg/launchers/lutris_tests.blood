@@ -1,0 +1,212 @@
+/// Catalogue Lutris sur `tests/fixtures/lutris/`, et temps de GOG Galaxy.
+namespace tdj.launchers
+
+priv fn run_sql(path: str, script: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec(script)?
+}
+
+priv fn lutris_in(dir: str) -> LutrisInstall needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed, std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    let database = tdj.join_path(dir, "pga.db")
+    run_sql(database, fixture("lutris/pga.sql")?)?
+    LutrisInstall { database, game_configs: [tdj.join_path(dir, "absent"), fixture_path("lutris/games")] }
+}
+
+/// Une installation dont la base n'en est pas une.
+priv fn damaged_lutris(dir: str) -> LutrisInstall needs { std.sys.Fs } fails { std.sys.IoError } {
+    let database = tdj.join_path(dir, "abimee/pga.db")
+    write_file(database, "pas une base SQLite")?
+    LutrisInstall { database, game_configs: [] }
+}
+
+test "installed games with their configured executable" {
+    provide { TestMachine } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let forge = "/home/joueur/Games/forge-lointaine"
+        let duo = "/home/joueur/Games/duo"
+        assert Lutris { installs: [lutris_in(dir.path())?] }.installed_games()? == [
+            installed(.Lutris, "forge-lointaine", "Forge Lointaine", [forge.clone()], [tdj.join_path(forge, "forge.x86_64")]),
+            // Un jeu Wine : son exécutable, pas son préfixe.
+            installed(.Lutris, "brumes-de-givre", "Brumes de Givre", [], [
+                tdj.join_path("/home/joueur/Games/brumes-de-givre", "drive_c/Program Files/Brumes/brumes.exe"),
+            ]),
+            installed(.Lutris, "carte-mystere", "Carte Mystère", [], ["/opt/carte-mystere/carte"]),
+            // Le launcher et le jeu importé de lui déclarent le même exécutable : ni l'un ni
+            // l'autre ne le garde. Un dossier partagé n'est à aucun des deux jeux natifs.
+            installed(.Lutris, "duo-nord", "Duo Nord", [], [tdj.join_path(duo, "nord/nord.sh")]),
+            installed(.Lutris, "duo-sud", "Duo Sud", [], [tdj.join_path(duo, "sud/sud.sh")]),
+            // Ligne repliée et caractères échappés par PyYAML.
+            installed(.Lutris, "ville-engloutie", "La Ville Engloutie de l'Été", [], [tdj.join_path(
+                "/home/joueur/Games/portail-bleu",
+                "drive_c/Program Files (x86)/Portail Bleu/jeux/La Ville Engloutie de l'Été/bin/ville.exe",
+            )]),
+        ]
+    }
+}
+
+test "a launcher does not name the games under its folder" {
+    provide { TestMachine } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let games = Lutris { installs: [lutris_in(dir.path())?] }.installed_games()?
+        let folder = "/home/joueur/Games/portail-bleu/drive_c/Program Files (x86)/Portail Bleu/jeux"
+        let city = tdj.process(1, "$folder/La Ville Engloutie de l'Été/bin/ville.exe")
+        assert tdj.classify(.{ runs_under_wine: true, ..city }, games, tdj.Lists.embedded()) == .Game(tdj.Title {
+            name: "La Ville Engloutie de l'Été"
+            source: .Launcher(.Lutris)
+            external_id: "ville-engloutie"
+        })
+        let other = tdj.process(1, "$folder/Tour de Garde/TourDeGarde.exe")
+        assert !(tdj.classify(.{ runs_under_wine: true, ..other }, games, tdj.Lists.embedded()) is .Game(_))
+    }
+}
+
+test "lutris playtime in hours of installed games" {
+    provide { TestMachine } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        assert Lutris { installs: [lutris_in(dir.path())?] }.prior_playtime()? == [
+            tdj.PriorPlaytime { launcher: .Lutris, external_id: "forge-lointaine", total_ms: 45_000_000 },
+            tdj.PriorPlaytime { launcher: .Lutris, external_id: "brumes-de-givre", total_ms: 900_000 },
+            tdj.PriorPlaytime { launcher: .Lutris, external_id: "portail-bleu", total_ms: 3_600_000 },
+        ]
+    }
+}
+
+test "the first installation wins" {
+    provide { TestMachine } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let first = lutris_in(tdj.join_path(dir.path(), "premiere"))?
+        let flatpak = LutrisInstall { game_configs: [], ..lutris_in(tdj.join_path(dir.path(), "seconde"))? }
+        let games = Lutris { installs: [first, flatpak] }.installed_games()?
+        assert games.len() == 6
+        assert games[0].executables == [tdj.join_path("/home/joueur/Games/forge-lointaine", "forge.x86_64")]
+    }
+}
+
+/// Une installation illisible à côté d'une autre : les jeux de l'autre se reconnaissent, mais
+/// le temps attend que les deux se lisent.
+test "an unreadable installation holds the playtime, not the games" {
+    provide { TestMachine } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let readable = lutris_in(dir.path())?
+        let damaged = damaged_lutris(dir.path())?
+        for lutris in [
+            Lutris { installs: [readable.clone(), damaged.clone()] },
+            Lutris { installs: [damaged.clone(), readable.clone()] },
+        ] {
+            assert lutris.installed_games()?.len() == 6
+            assert is_format_error(try lutris.prior_playtime())
+        }
+
+        // Les seuls jeux lisibles n'ont ni exécutable ni dossier à déclarer : Lutris n'en est
+        // pas absent pour autant.
+        let wine_only = LutrisInstall { game_configs: [], ..lutris_in(tdj.join_path(dir.path(), "wine"))? }
+        run_sql(wine_only.database, "DELETE FROM games WHERE runner != 'wine'")?
+        assert is_format_error(try Lutris { installs: [wine_only, damaged.clone()] }.installed_games())
+
+        std.sys.Fs.remove(damaged.database)?
+        assert Lutris { installs: [readable, damaged] }.prior_playtime()?.len() == 3
+    }
+}
+
+test "without its database lutris is not installed" {
+    provide { TestMachine } {
+        let lutris = Lutris { installs: [LutrisInstall { database: fixture_path("absent/pga.db"), game_configs: [] }] }
+        assert is_not_installed(try lutris.installed_games())
+    }
+}
+
+test "a damaged database is a format error" {
+    provide { TestMachine } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        assert is_format_error(try Lutris { installs: [damaged_lutris(dir.path())?] }.installed_games())
+    }
+}
+
+/// Lutris tourne et a des écritures dans son WAL : elles se lisent, et pas un octet ne
+/// change, pas même dans son `-shm`.
+test "a database in use is read with its last writes and left as it was" {
+    provide { TestMachine } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let install = lutris_in(dir.path())?
+        let db = bsqlite.Database.open_rw(install.database)?
+        defer bsqlite.Database.close(move db)
+        let _ = db.exec("PRAGMA journal_mode = WAL")?
+        let _ = db.exec("UPDATE games SET playtime = 2 WHERE slug = 'forge-lointaine'")?
+        let before = folder_content(dir.path())?
+        assert before.any({ file => file.0 == "pga.db-wal" })
+
+        let times = Lutris { installs: [install] }.prior_playtime()?
+
+        assert times[0].total_ms == 7_200_000
+        assert folder_content(dir.path())? == before
+        // Aucun verrou n'est resté : l'écriture suivante passe.
+        let _ = db.exec("UPDATE games SET playtime = 3 WHERE slug = 'forge-lointaine'")?
+    }
+}
+
+/// Le nom et l'empreinte de chaque fichier de `dir`.
+priv fn folder_content(dir: str) -> Vec<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let files: Vec<(str, str)> = []
+    for entry in std.sys.Fs.list(dir)? {
+        let bytes = std.sys.Fs.read(tdj.join_path(dir, entry.name))?
+        files.push((entry.name.clone(), std.enc.hex_str(std.crypto.sha256(bytes))))
+    }
+    files
+}
+
+test "the cover is the one lutris downloaded beside its database" {
+    provide { TestMachine } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let coverart = tdj.join_path(dir.path(), "coverart")
+        write_file(tdj.join_path(coverart, "astrolabe.jpg"), "image")?
+        write_file(tdj.join_path(coverart, "brume.png"), "image")?
+        write_file(tdj.join_path(dir.path(), "pga.jpg"), "image")?
+        let lutris = Lutris { installs: [
+            LutrisInstall { database: tdj.join_path(dir.path(), "absent/pga.db"), game_configs: [] },
+            LutrisInstall { database: tdj.join_path(dir.path(), "pga.db"), game_configs: [] },
+        ] }
+        assert lutris.cover("astrolabe") == .Some(tdj.join_path(coverart, "astrolabe.jpg"))
+        assert lutris.cover("brume") == .Some(tdj.join_path(coverart, "brume.png"))
+        assert lutris.cover("sans-jaquette") == .None
+        // Un identifiant qui sortirait du dossier n'est pas suivi.
+        assert lutris.cover("../pga") == .None
+    }
+}
+
+test "galaxy time of gog games only, all accounts together" {
+    provide { TestMachine } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let database = tdj.join_path(dir.path(), "galaxy-2.0.db")
+        run_sql(database, fixture("gog/galaxy.sql")?)?
+        assert galaxy_playtime(database)? == [
+            tdj.PriorPlaytime { launcher: .Gog, external_id: "1207664663", total_ms: 130 * 60_000 },
+        ]
+    }
+}
+
+test "without galaxy gog has no time" {
+    provide { TestMachine } {
+        assert is_not_installed(try galaxy_playtime(fixture_path("gog/galaxy-2.0.db")))
+    }
+}
+
+test "an unreadable galaxy base is an error, not an empty list" {
+    provide { TestMachine } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let database = tdj.join_path(dir.path(), "galaxy-2.0.db")
+        write_file(database, "pas une base")?
+        assert is_format_error(try galaxy_playtime(database))
+    }
+}

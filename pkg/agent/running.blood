@@ -1,0 +1,311 @@
+/// Le suivi en marche, sur son fil : un sondage, la publication de l'état, puis l'attente,
+/// jusqu'au sondage suivant, de ce que disent les interfaces, l'icône et les travaux faits à part.
+///
+/// Lui seul tient la base et l'état. Une lecture demandée par l'interface se fait donc entre deux
+/// sondages (sur cinq ans de sessions, 13 ms pour l'écran le plus long et 70 ms pour l'export) ;
+/// sa mise en forme et son envoi sont au fil d'écriture de l'interface (`clients.blood`).
+namespace tdj.agent
+
+/// La version que l'agent a lancé d'installer de lui-même : une installation ratée relance
+/// l'ancienne version, qui recommencerait sans fin.
+priv const INSTALL_TRIED: str = "update_install_tried"
+
+@derive(Copy, Eq, Show)
+enum Flow { Continue, Stop }
+
+linear struct Running {
+    agent: Agent
+    covers: Covers
+    updates: Updates
+    installer: tdj.update.Installer
+    friends: Friends = .{}
+    mailbox: std.sync.Channel<Message>
+    clients: Clients
+    errands: ErrandSink
+    popovers: PopoverLauncher
+    /// « Accès à Internet », relu à chaque sondage et à chaque réglage.
+    online: bool = false
+    /// Le prochain sondage, à l'horloge monotone.
+    due: i64 = 0
+}
+
+/// Ce que le suivi demande, base comprise.
+bundle Loops = {
+    Machine, Launch, Gate, Extras, sql.Db, sql.sqlite.Sqlite, tdj.launchers.Catalogs, tdj.update.Updater, std.sys.Random,
+}
+
+/// La place d'instance unique, et les files du suivi.
+linear struct Seat {
+    endpoint: tdj.platform.Endpoint
+    server: tdj.platform.Server
+    mailbox: std.sync.Channel<Message>
+    errands: ErrandSink
+}
+
+fn Seat.release(move s: Seat) needs { tdj.platform.Link } {
+    let Seat { endpoint: _, server, mailbox, errands } = move s
+    server.close()
+    mailbox.release()
+    errands.release()
+}
+
+/// L'état est prêt, les interfaces peuvent se connecter. En cas d'échec, tout est rendu.
+fn Running.start(move agent: Agent, covers_dir: str, exe: Option<str>, move seat: Seat) -> Running needs { Loops } fails { std.sys.IoError } {
+    let Seat { endpoint, server, mailbox, errands } = move seat
+    let clients = Clients.start(endpoint, server, mailbox.sink()) catch { e => {
+        mailbox.release()
+        errands.release()
+        fail e
+    } }
+    let covers = Covers.open(covers_dir)
+    errands.send(.CatchUp(covers.old()))
+    .{
+        agent, covers, clients, errands
+        updates: Updates.open(tdj.VERSION)
+        installer: tdj.update.Installer.new(tdj.update.Updater.waiting())
+        popovers: .{ exe: exe.clone(), outbox: mailbox.sink() }
+        mailbox
+    }
+}
+
+/// Un sondage, et ce qui attendait son heure.
+fn Running.tick(mut r: Running) -> Flow needs { Loops } {
+    let tick = r.agent.tick()
+    if Extras.follows_friends() { r.ask_friends() }
+    r.reread_online()
+    let now = tdj.now()
+    if r.updates.poll(now, r.online) is .Some(question) { r.errands.send(.Release(question)) }
+    if Extras.due(r.online) is .Some(work) { r.ask_extra(work) }
+    // Pas de téléchargement lancé pendant une partie, à qui il prendrait du réseau et du
+    // processeur.
+    let available: Option<str> = if r.agent.in_session() { .None } else { r.updates.available() }
+    if r.installer.wants(available, r.online, tdj.mono_ms()) { r.errands.send(.Download) }
+    if tick.wrote { r.covers.look_again() }
+    let named = r.take(r.covers.poll(now, r.online))
+    r.publish(tick.wrote || named)
+    r.due = tdj.mono_ms() + tick.next_ms
+    if Extras.restart(!r.agent.in_session()) { .Stop } else { r.install_unused() }
+}
+
+priv fn Running.reread_online(mut r: Running) needs { Gate, sql.Db, Journal } {
+    // Illisible, le réglage vaut coupé : pas de requête sur un doute.
+    r.online = or_report("lecture de l'accès à Internet", try tdj.store.internet_access()) ?? false
+    Gate.open(r.online)
+}
+
+/// Lance la demande d'un sondage des jaquettes ; vrai si un nom ou une jaquette vient
+/// d'arriver.
+priv fn Running.take(mut r: Running, step: CoverStep) -> bool needs { sql.Db, tdj.launchers.Catalogs, Journal } {
+    if step.ask is .Some(question) { r.errands.send(.Cover { question: question.clone(), cached: cached_path(question.request) }) }
+    if step.changed { r.agent.reread_names() }
+    step.changed
+}
+
+priv fn Running.ask_friends(mut r: Running) needs { sql.Db, std.sys.Clock, std.sys.Env, Journal } {
+    let .Some(exe) = r.popovers.exe.clone() else { return }
+    if r.friends.wants(r.agent) { r.errands.send(.Friends(reading_command(exe))) }
+}
+
+priv fn Running.ask_extra(mut r: Running, work: ExtraWork) needs { sql.sqlite.Sqlite, std.sys.Clock, std.sys.Random, Journal } {
+    let database: Option<Vec<u8>> = match work {
+        .Plain => .None
+        .WithDatabase => or_report("copie de la base", try tdj.store.anonymous_copy())
+    }
+    r.errands.send(.Extra(database))
+}
+
+/// Donne l'état en direct aux interfaces ; `wrote` : les écrans relisent la base.
+priv fn Running.publish(mut r: Running, wrote: bool) needs { std.sys.Clock, tdj.Autostart } { r.clients.publish(r.live(), wrote) }
+
+/// Accès coupé, aucune mise à jour n'est signalée, même trouvée avant (FR-036).
+fn Running.live(r: Running) -> tdj.Live needs { std.sys.Clock, tdj.Autostart } {
+    .{
+        update_available: if r.online { r.updates.available() } else { .None }
+        update_ready: r.installable() is .Some(_)
+        ..r.agent.live()
+    }
+}
+
+/// La version annoncée, si elle est téléchargée et que rien n'empêche de l'installer : ni accès
+/// coupé (FR-036), ni session de jeu, que l'arrêt de l'agent couperait. Une version retirée
+/// depuis son téléchargement n'est plus annoncée, donc ne s'installe pas.
+priv fn Running.installable(r: Running) -> Option<str> {
+    let version = r.updates.available()?
+    if r.online && !r.agent.in_session() && r.installer.ready(version) { .Some(version) } else { .None }
+}
+
+/// Personne ne se sert de l'app : la version téléchargée s'installe d'elle-même, une seule
+/// fois.
+priv fn Running.install_unused(mut r: Running) -> Flow needs { sql.Db, std.sys.Clock, tdj.update.Updater, Journal } {
+    let quiet = r.installer.quiet(!r.agent.in_session() && !r.clients.watched(), tdj.mono_ms())
+    let .Some(version) = r.installable() else { return .Continue }
+    if !quiet { return .Continue }
+    // Une base qui ne retient pas l'essai laisserait recommencer sans fin.
+    let .Some(tried) = or_report("mise à jour", try tdj.store.app_state(INSTALL_TRIED)) else { return .Continue }
+    if tried == .Some(version.clone()) { return .Continue }
+    if or_report("mise à jour", try tdj.store.set_app_state(INSTALL_TRIED, version)) is .None { return .Continue }
+    if apply_update(version, .Agent) { .Stop } else { .Continue }
+}
+
+/// Velopack attend l'arrêt de l'agent.
+priv fn apply_update(version: str, restart: tdj.update.Restart) -> bool needs { tdj.update.Updater, Journal } {
+    tdj.update.Updater.apply(version, restart) catch { e => {
+        Journal.report("installation de la mise à jour : $e")
+        return false
+    } }
+    true
+}
+
+/// Ce qui est arrivé dans la boîte.
+fn Running.handle(mut r: Running, move message: Message) -> Flow needs { Loops } {
+    match move message {
+        // Le tour en cours appelle `Clients.welcome`.
+        .Look => ()
+        .Greeted { client } => r.clients.greeted(client)
+        .Left { client } => r.clients.left(client)
+        .Said { client, message: said } => return r.serve(client, said)
+        .Cover { number, answer } => r.covers.arrived(number, answer)
+        .Tints(tints) => if keep_tints(tints) { r.publish(true) }
+        .Release(answer) => {
+            r.updates.arrived(answer)
+            // L'avis de mise à jour part sans attendre le sondage.
+            r.publish(false)
+        }
+        .Downloaded(answer) => {
+            if answer is .Err(e) { Journal.report("téléchargement de la mise à jour : $e") }
+            if r.installer.arrived(answer) { r.publish(false) }
+        }
+        .Friends(reading) => r.friends.arrived(reading, r.agent.steam_sessions())
+        .Popover(report) => r.popovers.report(report)
+        .Extra => ()
+        .OpenApp => tdj.platform.open_app() catch { e => Journal.report("ouverture de l'app : $e") }
+        .IconClicked { anchor } => r.popovers.click(.{ anchor, playing: r.live().current is .Some(_) })
+        .Stop => return .Stop
+        .Trouble(what) => Journal.report(what)
+    }
+    .Continue
+}
+
+/// À l'heure de `Covers.due` : la réponse arrivée et la demande suivante n'attendent pas le
+/// sondage.
+fn Running.chain_covers(mut r: Running) needs { Loops } {
+    if r.take(r.covers.woken(tdj.now(), r.online && !r.agent.in_session())) { r.publish(true) }
+}
+
+/// Une commande de l'interface (contracts/ipc.md).
+priv fn Running.serve(mut r: Running, client: u64, message: tdj.UiMessage) -> Flow needs { Loops } {
+    let .Some(request_id) = message.request_id() else { return .Continue }
+    let outcome: tdj.Outcome = match message {
+        // Déjà lu par `clients.blood`.
+        .Hello { .. } => return .Continue
+        .Read { query, .. } => {
+            r.clients.reply(client, answer_to(request_id, query))
+            return .Continue
+        }
+        .MarkNotGame { target, .. } => match target.target() {
+            .Some(target) => r.correct(.Dismiss(target))
+            .None => .Failed { code: .Invalid }
+        }
+        .MarkGame { program_id, game_id, .. } => r.correct(.MarkGame { program: program_id, game: game_id })
+        .RenameGame { game_id, name, .. } => r.correct(.Rename { game: game_id, name: name.clone() })
+        .MergeGames { source_id, target_id, .. } => r.correct(.Merge { source: source_id, target: target_id })
+        .SplitGame { game_id, .. } => r.correct(.Split(game_id))
+        .DeleteSession { session_id, .. } => r.correct(.DeleteSession(session_id))
+        .DeleteGame { game_id, .. } => r.correct(.DeleteGame(game_id))
+        .Undo { undo_token, .. } => r.correct(.Undo(undo_token.clone()))
+        .RestoreDismissed { program_id, .. } => r.correct(.Restore(program_id))
+        .WipeAll { .. } => r.wipe_all()
+        .SetSetting { key, value, .. } => set_setting(key, value)
+        .RefreshMetadata { .. } => .Failed { code: .Internal }
+        .InstallUpdate { .. } => r.install_now()
+        .Quit { .. } => .Done { undo: .None }
+    }
+    let done = outcome is .Done { .. }
+    r.clients.reply(client, .Result { result: tdj.CommandResult.of(request_id, outcome) })
+    if message is .SetSetting { .. } { r.settings_changed() }
+    if message is .Quit { .. } || (done && message is .InstallUpdate { .. }) { .Stop } else { .Continue }
+}
+
+priv fn answer_to(request_id: u64, query: tdj.Query) -> tdj.AgentMessage needs { sql.Db, std.sys.Clock, Journal } {
+    match or_report("lecture", try tdj.store.read(query)) {
+        .Some(answer) => .Answer { request_id, answer }
+        .None => .Result { result: tdj.CommandResult.of(request_id, .Failed { code: .Internal }) }
+    }
+}
+
+/// Le sondage, avancé, ouvre ou clôt les sessions et dit aux écrans de relire la base.
+priv fn Running.correct(mut r: Running, correction: Correction) -> tdj.Outcome needs { sql.Db, std.sys.Clock, Journal } {
+    let outcome = r.agent.correct(correction)
+    if outcome is .Done { .. } { r.due = tdj.mono_ms() }
+    outcome
+}
+
+/// « Tout effacer » : la base, puis les jaquettes qu'elle ne cite plus.
+priv fn Running.wipe_all(mut r: Running) -> tdj.Outcome needs { sql.Db, sql.sqlite.Sqlite, std.sys.Fs, std.sys.Clock, Journal } {
+    if or_report("tout effacer", try r.agent.wipe_all()) is .None { return .Failed { code: .Internal } }
+    r.covers.wiped()
+    r.due = tdj.mono_ms()
+    .Done { undo: .None }
+}
+
+/// « Installer la version X » : la fenêtre se ferme à la réponse, l'agent s'arrête, et Velopack
+/// rouvre la fenêtre.
+priv fn Running.install_now(r: Running) -> tdj.Outcome needs { tdj.update.Updater, Journal } {
+    let .Some(version) = r.installable() else { return .Failed { code: .Invalid } }
+    if apply_update(version, .Window) { .Done { undo: .None } } else { .Failed { code: .Internal } }
+}
+
+/// Non annulable (contracts/ipc.md) : la bascule se défait d'un autre clic.
+fn set_setting(key: str, value: str) -> tdj.Outcome needs { sql.Db, Journal } {
+    let .Some(setting) = tdj.Setting.parse(key, value) else { return .Failed { code: .Invalid } }
+    let written = match setting { .InternetAccess(on) => try tdj.store.set_internet_access(on) }
+    if or_report("réglage $key", written) is .Some(_) { .Done { undo: .None } } else { .Failed { code: .Internal } }
+}
+
+/// Un réglage vient d'être écrit : une requête en route voit l'accès coupé avant la suivante,
+/// l'interface relit la base et l'avis de mise à jour suit, sans attendre le sondage. L'accès
+/// rendu avance le sondage, qui demande les jaquettes et les noms en attente.
+priv fn Running.settings_changed(mut r: Running) needs { Gate, sql.Db, std.sys.Clock, tdj.Autostart, Journal } {
+    let was_online = r.online
+    r.reread_online()
+    if r.online && !was_online { r.due = tdj.mono_ms() }
+    r.publish(true)
+}
+
+/// Clôt les sessions sur leur vraie mesure, arrête les requêtes et laisse partir les réponses.
+fn Running.stop(mut r: Running) needs { Loops } {
+    r.agent.stop()
+    Gate.open(false)
+    Extras.stopped()
+    r.clients.flush()
+}
+
+/// Attend tous les fils : les interfaces doivent avoir fermé leur connexion. L'agent finit son
+/// processus avant ; seuls les tests vont au bout.
+fn Running.finish(move r: Running) needs { tdj.platform.Ipc } {
+    let Running { agent: _, covers: _, updates: _, installer: _, friends: _, mailbox, clients, errands, popovers, online: _, due: _ } = move r
+    clients.finish()
+    errands.release()
+    popovers.finish()
+    mailbox.release()
+}
+
+/// Jusqu'à ce que quelque chose l'arrête.
+fn Running.follow(mut r: Running, mut feed: TrayFeed) needs { Loops } {
+    if r.tick() is .Stop { return }
+    feed.show(r.live(), r.popovers.native())
+    while r.turn(mut feed) is .Continue {}
+}
+
+/// Attend un message ou l'heure du prochain travail, puis fait ce qui est arrivé et ce qui est dû.
+fn Running.turn(mut r: Running, mut feed: TrayFeed) -> Flow needs { Loops } {
+    let next = if r.covers.due() is .Some(at) { std.num.min(at, r.due) } else { r.due }
+    let wait = std.num.max(next - tdj.mono_ms(), 0).to_u64() * 1_000_000
+    if r.mailbox.recv_timeout(wait) is .Ok(message) && r.handle(move message) is .Stop { return .Stop }
+    while r.mailbox.try_recv() is .Ok(message) { if r.handle(move message) is .Stop { return .Stop } }
+    r.clients.welcome()
+    if tdj.mono_ms() >= r.due && r.tick() is .Stop { return .Stop }
+    if r.covers.due() is .Some(at) && tdj.mono_ms() >= at { r.chain_covers() }
+    feed.show(r.live(), r.popovers.native())
+    .Continue
+}

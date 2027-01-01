@@ -1,0 +1,86 @@
+/// Lecture du registre par `advapi32` : jamais d'écriture, clés ouvertes avec
+/// `KEY_READ`.
+namespace tdj.launchers
+
+const KEY_READ: u32 = 0x2_0019
+/// `REG_SZ` ou `REG_EXPAND_SZ`, sans développer les variables.
+const RRF_TEXT: u32 = 0x1000_0006
+const ERROR_SUCCESS: i32 = 0
+const ERROR_MORE_DATA: i32 = 234
+/// Un nom de clé a 255 unités au plus, sans son zéro final.
+const KEY_NAME_UNITS: u32 = 256
+
+pub shareable extern service RegistrySys {
+    @target(os: "windows")
+    priv fn open_key(root: u64, @ptr path: [u16], options: u32, access: u32, mut key: u64) -> i32 = "RegOpenKeyExW"
+    @target(os: "windows")
+    priv fn enum_key(
+        key: u64,
+        index: u32,
+        @ptr mut name: [u16],
+        mut name_len: u32,
+        reserved: u64,
+        class: u64,
+        class_len: u64,
+        last_write: u64,
+    ) -> i32 = "RegEnumKeyExW"
+    @target(os: "windows")
+    priv fn get_value(
+        root: u64,
+        @ptr path: [u16],
+        @ptr name: [u16],
+        flags: u32,
+        kind: u64,
+        @ptr mut data: [u16],
+        mut data_bytes: u32,
+    ) -> i32 = "RegGetValueW"
+    @target(os: "windows")
+    priv fn close_key(key: u64) -> i32 = "RegCloseKey"
+}
+
+/// Les poignées prédéfinies de `winreg.h`, dont Windows étend le signe à 64 bits.
+priv fn root_of(hive: Hive) -> u64 {
+    match hive {
+        .CurrentUser => 0xFFFF_FFFF_8000_0001
+        .LocalMachine => 0xFFFF_FFFF_8000_0002
+    }
+}
+
+fn windows_subkeys(hive: Hive, path: str) -> Vec<str> needs { RegistrySys } {
+    let key: u64 = 0
+    let wide = std.utf16.utf8_to_utf16(path)
+    wide.push(0)
+    if RegistrySys.open_key(root_of(hive), wide, 0, KEY_READ, mut key) != ERROR_SUCCESS { return [] }
+    let names: Vec<str> = []
+    let index: u32 = 0
+    loop {
+        let name: Vec<u16> = Vec.filled(KEY_NAME_UNITS.to_u64(), 0)
+        let len = KEY_NAME_UNITS
+        if RegistrySys.enum_key(key, index, mut name, mut len, 0, 0, 0, 0) != ERROR_SUCCESS { break }
+        names.push(std.utf16.utf16_to_utf8_lossy(name.view_of()[0..len.to_u64()]))
+        index += 1
+    }
+    let _ = RegistrySys.close_key(key)
+    names
+}
+
+fn windows_string(hive: Hive, path: str, name: str) -> Option<str> needs { RegistrySys } {
+    let wide_path = std.utf16.utf8_to_utf16(path)
+    wide_path.push(0)
+    let wide_name = std.utf16.utf8_to_utf16(name)
+    wide_name.push(0)
+    let units: u32 = 512
+    loop {
+        let data: Vec<u16> = Vec.filled(units.to_u64(), 0)
+        let bytes = units * 2
+        match RegistrySys.get_value(root_of(hive), wide_path, wide_name, RRF_TEXT, 0, mut data, mut bytes) {
+            ERROR_SUCCESS => {
+                let end = data.view_of().find_index({ unit => unit == 0 }) ?? data.len()
+                return .Some(std.utf16.utf16_to_utf8_lossy(data.view_of()[0..end]))
+            }
+            // La taille rendue suffit, sauf si la valeur a grandi depuis.
+            ERROR_MORE_DATA => { units = bytes / 2 + 1 }
+            _ => return .None
+        }
+    }
+}

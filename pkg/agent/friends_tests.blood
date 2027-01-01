@@ -1,0 +1,158 @@
+namespace tdj.agent
+
+const APP: u32 = 1_867_240
+
+fn asterie() -> tdj.GameId needs { sql.Db } fails { sql.Error } { game("Astérie", .Steam, "$APP")? }
+
+fn session_of(game: tdj.GameId) -> tdj.SessionId needs { sql.Db } fails { sql.Error, tdj.store.UnknownProgram } {
+    let program = tdj.store.find_or_create_program("steam:1867240", "a.exe", .Some(game))?
+    tdj.store.open_session(.{ program: program.id, started_at: at(0), utc_offset_min: 60, detection: .Launcher(.Steam), precision: .Full })?
+}
+
+fn playing(session: tdj.SessionId, started_at: i64, active_s: i64) -> Playing {
+    .{ apps: [APP], session, started_at: at(started_at), active_ms: active_s * 1000 }
+}
+
+fn together(app: u32) -> tdj.FriendsReading {
+    .{ app, placed: true, friends: [.{ external_id: "9", name: "Ada", tie: .Together }] }
+}
+
+/// Un relevé demandé `seconds` après le début, et sa réponse.
+fn Friends.read(mut f: Friends, seconds: i64, reading: Option<tdj.FriendsReading>, playing: Playing) needs { sql.Db, Journal } {
+    f.asked_at = .Some(seconds * 1000)
+    f.arrived(reading.clone(), [playing.clone()])
+}
+
+/// Le temps passé avec Ada, en secondes ; `None` si elle n'est pas dans la fiche du jeu.
+fn with_ada(game: tdj.GameId) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    let detail = tdj.store.game_detail(game)?
+    if detail is .Some(d) && !d.friends.is_empty() { .Some(d.friends[0].together_ms / 1000) } else { .None }
+}
+
+// Un ami n'a jamais plus de temps que la session : seul le temps actif compte.
+test "a reading counts the active time since the one before" {
+    provide { Fakes, tdj.store.Ready } {
+        let game = asterie()?
+        let session = session_of(game)?
+        let friends = Friends {}
+        let steps: [(i64, i64, Option<i64>); 6] = [
+            (0, 0, .None), (60, 60, .Some(60))
+            // Parti en laissant le jeu ouvert.
+            (120, 60, .Some(60)), (180, 60, .Some(60))
+            (240, 100, .Some(100)), (305, 165, .Some(165))
+        ]
+        for (seconds, active, ada) in steps {
+            friends.read(seconds, .Some(together(APP)), playing(session, 0, active))
+            assert with_ada(game)? == ada
+        }
+    }
+}
+
+test "a gap another session or another game counts nothing" {
+    provide { Fakes, tdj.store.Ready } {
+        let game = asterie()?
+        let first = session_of(game)?
+        let friends = Friends {}
+        friends.read(0, .Some(together(APP)), playing(first, 0, 0))
+        // L'ordinateur a dormi, ou Steam n'a plus répondu.
+        friends.read(3_600, .Some(together(APP)), playing(first, 0, 3_600))
+        assert with_ada(game)? is .None
+        // Le jeu relancé : la session d'avant ne donne pas son temps.
+        let second = session_of(game)?
+        friends.read(3_660, .Some(together(APP)), playing(second, 0, 3_660))
+        assert with_ada(game)? is .None
+        // Steam dit un autre jeu que celui de la session.
+        friends.read(3_720, .Some(together(42)), playing(second, 0, 3_720))
+        assert with_ada(game)? is .None
+    }
+}
+
+// Cinq minutes de cinématique, comptées d'un coup à la première action : Ada, arrivée au
+// dernier relevé, n'en reçoit que la dernière minute.
+test "a friend gets no time from before the last reading" {
+    provide { Fakes, tdj.store.Ready } {
+        let game = asterie()?
+        let session = session_of(game)?
+        let friends = Friends {}
+        for minute in 0..5i64 { friends.read(minute * 60, .Some(.{ friends: [], ..together(APP) }), playing(session, 0, 0)) }
+        friends.read(300, .Some(together(APP)), playing(session, 0, 300))
+        assert with_ada(game)? == .Some(60)
+    }
+}
+
+// « Tout effacer » pendant une partie : la base redonne le même numéro à la session suivante,
+// qui ne reçoit rien d'avant.
+test "a new session with the same number starts over" {
+    provide { Fakes, tdj.store.Ready } {
+        let game = asterie()?
+        let session = session_of(game)?
+        let friends = Friends {}
+        friends.read(0, .Some(together(APP)), playing(session, 0, 500))
+        friends.read(60, .Some(together(APP)), playing(session, 9, 30))
+        assert with_ada(game)? is .None
+        friends.read(120, .Some(together(APP)), playing(session, 9, 90))
+        assert with_ada(game)? == .Some(60)
+    }
+}
+
+test "a missed reading is caught up by the next" {
+    provide { Fakes, tdj.store.Ready } {
+        let game = asterie()?
+        let session = session_of(game)?
+        let friends = Friends {}
+        friends.read(0, .Some(together(APP)), playing(session, 0, 0))
+        friends.read(60, .None, playing(session, 0, 60))
+        friends.read(120, .Some(together(APP)), playing(session, 0, 120))
+        assert with_ada(game)? == .Some(120)
+    }
+}
+
+// Dix minutes sans rien toucher, le jeu devant : le suivi les compte d'abord, puis les retire.
+// Ada ne les a jamais eues.
+test "friends are read for a steam game known only by its path" {
+    provide { Fakes, tdj.store.Ready } {
+        Shop.install(lumen_on_steam())
+        let agent = Agent.start()?
+        let friends = Friends {}
+        start(1, "C:/Jeux/Hades/Hades.exe")
+        tdj.World.apply(.Front(.Process(1)))
+        agent.play(60)
+        // Hades ne vient pas de Steam.
+        assert !friends.wants(agent)
+
+        tdj.World.apply(.Stop(1))
+        start(2, "C:/Steam/steamapps/common/Lumen/Lumen.exe")
+        tdj.World.apply(.Front(.Process(2)))
+        agent.play(60)
+        assert friends.wants(agent)
+        assert !friends.wants(agent)
+        friends.arrived(.Some(together(4000)), agent.steam_sessions())
+        // Pas plus d'un relevé par minute.
+        assert !friends.wants(agent)
+        agent.play(60)
+        assert friends.wants(agent)
+        friends.arrived(.Some(together(4000)), agent.steam_sessions())
+        assert with_everyone()? == 60_000
+
+        for _ in 0..10 {
+            let waited: i64 = 0
+            while waited < 60_000 {
+                let next = agent.tick().next_ms
+                tdj.World.advance(next)
+                waited += next
+            }
+            if friends.wants(agent) { friends.arrived(.Some(together(4000)), agent.steam_sessions()) }
+        }
+        assert with_everyone()? == 60_000
+    }
+}
+
+fn with_everyone() -> i64 needs { sql.Db } fails { sql.Error } { sql"SELECT COALESCE(SUM(together_ms), 0) FROM session_friend".scalar()? }
+
+test "a program that does not answer a reading gives none" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv } {
+        let absent = reading_command("absent-tdj.exe")
+        assert read_apart(absent) is .None
+        assert absent.env is .Some(env) && !env.any({ entry => entry.lower().starts_with("steam") })
+    }
+}

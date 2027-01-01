@@ -1,0 +1,111 @@
+/// L'onglet Jeux (FR-011) : tous les jeux suivis, à trier et à chercher, et la fiche de chacun
+/// d'un clic.
+namespace tdj.ui.games
+
+pub struct Model {
+    reading: tdj.ui.logic.Reading = tdj.ui.logic.Reading.new()
+    library: tdj.ui.logic.Library = tdj.ui.logic.Library.new()
+    search: tdj.ui.kit.Search = .{}
+    /// La liste ne se lit que montrée : elle a tous les jeux.
+    is_shown: bool = false
+    /// La fiche d'où l'on revient, tant que la liste relue n'est pas arrivée.
+    back: Option<Back> = .None
+}
+
+/// `row` : la ligne du jeu avant qu'on l'ouvre. `left` : ce qui avait le focus dans la fiche ;
+/// `focus` : ce qui l'a pris au retour. `is_stale` : la liste montrée au retour attendait sa
+/// relecture.
+@derive(Copy)
+struct Back { game: tdj.GameId, row: Option<u64>, left: ui.Id, focus: Option<ui.Id>, is_stale: bool }
+
+pub enum Msg {
+    Search(tdj.ui.kit.SearchEvent)
+    Sort(tdj.ui.logic.LibraryOrder)
+    /// Le focus passe à cette ligne, que la liste montre.
+    GoTo(u64)
+}
+
+pub fn Model.new(cx: tdj.ui.Context) -> Model { .{} }
+
+pub fn update(mut m: Model, move msg: Msg, mut cx: tdj.ui.Context, mut k: tdj.ui.kit.Kit, mut cmds: ui.Cmds<tdj.ui.Msg>) {
+    match move msg {
+        .Search(event) => {
+            let before = m.search.typed()
+            m.search.on(move event, mut cmds)
+            if m.search.typed() != before {
+                m.library.search(m.search.typed())
+                k.scroll_to(list_area(), 0.0)
+            }
+        }
+        .Sort(order) => if order != m.library.order() {
+            m.library.sort(order)
+            k.scroll_to(list_area(), 0.0)
+        }
+        .GoTo(row) => if m.focus_row(row, mut k) is .Some(id) { cmds.focus(id) }
+    }
+}
+
+/// L'onglet s'ouvre en haut de la liste, sans recherche. Au retour de la fiche d'un de ses jeux,
+/// il rouvre sur sa ligne, tri et recherche compris.
+pub fn enter(mut m: Model, from: tdj.ui.logic.Screen, mut cx: tdj.ui.Context, mut k: tdj.ui.kit.Kit, mut cmds: ui.Cmds<tdj.ui.Msg>) -> Option<ui.Id> {
+    m.is_shown = true
+    refresh(mut m, mut cx, mut k)
+    if from is .Game { game, back: .Games } {
+        let row = m.library.row_of(game)
+        let focus = m.focus_back(game, row, mut k)
+        m.back = .Some(Back { game, row, left: k.focused(), focus, is_stale: m.reading.is_asking() })
+        return focus
+    }
+    k.scroll_to(list_area(), 0.0)
+    m.search.clear()
+    m.library.search("")
+    .None
+}
+
+pub fn leave(mut m: Model) {
+    m.is_shown = false
+    m.back = .None
+}
+
+pub fn refresh(mut m: Model, mut cx: tdj.ui.Context, mut k: tdj.ui.kit.Kit) {
+    if m.is_shown { cx.ask(m.reading.ask(.Library, cx.version())) }
+}
+
+pub fn answered(mut m: Model, move read: tdj.ui.logic.Reread, mut cx: tdj.ui.Context, mut k: tdj.ui.kit.Kit, mut cmds: ui.Cmds<tdj.ui.Msg>) {
+    if !m.reading.receive(read.ask, read.answer) { return }
+    if m.reading.answer() is .Some(.Library { games }) { m.library.receive(games.clone()) }
+    let .Some(back) = m.back else { return }
+    m.back = .None
+    // Le focus déjà parti ailleurs y reste.
+    let focused = k.focused()
+    if !focused.is_none() && focused != back.left && back.focus != .Some(focused) { return }
+    // Ce retour a pu déplacer la ligne du jeu ; une relecture plus tard ne ramène pas la liste.
+    // Supprimé ou fusionné depuis sa fiche, il laisse le focus à la ligne qui prend sa place.
+    if !back.is_stale && m.library.row_of(back.game) is .Some(_) { return }
+    cmds.focus(m.focus_back(back.game, back.row, mut k) ?? tdj.ui.tab_id(.Games))
+}
+
+/// Ctrl+F.
+pub fn focus_search(mut m: Model, mut cmds: ui.Cmds<tdj.ui.Msg>) {
+    if m.library.has_search(false) { m.search.focus(search_id(), mut cmds) }
+}
+
+/// Ce qui prend le focus au retour de la fiche de `game` : une ligne, sinon la recherche qui n'en
+/// laisse aucune.
+fn Model.focus_back(mut m: Model, game: tdj.GameId, was: Option<u64>, mut k: tdj.ui.kit.Kit) -> Option<ui.Id> {
+    if m.library.row_back_from(game, was) is .Some(row) { return m.focus_row(row, mut k) }
+    if m.library.has_search(false) { .Some(search_id().child("field")) } else { .None }
+}
+
+/// Montre une ligne, et rend l'élément qui prend le focus.
+fn Model.focus_row(m: Model, row: u64, mut k: tdj.ui.kit.Kit) -> Option<ui.Id> {
+    let game = m.library.row(row)?
+    k.reveal_row(list_area(), row, ROW_HEIGHT)
+    .Some(list_area().child(row_key(game.id)).child("page").child("open"))
+}
+
+fn row_key(game: tdj.GameId) -> str { "game-${game.id}" }
+
+fn search_id() -> ui.Id { tdj.ui.screen_id(["header", "page", "title", "tools", "search"]) }
+
+fn list_area() -> ui.Id { tdj.ui.kit.area_id(tdj.ui.screen_id([]), "list") }

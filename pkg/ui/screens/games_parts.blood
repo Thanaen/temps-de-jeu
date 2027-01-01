@@ -1,0 +1,138 @@
+/// Le dessin de l'onglet Jeux.
+namespace tdj.ui.games
+
+const COVER_WIDTH: f32 = 32.0
+/// La jaquette, 8 px au-dessus et en dessous, et le filet.
+const ROW_HEIGHT: f32 = 65.0
+/// Le fond du survol dépasse du texte, qui reste aligné sur la page.
+const ROW_BLEED: f32 = tdj.ui.theme.S3
+/// Les colonnes : un vide après le nom, la dernière session, puis au moins ceci pour le temps.
+const NAME_GAP: f32 = 32.0
+const LAST_WIDTH: f32 = 140.0
+const TIME_WIDTH: f32 = 96.0
+/// Le texte d'une ligne commence après la jaquette.
+const TEXT_INSET: f32 = COVER_WIDTH + tdj.ui.theme.S4
+
+pub fn draw(m: Model, cx: tdj.ui.Context, k: tdj.ui.kit.Kit, mut v: ui.View<tdj.ui.Msg>) {
+    let library = m.library
+    v.row("header", ui.Box { justify: .Center }) { mut v =>
+        let margin = tdj.ui.theme.SIZE_PAGE_MARGIN
+        let pad = ui.Insets { left: margin, top: tdj.ui.theme.S6, right: margin, bottom: 0.0 }
+        v.col("page", ui.Box { max_w: tdj.ui.theme.SIZE_CONTENT_MAX_WIDTH, pad, gap: tdj.ui.theme.S5 }) { mut v =>
+            title_row(mut v, m, k)
+            if m.reading.answer() is .None { return }
+            if library.count() == 0 {
+                tdj.ui.kit.notice(mut v, "empty", k.texts.games_empty(), k.colors.text_secondary)
+            } else {
+                v.col("table", ui.Box {}) { mut v =>
+                    headers(mut v, k)
+                    if library.len() == 0 { no_match(mut v, m, k) }
+                }
+            }
+        }
+    }
+    if library.len() == 0 { return }
+    let today = cx.today()
+    tdj.ui.kit.scroll_list(mut v, k, "list", k.texts.tab_games(), library.len(), ROW_HEIGHT, tdj.ui.theme.SIZE_PAGE_MARGIN) { mut v, i =>
+        if library.row(i) is .Some(game) { game_row(mut v, k, game, k.texts.library_row(game, today), i) }
+    }
+}
+
+/// Le titre et le compte à gauche, la recherche et le tri à droite.
+fn title_row(mut v: ui.View<tdj.ui.Msg>, m: Model, k: tdj.ui.kit.Kit) {
+    let t = k.texts
+    let library = m.library
+    v.row("title", ui.Box { min_h: tdj.ui.theme.SIZE_CONTROL_HEIGHT, gap: tdj.ui.theme.S4, align: .Center }) { mut v =>
+        v.row("words", ui.Box { gap: tdj.ui.theme.S3, align: .Baseline }) { mut v =>
+            tdj.ui.kit.page_title(mut v, k, "title", t.tab_games())
+            if library.count() > 0 { tdj.ui.kit.small(mut v, "count", t.library_count(library), k.colors.text_secondary) }
+        }
+        v.row("tools", ui.Box { w: .Hug, gap: tdj.ui.theme.S4, align: .Center }) { mut v =>
+            if library.has_search(k.focused() == search_id().child("field")) {
+                let width: ui.Sizing = .Fixed(tdj.ui.theme.SIZE_SEARCH_FIELD_WIDTH)
+                tdj.ui.kit.search_field(mut v, k, "search", m.search, t.games_search_label(), width, { move event => .Games(.Search(move event)) }) { mut v =>
+                    let .Some(first) = library.row(0) else { return }
+                    v.on_key(.Down, ui.Mods {}, .Games(.GoTo(0)))
+                    v.on_key(.Enter, ui.Mods {}, .Open(.Game { game: first.id, back: .Games }))
+                    if m.search.is_empty() { v.on_key(.Escape, ui.Mods {}, .Games(.GoTo(0))) }
+                }
+            }
+            if library.count() > 1 {
+                v.row("sort", ui.Box { w: .Hug, gap: tdj.ui.theme.S3, align: .Center }) { mut v =>
+                    tdj.ui.kit.small(mut v, "label", t.games_sort_label(), k.colors.text_secondary)
+                    let orders: [tdj.ui.kit.Segment<tdj.ui.Msg>; 2] = [
+                        .{ label: t.games_sort_time(), msg: .Games(.Sort(.Time)) }
+                        .{ label: t.games_sort_last(), msg: .Games(.Sort(.LastSession)) }
+                    ]
+                    let active: u64 = match library.order() { .Time => 0, .LastSession => 1 }
+                    tdj.ui.kit.segmented(mut v, k, "order", t.games_sort_label(), orders.to_vec(), active)
+                }
+            }
+        }
+    }
+}
+
+/// Aucun jeu ne correspond, et comment revenir à tous (DESIGN.md, règle 6).
+fn no_match(mut v: ui.View<tdj.ui.Msg>, m: Model, k: tdj.ui.kit.Kit) {
+    let pad = ui.Insets { left: TEXT_INSET, top: tdj.ui.theme.S4, right: 0.0, bottom: 0.0 }
+    v.col("no-match", ui.Box { pad, gap: tdj.ui.theme.S4 }) { mut v =>
+        tdj.ui.kit.notice(mut v, "words", k.texts.library_no_match(m.library), k.colors.text_secondary)
+        tdj.ui.kit.button(mut v, k, "show-all", .{ label: k.texts.games_show_all() }, .Games(.Search(.Clear { field: search_id().child("field") })))
+    }
+}
+
+/// Le nom, la dernière session et le temps, dans leurs colonnes.
+@inline
+fn columns(
+    mut v: ui.View<tdj.ui.Msg>, h: ui.Sizing, lead: |mut ui.View<tdj.ui.Msg>| -> (), last: |mut ui.View<tdj.ui.Msg>| -> (),
+    time: |mut ui.View<tdj.ui.Msg>| -> (),
+) {
+    v.row("columns", ui.Box { h, gap: tdj.ui.theme.S4, align: .Center }) { mut v =>
+        v.row("lead", ui.Box { gap: tdj.ui.theme.S4, align: .Center }) { mut v => lead(mut v) }
+        v.spacer("gap", .Fixed(NAME_GAP), .Fixed(0.0))
+        v.col("last", ui.Box { w: .Fixed(LAST_WIDTH) }) { mut v => last(mut v) }
+        v.row("time", ui.Box { w: .Hug, min_w: TIME_WIDTH, justify: .End }) { mut v => time(mut v) }
+    }
+}
+
+fn headers(mut v: ui.View<tdj.ui.Msg>, k: tdj.ui.kit.Kit) {
+    let t = k.texts
+    let font = tdj.ui.kit.font(tdj.ui.theme.TYPE_CAPTION)
+    let ink = k.colors.text_tertiary
+    columns(mut v, .Hug, { mut v =>
+        v.col("inset", ui.Box { pad: ui.Insets { left: TEXT_INSET, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            tdj.ui.kit.text(mut v, "game", t.games_column_game(), font, ink)
+        }
+    }, { mut v => tdj.ui.kit.text(mut v, "last", t.games_sort_last(), font, ink) }) { mut v =>
+        tdj.ui.kit.text(mut v, "time", t.games_sort_time(), font, ink)
+    }
+    v.spacer("space", .Fixed(0.0), .Fixed(tdj.ui.theme.S2))
+    tdj.ui.kit.hairline(mut v, "line", k.colors.border_subtle)
+}
+
+fn game_row(mut v: ui.View<tdj.ui.Msg>, k: tdj.ui.kit.Kit, game: tdj.LibraryGame, row: tdj.ui.logic.LibraryRow, i: u64) {
+    v.row(row_key(game.id), ui.Box { h: .Fixed(ROW_HEIGHT), justify: .Center }) { mut v =>
+        let pad = ui.Insets.xy(tdj.ui.theme.SIZE_PAGE_MARGIN - ROW_BLEED, 0.0)
+        v.col("page", ui.Box { h: .Fill, max_w: tdj.ui.theme.SIZE_CONTENT_MAX_WIDTH, pad }) { mut v =>
+            let open = v.style(ui.Style { radius: tdj.ui.theme.RADIUS_MD, hover_bg: .Some(k.colors.bg_hover), transition: .Snap })
+            v.col("open", ui.Box { h: .Fill, pad: ui.Insets.xy(ROW_BLEED, 0.0), style: open }) { mut v =>
+                v.on_click(.Open(.Game { game: game.id, back: .Games }))
+                v.describe_label(row.aria)
+                if i > 0 { v.on_key(.Up, ui.Mods {}, .Games(.GoTo(i - 1))) }
+                v.on_key(.Down, ui.Mods {}, .Games(.GoTo(i + 1)))
+                columns(mut v, .Fill, { mut v =>
+                    tdj.ui.kit.cover(mut v, k, "cover", game.id, game.name, COVER_WIDTH)
+                    v.col("label", ui.Box { gap: 2.0 }) { mut v =>
+                        tdj.ui.kit.name(mut v, "name", game.name, tdj.ui.kit.font(tdj.ui.theme.TYPE_LEAD, .Medium), k.colors.text_primary)
+                        if row.before is .Some(before) {
+                            tdj.ui.kit.text(mut v, "before", before, tdj.ui.kit.font(tdj.ui.theme.TYPE_CAPTION), k.colors.text_tertiary)
+                        }
+                    }
+                }, { mut v => tdj.ui.kit.small(mut v, "last", row.last, k.colors.text_secondary) }) { mut v =>
+                    tdj.ui.kit.duration(mut v, k, "time", game.active_ms, .Lead(.Regular))
+                }
+                tdj.ui.kit.hairline(mut v, "line", k.colors.border_subtle)
+            }
+        }
+    }
+}

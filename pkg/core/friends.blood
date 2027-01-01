@@ -1,0 +1,58 @@
+/// Les amis vus dans une partie (specs/002-amis-de-jeu).
+///
+/// Le launcher dit où joue chacun : un salon, un serveur, ou rien. Deux joueurs
+/// sont ensemble quand ils partagent l'un ou l'autre (`Tie`).
+namespace tdj
+
+/// Adresse et port d'un serveur de jeu.
+@derive(Copy, Eq, Show, std.Json)
+pub struct GameServer { pub ip: u32, pub port: u16 }
+
+/// Où un joueur se trouve dans son jeu, d'après son launcher.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Place { pub lobby: Option<u64> = .None, pub server: Option<GameServer> = .None }
+
+pub fn Place.is_known(p: Place) -> bool { p.lobby is .Some(_) || p.server is .Some(_) }
+
+/// Ce que le launcher permet de dire d'un ami lancé sur le même jeu.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Tie {
+    /// Même salon ou même serveur.
+    Together
+    /// Rien ne permet de trancher : ni salon ni serveur commun, et pas deux serveurs
+    /// connus à comparer.
+    Possible
+}
+
+/// `None` : ils sont sur deux serveurs différents, donc pas ensemble. Deux salons
+/// différents ne le disent pas : un jeu peut garder un salon par joueur ou par
+/// escouade dans une même partie (specs/002-amis-de-jeu/research.md, R2).
+pub fn Tie.between(mine: Place, theirs: Place) -> Option<Tie> {
+    if mine.lobby is .Some(_) && mine.lobby == theirs.lobby { return .Some(.Together) }
+    if mine.server is .Some(a) && theirs.server is .Some(b) {
+        return if a == b { .Some(.Together) } else { .None }
+    }
+    .Some(.Possible)
+}
+
+/// Un ami lancé sur le même jeu.
+@derive(Eq, Show, std.Json)
+pub struct Friend {
+    /// Son identifiant chez le launcher.
+    pub external_id: str
+    pub name: str
+    pub tie: Tie
+}
+
+/// Un relevé : le jeu en cours et les amis qui s'y trouvent. Les amis qui jouent à
+/// autre chose n'y sont pas.
+@derive(Eq, Show, std.Json)
+pub struct FriendsReading {
+    /// Identifiant Steam du jeu en cours.
+    pub app: u32
+    /// Le jeu dit où est le joueur : sans cela, personne ne peut être vu avec lui,
+    /// et l'absence d'ami ne veut rien dire.
+    pub placed: bool
+    pub friends: Vec<Friend>
+}

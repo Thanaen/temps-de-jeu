@@ -1,0 +1,88 @@
+/// Les réglages régionaux sous Linux : langue (variables de locale), premier jour de la
+/// semaine (locale glibc, FR-054), format de l'heure et mouvement réduit.
+namespace tdj.platform
+
+const LC_TIME_MASK: i32 = 0x4
+// Éléments de `<langinfo.h>` pour `LC_TIME` : `T_FMT`, `_NL_TIME_WEEK_1STDAY` et
+// `_NL_TIME_FIRST_WEEKDAY`.
+const T_FMT: i32 = 0x2002A
+const WEEK_FIRST_DATE: i32 = 0x20066
+const WEEK_FIRST_RANK: i32 = 0x20068
+
+const PORTAL: Remote = Remote { name: "org.freedesktop.portal.Desktop", path: "/org/freedesktop/portal/desktop", interface: "org.freedesktop.portal.Settings" }
+
+/// Ce que la locale des dates de la personne dit.
+@derive(Copy)
+struct TimeLocale { first_weekday: std.time.Weekday, hour_cycle: Option<tdj.HourCycle> }
+
+/// Ce que la personne a choisi dans les Paramètres de GNOME.
+@derive(Copy, Eq, Show)
+struct GnomeSettings { hour_cycle: Option<tdj.HourCycle> = .None, reduce_motion: Option<bool> = .None }
+
+fn linux_regional() -> tdj.RegionalSettings needs { Native } {
+    let locale = time_locale()
+    let gnome = if is_gnome() { gnome_settings() } else { GnomeSettings {} }
+    let settings = tdj.RegionalSettings {}
+    if locale_language() is .Some(language) { settings.language = language }
+    if locale is .Some(time) {
+        settings.first_weekday = time.first_weekday
+        if time.hour_cycle is .Some(cycle) { settings.hour_cycle = cycle }
+    }
+    if gnome.hour_cycle is .Some(cycle) { settings.hour_cycle = cycle }
+    settings.reduce_motion = gnome.reduce_motion ?? kde_reduce_motion()
+    settings
+}
+
+/// `None` si la locale manque, n'est pas installée, ou si c'est `C`. Celle du processus ne
+/// change pas.
+fn time_locale() -> Option<TimeLocale> needs { Native } {
+    if !(std.os.target() is .Linux) || !has_time_locale() { return .None }
+    let locale = Linux.new_locale(LC_TIME_MASK, std.ffi.cstr_static(""), 0)
+    if locale == 0 { return .None }
+    defer Linux.free_locale(locale)
+    // Le nombre n'occupe que la moitié basse de la place du pointeur.
+    let week = (Linux.locale_number(WEEK_FIRST_DATE, locale) & 0xFFFF_FFFF).to_u32()
+    let rank = locale_bytes(WEEK_FIRST_RANK, locale).get_cloned(0) ?? 0
+    .Some(.{ first_weekday: glibc_first_weekday(week, rank), hour_cycle: hour_cycle_of_format(std.text.from_utf8_lossy(locale_bytes(T_FMT, locale))) })
+}
+
+fn locale_bytes(item: i32, locale: u64) -> Vec<u8> needs { Native } {
+    if !(std.os.target() is .Linux) { return [] }
+    let .Some(text) = Linux.locale_text(item, locale) else { return [] }
+    std.bytes.of_str(text.to_str() ?? "")
+}
+
+/// `org.gnome.desktop.interface`, par le portail des réglages : `clock-format` (« Format de
+/// l'heure ») vaut `12h` ou `24h`.
+fn gnome_settings() -> GnomeSettings needs { Native } {
+    let bus = match move session_bus() { .Some(bus) => move bus, .None => return .{} }
+    let settings = GnomeSettings {
+        hour_cycle: match bus.gnome_setting("clock-format") {
+            .Some(.Text("12h")) => .Some(.H12)
+            .Some(.Text("24h")) => .Some(.H24)
+            _ => .None
+        }
+        reduce_motion: if bus.gnome_setting("enable-animations") is .Some(.Flag(animations)) { .Some(!animations) } else { .None }
+    }
+    bus.close()
+    settings
+}
+
+/// Une valeur dont le type voyage avec elle.
+@derive(Eq, Show)
+enum BusValue { Text(str), Flag(bool) }
+
+fn Bus.gnome_setting(mut b: Bus, key: str) -> Option<BusValue> needs { Ipc } {
+    let reply = b.call(PORTAL, "ReadOne", ["org.gnome.desktop.interface", key.clone()])?
+    match reply.signature()? {
+        "s" => .Some(.Text(reply.text()?))
+        "b" => .Some(.Flag(reply.flag()?))
+        _ => .None
+    }
+}
+
+fn kde_reduce_motion() -> bool needs { Native } {
+    let config = xdg_dir("XDG_CONFIG_HOME", ".config") ?? return false
+    let kdeglobals: Option<Option<str>> = try text_of(tdj.join_path(config, "kdeglobals"))
+    kde_animations_off((kdeglobals ?? .None) ?? "") ?? false
+}

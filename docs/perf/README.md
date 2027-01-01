@@ -6,6 +6,24 @@ Méthode : mesurer d'abord avec un banc reproductible versionné dans le dépôt
 
 Budget de référence : le suivi en arrière-plan, fenêtre fermée, consomme en moyenne moins de 1 % d'un cœur et moins de 50 Mo de mémoire résidente sur une heure de jeu (SC-006).
 
+**App mesurée.** Les chiffres antérieurs au 2026-12-31 viennent de la version Rust de l'app, remplacée ce jour-là par la version Blood. Les chemins, les fonctions et les bibliothèques que citent ces documents sont ceux du code Rust. Ils restent comme historique : avant de s'appuyer sur l'un d'eux, refaire la mesure.
+
+## Version Blood
+
+Seule mesure à ce jour : l'agent au repos sous Windows, sans jeu ouvert.
+
+| Mesure | Blood | Rust |
+| --- | --- | --- |
+| CPU, en % d'un cœur (minimum à maximum des 5 tours) | 0,088 (0,068 à 0,090) | 0,069 (0,056 à 0,082) |
+| Mémoire privée à la fin | 13,9 Mo | 4,1 Mo |
+| Mémoire résidente | 21,6 Mo | 19,0 Mo |
+
+Méthode : les deux apps compilées en version optimisée et lancées en même temps, « Accès à Internet » coupé, 60 s de mise en route puis 300 s de mesure, 5 tours. La machine compilait aussi pendant la mesure. Les étendues de CPU se recouvrent : l'écart n'est pas établi. Celui de mémoire privée est net.
+
+Le budget de SC-006 porte sur une heure de jeu : cette mesure ne le vérifie pas.
+
+## Version Rust
+
 | Secteur | Document | Résultat |
 | --- | --- | --- |
 | Boucle de suivi en arrière-plan (Linux) | [boucle-de-suivi.md](boucle-de-suivi.md) | CPU divisé par 6 (0,13 % → 0,021 % d'un cœur avec un jeu ouvert), lectures du système divisées par plus de 1 000 ; réveils ramenés de 132 à 12 par minute après une régression de `blocking` 1.7.0 (#54) |

@@ -1,0 +1,77 @@
+namespace tdj.platform
+
+fn emit_sleep(mut bus: Bus, sleeping: bool) -> bool needs { Ipc } {
+    let signal = BusMessage { kind: SIGNAL, body: u32_body(if sleeping { 1 } else { 0 }) }
+    signal.fields.insert(PATH, "/org/freedesktop/login1")
+    signal.fields.insert(INTERFACE, LOGIND.clone())
+    signal.fields.insert(MEMBER, PREPARE_FOR_SLEEP.clone())
+    signal.fields.insert(SIGNATURE, "b")
+    bus.send(move signal)
+}
+
+fn bus_at(address: str) -> Bus needs { Native } fails { NotFound } {
+    match move Bus.open(address) { .Some(bus) => move bus, .None => fail NotFound {} }
+}
+
+@target(os: "linux")
+test "sleep and wake from logind" {
+    provide { Native } {
+        let server = match move private_bus()? { .Some(server) => move server, .None => return }
+        defer server.stop()
+        let login1 = bus_at(server.address)?
+        defer login1.close()
+        assert login1.own_name("org.freedesktop.login1")
+        let other = bus_at(server.address)?
+        defer other.close()
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("DBUS_SYSTEM_BUS_ADDRESS", server.address.clone())])?) } {
+            let power = LinuxPower.new()
+            defer close_linux_power(Mutex.new(move power))
+            // Le premier sondage s'abonne.
+            assert power.drain() == []
+            assert power.bus is .Some(_)
+
+            // Le même signal venu d'un autre que logind ne compte pas.
+            assert emit_sleep(mut other, true)
+            assert emit_sleep(mut login1, true) && emit_sleep(mut login1, false)
+            let events: Vec<tdj.PowerEvent> = []
+            assert soon({ => events.append_move(power.drain()); events.len() >= 2 })
+            assert events == [.Suspending, .Resumed]
+            assert power.drain() == []
+        }
+    }
+}
+
+@target(os: "linux")
+test "without a system bus there is no power event" {
+    provide { Native } {
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/absent")])?) } {
+            let power = LinuxPower.new()
+            defer close_linux_power(Mutex.new(move power))
+            assert power.drain() == []
+        }
+    }
+}
+
+test "bus addresses" {
+    assert bus_paths("unix:path=/run/user/1000/bus") == ["/run/user/1000/bus"]
+    assert bus_paths("unix:abstract=/tmp/dbus-1;unix:guid=3,path=/tmp/a%20b,x=y;tcp:host=localhost") == ["/tmp/a b"]
+    assert bus_paths("") == []
+}
+
+test "a bus message is read as it was written" {
+    let sent = BusMessage { kind: SIGNAL, serial: 7, reply_to: 3, body: [1, 2, 3] }
+    sent.fields.insert(PATH, "/un/chemin")
+    sent.fields.insert(MEMBER, "Élan")
+    sent.fields.insert(SIGNATURE, "yyy")
+    let bytes = sent.encode().into_vec()
+    assert bus_length(bytes) == .Some(bytes.len())
+    let read = BusMessage.decode(bytes)
+    assert read is .Some(_)
+    if read is .Some(message) {
+        assert (message.kind, message.serial, message.reply_to) == (SIGNAL, 7, 3)
+        assert [message.field(PATH), message.field(MEMBER), message.field(SIGNATURE), message.field(INTERFACE)] == ["/un/chemin", "Élan", "yyy", ""]
+        assert message.body == [1, 2, 3]
+    }
+    // Un message coupé ne fait rien lire au-delà.
+    for length in 16..bytes.len() - 8 { assert BusMessage.decode(bytes[..length]) is .None }
+}

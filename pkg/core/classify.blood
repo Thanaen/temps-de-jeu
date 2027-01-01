@@ -1,0 +1,225 @@
+/// Classement d'un programme (research.md R8) : jeu, non reconnu, écarté ou ignoré.
+///
+/// Une fonction pure : l'agent lui donne ce qu'il sait du processus, la correction de
+/// l'utilisateur s'il y en a une, et les jeux installés que les launchers déclarent. Les
+/// règles s'appliquent dans l'ordre de R8 et la première qui conclut l'emporte.
+namespace tdj
+
+/// Plein écran au premier plan au-delà duquel un programme inconnu devient « non
+/// reconnu » (R8, règle 6).
+pub const FULLSCREEN_HINT_MS: i64 = 2 * 60_000
+
+/// Correction de l'utilisateur pour ce programme (`program.decided_by_user`).
+@derive(Copy, Eq, Show)
+pub enum Correction {
+    /// « C'est un jeu » : le programme est déjà rattaché à son jeu.
+    Game
+    /// « Pas un jeu » : on ne le suit plus, on garde son nom (FR-042).
+    NotGame
+}
+
+/// Indice qui rend un programme inconnu « non reconnu » (R8, règle 6).
+@derive(Copy, Eq, Show)
+pub enum Hint { Unity, Unreal, Godot, SteamApi, Wine, Fullscreen }
+
+@derive(Eq, Show)
+pub enum Verdict {
+    /// Règle 1 : l'utilisateur a tranché.
+    User(Correction)
+    /// Règles 2 à 4. La règle de détection se lit sur `Title.detection`.
+    Game(Title)
+    /// Règle 6 : suivi à part, hors des stats, jusqu'à ce que l'utilisateur tranche
+    /// (FR-008).
+    Unrecognized(Hint)
+    /// Règle 5 : jamais un jeu, même en plein écran (FR-004).
+    Excluded
+    /// Règle 7 : aucun indice pour l'instant. Seul ce cas peut changer avec le temps
+    /// passé en plein écran.
+    Unknown
+}
+
+/// Un titre d'une liste embarquée et les exécutables qui le désignent.
+pub struct ListedGame { pub id: str, pub name: str, pub executables: Vec<str> }
+
+/// Ce que les listes embarquées disent d'un exécutable.
+priv enum Listed {
+    /// Catalogue de jeux connus (règle 3) ou émulateur (règle 4).
+    Game(Title)
+    /// Exclusion (règle 5).
+    Excluded
+    /// Machine virtuelle (Java) : exclue, sauf quand la règle 2 la rattache à un jeu
+    /// installé.
+    Runtime
+}
+
+/// Les listes embarquées (`CATALOG`, `EMULATORS`, `EXCLUDED`, `RUNTIMES`) réunies par
+/// exécutable : nom de fichier en minuscules, ou paquet `.app` sous macOS. À construire
+/// une fois et à garder.
+pub struct Lists { priv entries: Map<str, Listed> }
+
+pub fn Lists.embedded() -> Lists {
+    let entries: Map<str, Listed> = Map.with_capacity(512)
+    for exe in EXCLUDED { entries.insert(exe.lower(), .Excluded) }
+    for exe in RUNTIMES { entries.insert(exe.lower(), .Runtime) }
+    insert_titles(mut entries, CATALOG, .Catalog)
+    insert_titles(mut entries, EMULATORS, .Emulator)
+    Lists { entries }
+}
+
+priv fn insert_titles(mut entries: Map<str, Listed>, games: [ListedGame], source: SourceKind) {
+    for game in games {
+        for exe in game.executables {
+            entries.insert(
+                exe.lower(),
+                .Game(.{ name: game.name.clone(), source, external_id: game.id.clone() }),
+            )
+        }
+    }
+}
+
+fn Lists.get(lists: Lists, key: str) -> Option<view Listed> { lists.entries.get_view(key.lower()) }
+
+/// L'exécutable (nom de fichier ou paquet `.app`) est-il exclu, même sous le dossier
+/// d'un jeu ?
+pub fn Lists.is_excluded(lists: Lists, key: str) -> bool { lists.get(key) is .Some(.Excluded) }
+
+/// Le programme est-il exclu (règle 5) : par son nom, ou parce qu'il vit dans le dossier
+/// de Windows ?
+pub fn Lists.excludes(lists: Lists, exe: ExePath) -> bool {
+    lists.is_excluded(exe.key()) || in_windows_dir(exe)
+}
+
+/// Programme du système Windows (`C:\Windows\…`, écran de verrouillage compris), ou de
+/// son équivalent dans un préfixe Wine (`drive_c/windows`). Aucun jeu ne s'y installe.
+priv fn in_windows_dir(exe: ExePath) -> bool {
+    let parts = exe.parts()
+    if parts.len() >= 3 && parts[0].len() == 2 && parts[0].ends_with(":")
+        && parts[1].eq_ignore_ascii_case("windows") { return true }
+    has_adjacent(parts, "drive_c", "windows")
+}
+
+/// `parent` contient-il `child` quelque part dans le chemin, sans regarder la casse ?
+priv fn has_adjacent(parts: [view str], parent: str, child: str) -> bool {
+    for i in 1..parts.len() {
+        if parts[i - 1].eq_ignore_ascii_case(parent) && parts[i].eq_ignore_ascii_case(child) {
+            return true
+        }
+    }
+    false
+}
+
+/// Ce que l'agent sait d'un programme, en dehors de son processus.
+@derive(Copy)
+pub struct Clues {
+    pub correction: Option<Correction> = .None
+    /// Noms des fichiers et dossiers voisins de l'exécutable (et, pour un paquet macOS, de
+    /// `Contents/Frameworks`). Seul le système de fichiers autour de l'exécutable est
+    /// regardé, jamais le processus (principe IV).
+    pub siblings: [str] = []
+    /// Temps passé d'affilée en plein écran au premier plan.
+    pub fullscreen_ms: i64 = 0
+}
+
+/// Classe un programme selon les règles de R8, dans l'ordre.
+pub fn classify(process: ProcessInfo, installed: [InstalledGame], lists: Lists, clues: Clues = .{}) -> Verdict {
+    // 1. La correction de l'utilisateur l'emporte toujours (principe II).
+    if clues.correction is .Some(decided) { return .User(decided) }
+
+    let exe = ExePath.parse(process.exe_path)
+    if exe.is_empty() { return .Unknown }
+
+    // 5, vérifiée avant la règle 2 : un non-jeu installé par un launcher (OBS ou Blender
+    // sur Steam, Battle.net dans le préfixe Wine d'un jeu) ou un outil qui porte
+    // l'identifiant Steam d'un jeu (Proton) reste un non-jeu (FR-004). Les listes ne se
+    // recouvrent pas : cela ne retire rien aux règles 3 et 4.
+    if lists.excludes(exe) { return .Excluded }
+
+    // 2. Jeu installé par un launcher : exécutable déclaré, sinon le dossier
+    // d'installation le plus précis qui le contient, sinon identifiant Steam (Proton
+    // compris, FR-057).
+    if owner(installed, exe) is .Some(game) { return .Game(launcher_title(game)) }
+    if process.steam_app_id is .Some(id) {
+        let app_id = "$id"
+        for game in installed {
+            if game.launcher == .Steam && game.external_id == app_id {
+                return .Game(launcher_title(game))
+            }
+        }
+    }
+
+    // 3 et 4. Catalogue embarqué ; émulateur, compté sous son propre nom (FR-057).
+    match lists.get(exe.key()) {
+        .Some(.Game(title)) => return .Game(title.clone())
+        .Some(.Excluded | .Runtime) => return .Excluded
+        .None => ()
+    }
+
+    // 6. Indices de jeu : non reconnu (FR-008).
+    if game_hint(process, exe, clues) is .Some(hint) { return .Unrecognized(hint) }
+
+    // 7. Sinon, ignoré.
+    .Unknown
+}
+
+priv fn launcher_title(game: InstalledGame) -> Title {
+    Title {
+        name: game.name.clone()
+        source: .Launcher(game.launcher)
+        external_id: game.external_id.clone()
+    }
+}
+
+/// Le jeu installé auquel appartient l'exécutable : celui qui le déclare, sinon celui
+/// dont le dossier d'installation le contient au plus près (un préfixe Wine qui en
+/// contient un autre ne l'emporte pas sur lui). Entre deux launchers qui déclarent le
+/// même dossier, le premier de la liste l'emporte.
+priv fn owner(installed: [InstalledGame], exe: ExePath) -> Option<view InstalledGame> {
+    for game in installed {
+        for known in game.executables {
+            if exe.same_as(ExePath.parse(known)) { return .Some(game) }
+        }
+    }
+    let nearest: Option<u64> = .None
+    let depth: u64 = 0
+    for i in 0..installed.len() {
+        for known in installed[i].install_dirs {
+            let dir = ExePath.parse(known)
+            if dir.parts().len() > depth && exe.is_under(dir) {
+                nearest = .Some(i)
+                depth = dir.parts().len()
+            }
+        }
+    }
+    if nearest is .Some(i) { .Some(installed[i]) } else { .None }
+}
+
+priv fn game_hint(process: ProcessInfo, exe: ExePath, clues: Clues) -> Option<Hint> {
+    let stem = exe.stem()
+    let unity_data = "${stem}_data"
+    let unity = clues.siblings.any({ s =>
+        is_one_of(s, ["unityplayer.dll", "unityplayer.so", "unityplayer.dylib"])
+            || !stem.is_empty() && s.eq_fold(unity_data)
+    })
+    if unity { return .Some(.Unity) }
+
+    let parts = exe.parts()
+    if has_adjacent(parts, "Binaries", "Win64") || has_adjacent(parts, "Binaries", "Linux")
+        || has_adjacent(parts, "Binaries", "Mac") || ends_with_ignore_case(stem, "-shipping") {
+        return .Some(.Unreal)
+    }
+    if clues.siblings.any({ s => ends_with_ignore_case(s, ".pck") }) { return .Some(.Godot) }
+    let steam_api = clues.siblings.any({ s =>
+        is_one_of(s, ["steam_api64.dll", "steam_api.dll", "libsteam_api.so", "libsteam_api.dylib"])
+    })
+    if steam_api {
+        .Some(.SteamApi)
+    } else if process.runs_under_wine {
+        .Some(.Wine)
+    } else if clues.fullscreen_ms >= FULLSCREEN_HINT_MS {
+        .Some(.Fullscreen)
+    } else {
+        .None
+    }
+}
+
+priv fn is_one_of(name: str, known: [str]) -> bool { known.any({ k => k.eq_ignore_ascii_case(name) }) }

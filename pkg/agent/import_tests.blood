@@ -1,0 +1,79 @@
+namespace tdj.agent
+
+priv const MINUTE_MS: i64 = 60_000
+
+priv fn on_shelf(launcher: tdj.Launcher, id: str, name: str) needs { Shop } {
+    Shop.install(.{ launcher, external_id: id.clone(), name: name.clone(), install_dirs: [], executables: [] })
+}
+
+priv fn plays(launcher: tdj.Launcher, times: [(str, i64)]) needs { Shop } {
+    Shop.played(launcher, [tdj.PriorPlaytime { launcher, external_id: id.clone(), total_ms: minutes * MINUTE_MS } for (id, minutes) in times])
+}
+
+/// Steam et GOG connaissent des temps, Lutris aucun, Heroic est absent.
+priv fn stock(hades_minutes: i64) needs { Shop } {
+    Shop.uninstall_all()
+    on_shelf(.Steam, "1145360", "Hades")
+    on_shelf(.Steam, "504230", "Celeste")
+    // Wallpaper Engine n'est pas installé comme jeu : il reste dehors.
+    plays(.Steam, [("1145360", hades_minutes), ("431960", 900)])
+    on_shelf(.Lutris, "celeste", "Celeste")
+    on_shelf(.Gog, "1207664663", "Celeste")
+    plays(.Gog, [("1207664663", 30)])
+}
+
+@derive(Eq, Show, sql.Row)
+priv struct Imported { name: str, launcher: str, total_ms: i64 }
+
+priv fn imported() -> Vec<Imported> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT g.detected_name AS name, p.launcher AS launcher, p.total_ms AS total_ms
+        FROM prior_time p JOIN game g ON g.id = p.game_id ORDER BY 1, 2
+    """.query_as()?
+}
+
+priv const HADES: Imported = .{ name: "Hades", launcher: "steam", total_ms: 120 * MINUTE_MS }
+priv const CELESTE: Imported = .{ name: "Celeste", launcher: "gog", total_ms: 30 * MINUTE_MS }
+
+test "launcher time is imported once for installed games" {
+    provide { Fakes, tdj.store.Ready } {
+        stock(120)
+        import_prior_time_once()?
+        assert imported()? == [CELESTE, HADES]
+        // Steam a compté des heures depuis : rien n'est réimporté (FR-032).
+        stock(500)
+        import_prior_time_once()?
+        assert imported()? == [CELESTE, HADES]
+    }
+}
+
+test "a locked launcher is read again at the next start" {
+    provide { Fakes, tdj.store.Ready } {
+        stock(120)
+        Shop.unreadable(.Steam, true)
+        import_prior_time_once()?
+        assert imported()? == [CELESTE]
+        assert tdj.store.prior_time_to_read()? == .Some([.Steam])
+        // Steam est lisible au démarrage suivant : son temps arrive, celui de GOG n'est pas
+        // compté deux fois.
+        Shop.unreadable(.Steam, false)
+        import_prior_time_once()?
+        assert imported()? == [CELESTE, HADES]
+        stock(500)
+        import_prior_time_once()?
+        assert imported()? == [CELESTE, HADES]
+    }
+}
+
+test "a launcher still locked is not read after erasing everything" {
+    provide { Fakes, tdj.store.Ready } {
+        stock(120)
+        Shop.unreadable(.Steam, true)
+        import_prior_time_once()?
+        tdj.store.wipe_all(tdj.now())?
+        Shop.unreadable(.Steam, false)
+        import_prior_time_once()?
+        assert imported()?.is_empty()
+        assert tdj.store.prior_time_to_read()? is .None
+    }
+}

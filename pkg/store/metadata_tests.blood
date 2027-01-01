@@ -1,0 +1,166 @@
+namespace tdj.store
+
+priv const DAY: i64 = RETRY_AFTER_MS
+priv const SOURCES: [tdj.Launcher; 4] = [.Steam, .Gog, .Lutris, .Heroic]
+priv const RED: tdj.CoverTint = .{ hue: 29.0, chroma: 0.25 }
+
+priv fn shop_game(name: str, launcher: tdj.Launcher, external_id: str) -> tdj.GameId needs { sql.Db } fails { sql.Error } {
+    game_for_title(titled(name, .Launcher(launcher), external_id), .{ ms: 0 })?
+}
+
+/// Le jeu à demander à l'une des `SOURCES`, à `now_ms`.
+priv fn asked(now_ms: i64) -> Option<MetadataRequest> needs { sql.Db } fails { sql.Error } { next_metadata_request(SOURCES, .{ ms: now_ms })? }
+
+priv fn request(game: tdj.GameId, launcher: tdj.Launcher, external_id: str) -> Option<MetadataRequest> {
+    .Some(.{ game, launcher, external_id: external_id.clone() })
+}
+
+priv fn known_as(name: str, cover: Option<str>) -> MetadataOutcome {
+    .{ official_name: .Some(name.clone()), cover: if cover is .Some(file) { .Some(.{ file: file.clone(), tint: .None }) } else { .None } }
+}
+
+test "only games of a shop are asked oldest first" {
+    provide { Fresh, Ready } {
+        let _ = shop_game("Brume", .Epic, "brume")?
+        let _ = catalog_game("Lumen")?
+        let witcher = shop_game("The Witcher", .Gog, "1207658924")?
+        let hades = shop_game("Hades", .Steam, "1145360")?
+        assert asked(0)? == request(witcher, .Gog, "1207658924")
+        assert set_unknown(.{ game: witcher, launcher: .Gog, external_id: "1207658924" })?
+        assert asked(0)? == request(hades, .Steam, "1145360")
+        assert set_metadata(hades, known_as("Hades", .Some("1.jpg")), .{ ms: 0 })?
+        assert asked(10 * DAY)? == .None
+    }
+}
+
+test "a failure is retried after a day and never a success" {
+    provide { Fresh, Ready } {
+        let hades = shop_game("Hades", .Steam, "1145360")?
+        note_metadata_attempt(hades, .{ ms: 1_000 })?
+        assert asked(1_000 + DAY - 1)? == .None
+        assert asked(1_000 + DAY)? is .Some(_)
+        assert set_metadata(hades, known_as("Hades", .None), .{ ms: 1_000 + DAY })?
+        assert asked(100 * DAY)? == .None
+        assert count("game_metadata WHERE official_name = 'Hades' AND cover_file IS NULL AND status = 'fetched'")? == 1
+    }
+}
+
+test "merged and deleted games are not asked" {
+    provide { Fresh, Ready } {
+        let a = shop_game("Hades", .Steam, "1")?
+        let b = shop_game("Hades II", .Steam, "2")?
+        merge_into(a, b)?
+        erase_game(b)?
+        assert asked(0)? == .None
+    }
+}
+
+test "a game with two shops is asked to steam" {
+    provide { Fresh, Ready } {
+        let hades = shop_game("Hades", .Gog, "2")?
+        assert shop_game("Hades", .Steam, "1145360")? == hades
+        assert asked(0)? == request(hades, .Steam, "1145360")
+    }
+}
+
+test "a game gone before the answer is not recreated" {
+    provide { Fresh, Ready } {
+        let hades = shop_game("Hades", .Steam, "1")?
+        let _ = sql"DELETE FROM game".exec()?
+        assert !set_metadata(hades, known_as("Hades", .Some("1.jpg")), .{ ms: 0 })?
+        assert !set_unknown(.{ game: hades, launcher: .Steam, external_id: "1" })?
+        assert cover_files()?.is_empty()
+    }
+}
+
+test "the official name is shown and covers are listed" {
+    provide { Fresh, Ready } {
+        let hades = shop_game("hades.exe", .Steam, "1")?
+        assert set_metadata(hades, known_as("Hades", .Some("1.jpg")), .{ ms: 0 })?
+        assert shown_game(hades)? == .Some(.{ id: hades, name: "Hades" })
+        assert cover_files()? == ["1.jpg"]
+    }
+}
+
+test "a failure dated in the future is retried after the clock went back" {
+    provide { Fresh, Ready } {
+        note_metadata_attempt(shop_game("Hades", .Steam, "1")?, .{ ms: 400 * DAY })?
+        assert asked(10 * DAY)? is .Some(_)
+    }
+}
+
+test "a merged game shows the cover of the game that absorbed it" {
+    provide { Fresh, Ready } {
+        let hades = shop_game("Hades", .Steam, "1145360")?
+        let copy = catalog_game("hades.exe")?
+        let celeste = shop_game("Celeste", .Steam, "504230")?
+        assert set_metadata(hades, known_as("Hades", .Some("1-1000.jpg")), .{ ms: 1_000 })?
+        assert set_metadata(celeste, known_as("Celeste", .None), .{ ms: 1_000 })?
+        merge_into(copy, hades)?
+        // Neutre : pas de teinte ; colorée : sous le jeu et sa copie fusionnée.
+        for tint in [Option<tdj.CoverTint>.None, .Some(RED)] {
+            set_cover_tint("1-1000.jpg", tint)?
+            assert covers()? == [tdj.Cover { game, file: "1-1000.jpg", tint } for game in [hades, copy]]
+        }
+    }
+}
+
+test "only the given launchers are asked in their order" {
+    provide { Fresh, Ready } {
+        let _ = shop_game("Hades", .Steam, "1145360")?
+        let brume = shop_game("Brume", .Heroic, "Brume")?
+        assert next_metadata_request([.Lutris, .Heroic], .{ ms: 0 })? == request(brume, .Heroic, "Brume")
+        // Le même jeu connu de Lutris : Lutris, premier de la liste.
+        assert shop_game("Brume", .Lutris, "brume")? == brume
+        assert next_metadata_request([.Lutris, .Heroic], .{ ms: 0 })? == request(brume, .Lutris, "brume")
+        assert next_metadata_request([], .{ ms: 0 })? == .None
+    }
+}
+
+/// Une boutique qui ne connaît pas le jeu passe la main à la source suivante, aussitôt, et
+/// n'est plus jamais redemandée.
+test "a source that does not know the game hands over to the next" {
+    provide { Fresh, Ready } {
+        let brume = shop_game("Brume", .Gog, "1207")?
+        // Le même jeu, installé par Heroic : rattaché par son nom.
+        assert shop_game("Brume", .Heroic, "1207")? == brume
+        assert asked(0)? == request(brume, .Gog, "1207")
+        note_metadata_attempt(brume, .{ ms: 0 })?
+        assert set_unknown(.{ game: brume, launcher: .Gog, external_id: "1207" })?
+        assert asked(0)? == request(brume, .Heroic, "1207")
+        // Heroic n'a pas encore la jaquette : retentée le lendemain, à Heroic seulement.
+        note_metadata_attempt(brume, .{ ms: 0 })?
+        assert asked(DAY - 1)? == .None
+        assert asked(DAY)? == request(brume, .Heroic, "1207")
+        // Heroic ne le connaît pas non plus : le jeu n'est plus demandé...
+        note_metadata_attempt(brume, .{ ms: DAY })?
+        assert set_unknown(.{ game: brume, launcher: .Heroic, external_id: "1207" })?
+        assert asked(100 * DAY)? == .None
+        // ... sauf à une source qui s'y rattache ensuite.
+        assert shop_game("Brume", .Lutris, "brume")? == brume
+        assert asked(100 * DAY)? == request(brume, .Lutris, "brume")
+    }
+}
+
+/// Une jaquette arrive avec sa teinte ; celles d'une version d'avant attendent la leur, que
+/// l'agent range ensuite.
+test "a cover comes with its tint and older ones get theirs later" {
+    provide { Fresh, Ready } {
+        let hades = shop_game("Hades", .Steam, "1")?
+        let trap = shop_game("Trap", .Steam, "2")?
+        assert set_metadata(hades, .{ official_name: .None, cover: .Some(.{ file: "1.jpg", tint: .Some(RED) }) }, .{ ms: 0 })?
+        assert set_metadata(trap, known_as("Trap", .Some("2.jpg")), .{ ms: 0 })?
+        assert untinted_covers()?.is_empty()
+        let tinted = [tdj.Cover { game: hades, file: "1.jpg", tint: .Some(RED) }, tdj.Cover { game: trap, file: "2.jpg", tint: .None }]
+        assert covers()? == tinted
+
+        let _ = sql"UPDATE game_metadata SET cover_hue = NULL, cover_chroma = NULL".exec()?
+        assert untinted_covers()? == ["1.jpg", "2.jpg"]
+        set_cover_tint("1.jpg", .Some(RED))?
+        set_cover_tint("2.jpg", .None)?
+        // Une jaquette que la base ne cite plus n'est pas écrite.
+        set_cover_tint("0.jpg", .None)?
+        assert untinted_covers()?.is_empty()
+        assert covers()? == tinted
+    }
+}

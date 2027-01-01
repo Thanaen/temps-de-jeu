@@ -1,0 +1,124 @@
+/// La barre de défilement et le défilement qui suit le focus.
+namespace tdj.ui.kit.tests
+
+const ROW: f32 = 40.0
+
+fn draw_scroll(s: Scenario, mut v: ui.View<Act>) {
+    v.stack("root", ui.Box.fill()) { mut v =>
+        tdj.ui.kit.scroll_area(mut v, s.kit, "area", .Hairline) { mut v =>
+            for i in 0..100u64 {
+                v.row("row-$i", ui.Box { h: .Fixed(ROW), align: .Center }) { mut v =>
+                    tdj.ui.kit.button(mut v, s.kit, "go", tdj.ui.kit.Button { label: "Ligne $i" }, .Chose(i))
+                }
+            }
+        }
+        if s.chosen == 1 {
+            let veil = v.style(ui.Style { overlay: true, blocks_input: true })
+            v.col("veil", ui.Box { h: .Fill, style: veil }) { mut v => v.on_click(.Did("veil")) }
+        }
+    }
+}
+
+fn Bench.offset(b: Bench) -> f32 { b.scene.scroll_of(tdj.ui.kit.id_of(["root", "area", "view"])) }
+
+const ON_BAR: f32 = BENCH_WIDTH - 8.0
+
+test "a click on the track scrolls and a click in the content does not" {
+    let b = Bench.open(draw_scroll)
+    b.press(400.0, 300.0)
+    assert b.offset() == 0.0
+    b.press(ON_BAR, BENCH_HEIGHT - 20.0)
+    assert b.offset() > 1000.0
+}
+
+test "dragging the thumb scrolls" {
+    let b = Bench.open(draw_scroll)
+    b.input(.Move { x: ON_BAR, y: 10.0 })
+    b.input(.Down { x: ON_BAR, y: 10.0 })
+    b.input(.Move { x: ON_BAR, y: 110.0 })
+    b.input(.Up { x: ON_BAR, y: 110.0 })
+    // 100 px sur les 510 que le pouce de 90 px parcourt, pour 3400 px de défilement.
+    assert std.f32.abs(b.offset() - 667.0) < 2.0
+}
+
+test "a veil over the bar keeps the click" {
+    let b = Bench.open(draw_scroll)
+    b.s.chosen = 1
+    b.wait(0)
+    b.scene.invalidate()
+    b.wait(0)
+    b.press(ON_BAR, BENCH_HEIGHT - 20.0)
+    assert b.offset() == 0.0
+    assert b.s.did == ["veil"]
+}
+
+test "tab walks through every row, scrolling as it goes" {
+    let b = Bench.open(draw_scroll)
+    for i in 0..60u64 {
+        b.key(.Tab)
+        assert b.focused(["root", "area", "view", "row-$i", "go"])
+        let row = b.rect(["root", "area", "view", "row-$i", "go"])
+        assert row.y >= 0.0 && row.y + row.h <= BENCH_HEIGHT
+    }
+    b.key(.Tab, true)
+    assert b.focused(["root", "area", "view", "row-58", "go"])
+}
+
+test "the hairline shows only once the content has scrolled" {
+    let b = Bench.open(draw_scroll)
+    assert !b.shows(["root", "area", "edge"])
+    b.input(.Wheel { x: 400.0, y: 300.0, dy: 120.0 })
+    assert b.shows(["root", "area", "edge"])
+}
+
+fn draw_list(s: Scenario, mut v: ui.View<Act>) {
+    v.stack("root", ui.Box.fill()) { mut v =>
+        tdj.ui.kit.scroll_list(mut v, s.kit, "list", "Jeux", 1000, ROW) { mut v, i =>
+            v.row("row-$i", ui.Box { h: .Fixed(ROW) }) { mut v => tdj.ui.kit.small(mut v, "name", "Jeu $i", s.kit.colors.text_primary) }
+        }
+    }
+}
+
+test "a long list draws only its visible rows" {
+    let b = Bench.open(draw_list)
+    assert b.shows(["root", "list", "view", "row-0"]) && !b.shows(["root", "list", "view", "row-100"])
+    b.press(ON_BAR, BENCH_HEIGHT / 2.0)
+    assert !b.shows(["root", "list", "view", "row-0"])
+    assert b.shows(["root", "list", "view", "row-500"])
+}
+
+/// Trois boutons loin l'un de l'autre, sous une barre qui en a deux.
+fn draw_far(s: Scenario, mut v: ui.View<Act>) {
+    v.col("root", ui.Box.fill()) { mut v =>
+        for i in 0..2u64 { tdj.ui.kit.button(mut v, s.kit, "bar-$i", .{ label: "Aller" }, .Did("bar $i")) }
+        tdj.ui.kit.scroll_area(mut v, s.kit, "area", .Plain) { mut v =>
+            for i in 0..3u64 {
+                tdj.ui.kit.button(mut v, s.kit, "go-$i", .{ label: "Aller" }, .Did("$i"))
+                v.spacer("space-$i", .Fill, .Fixed(1000.0))
+            }
+        }
+    }
+}
+
+fn is_reached(b: Bench, i: u64) -> bool {
+    let button = b.rect(["root", "area", "view", "go-$i"])
+    b.focused(["root", "area", "view", "go-$i"]) && button.y >= 0.0 && button.y + button.h <= BENCH_HEIGHT
+}
+
+test "tab reaches a button far below the edge, both ways" {
+    let b = Bench.open(draw_far)
+    for i in 0..2u64 {
+        b.key(.Tab)
+        assert b.focused(["root", "bar-$i"])
+    }
+    for i in 0..3u64 {
+        b.key(.Tab)
+        assert is_reached(b, i)
+    }
+    b.key(.Tab)
+    assert b.focused(["root", "bar-0"])
+    for i in [2u64, 1, 0] {
+        b.key(.Tab, true)
+        assert is_reached(b, i)
+    }
+}

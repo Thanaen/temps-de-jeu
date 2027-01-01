@@ -2,7 +2,7 @@
 
 **Plan** : [plan.md](plan.md) · **Spec** : [spec.md](spec.md) (section « Entités clés »)
 
-Base SQLite locale (voir [research.md](research.md), R3). Instants en millisecondes UTC (`INTEGER`), durées en millisecondes. Les noms de tables et de colonnes sont en anglais, comme le code.
+Base SQLite locale (voir [research.md](research.md), R3), ouverte par l'agent seul : l'interface lui demande ce qu'elle affiche ([contracts/ipc.md](contracts/ipc.md), « Lectures »). La réécriture en Blood du 2026-12-31 n'a pas changé le schéma. Instants en millisecondes UTC (`INTEGER`), durées en millisecondes. Les noms de tables et de colonnes sont en anglais, comme le code.
 
 ## Vue d'ensemble
 
@@ -137,11 +137,11 @@ La teinte de la jaquette est la couleur la plus chromatique de l'image, pondér�
 
 ### setting
 
-Réglages de l'utilisateur (clé, valeur) : accès à Internet (`internet_access`, `0` pour coupé), langue forcée, démarrage automatique. **Conservés** par « Tout effacer » (FR-026).
+Réglages de l'utilisateur (clé, valeur) : accès à Internet (`internet_access`, `0` pour coupé). La langue suit le système et le démarrage automatique se lit dans le système : ni l'un ni l'autre n'est ici. **Conservés** par « Tout effacer » (FR-026).
 
 ### app_state
 
-État interne (clé, valeur) : version du schéma, `prior_time_imported_at` (l'import de FR-032 n'a lieu qu'une fois, et pas après « Tout effacer »), `prior_time_pending` (launchers illisibles à l'import, relus aux démarrages suivants, jamais présente avec la marque ; « Tout effacer » la change en marque), dernière vérification de mise à jour (`update_checked_at`), ETag (`update_etag`), dernière version publiée (`update_latest`), version que l'agent a tenté d'installer de lui-même (`update_install_tried`), entrée de menu de l'AppImage déjà ajoutée (`menu_entry_added_at`). **Conservé** par « Tout effacer ».
+État interne (clé, valeur) : `autostart_registered_at` (inscription au démarrage de la session déjà faite), `prior_time_imported_at` (l'import de FR-032 n'a lieu qu'une fois, et pas après « Tout effacer »), `prior_time_pending` (launchers illisibles à l'import, relus aux démarrages suivants, jamais présente avec la marque ; « Tout effacer » la change en marque), dernière vérification de mise à jour (`update_checked_at`), ETag (`update_etag`), dernière version publiée (`update_latest`), version que l'agent a tenté d'installer de lui-même (`update_install_tried`), entrée de menu de l'AppImage déjà ajoutée (`menu_entry_added_at`). **Conservé** par « Tout effacer ». La version du schéma est à part, dans `user_version`.
 
 ## Opérations et leurs effets
 

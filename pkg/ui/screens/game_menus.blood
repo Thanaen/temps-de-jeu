@@ -1,0 +1,52 @@
+/// Les menus de la fiche : celui du « … » de l'en-tête, la liste de « Séparer… », et celui
+/// d'une session.
+namespace tdj.ui.game
+
+const MENU: str = "menu"
+
+pub fn draw_above(m: Model, cx: tdj.ui.Context, k: tdj.ui.kit.Kit, mut v: ui.View<tdj.ui.Msg>) {
+    let (Some(detail), Some(name)) = (m.sheet.detail(), m.sheet.name()) else { return }
+    let t = cx.texts
+    match m.floating {
+        .Nothing | .Rename(_) => ()
+        .Merge(picker) => draw_merge(picker, name, k, mut v)
+        .GameMenu => tdj.ui.kit.menu(mut v, k, MENU, t.game_correct_aria(name), game_entries(detail, t), .Game(.CloseMenu))
+        .SplitMenu => {
+            let title = t.game_split_title(name)
+            let entries: Vec<tdj.ui.kit.MenuEntry<tdj.ui.Msg>> = [.Title(title.clone())]
+            for game in detail.absorbed { entries.push(.Item(.{ icon: .Split, label: game.name.clone(), msg: .Game(.Split(game.id)) })) }
+            tdj.ui.kit.menu(mut v, k, MENU, title, entries, .Game(.CloseMenu))
+        }
+        .SessionMenu(session) => {
+            let entries: Vec<tdj.ui.kit.MenuEntry<tdj.ui.Msg>> = [
+                .Item(.{ icon: .Trash, label: t.session_delete(), danger: true, msg: .Game(.DeleteSession(session)) }),
+            ]
+            tdj.ui.kit.menu(mut v, k, MENU, t.session_actions(), entries, .Game(.CloseMenu))
+        }
+    }
+}
+
+fn game_entries(detail: tdj.GameDetail, t: tdj.ui.logic.Texts) -> Vec<tdj.ui.kit.MenuEntry<tdj.ui.Msg>> {
+    let entries: Vec<tdj.ui.kit.MenuEntry<tdj.ui.Msg>> = []
+    for action in tdj.ui.logic.game_actions(detail) {
+        let (icon, msg): (tdj.ui.kit.Icon, Msg) = match action {
+            .Rename => (.Pencil, .StartRename)
+            .Merge => (.Merge, .OpenMerge)
+            .Split { game } => (.Split, .Split(game.id))
+            .SplitMany => (.Split, .OpenSplit)
+            .NotGame => (.Ban, .NotAGame)
+            .Delete => (.Trash, .Delete)
+        }
+        let is_delete = action is .Delete
+        if is_delete { entries.push(.Separator) }
+        entries.push(.Item(.{
+            icon
+            label: t.game_action(action)
+            tip: t.game_action_tip(action) ?? ""
+            name: if action is .Split { game } { game.name.clone() } else { "" }
+            danger: is_delete
+            msg: .Game(msg)
+        }))
+    }
+    entries
+}

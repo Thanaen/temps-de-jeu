@@ -1,0 +1,141 @@
+/// Le message qui flotte en bas à gauche du contenu (design-system.md, « Message »). Ses tours
+/// de parole sont dans `tdj.ui.logic.MessageArea` ; le délai s'arrête tant que le pointeur ou
+/// le focus est dessus, ou que la fenêtre est inactive.
+namespace tdj.ui.kit
+
+struct Messages {
+    area: tdj.ui.logic.MessageArea = tdj.ui.logic.MessageArea.new(tdj.ui.theme.FAST_MS, true)
+    around: Around = Around {}
+    /// Ce qui a été demandé depuis la dernière image : `Kit.on` n'a pas l'heure, qui arrive
+    /// avec `Kit.watch`.
+    asked: Vec<Asked> = []
+}
+
+enum Asked {
+    Notice(tdj.ui.logic.Notice)
+    Undo
+}
+
+/// Ce qui arrête le délai.
+@derive(Copy, Eq)
+struct Around { hovered: bool = false, focused: bool = false, active: bool = true }
+
+/// L'heure, et ce qui entoure le message.
+@derive(Copy)
+pub struct MessageTime { now_ms: i64, around: Around }
+
+const MESSAGE_MIN_HEIGHT: f32 = 50.0
+/// La montée de l'entrée, que le mouvement réduit retire.
+const MESSAGE_RISE: f32 = 8.0
+
+/// Affiche, retire ou remplace le message flottant. Sa suite (« Annuler », délai écoulé)
+/// revient à l'écran dans `.Kit(.Message(event))`.
+pub fn Kit.notice(mut k: Kit, move notice: tdj.ui.logic.Notice) { k.messages.asked.push(.Notice(move notice)) }
+
+/// « Annuler » du message de ce sujet.
+pub fn undo_button(subject: tdj.ui.logic.Subject) -> ui.Id { id_of(["root", "message", "page", "$subject", "undo"]) }
+
+/// Le message est parti avec « Annuler » qui avait le focus ; `before` : ce qui l'avait avant ce
+/// changement. À l'écran de le reprendre, sinon Tab repart du haut de la fenêtre.
+pub fn Kit.has_lost_undo(k: Kit, before: ui.Id) -> bool {
+    k.focused().is_none() && [tdj.ui.logic.Subject.Programs, .Game].any { subject => before == undo_button(subject) }
+}
+
+/// Ctrl+Z défait ce que propose le message, même depuis un champ : la saisie reste. À appeler
+/// juste après lui.
+pub fn undo_key<Msg: Carries>(mut v: ui.View<Msg>, k: Kit) {
+    if k.messages.area.message() is .Some(message) && message.undo is .Some(_) {
+        v.on_key(.Char { ch: 'z' }, ui.Mods { cmd: true }, Msg.kit(.MessageUndo))
+    }
+}
+
+fn Messages.watch<Msg>(m: Messages, scene: ui.Scene<Msg>, active: bool) -> Option<Event> {
+    let now_ms = (scene.now_ns / 1_000_000).to_i64()
+    let around = Around { hovered: message_hovered(scene), focused: message_focused(scene), active }
+    let due = if m.area.next_change() is .Some(at_ms) { at_ms <= now_ms } else { false }
+    if m.asked.is_empty() && around == m.around && !due { .None } else { .Some(.MessageTime(MessageTime { now_ms, around })) }
+}
+
+fn Kit.message_time<Msg: Carries>(mut k: Kit, time: MessageTime, mut cmds: ui.Cmds<Msg>) {
+    let now_ms = time.now_ms
+    k.messages.area.set_hovered(time.around.hovered, now_ms)
+    k.messages.area.set_focused(time.around.focused, now_ms)
+    k.messages.area.set_window_active(time.around.active, now_ms)
+    k.messages.around = time.around
+    let events = k.messages.area.tick(now_ms)
+    let asked = k.messages.asked
+    k.messages.asked = []
+    for ask in move asked {
+        events.append_move(match move ask {
+            .Notice(notice) => k.messages.area.notice(move notice, now_ms)
+            .Undo => k.messages.area.undo(now_ms)
+        })
+    }
+    for event in events { cmds.send(Msg.kit(.Message(event))) }
+    if k.messages.area.next_change() is .Some(at_ms) { cmds.after(std.time.millis(at_ms - now_ms), Msg.kit(.MessageDue)) }
+}
+
+fn message_hovered<Msg>(scene: ui.Scene<Msg>) -> bool {
+    if !(scene.eph.pointer is .Hovers) { return false }
+    topmost(scene, scene.eph.pointer_x, scene.eph.pointer_y) is .Some(node) && in_message(scene, node)
+}
+
+fn message_focused<Msg>(scene: ui.Scene<Msg>) -> bool {
+    scene.slab.v.decl.find(scene.focused()) is .Some(node) && in_message(scene, node.to_u64())
+}
+
+fn in_message<Msg>(scene: ui.Scene<Msg>, node: u64) -> bool {
+    let decl = scene.slab.v.decl
+    let marked = decl.marks.find { mark => note_of(mark) is .Some(.Message) }
+    let .Some(mark) = marked else { return false }
+    let start = mark.node.to_u64()
+    node >= start && node < decl.end[start].to_u64()
+}
+
+fn draw_message<Msg: Carries>(mut v: ui.View<Msg>, k: Kit) {
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: tdj.ui.theme.S6 } })
+    // Toujours là, même vides : le moteur ne joue l'entrée d'un élément que sous un parent déjà
+    // dessiné.
+    v.col("message", ui.Box { h: .Fill, align: .Center, justify: .End, style: layer }) { mut v =>
+        v.row("page", ui.Box { max_w: tdj.ui.theme.SIZE_CONTENT_MAX_WIDTH, pad: ui.Insets.xy(tdj.ui.theme.SIZE_PAGE_MARGIN, 0.0) }) { mut v =>
+            v.describe_live_polite()
+            let .Some(shown) = k.messages.area.shown() else { return }
+            // La sortie est le fantôme que laisse le panneau retiré.
+            if shown.phase is .Leaving { .. } { return }
+            v.describe_label(shown.message.text)
+            message_panel(mut v, k, shown.message)
+        }
+    }
+}
+
+fn message_panel<Msg: Carries>(mut v: ui.View<Msg>, k: Kit, message: tdj.ui.logic.Message) {
+    let edge = tdj.ui.theme.S2 + 1.0
+    let end = if message.undo is .Some(_) { edge } else { tdj.ui.theme.S4 + 1.0 }
+    let pad = ui.Insets { left: tdj.ui.theme.S4 + 1.0, top: edge, right: end, bottom: edge }
+    let panel = v.style(ui.Style {
+        fade_enter: true
+        fade_exit: true
+        enter_dy: MESSAGE_RISE
+        transition: .Curve(motion.Spring { duration: tdj.ui.theme.BASE_MS.to_f32() / 1000.0, bounce: 0.0 })
+        ..panel_style(k.colors, tdj.ui.theme.RADIUS_MD, pad)
+    })
+    // La clé change avec le sujet, pas avec le texte : le même sujet ne rejoue pas son entrée et
+    // garde le focus de son bouton.
+    v.row("${message.subject}", ui.Box {
+        w: .Hug, max_w: tdj.ui.theme.SIZE_TOAST_MAX_WIDTH, min_h: MESSAGE_MIN_HEIGHT, gap: tdj.ui.theme.S4, align: .Center, style: panel
+    }) { mut v =>
+        let words = leaded(font(tdj.ui.theme.TYPE_SMALL), 1.4)
+        let undo = message.undo.map { move scope => k.texts.undo_scope(scope) }
+        let beside = if undo is .Some(label) { button_width(mut v, label) + tdj.ui.theme.S4 } else { 0.0 }
+        let room = tdj.ui.theme.SIZE_TOAST_MAX_WIDTH - pad.left - pad.right - beside
+        v.col("words", ui.Box { w: .Fixed(std.num.min(v.measure_text(message.text, words).ceil(), room)) }) { mut v =>
+            text(mut v, "text", message.text, words, k.colors.text_primary)
+            v.decorative()
+        }
+        if undo is .Some(label) {
+            button(mut v, k, "undo", Button { label: label.clone() }, Msg.kit(.MessageUndo))
+            v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, Msg.kit(.MessageUndo))
+        }
+    }
+    note(mut v, .Message)
+}

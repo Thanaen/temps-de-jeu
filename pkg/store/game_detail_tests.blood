@@ -1,0 +1,131 @@
+namespace tdj.store
+
+fn sheet(game: tdj.GameId) -> tdj.GameDetail needs { sql.Db } fails { sql.Error } {
+    let .Some(detail) = game_detail(game)? else { fail .NotFound }
+    detail
+}
+
+priv fn starts(detail: tdj.GameDetail) -> Vec<(tdj.WallTime, i64)> { [(s.started, s.active_ms / MINUTE) for s in detail.sessions] }
+
+test "the sheet sums every counted session of the game" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        let asterie = sheet(h.asterie)?
+        assert asterie.name == "Astérie"
+        assert asterie.launchers == [tdj.Launcher.Steam]
+        assert starts(asterie) == [
+            (wall("2026-12-04", 20, 0), 120),
+            (wall("2026-11-30", 21, 0), 60),
+            (wall("2026-11-28", 9, 0), 60),
+            (wall("2026-11-24", 22, 0), 180),
+        ]
+        assert (asterie.active_ms, asterie.launched_ms) == (7 * HOUR, 7 * HOUR)
+        assert asterie.before_tracking.is_empty()
+        assert asterie.has_other_game
+    }
+}
+
+test "days follow the local date where a session starts" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        // Commencée le 1er décembre à 23 h, finie le 2 : comptée le 1er (FR-054).
+        play(h.asterie, -4 * 24 * HOUR + 23 * HOUR, 0, 2 * HOUR)?
+        assert [(d.day.to_text(), d.active_ms / MINUTE) for d in sheet(h.asterie)?.days] == [
+            ("2026-11-24", 180), ("2026-11-28", 60), ("2026-11-30", 60), ("2026-12-01", 120), ("2026-12-04", 120),
+        ]
+    }
+}
+
+test "a merged game brings its sessions and its time before tracking" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        let _ = sql"""
+            INSERT INTO prior_time (game_id, launcher, total_ms, imported_at)
+            VALUES (${h.asterie.id}, 'steam', ${10 * HOUR}, 0), (${h.prototype.id}, 'steam', $HOUR, 0),
+                   (${h.prototype.id}, 'gog', ${2 * HOUR}, 0), (${h.prototype.id}, 'itch', ${2 * HOUR}, 0)
+        """.exec()?
+        merge_into(h.prototype, h.asterie)?
+        let asterie = sheet(h.asterie)?
+        assert asterie.sessions.len() == 5
+        // Le temps importé n'entre pas dans le temps de jeu.
+        assert asterie.active_ms == 7 * HOUR + HOUR / 2
+        // Dans l'ordre des launchers ; celui que cette version ne connaît pas est laissé de côté.
+        assert asterie.before_tracking == [
+            tdj.PriorTime { launcher: .Steam, total_ms: 11 * HOUR }
+            tdj.PriorTime { launcher: .Gog, total_ms: 2 * HOUR }
+        ]
+        // Le jeu fusionné n'a plus de fiche à lui.
+        assert game_detail(h.prototype)? == .None
+    }
+}
+
+/// « Séparer Prototype Lumen » vise le jeu absorbé par son identifiant.
+test "a merged game is named with its id" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        merge_into(h.prototype, h.asterie)?
+        let _ = sql"UPDATE game SET custom_name = 'Lumen' WHERE id = ${h.prototype.id}".exec()?
+        assert sheet(h.asterie)?.absorbed == [tdj.AbsorbedGame { id: h.prototype, name: "Lumen" }]
+        assert sheet(h.orbite)?.absorbed.is_empty()
+        // Un jeu absorbé qui attend sa suppression n'est plus à séparer.
+        erase_game(h.prototype)?
+        assert sheet(h.asterie)?.absorbed.is_empty()
+    }
+}
+
+test "nothing being deleted is shown" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        erase_day("2026-12-04")?
+        assert sheet(h.asterie)?.sessions.len() == 3
+        erase_game(h.asterie)?
+        assert game_detail(h.asterie)? == .None
+        assert game_detail(.{ id: 999 })? == .None
+    }
+}
+
+test "a game known only from its launcher has no session" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        erase_day("2026-12-03")?
+        let _ = sql"INSERT INTO prior_time (game_id, launcher, total_ms, imported_at) VALUES (${h.prototype.id}, 'gog', ${42 * MINUTE}, 0)".exec()?
+        let prototype = sheet(h.prototype)?
+        assert prototype.sessions.is_empty()
+        assert prototype.days.is_empty()
+        assert prototype.active_ms == 0
+        assert prototype.before_tracking == [tdj.PriorTime { launcher: .Gog, total_ms: 42 * MINUTE }]
+    }
+}
+
+/// « Ce n'est pas un jeu » n'est proposé qu'à un jeu qui a un programme à écarter.
+test "a game has programs until they are all dismissed" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        assert sheet(h.asterie)?.has_programs
+        let potager = game_for_title(titled("Potager", .Launcher(.Gog), "potager"), .{ ms: 0 })?
+        assert !sheet(potager)?.has_programs
+        let _ = sql"UPDATE program SET state = 'dismissed' WHERE game_id = ${h.asterie.id}".exec()?
+        assert !sheet(h.asterie)?.has_programs
+        // Les programmes d'un jeu fusionné dans le sien comptent.
+        merge_into(h.prototype, h.asterie)?
+        assert sheet(h.asterie)?.has_programs
+    }
+}
+
+test "an open session is marked with its last checkpoint" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        let _ = sql"UPDATE session SET is_open = 1 WHERE local_date = '2026-12-04' AND origin_game_id = ${h.asterie.id}".exec()?
+        assert [s.is_open for s in sheet(h.asterie)?.sessions] == [true, false, false, false]
+    }
+}
+
+/// Comme un jeu supprimé : toute correction le refuserait.
+test "a game marked not a game has no sheet" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        let _ = dismiss(.Game(h.asterie), .{ ms: 0 })?
+        assert game_detail(h.asterie)? == .None
+        assert game_detail(h.orbite)? is .Some(_)
+    }
+}

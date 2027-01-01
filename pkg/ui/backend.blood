@@ -1,0 +1,196 @@
+/// Ce qui attend l'agent, chacun sur son fil : l'état en direct, les lectures et les
+/// commandes. Le fil de la fenêtre n'attend jamais ; `Waker` le réveille à chaque nouvelle.
+namespace tdj.ui
+
+pub linear struct Backend {
+    events: std.sync.Channel<tdj.ui.logic.FeedEvent>
+    answers: std.sync.Channel<tdj.ui.logic.Reread>
+    reports: std.sync.Channel<tdj.ui.logic.Report>
+    asks: std.sync.Channel<tdj.ui.logic.Ask>
+    orders: std.sync.Channel<tdj.ui.logic.Order>
+    /// Les exports : écrire de gros fichiers sur un disque lent ne retient pas les commandes.
+    exports: std.sync.Channel<tdj.ui.logic.Order>
+    stop: tdj.ui.logic.Stop
+    threads: Threads
+}
+
+/// `None` : le système n'a pas donné le fil, et la fenêtre montre ce qu'elle a.
+linear struct Threads {
+    follower: Option<std.sys.Thread<()>>
+    reader: Option<std.sys.Thread<()>>
+    writer: Option<std.sys.Thread<()>>
+    exporter: Option<std.sys.Thread<()>>
+}
+
+/// Ce qui est arrivé d'un fil, à porter dans un message de la fenêtre.
+pub enum News {
+    Feed(tdj.ui.logic.FeedEvent)
+    Answered(tdj.ui.logic.Reread)
+    Reported(tdj.ui.logic.Report)
+}
+
+/// `agent` : l'exécutable à lancer si l'agent ne répond pas ; `None` pour le popover, que
+/// l'agent lui-même a ouvert.
+/// `waker` se prend après le premier tour de la fenêtre.
+pub fn Backend.start(
+    e: tdj.platform.Endpoint, agent: Option<str>, waker: Waker,
+) -> Backend needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Threads, tdj.platform.Link, Wakeup } {
+    let events: std.sync.Channel<tdj.ui.logic.FeedEvent> = std.sync.Channel.unbounded()
+    let answers: std.sync.Channel<tdj.ui.logic.Reread> = std.sync.Channel.unbounded()
+    let reports: std.sync.Channel<tdj.ui.logic.Report> = std.sync.Channel.unbounded()
+    let asks: std.sync.Channel<tdj.ui.logic.Ask> = std.sync.Channel.unbounded()
+    let orders: std.sync.Channel<tdj.ui.logic.Order> = std.sync.Channel.unbounded()
+    let exports: std.sync.Channel<tdj.ui.logic.Order> = std.sync.Channel.unbounded()
+    let stop = tdj.ui.logic.Stop.new()
+    let follower = Follower { endpoint: e.clone(), agent: agent.clone(), events: events.sink(), stop: stop.share(), waker }.start()
+    let reader = Reader { endpoint: e.clone(), asks: asks.with_receiver { r => r.share() }, answers: answers.sink(), waker }.start()
+    let writer = Writer { endpoint: e.clone(), orders: orders.with_receiver { r => r.share() }, reports: reports.sink(), waker }.start()
+    let exporter = Writer { endpoint: e.clone(), orders: exports.with_receiver { r => r.share() }, reports: reports.sink(), waker }.start()
+    Backend { events, answers, reports, asks, orders, exports, stop, threads: Threads { follower, reader, writer, exporter } }
+}
+
+/// Envoie ce que les écrans ont demandé.
+pub fn Backend.post(b: Backend, mut cx: Context) {
+    for ask in cx.asks { let _ = b.asks.send(ask) }
+    cx.asks.clear()
+    for order in cx.orders {
+        let _ = if order is .Export { .. } { b.exports.send(order.clone()) } else { b.orders.send(order.clone()) }
+    }
+    cx.orders.clear()
+}
+
+/// La nouvelle suivante, s'il y en a une.
+pub fn Backend.next(b: Backend) -> Option<News> {
+    if b.events.try_recv() is .Ok(event) { return .Some(.Feed(event.clone())) }
+    if b.answers.try_recv() is .Ok(answer) { return .Some(.Answered(answer.clone())) }
+    if b.reports.try_recv() is .Ok(report) { return .Some(.Reported(report.clone())) }
+    .None
+}
+
+/// À appeler une fois la fenêtre fermée : une commande en route finit d'abord.
+pub fn Backend.finish(move b: Backend) {
+    let Backend { events, answers, reports, asks, orders, exports, stop, threads } = move b
+    stop.now()
+    asks.close()
+    orders.close()
+    exports.close()
+    let Threads { follower, reader, writer, exporter } = move threads
+    for_end(move writer)
+    for_end(move exporter)
+    for_end(move reader)
+    for_end(move follower)
+    events.release()
+    answers.release()
+    reports.release()
+    asks.release()
+    orders.release()
+    exports.release()
+    stop.release()
+}
+
+fn for_end(move thread: Option<std.sys.Thread<()>>) {
+    match move thread {
+        .Some(running) => running.join()
+        .None => ()
+    }
+}
+
+linear struct Follower {
+    endpoint: tdj.platform.Endpoint
+    agent: Option<str>
+    events: std.sync.Sink<tdj.ui.logic.FeedEvent>
+    stop: tdj.ui.logic.Stop
+    waker: Waker
+}
+
+fn Follower.start(
+    move f: Follower,
+) -> Option<std.sys.Thread<()>> needs { std.sys.Process, std.sys.Stdio, std.sys.Threads, tdj.platform.Link, Wakeup } {
+    match std.sys.Thread.spawn(f, { move work => work.run() }) {
+        .Ok(thread) => .Some(move thread)
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, error: _ } = move refused
+            arg.release()
+            .None
+        }
+    }
+}
+
+fn Follower.run(move f: Follower) needs { std.sys.Process, std.sys.Stdio, tdj.platform.Link, Wakeup } {
+    let waker = f.waker
+    tdj.ui.logic.follow(
+        f.endpoint, { => try launch(f.agent) }, f.events, { => waker.wake() }, f.stop,
+    )
+    f.release()
+}
+
+fn launch(agent: Option<str>) needs { std.sys.Process } fails { std.sys.IoError } {
+    let .Some(exe) = agent else { fail std.sys.IoError { path: "", kind: .NotFound } }
+    tdj.platform.spawn_detached(exe, [tdj.platform.AGENT_ARG])?
+}
+
+fn Follower.release(move f: Follower) {
+    let Follower { endpoint: _, agent: _, events, stop, waker: _ } = move f
+    events.release()
+    stop.release()
+}
+
+linear struct Reader {
+    endpoint: tdj.platform.Endpoint
+    asks: std.sync.Receiver<tdj.ui.logic.Ask>
+    answers: std.sync.Sink<tdj.ui.logic.Reread>
+    waker: Waker
+}
+
+fn Reader.start(move r: Reader) -> Option<std.sys.Thread<()>> needs { std.sys.Stdio, std.sys.Threads, tdj.platform.Link, Wakeup } {
+    match std.sys.Thread.spawn(r, { move work => work.run() }) {
+        .Ok(thread) => .Some(move thread)
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, error: _ } = move refused
+            arg.release()
+            .None
+        }
+    }
+}
+
+fn Reader.run(move r: Reader) needs { std.sys.Stdio, tdj.platform.Link, Wakeup } {
+    let waker = r.waker
+    provide { tdj.ui.logic.Agent.Live(r.endpoint) } { tdj.ui.logic.run_reads(r.asks, r.answers, { => waker.wake() }) }
+    r.release()
+}
+
+fn Reader.release(move r: Reader) {
+    let Reader { endpoint: _, asks, answers, waker: _ } = move r
+    asks.release()
+    answers.release()
+}
+
+linear struct Writer {
+    endpoint: tdj.platform.Endpoint
+    orders: std.sync.Receiver<tdj.ui.logic.Order>
+    reports: std.sync.Sink<tdj.ui.logic.Report>
+    waker: Waker
+}
+
+fn Writer.start(move w: Writer) -> Option<std.sys.Thread<()>> needs { std.sys.Fs, std.sys.Stdio, std.sys.Threads, tdj.platform.Link, Wakeup } {
+    match std.sys.Thread.spawn(w, { move work => work.run() }) {
+        .Ok(thread) => .Some(move thread)
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, error: _ } = move refused
+            arg.release()
+            .None
+        }
+    }
+}
+
+fn Writer.run(move w: Writer) needs { std.sys.Fs, std.sys.Stdio, tdj.platform.Link, Wakeup } {
+    let waker = w.waker
+    provide { tdj.ui.logic.Agent.Live(w.endpoint) } { tdj.ui.logic.run_orders(w.orders, w.reports, { => waker.wake() }) }
+    w.release()
+}
+
+fn Writer.release(move w: Writer) {
+    let Writer { endpoint: _, orders, reports, waker: _ } = move w
+    orders.release()
+    reports.release()
+}

@@ -1,0 +1,142 @@
+namespace tdj.store
+
+/// Un jeu importé d'un launcher, jamais lancé depuis le début du suivi.
+priv fn imported(name: str, minutes: i64) -> tdj.GameId needs { sql.Db } fails { sql.Error } {
+    let game = game_for_title(titled(name, .Launcher(.Gog), name), .{ ms: 0 })?
+    let _ = sql"""
+        INSERT INTO prior_time (game_id, launcher, total_ms, imported_at) VALUES (${game.id}, 'gog', ${minutes * MINUTE}, 0)
+    """.exec()?
+    game
+}
+
+/// Nom, minutes jouées, heure de la dernière session et minutes d'avant le suivi.
+priv fn summary(games: [tdj.LibraryGame]) -> Vec<(str, i64, Option<tdj.WallTime>, i64)> {
+    [
+        (g.name.clone(), g.active_ms / MINUTE, if g.last_session is .Some(s) { .Some(s.wall) } else { .None }, g.before_tracking_ms / MINUTE)
+        for g in games
+    ]
+}
+
+priv fn entry(game: tdj.GameId) -> tdj.LibraryGame needs { sql.Db } fails { sql.Error } {
+    for g in move library()? { if g.id == game { return g } }
+    fail .NotFound
+}
+
+test "every tracked game is listed" {
+    provide { Fresh, Ready } {
+        let _ = known_history()?
+        let _ = imported("Potager", 210)?
+        assert summary(library()?) == [
+            ("Astérie", 420, .Some(wall("2026-12-04", 20, 0)), 0),
+            ("Orbite basse", 60, .Some(wall("2026-12-04", 18, 0)), 0),
+            ("Prototype Lumen", 30, .Some(wall("2026-12-03", 10, 0)), 0),
+            ("Potager", 0, .None, 210),
+        ]
+    }
+}
+
+test "the last session is written in its own local time" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        // Commencée le samedi 5 à 23 h 30 UTC, soit à 0 h 30 le dimanche à Paris.
+        play(h.orbite, 23 * HOUR + HOUR / 2, 60, HOUR)?
+        assert entry(h.orbite)?.last_session == .Some(.{ at: .{ ms: SATURDAY + 23 * HOUR + HOUR / 2 }, wall: wall("2026-12-06", 0, 30) })
+    }
+}
+
+test "the last session is the latest instant across time zones" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        // À 20 h UTC depuis Tokyo (5 h le 6 à l'horloge), puis trois heures plus tard depuis
+        // Paris (0 h le 6), dont l'heure murale est plus petite.
+        play(h.orbite, 20 * HOUR, 540, HOUR / 2)?
+        play(h.prototype, 23 * HOUR, 60, HOUR / 2)?
+        merge_into(h.prototype, h.orbite)?
+        assert entry(h.orbite)?.last_session == .Some(.{ at: .{ ms: SATURDAY + 23 * HOUR }, wall: wall("2026-12-06", 0, 0) })
+    }
+}
+
+test "a merged game lends its time and its name to the game it joined" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        let potager = imported("Potager", 210)?
+        merge_into(h.prototype, h.orbite)?
+        merge_into(potager, h.orbite)?
+        let games = library()?
+        assert summary(games) == [
+            ("Astérie", 420, .Some(wall("2026-12-04", 20, 0)), 0),
+            ("Orbite basse", 90, .Some(wall("2026-12-04", 18, 0)), 210),
+        ]
+        assert games[1].absorbed == [
+            tdj.AbsorbedGame { id: h.prototype, name: "Prototype Lumen" }
+            tdj.AbsorbedGame { id: potager, name: "Potager" }
+        ]
+        assert games[0].absorbed.is_empty()
+    }
+}
+
+test "the name chosen by the user wins and games being deleted are hidden" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        let _ = sql"UPDATE game SET custom_name = 'Orbite' WHERE id = ${h.orbite.id}".exec()?
+        erase_game(h.prototype)?
+        assert [g.name.clone() for g in library()?] == ["Astérie", "Orbite"]
+    }
+}
+
+test "an empty base has an empty library" {
+    provide { Fresh, Ready } { assert library()?.is_empty() }
+}
+
+/// « Ce n'est pas un jeu » : il quitte Jeux dès l'écart, pas à l'échéance, et y revient si
+/// l'écart est annulé.
+test "a game marked not a game leaves the library at once" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        let erasure = dismiss(.Game(h.prototype), .{ ms: 0 })?
+        assert [g.id for g in library()?] == [h.asterie, h.orbite]
+        assert undo_erasure(erasure)?
+        assert library()?.len() == 3
+    }
+}
+
+/// « Fusionner avec… » s'offre quand la bibliothèque a un autre jeu.
+test "another game exists exactly when the library lists one" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        let potager = imported("Potager", 210)?
+        assert has_other_game(h.asterie)?
+        merge_games(h.orbite, h.asterie)?
+        let _ = delete_game(h.prototype, .{ ms: 0 })?
+        assert has_other_game(h.asterie)?
+        merge_games(potager, h.asterie)?
+        assert library()?.len() == 1
+        assert !has_other_game(h.asterie)?
+    }
+}
+
+/// Le temps et la dernière session de chaque jeu sont ceux de ses sessions comptées, comme sur
+/// l'accueil et la fiche, y compris quand un jeu fusionné, une session ou un jeu attend d'être
+/// effacé.
+test "the library agrees with the sheet of each game" {
+    provide { Fresh, Ready } {
+        let h = known_history()?
+        let potager = imported("Potager", 0)?
+        let ruche = imported("Ruche", 0)?
+        play(potager, 2 * HOUR, 60, HOUR)?
+        play(ruche, 3 * HOUR, 0, 2 * HOUR)?
+        merge_into(h.prototype, h.orbite)?
+        merge_into(ruche, h.orbite)?
+        erase_game(ruche)?
+        let _ = sql"UPDATE session SET purge_after = 9 WHERE id = (SELECT MAX(id) FROM session WHERE origin_game_id = ${h.asterie.id})".exec()?
+        // Une session sans jeu d'origine ne compte pour personne.
+        let _ = sql"UPDATE session SET origin_game_id = NULL WHERE id = (SELECT MIN(id) FROM session WHERE origin_game_id = ${h.asterie.id})".exec()?
+        let games = library()?
+        assert [(g.id, g.active_ms / MINUTE) for g in games] == [(h.asterie, 300), (h.orbite, 90), (potager, 60)]
+        for game in games {
+            let detail = sheet(game.id)?
+            assert detail.active_ms == game.active_ms
+            assert game.last_session is .Some(last) && last == .{ at: detail.sessions[0].started_at, wall: detail.sessions[0].started }
+        }
+    }
+}

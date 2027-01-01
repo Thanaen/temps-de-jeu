@@ -1,0 +1,140 @@
+/// Catalogue Heroic sur `tests/fixtures/heroic/`.
+namespace tdj.launchers
+
+/// Empreintes SHA-256 des adresses que demande la grille de Heroic : celle d'un jeu Epic
+/// porte les paramètres de redimensionnement.
+priv const MARELLE: str = "3ff6364e8ac2ac44d927ea4e0fe9da028eb097f02b054ea99841f6e2a82daf68"
+priv const ARCHIPEL: str = "e151aedd9ebe71408cdc853bd67859409278f0b9bd5320f605fc6a829525de74"
+
+priv fn heroic_in(root: str) -> Heroic { Heroic { roots: [root.clone()] } }
+
+test "epic, gog and sideloaded games without extras" {
+    provide { TestMachine } {
+        let marelle = "/home/joueur/Games/Heroic/Marelle"
+        assert heroic_in(fixture_path("heroic")).installed_games()? == [
+            installed(.Heroic, "Marelle", "Marelle des Cimes", [marelle.clone()], [tdj.join_path(marelle, "Marelle/Binaries/Win64/Marelle.exe")]),
+            installed(.Heroic, "1453375253", "Lanterne Rouge", ["/home/joueur/Games/Heroic/Lanterne Rouge"], []),
+            installed(.Heroic, "1207666000", "Archipel", ["/home/joueur/Games/Heroic/Archipel"], []),
+            // Ajouté à la main : son exécutable seulement.
+            installed(.Heroic, "xk2Pq9ZtR1", "Petit Jeu Maison", [], ["/home/joueur/Jeux/petit-jeu/petit-jeu.sh"]),
+        ]
+    }
+}
+
+/// Ni le temps d'un jeu Amazon, que le catalogue ne lit pas, ni un temps nul.
+test "heroic playtime in minutes of listed games" {
+    provide { TestMachine } {
+        assert heroic_in(fixture_path("heroic")).prior_playtime()? == [
+            tdj.PriorPlaytime { launcher: .Heroic, external_id: "Marelle", total_ms: 754 * 60_000 },
+        ]
+    }
+}
+
+test "a heroic game seen in two folders counts once" {
+    provide { TestMachine } {
+        let heroic = Heroic { roots: [fixture_path("heroic"), fixture_path("heroic")] }
+        assert heroic.installed_games()?.len() == 4
+        assert heroic.prior_playtime()?.len() == 1
+    }
+}
+
+test "empty or damaged heroic files list no game" {
+    provide { TestMachine } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        write_file(tdj.join_path(dir.path(), "legendaryConfig/legendary/installed.json"), "null")?
+        write_file(tdj.join_path(dir.path(), "gog_store/installed.json"), "{ abîmé")?
+        // Un autre dossier lisible n'en est pas caché.
+        assert Heroic { roots: [dir.path(), fixture_path("heroic")] }.installed_games()?.len() == 4
+        assert is_not_installed(try heroic_in(dir.path()).installed_games())
+    }
+}
+
+test "without its folder heroic is not installed" {
+    provide { TestMachine } {
+        assert is_not_installed(try heroic_in(fixture_path("absent")).installed_games())
+    }
+}
+
+test "the cover is the grid image heroic already cached" {
+    provide { TestMachine } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.path()
+        write_file(tdj.join_path(root, "store_cache/legendary_library.json"), r#"
+            {"library": [{"app_name": "Marelle", "art_square": "https://cdn1.epicgames.com/marelle-tall.jpg"}]}
+            "#)?
+        write_file(tdj.join_path(root, "store_cache/gog_library.json"), r#"
+            {"games": [
+                {"app_name": "1207666000", "art_square": "https://images.gog-statics.com/archipel.jpg"},
+                {"app_name": "1453375253", "art_square": "https://images.gog-statics.com/lanterne.jpg"}]}
+            "#)?
+        write_file(tdj.join_path(root, "images-cache/$MARELLE"), "image")?
+        write_file(tdj.join_path(root, "images-cache/$ARCHIPEL"), "image")?
+        let heroic = Heroic { roots: [tdj.join_path(root, "absent"), root.clone()] }
+        let cache = tdj.join_path(root, "images-cache")
+        assert heroic.cover("Marelle") == .Some(tdj.join_path(cache, MARELLE))
+        assert heroic.cover("1207666000") == .Some(tdj.join_path(cache, ARCHIPEL))
+        // Pas encore téléchargée par Heroic, ou jeu inconnu : rien.
+        assert heroic.cover("1453375253") == .None
+        assert heroic.cover("Inconnu") == .None
+    }
+}
+
+test "a library may list its games by name" {
+    provide { TestMachine } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        write_file(tdj.join_path(dir.path(), "store_cache/legendary_library.json"), r#"
+            {"library": {"Marelle": {"app_name": "Marelle", "art_square": "https://cdn1.epicgames.com/marelle-tall.jpg"}, "Autre": 3}}
+            "#)?
+        write_file(tdj.join_path(dir.path(), "images-cache/$MARELLE"), "image")?
+        assert heroic_in(dir.path()).cover("Marelle") == .Some(tdj.join_path(tdj.join_path(dir.path(), "images-cache"), MARELLE))
+    }
+}
+
+test "a strange library entry does not hide the others" {
+    provide { TestMachine } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let library = tdj.join_path(dir.path(), "store_cache/gog_library.json")
+        write_file(tdj.join_path(dir.path(), "gog_store/installed.json"), r#"
+            {"installed": [
+                {"appName": "1", "install_path": "/jeux/un"},
+                {"appName": "2", "install_path": "/jeux/deux"},
+                {"appName": "3", "install_path": "/jeux/trois"}]}
+            "#)?
+        // Une entrée qui n'est pas un objet, ou dont le nom n'est pas un texte, est sautée.
+        write_file(library, r#"
+            {"autre": {"games": []}, "games": [
+                5, "texte", null, [1, {"app_name": "1"}],
+                {"app_name": "1", "title": 7, "extra": {"about": {"title": "Pas lui"}}},
+                {"app_name": "2", "title": "Deuxième", "art_square": null},
+                {"title": "Sans identifiant"},
+                {"app_name": "3", "title": "Troisième", "extra": [{"title": "Pas lui"}]}]}
+            "#)?
+        assert names_of(heroic_in(dir.path()).installed_games()?) == ["un", "Deuxième", "Troisième"]
+
+        // Une bibliothèque abîmée ne donne aucun nom : le dossier le remplace.
+        write_file(library, r#"{"games": [{"app_name": "2", "title": "Deuxième"}"#)?
+        assert names_of(heroic_in(dir.path()).installed_games()?) == ["un", "deux", "trois"]
+        write_file(library, r#"{"games": [{"app_name": "2", "title": "Deuxième"}], "suite": "#)?
+        assert names_of(heroic_in(dir.path()).installed_games()?) == ["un", "deux", "trois"]
+    }
+}
+
+/// Une description coupée au milieu d'un emoji : `JSON.stringify` écrit telle quelle la
+/// moitié qui reste.
+test "a broken store page does not hide the names" {
+    provide { TestMachine } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        write_file(tdj.join_path(dir.path(), "gog_store/installed.json"), r#"
+            {"installed": [{"appName": "1", "install_path": "/jeux/un"}]}
+            "#)?
+        write_file(tdj.join_path(dir.path(), "store_cache/gog_library.json"), r#"
+            {"games": [{"app_name": "1", "title": "Premier", "extra": {"about": {"description": "Un monde \ud83c"}}}]}
+            "#)?
+        assert names_of(heroic_in(dir.path()).installed_games()?) == ["Premier"]
+    }
+}

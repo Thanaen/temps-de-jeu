@@ -1,0 +1,136 @@
+/// Le monde des tests de l'agent : le système simulé de `tdj.World`, une base en mémoire et
+/// des launchers dont le test remplit la bibliothèque.
+namespace tdj.agent
+
+layer Fakes = { tdj.World.Test, std.sys.Random.Fixed, std.sys.MemFs, sql.sqlite.Memory, Shelves, Notes }
+
+/// Ce que les launchers simulés savent.
+struct Shelf {
+    games: Vec<tdj.InstalledGame> = []
+    /// Temps connu de chaque launcher installé ; les autres ne sont pas installés.
+    played: Map<tdj.Launcher, Vec<tdj.PriorPlaytime>> = Map.new()
+    /// Leur temps ne se lit pas : leur base est verrouillée.
+    unreadable: Vec<tdj.Launcher> = []
+    /// Lectures des jeux de Steam.
+    reads: u64 = 0
+    covers: Map<str, str> = Map.new()
+}
+
+service Shop {
+    fn install(move game: tdj.InstalledGame)
+    fn uninstall_all()
+    fn played(launcher: tdj.Launcher, move times: Vec<tdj.PriorPlaytime>)
+    fn unreadable(launcher: tdj.Launcher, yes: bool)
+    fn keep_cover(external_id: str, path: str)
+    fn reads() -> u64
+}
+
+layer Shelves: Shop, tdj.launchers.Catalogs {
+    let shelf: std.sync.Mutex<Shelf> = std.sync.Mutex.new(Shelf {})
+
+    fn install(move game: tdj.InstalledGame) { shelf.with { mut s => s.games.push(game.clone()) } }
+    fn uninstall_all() { shelf.with { mut s => s.games.clear() } }
+    fn played(launcher: tdj.Launcher, move times: Vec<tdj.PriorPlaytime>) { shelf.with { mut s => s.played.insert(launcher, times.clone()) } }
+    fn unreadable(launcher: tdj.Launcher, yes: bool) {
+        shelf.with { mut s =>
+            s.unreadable.retain { l => l != launcher }
+            if yes { s.unreadable.push(launcher) }
+        }
+    }
+    fn keep_cover(external_id: str, path: str) { shelf.with { mut s => s.covers.insert(external_id.clone(), path.clone()) } }
+    fn reads() -> u64 { shelf.with { mut s => s.reads } }
+
+    fn launchers() -> Vec<tdj.Launcher> { tdj.LAUNCHERS.to_vec() }
+    fn installed_games(launcher: tdj.Launcher) -> Vec<tdj.InstalledGame> fails { tdj.launchers.CatalogError } {
+        if launcher == .Steam { shelf.with { mut s => s.reads += 1 } }
+        let games = shelf.with { mut s => s.games.filter { g => g.launcher == launcher } }
+        if games.is_empty() && shelf.with({ mut s => !s.played.contains(launcher) }) { fail .NotInstalled }
+        games
+    }
+    fn prior_playtime(launcher: tdj.Launcher) -> Vec<tdj.PriorPlaytime> fails { tdj.launchers.CatalogError } {
+        if shelf.with({ mut s => s.unreadable.contains(launcher) }) { fail .Format { path: "", message: "verrouillé" } }
+        shelf.with({ mut s => s.played.get_cloned(launcher) }) ?? fail .NotInstalled
+    }
+    fn cover(_launcher: tdj.Launcher, external_id: str) -> Option<str> { shelf.with { mut s => s.covers.get_cloned(external_id) } }
+}
+
+/// Garde ce que l'agent dit.
+service Said { fn said() -> Vec<str> }
+
+layer Notes: Said, Journal {
+    let lines: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new([])
+
+    fn report(text: str) { lines.with { mut l => l.push(text.clone()) } }
+    fn said() -> Vec<str> { lines.with { mut l => l.clone() } }
+}
+
+fn count(table: str) -> i64 needs { sql.Db } fails { sql.Error } { sql.frag("SELECT COUNT(*) FROM $table").scalar()? }
+
+fn hades_on_steam() -> tdj.InstalledGame {
+    .{ launcher: .Steam, external_id: "1145360", name: "Hades", install_dirs: ["/jeux/steamapps/common/Hades"], executables: [] }
+}
+
+/// Un fichier, et les dossiers qui y mènent.
+fn put(path: str, text: str = "") needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    std.sys.write_text(path, text)?
+}
+
+/// Ce qu'il faut pour faire vivre un agent dans le monde simulé.
+bundle Bench = { tdj.World, Machine, sql.Db, tdj.launchers.Catalogs, std.sys.Fs, Journal }
+
+/// Une action du joueur, un sondage, puis l'attente du suivant. Rend cette attente.
+fn Agent.step(mut a: Agent) -> i64 needs { Bench } {
+    tdj.World.apply(.Input)
+    let next = a.tick().next_ms
+    tdj.World.advance(next)
+    next
+}
+
+/// Fait jouer `seconds` : une action à chaque sondage.
+fn Agent.play(mut a: Agent, seconds: i64) needs { Bench } {
+    let left = seconds * 1000
+    while left > 0 { left -= a.step() }
+}
+
+fn start(pid: u32, exe_path: str) needs { tdj.World } { tdj.World.apply(.Start(tdj.process(pid, exe_path))) }
+
+/// Hades au premier plan, Stardew Valley derrière.
+fn start_games() needs { tdj.World } {
+    start(1, "C:/Jeux/Hades/Hades.exe")
+    start(2, "C:/Jeux/Stardew/Stardew Valley.exe")
+    tdj.World.apply(.Front(.Process(1)))
+}
+
+/// Un programme inconnu lancé sous Wine, au premier plan : non reconnu dès le premier sondage.
+fn start_unknown() needs { tdj.World } {
+    tdj.World.apply(.Start(.{ runs_under_wine: true, ..tdj.process(1, "C:/Jeux/Inconnu/inconnu.exe") }))
+    tdj.World.apply(.Front(.Process(1)))
+}
+
+fn Agent.name(a: Agent) -> str needs { std.sys.Clock, tdj.Autostart } { if a.live().current is .Some(c) { c.name.clone() } else { "" } }
+
+fn Agent.today(a: Agent) -> i64 needs { std.sys.Clock, tdj.Autostart } { a.live().today_active_ms }
+
+fn Agent.current(a: Agent) -> tdj.CurrentSession needs { std.sys.Clock, tdj.Autostart } fails { NoSession } { a.live().current.clone() ?? fail NoSession {} }
+
+@derive(Copy, Show)
+struct NoSession {}
+
+/// Les sessions écrites.
+@derive(Copy, Eq, Show, sql.Row)
+struct Line { started_at: i64, active_ms: i64, is_open: bool }
+
+fn lines() -> Vec<Line> needs { sql.Db } fails { sql.Error } { sql"SELECT started_at, active_ms, is_open FROM session ORDER BY id".query_as()? }
+
+fn open_lines() -> u64 needs { sql.Db } fails { sql.Error } { lines()?.filter({ l => l.is_open }).len() }
+
+fn program_names() -> Vec<str> needs { sql.Db } fails { sql.Error } { sql.column(sql"SELECT display_name FROM program ORDER BY id")? }
+
+/// Du SQL qui prépare ou répare la base.
+fn run_sql(text: str) needs { sql.Db } fails { sql.Error } { let _ = sql.frag(text).exec()? }
+
+/// Lumen, un jeu Steam à plusieurs exécutables.
+fn lumen_on_steam() -> tdj.InstalledGame {
+    .{ launcher: .Steam, external_id: "4000", name: "Prototype Lumen", install_dirs: ["C:/Steam/steamapps/common/Lumen"], executables: [] }
+}

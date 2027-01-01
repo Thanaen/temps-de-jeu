@@ -1,0 +1,99 @@
+/// L'onglet Historique (FR-012) : le temps de jeu d'une semaine, d'un mois ou d'une année, et ce
+/// qu'a été un jour.
+namespace tdj.ui.history
+
+pub struct Model {
+    history: tdj.ui.logic.History
+    /// La session dont on a ouvert la fiche : sa ligne reprend le focus au retour.
+    opened: Option<tdj.SessionId> = .None
+}
+
+@derive(Copy)
+pub enum Msg {
+    /// La période d'avant ou d'après.
+    Step(tdj.ui.logic.Step)
+    Show(tdj.PeriodKind)
+    Pick(tdj.Day)
+    /// Une flèche du calendrier, en nombre de jours.
+    Beside(i64)
+    /// Déplie ou replie les jeux de l'année.
+    Toggle
+    Open { session: tdj.SessionId, game: tdj.GameId }
+}
+
+pub fn Model.new(cx: tdj.ui.Context) -> Model { Model { history: .new(cx.wall, cx.first_weekday) } }
+
+pub fn update(mut m: Model, move msg: Msg, mut cx: tdj.ui.Context, mut k: tdj.ui.kit.Kit, mut cmds: ui.Cmds<tdj.ui.Msg>) {
+    match msg {
+        .Step(step) => if m.history.neighbour(step) is .Some(day) {
+            m.pick(day, mut k)
+            // Au bout, la flèche se désactive : le focus passe à l'autre.
+            if m.history.neighbour(step) is .None { cmds.focus(arrow_id(match step { .Back => .Forward, .Forward => .Back })) }
+        }
+        .Show(kind) => if m.history.view != kind {
+            m.history.show(kind)
+            scroll_to_top(mut k)
+        }
+        .Pick(day) => m.pick(day, mut k)
+        .Beside(days) => {
+            let view = m.history.drawn().compose(cx.live())
+            // Une touche tenue avance sans attendre la lecture du jour d'avant.
+            view.selected = m.history.selected
+            if view.day_beside(days) is .Some(day) { m.pick(day, mut k) }
+        }
+        .Toggle => m.history.listing = match m.history.listing { .Top => .All, .All => .Top }
+        .Open { session, game } => {
+            m.opened = .Some(session)
+            cmds.send(.Open(.Game { game, back: .History }))
+        }
+    }
+    refresh(mut m, mut cx, mut k)
+}
+
+pub fn enter(mut m: Model, from: tdj.ui.logic.Screen, mut cx: tdj.ui.Context, mut k: tdj.ui.kit.Kit, mut cmds: ui.Cmds<tdj.ui.Msg>) -> Option<ui.Id> {
+    refresh(mut m, mut cx, mut k)
+    let opened = m.opened
+    m.opened = .None
+    if from is .Game { back: .History, .. } {
+        // Tout est resté comme avant la fiche ; la session a pu disparaître entre-temps.
+        let session = opened?
+        let row = m.history.row_of(session)?
+        k.reveal_row(list_area(), row, ROW_HEIGHT)
+        return .Some(list_area().child("session-$row").child("open"))
+    }
+    scroll_to_top(mut k)
+    .None
+}
+
+pub fn refresh(mut m: Model, mut cx: tdj.ui.Context, mut k: tdj.ui.kit.Kit) {
+    let before = m.history.selected
+    let _ = m.history.turn(cx.wall)
+    if m.history.selected != before { k.scroll_to(list_area(), 0.0) }
+    cx.ask(m.history.reading.ask(m.history.query(cx.wall), cx.version()))
+}
+
+pub fn answered(mut m: Model, move read: tdj.ui.logic.Reread, mut cx: tdj.ui.Context, mut k: tdj.ui.kit.Kit, mut cmds: ui.Cmds<tdj.ui.Msg>) {
+    let _ = m.history.reading.receive(read.ask, read.answer)
+}
+
+/// La liste d'un autre jour commence en haut ; la colonne de gauche ne bouge pas.
+fn Model.pick(mut m: Model, day: tdj.Day, mut k: tdj.ui.kit.Kit) {
+    if m.history.selected == day { return }
+    m.history.select(day)
+    k.scroll_to(list_area(), 0.0)
+}
+
+fn scroll_to_top(mut k: tdj.ui.kit.Kit) {
+    k.scroll_to(left_area(), 0.0)
+    k.scroll_to(list_area(), 0.0)
+}
+
+fn arrow_key(step: tdj.ui.logic.Step) -> str { match step { .Back => "previous", .Forward => "next" } }
+
+fn arrow_id(step: tdj.ui.logic.Step) -> ui.Id { tdj.ui.screen_id(["center", "page", "header", "period", arrow_key(step)]) }
+
+const COLUMNS: [str; 3] = ["center", "page", "columns"]
+
+fn left_area() -> ui.Id { tdj.ui.kit.area_id(tdj.ui.screen_id(COLUMNS).child("left"), "scroll") }
+
+fn list_area() -> ui.Id { tdj.ui.kit.area_id(tdj.ui.screen_id(COLUMNS).child("right"), "list") }

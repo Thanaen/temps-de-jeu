@@ -1,0 +1,85 @@
+/// Le contrat entre l'agent et le popover de la zone de notification (research.md R2) :
+/// les arguments de `temps-de-jeu --popover`, et la ligne que le popover écrit sur sa
+/// sortie quand il est à l'écran.
+namespace tdj.platform
+
+pub const POPOVER_ARG: str = "--popover"
+const ANCHOR_ARG: str = "--anchor"
+const DISPLAY_ARG: str = "--display"
+const PLAYING_ARG: str = "--playing"
+
+/// Ce que le popover écrit, seul sur sa ligne, à sa première image : l'agent mesure
+/// ainsi son délai d'apparition.
+pub const SHOWN: str = "shown"
+
+/// En pixels logiques.
+@derive(Copy, Eq, Show)
+pub struct Rect { pub x: f64, pub y: f64, pub width: f64, pub height: f64 }
+
+/// L'icône de la zone de notification.
+@derive(Copy, Eq, Show)
+pub enum Anchor {
+    /// Dans le repère du bureau entier (Windows).
+    Desktop(Rect)
+    /// Dans le repère de son écran, tel que le système le nomme (`CGDirectDisplayID`,
+    /// macOS).
+    OnDisplay { display: u32, icon: Rect }
+}
+
+/// Ce que l'agent dit au popover en le lançant.
+@derive(Copy, Eq, Show)
+pub struct PopoverArgs {
+    /// Sans ancre, le popover s'ouvre dans le coin de la zone de notification.
+    pub anchor: Option<Anchor> = .None
+    /// Une session de jeu est ouverte : le popover prend la hauteur du panneau en jeu.
+    pub playing: bool = false
+}
+
+pub fn PopoverArgs.to_args(p: PopoverArgs) -> Vec<str> {
+    let args = [POPOVER_ARG.clone()]
+    match p.anchor {
+        .None => ()
+        .Some(.Desktop(icon)) => args.append_move([ANCHOR_ARG.clone(), icon.to_text()])
+        .Some(.OnDisplay { display, icon }) => args.append_move([ANCHOR_ARG.clone(), icon.to_text(), DISPLAY_ARG.clone(), "$display"])
+    }
+    if p.playing { args.push(PLAYING_ARG.clone()) }
+    args
+}
+
+/// `None` sans `--popover`. Une valeur illisible fait perdre l'ancre : le popover
+/// s'ouvre quand même, dans le coin de la zone de notification.
+pub fn PopoverArgs.parse(args: [str]) -> Option<PopoverArgs> {
+    if !has(args, POPOVER_ARG) { return .None }
+    .Some(PopoverArgs { anchor: anchor_of(args), playing: has(args, PLAYING_ARG) })
+}
+
+fn has(args: [str], name: str) -> bool { args.any { arg => arg == name } }
+
+fn anchor_of(args: [str]) -> Option<Anchor> {
+    let icon = Rect.parse(value_of(args, ANCHOR_ARG)?)?
+    match value_of(args, DISPLAY_ARG) {
+        .None => .Some(.Desktop(icon))
+        .Some(text) => {
+            let display = std.num.parse_u64(text) ?? return .None
+            if display > std.u32.MAX_U64 { .None } else { .Some(.OnDisplay { display: display.to_u32(), icon }) }
+        }
+    }
+}
+
+/// L'argument qui suit `name`.
+fn value_of(args: [str], name: str) -> Option<str> {
+    for i in 1..args.len() {
+        if args[i - 1] == name { return .Some(args[i].clone()) }
+    }
+    .None
+}
+
+fn Rect.to_text(r: Rect) -> str { "${r.x},${r.y},${r.width},${r.height}" }
+
+/// `x,y,largeur,hauteur` : des nombres finis, une taille positive.
+fn Rect.parse(text: str) -> Option<Rect> {
+    let numbers = [std.num.parse_f64(part.trim()) ?? return .None for part in text.split(",")]
+    if numbers.len() != 4 || !numbers.all({ n => n.is_finite() }) { return .None }
+    let rect = Rect { x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3] }
+    if rect.width < 0.0 || rect.height < 0.0 { .None } else { .Some(rect) }
+}

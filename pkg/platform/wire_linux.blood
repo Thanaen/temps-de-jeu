@@ -1,0 +1,91 @@
+/// Une connexion à un serveur de la session : X11, Wayland ou D-Bus. Les trois envoient
+/// des messages dont l'en-tête dit la longueur.
+namespace tdj.platform
+
+/// Le délai d'une réponse : un serveur bloqué ne doit pas bloquer le sondage.
+const ANSWER_MS: u64 = 2_000
+
+/// Aucun des messages attendus n'approche cette taille ; un serveur qui l'annonce ne parle
+/// pas le protocole.
+const MAX_MESSAGE: u64 = 1_048_576
+
+linear struct Wire {
+    fd: std.os.Fd
+    received: Vec<u8> = []
+}
+
+enum Incoming {
+    Message(Vec<u8>)
+    /// Rien de complet dans le délai.
+    Nothing
+    Closed
+}
+
+fn Wire.open(path: str) -> Option<Wire> needs { Ipc } {
+    let fd: Option<std.os.Fd> = try std.sys.Unix.connect(path)
+    match move fd {
+        .Some(fd) => .Some(Wire { fd: move fd })
+        .None => .None
+    }
+}
+
+fn Wire.close(move w: Wire) needs { Link } {
+    let Wire { fd, received: _ } = move w
+    std.sys.Net.close_quiet(move fd)
+}
+
+fn Wire.send(w: Wire, message: [u8]) -> bool needs { Link } { (try std.sys.Net.send(w.fd, message)).is_ok() }
+
+/// Le prochain message. `length` lit la sienne dans les premiers octets, et rend `None`
+/// tant qu'il en manque.
+fn Wire.next(mut w: Wire, timeout_ms: u64, length: ([u8]) -> Option<u64>) -> Incoming needs { Link } {
+    let deadline = std.sys.Clock.now() + timeout_ms * 1_000_000
+    loop {
+        if length(w.received) is .Some(size) {
+            if size == 0 || size > MAX_MESSAGE { return .Closed }
+            if w.received.len() >= size {
+                let message = w.received[..size].to_vec()
+                w.received.consume(size)
+                return .Message(message)
+            }
+        }
+        let left_ms = (deadline.saturating_sub(std.sys.Clock.now()) + 999_999) / 1_000_000
+        match socket_read(w.fd, mut w.received, left_ms) {
+            .Some => ()
+            .Idle => return .Nothing
+            .Closed => return .Closed
+        }
+    }
+}
+
+/// La réponse attendue, dans le délai d'une réponse.
+fn Wire.answer(mut w: Wire, length: ([u8]) -> Option<u64>) -> Option<Vec<u8>> needs { Link } {
+    if w.next(ANSWER_MS, length) is .Message(message) { .Some(message) } else { .None }
+}
+
+/// `length` arrondi au multiple de 4 suivant : X11 et Wayland alignent ainsi leurs champs.
+fn padded(length: u64) -> u64 { (length + 3) / 4 * 4 }
+
+/// Complète `message` jusqu'à un multiple de `to` octets.
+fn pad(mut message: std.bytes.Bytes, to: u64) { while message.len() % to != 0 { message.push_byte(0) } }
+
+/// Le nombre de 32 bits à la place `at`, ou `None` si le message finit avant.
+fn u32_at(message: [u8], at: u64) -> Option<u32> {
+    if at + 4 <= message.len() { .Some(std.bytes.load_u32_le(message, at)) } else { .None }
+}
+
+/// Sert ce que garde `slot`, s'il garde quelque chose. Le langage ne laisse changer une
+/// valeur linéaire dans une `Option` qu'en l'en sortant.
+fn with_held<T: ?Discard, R>(mut slot: Option<T>, serve: |mut T| -> R) -> Option<R> {
+    match move slot {
+        .Some(held) => {
+            let answer = serve(mut held)
+            slot = .Some(move held)
+            .Some(answer)
+        }
+        .None => {
+            slot = .None
+            .None
+        }
+    }
+}

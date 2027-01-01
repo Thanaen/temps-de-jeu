@@ -1,0 +1,15 @@
+namespace tdj.update
+
+test "only a higher release is newer" {
+    assert newer("0.1.0", "v0.2.0") == .Some("0.2.0")
+    assert newer("0.1.0", "1.0") == .Some("1.0")
+    assert newer("0.9.9", "v0.10.0") == .Some("0.10.0")
+    assert newer("0.2.0-beta.1", "v0.2.0") == .Some("0.2.0")
+    assert newer("0.1.0", "v0.1.0+build.7") is .None
+    assert newer("0.1.0", "v0.1.0") is .None
+    assert newer("0.2.0", "v0.1.9") is .None
+    assert newer("0.1.0", "v0.2.0-beta.1") is .None
+    for unreadable in ["", "v", "nightly", "v1.2.3.4", "v1..2", "v-1.0.0", "v+1.0.0"] {
+        assert newer("0.1.0", unreadable) is .None
+    }
+}

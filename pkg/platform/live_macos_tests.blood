@@ -1,0 +1,70 @@
+namespace tdj.platform
+
+@target(os: "macos")
+test "the agent sees itself" {
+    provide { Native } {
+        let me = std.sys.Process.pid()
+        let processes = MacProcesses.snapshot(mut MacProcesses {})
+        let .Some(own) = processes.find({ p => p.pid == me }) else { return std.test.fail_msg("le processus du test manque") }
+        assert own.exe_path == std.sys.Process.self_path()?
+        assert own.started_at is .Some(_)
+        assert own.parent_pid is .Some(_)
+    }
+}
+
+@target(os: "macos")
+test "front application and last input answer" {
+    provide { Native } {
+        let _ = mac_front()
+        let activity = MacActivity {}
+        activity.set_gamepads_enabled(true)
+        let .At(at) = activity.last_input() else { return std.test.fail_msg("CGEventSourceSecondsSinceLastEventType") }
+        assert at.ms <= tdj.now().ms
+        activity.set_gamepads_enabled(false)
+        let _ = activity.last_input()
+    }
+}
+
+@target(os: "macos")
+extern service MacPost {
+    @objc("postNotificationName:object:") priv fn post(center: Obj, name: Obj, from: Option<Obj>)
+}
+
+/// Le centre appelle ses observateurs pendant l'envoi : pas besoin de boucle d'événements.
+fn post(name: str) needs { Mac, MacPost } {
+    if !(std.os.target() is .MacOs) { return }
+    let pool = Mac.pool_push()
+    defer Mac.pool_pop(pool)
+    MacPost.post(mac_notices(), mac_string(name), .None)
+}
+
+@target(os: "macos")
+test "sleep and wake are seen then forgotten" {
+    provide { Native, MacPost } {
+        let power = MacPower {}
+        assert power.drain().is_empty()
+        post(WILL_SLEEP)
+        post(DID_WAKE)
+        assert power.drain() == [.Suspending, .Resumed]
+        assert power.drain().is_empty()
+        post(WILL_SLEEP)
+        assert power.drain() == [.Suspending]
+        post(DID_WAKE)
+        assert power.drain() == [.Resumed]
+    }
+}
+
+/// Hors d'un paquet d'app, le service n'existe pas : ni inscrit, ni désactivé.
+@target(os: "macos")
+test "launch agent outside a bundle" {
+    provide { Native } {
+        assert launch_agent_state("org.example.absent.plist") == .NotRegistered
+        let registered: Option<()> = try register_launch_agent("org.example.absent.plist")
+        assert registered is .None
+    }
+}
+
+@target(os: "macos")
+test "regional settings answer" {
+    provide { Native } { assert !mac_regional().language.is_empty() }
+}

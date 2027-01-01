@@ -1,0 +1,78 @@
+namespace tdj
+
+/// `count` pixels opaques de cette couleur.
+priv fn paint(mut image: Vec<u8>, rgb: [u8; 3], count: u64, alpha: u8 = 255) {
+    for _ in 0..count { image.push_bytes([rgb[0], rgb[1], rgb[2], alpha]) }
+}
+
+/// La teinte de `image`, à 1° près, et sa chroma, à 0,005 près.
+priv fn tint_near(image: [u8], hue: f64, chroma: f64) -> bool {
+    let .Some(tint) = CoverTint.of_rgba(image) else { return false }
+    let turn = std.f64.rem_euclid(tint.hue - hue, 360.0)
+    std.f64.min(turn, 360.0 - turn) < 1.0 && std.f64.abs(tint.chroma - chroma) < 0.005
+}
+
+test "pure red reads as its reference OKLCH" {
+    let red = Oklch.from_srgb([255, 0, 0])
+    assert std.f64.abs(red.l - 0.627_955) < 0.0001
+    assert std.f64.abs(red.c - 0.257_683) < 0.0001
+    assert std.f64.abs(red.h - 29.234) < 0.01
+    assert tint_near([255, 0, 0, 255], 29.23, 0.2577)
+}
+
+test "a grey, transparent or empty cover is neutral" {
+    let grey: Vec<u8> = []
+    paint(mut grey, [20, 20, 20], 50)
+    paint(mut grey, [200, 200, 200], 50)
+    assert CoverTint.of_rgba(grey) is .None
+    assert CoverTint.of_rgba([]) is .None
+    assert CoverTint.of_rgba([255, 0, 0, 127]) is .None
+}
+
+test "the colour covering the most wins weighted by its chroma" {
+    let navy_field: Vec<u8> = []
+    paint(mut navy_field, [40, 70, 140], 75)
+    paint(mut navy_field, [220, 30, 40], 25)
+    assert tint_near(navy_field, 264.3, 0.122)
+    let grey_field: Vec<u8> = []
+    paint(mut grey_field, [120, 125, 130], 90)
+    paint(mut grey_field, [220, 30, 40], 10)
+    assert tint_near(grey_field, 26.0, 0.219)
+}
+
+test "transparent pixels do not vote" {
+    let image: Vec<u8> = []
+    paint(mut image, [40, 70, 140], 90, 0)
+    paint(mut image, [220, 30, 40], 10)
+    assert tint_near(image, 26.0, 0.219)
+}
+
+test "a colour across hue bins or zero stays one" {
+    // Deux roses de part et d'autre de 0°, plus un peu de vert.
+    let image: Vec<u8> = []
+    paint(mut image, [200, 60, 120], 35)
+    paint(mut image, [210, 70, 100], 35)
+    paint(mut image, [60, 160, 80], 30)
+    let .Some(tint) = CoverTint.of_rgba(image) else { fail std.NotFound {} }
+    assert tint.hue < 20.0 || tint.hue >= 340.0
+}
+
+test "OKLCH goes to sRGB and back" {
+    let colors: Vec<[u8; 3]> = [[255, 0, 0], [40, 70, 140], [200, 200, 200], [0, 0, 0], [255, 255, 255]]
+    for rgb in colors { assert Oklch.from_srgb(rgb).to_srgb() == rgb }
+}
+
+test "an out of gamut colour loses chroma, not hue" {
+    let shown = Oklch.from_srgb(Oklch { l: 0.72, c: 0.4, h: 150.0 }.to_srgb())
+    assert shown.c < 0.4 && shown.c > 0.1
+    assert std.f64.abs(shown.h - 150.0) < 2.0
+    assert std.f64.abs(shown.l - 0.72) < 0.01
+}
+
+test "the distance is zero for the same colour and grows with hue" {
+    let a = Oklch { l: 0.7, c: 0.1, h: 30.0 }
+    let far = Oklch { h: 210.0, ..a }
+    assert a.distance(a) == 0.0
+    assert a.distance(.{ h: 40.0, ..a }) < a.distance(far)
+    assert std.f64.abs(a.distance(far) - 0.2) < 0.000_000_001
+}

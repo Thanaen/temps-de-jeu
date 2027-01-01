@@ -1,0 +1,136 @@
+/// Un banc d'essai : une fenêtre sans écran, que les tests des composants pilotent.
+namespace tdj.ui.kit.tests
+
+pub enum Act {
+    Kit(tdj.ui.kit.Event)
+    Did(str)
+    Chose(u64)
+    Say(tdj.ui.logic.Notice)
+    Search(tdj.ui.kit.SearchEvent)
+    FocusSearch
+    Open(tdj.ui.logic.Tab)
+}
+
+impl tdj.ui.kit.Carries for Act { fn kit(move event: tdj.ui.kit.Event) -> Act { .Kit(move event) } }
+
+pub struct Scenario {
+    pub kit: tdj.ui.kit.Kit = tdj.ui.kit.Kit.new(tdj.ui.theme.Colors.dark(), tdj.ui.logic.Texts { lang: .Fr })
+    /// Ce que les composants ont demandé, dans l'ordre.
+    pub did: Vec<str> = []
+    pub chosen: u64 = 0
+    pub search: tdj.ui.kit.Search = tdj.ui.kit.Search {}
+    pub tab: tdj.ui.logic.Tab = .Home
+    pub events: Vec<tdj.ui.logic.MessageEvent> = []
+}
+
+pub struct Bench {
+    scene: ui.Scene<Act>
+    shell: ui.Window
+    pub s: Scenario
+    draw: fn(Scenario, mut ui.View<Act>) -> ()
+    now_ms: u64 = 1000
+    active: bool = true
+}
+
+pub const BENCH_WIDTH: f32 = 800.0
+pub const BENCH_HEIGHT: f32 = 600.0
+
+pub fn Bench.open(draw: fn(Scenario, mut ui.View<Act>) -> ()) -> Bench {
+    let bench = Bench {
+        scene: ui.Scene.open<Act>(256, BENCH_WIDTH, BENCH_HEIGHT)
+        shell: ui.Window.headless(.Dark)
+        s: Scenario {}
+        draw
+    }
+    bench.scene.prefer(.Instant)
+    bench.wait(0)
+    bench
+}
+
+fn answer(mut s: Scenario, move act: Act, move cmds: ui.Cmds<Act>) -> ui.Cmds<Act> {
+    match move act {
+        .Kit(event) => match move event {
+            .Message(told) => s.events.push(told)
+            other => s.kit.on(move other, mut cmds)
+        }
+        .Say(notice) => s.kit.notice(move notice)
+        .Did(what) => s.did.push(move what)
+        .Chose(index) => s.chosen = index
+        .Search(event) => s.search.on(move event, mut cmds)
+        .FocusSearch => s.search.focus(tdj.ui.kit.id_of(["root", "search"]), mut cmds)
+        .Open(tab) => s.tab = tab
+    }
+    move cmds
+}
+
+pub fn Bench.input(mut b: Bench, input: ui.Input) {
+    let draw = b.draw
+    b.scene.input_with(mut b.s, input, { s, mut v => draw(s, mut v) }, answer)
+    b.settle()
+}
+
+/// Dessine, et rend au kit ce que la fenêtre montre, jusqu'à ce que rien ne change plus.
+fn Bench.settle(mut b: Bench) {
+    let draw = b.draw
+    let _ = b.scene.step_with(b.s, mut b.shell, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+    if b.s.kit.watch(mut b.scene, b.active) is .Some(event) {
+        b.act(.Kit(move event))
+    }
+}
+
+/// Envoie `act` comme le ferait un composant.
+pub fn Bench.act(mut b: Bench, move act: Act) {
+    b.scene.later.push(ui.engine.Later<Act> { due_ns: b.now_ms * 1_000_000, msg: move act })
+    b.wait(0)
+}
+
+pub fn Bench.wait(mut b: Bench, ms: u64) {
+    b.now_ms += ms
+    b.input(.Tick { now_ns: b.now_ms * 1_000_000 })
+}
+
+pub fn Bench.key(mut b: Bench, key: ui.KeyIn, shift: bool = false) { b.input(.Key { key, mods: .{ shift } }) }
+
+pub fn Bench.type(mut b: Bench, text: str) { for ch in text.chars() { b.key(.Char { ch }) } }
+
+pub fn Bench.rect(b: Bench, path: [str]) -> ui.Rect {
+    b.scene.rect_of(tdj.ui.kit.id_of(path)) ?? ui.Rect.new(-1.0, -1.0, 0.0, 0.0)
+}
+
+pub fn Bench.shows(b: Bench, path: [str]) -> bool { b.scene.rect_of(tdj.ui.kit.id_of(path)) is .Some(_) }
+
+/// L'opacité d'un élément et son haut, là où une animation l'a amené.
+pub fn Bench.shown(b: Bench, path: [str]) -> (f32, f32) {
+    let shown = b.scene.slab.shown
+    let .Some(node) = shown.id.find_index({ id => id == tdj.ui.kit.id_of(path) }) else { return (0.0, 0.0) }
+    (shown.alpha[node], shown.presented[node].y)
+}
+
+/// Un texte de l'écran est exactement `text`.
+pub fn Bench.reads(b: Bench, text: str) -> bool {
+    let decl = b.scene.slab.v.decl
+    for node in 0..decl.len() {
+        let at = decl.text_at[node].to_u64()
+        let shown = std.text.from_utf8(decl.bytes[at..at + decl.text_len[node].to_u64()].to_vec()) ?? ""
+        if !text.is_empty() && shown == text { return true }
+    }
+    false
+}
+
+pub fn Bench.focused(b: Bench, path: [str]) -> bool { b.scene.focused() == tdj.ui.kit.id_of(path) }
+
+pub fn Bench.hover(mut b: Bench, path: [str]) {
+    let r = b.rect(path)
+    b.input(.Move { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 })
+}
+
+pub fn Bench.click(mut b: Bench, path: [str]) {
+    let r = b.rect(path)
+    b.press(r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+pub fn Bench.press(mut b: Bench, x: f32, y: f32) {
+    b.input(.Move { x, y })
+    b.input(.Down { x, y })
+    b.input(.Up { x, y })
+}

@@ -1,0 +1,40 @@
+/// La dernière action sous Windows (research.md R6) : clavier et souris par
+/// `GetLastInputInfo`, manettes par XInput pendant qu'un jeu tourne.
+namespace tdj.platform
+
+struct WindowsActivity {
+    keyboard: KeyboardInput = KeyboardInput {}
+    /// Les manettes à la dernière lecture, `None` sans écoute.
+    gamepads: Option<Packets> = .None
+    last_gamepad: Option<tdj.Timestamp> = .None
+}
+
+fn WindowsActivity.last_input(mut w: WindowsActivity) -> tdj.LastInput needs { Win32, std.sys.Clock } {
+    if !(std.os.target() is .Windows) { return .Unavailable }
+    let info = LastInputInfo {}
+    if Win32.last_input(mut info) == 0 { return .Unavailable }
+    let now_tick = Win32.tick_count()
+    let now = tdj.now()
+    let keyboard = w.keyboard.at(info.tick, now_tick, now)
+    if w.gamepads is .Some(before) {
+        let packets = gamepad_packets()
+        if gamepad_moved(before, packets) { w.last_gamepad = .Some(now) }
+        w.gamepads = .Some(packets)
+    }
+    .At(if w.last_gamepad is .Some(pad) && pad > keyboard { pad } else { keyboard })
+}
+
+fn WindowsActivity.set_gamepads_enabled(mut w: WindowsActivity, enabled: bool) needs { Win32 } {
+    if !(std.os.target() is .Windows) || enabled == (w.gamepads is .Some(_)) { return }
+    // La première lecture sert de référence.
+    w.gamepads = if enabled { .Some(gamepad_packets()) } else { .None }
+}
+
+fn gamepad_packets() -> Packets needs { Win32 } {
+    let packets = Packets {}
+    for slot in 0..4 {
+        let state = XInputState {}
+        if Win32.gamepad_state(slot.to_u32(), mut state) == 0 { packets.slots[slot] = .Some(state.packet) }
+    }
+    packets
+}

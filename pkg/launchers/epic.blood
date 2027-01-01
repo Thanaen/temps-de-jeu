@@ -1,0 +1,52 @@
+/// Catalogue Epic Games (research.md R7) : un manifeste JSON `*.item` par jeu installé.
+/// Les contenus additionnels (`MainGameAppName` d'un autre), les installations en cours
+/// et ce qui n'est pas un jeu (Unreal Engine) sont écartés.
+namespace tdj.launchers
+
+/// Sous `%ProgramData%`.
+const EPIC_MANIFESTS: str = r"Epic\EpicGamesLauncher\Data\Manifests"
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+priv struct EpicManifest {
+    app_name: str
+    display_name: str
+    install_location: str
+    launch_executable: str = ""
+    main_game_app_name: Option<str>
+    app_categories: Option<Vec<str>>
+    @std.Json(rename: "bIsIncompleteInstall")
+    incomplete: bool = false
+}
+
+fn epic_games(manifests: str) -> Vec<tdj.InstalledGame> needs { std.sys.Fs } fails { CatalogError } {
+    let games: Vec<tdj.InstalledGame> = []
+    for name in names_in(manifests, { name => has_extension(name, "item") }) {
+        // Un manifeste illisible ne cache pas les autres jeux.
+        let .Some(bytes) = read_file(tdj.join_path(manifests, name)) else { continue }
+        let manifest: Option<EpicManifest> = (try std.json.decode_bytes<EpicManifest>(without_bom(bytes))).ok()
+        if manifest is .Some(m) && epic_game(m) is .Some(game) { games.push(game) }
+    }
+    some_games(games)?
+}
+
+priv fn without_bom(bytes: [u8]) -> [u8] {
+    if bytes.starts_with("\u{feff}") { bytes[3..] } else { bytes }
+}
+
+priv fn epic_game(m: EpicManifest) -> Option<tdj.InstalledGame> {
+    let main = m.main_game_app_name ?? ""
+    let extra = !main.is_empty() && main != m.app_name
+    let is_game = if m.app_categories is .Some(categories) { categories.contains("games") } else { true }
+    let name = m.display_name.trim()
+    if m.incomplete || extra || !is_game || name.is_empty() { return .None }
+    let install = installer_path(m.install_location)?
+    let executable = executable_in(install, m.launch_executable)
+    .Some(tdj.InstalledGame {
+        launcher: .Epic
+        external_id: m.app_name.clone()
+        name
+        install_dirs: [install]
+        executables: just(executable)
+    })
+}

@@ -1,0 +1,7 @@
+/// Écrit THIRD-PARTY-NOTICES.txt, joint à l'app installée (contracts/packaging.md).
+/// `scripts/release.sh` le lance ; l'app n'en dépend pas.
+Package {
+    name: "tdj.notices"
+    caps: [.Env, .Fs, .Process, .Stdio]
+    test_caps: [.Fs]
+}

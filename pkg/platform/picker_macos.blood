@@ -1,0 +1,25 @@
+/// Le sélecteur de fichiers sous macOS. Cocoa n'ouvre un panneau que du fil principal, et y
+/// attend le choix.
+namespace tdj.platform
+
+/// `NSModalResponseOK`.
+const PANEL_ACCEPTED: i64 = 1
+
+fn mac_pick(what: PickKind, accept: str) -> PickedPaths needs { Native } {
+    if !(std.os.target() is .MacOs) { return .NoPicker }
+    let pool = Mac.pool_push()
+    defer Mac.pool_pop(pool)
+    let panel = Mac.open_panel(Mac.panel_class())
+    Mac.choose_folders(panel, what == .Folder)
+    Mac.choose_files(panel, what == .Files)
+    Mac.choose_many(panel, what == .Files)
+    Mac.create_folders(panel, what == .Folder)
+    Mac.set_accept(panel, mac_string(accept))
+    if Mac.run_panel(panel) != PANEL_ACCEPTED { return .Closed }
+    let urls = Mac.chosen_urls(panel)
+    let paths: Vec<str> = []
+    for i in 0..Mac.count(urls) {
+        if Mac.url_path(Mac.at(urls, i)) is .Some(path) && mac_text(path) is .Some(text) { paths.push(text) }
+    }
+    PickedPaths.of(move paths)
+}

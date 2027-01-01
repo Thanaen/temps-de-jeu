@@ -1,0 +1,53 @@
+/// L'écran où le popover se pose. Le placement (`tdj.ui.logic.Placement`) compte depuis le haut
+/// à gauche ; macOS place ses fenêtres depuis le bas.
+namespace tdj.ui
+
+@derive(Eq, Show)
+struct Screen {
+    frame: tdj.platform.Rect
+    /// Sans barre des tâches ni barre des menus.
+    visible: tdj.platform.Rect
+    scale: f64
+    counts_from_top: bool
+}
+
+fn Screen.of(metrics: ui.DisplayMetrics) -> Screen {
+    let (frame, visible) = (std.simd.f32x4.to_array(metrics.frame), std.simd.f32x4.to_array(metrics.visible))
+    let screen = Screen {
+        frame: rect(frame), visible: rect(visible), scale: metrics.scale.to_f64()
+        counts_from_top: (metrics.flags & ui.DISPLAY_TOP_LEFT_ORIGIN) != 0
+    }
+    if screen.counts_from_top { return screen }
+    // Le haut de la zone utile, compté depuis le haut de l'écran.
+    let top = screen.frame.y + screen.frame.height - screen.visible.y - screen.visible.height
+    Screen { visible: tdj.platform.Rect { y: screen.frame.y + top, ..screen.visible }, ..screen }
+}
+
+/// Sans écran connu, une taille prudente.
+fn Screen.unknown() -> Screen {
+    let area = tdj.platform.Rect { x: 0.0, y: 0.0, width: 1280.0, height: 800.0 }
+    Screen { frame: area, visible: area, scale: 1.0, counts_from_top: true }
+}
+
+fn Screen.place(s: Screen, anchor: Option<tdj.platform.Anchor>, height: f64) -> tdj.ui.logic.Placement {
+    let icon = match anchor {
+        .None => tdj.ui.logic.tray_corner(s.visible, std.os.target())
+        // L'agent divise les pixels du bureau par l'échelle de l'écran ; le moteur garde
+        // l'origine de l'écran en pixels et ne divise que ce qui en est compté.
+        .Some(.Desktop(icon)) => tdj.platform.Rect {
+            x: icon.x + s.frame.x - s.frame.x / s.scale, y: icon.y + s.frame.y - s.frame.y / s.scale, ..icon
+        }
+        .Some(.OnDisplay { icon, .. }) => tdj.platform.Rect { x: icon.x + s.frame.x, y: icon.y + s.frame.y, ..icon }
+    }
+    tdj.ui.logic.Placement.near(icon, height, s.visible)
+}
+
+/// Le coin que le moteur attend : en haut à gauche, ou en bas à gauche sous macOS.
+fn Screen.origin(s: Screen, place: tdj.ui.logic.Placement, height: f64) -> ui.app.Point {
+    let y = if s.counts_from_top { place.y } else { 2.0 * s.frame.y + s.frame.height - place.y - height }
+    ui.app.Point { x: place.x.to_f32(), y: y.to_f32() }
+}
+
+fn rect(r: [f32; 4]) -> tdj.platform.Rect {
+    tdj.platform.Rect { x: r[0].to_f64(), y: r[1].to_f64(), width: r[2].to_f64(), height: r[3].to_f64() }
+}

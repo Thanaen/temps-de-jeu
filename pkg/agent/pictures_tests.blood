@@ -1,0 +1,201 @@
+namespace tdj.agent
+
+/// Une image aux couleurs variées, que les encodeurs ne réduisent pas à rien.
+fn drawing(w: u32, h: u32, alpha: (u32, u32) -> u8) -> image.Image {
+    let pixels: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4)
+    for y in 0..h {
+        for x in 0..w {
+            let noise = (x.to_u64() * 2_654_435_761 + y.to_u64() * 40_503) >> 24 & 255
+            for byte in [(x * 255 / w).to_u8(), (y * 255 / h).to_u8(), noise.to_u8(), alpha(x, y)] { pixels.push(byte) }
+        }
+    }
+    .{ w, h, pixels }
+}
+
+fn photo(w: u32, h: u32) -> image.Image { drawing(w, h, { _, _ => 255 }) }
+
+fn plain(w: u32, h: u32, rgb: [u8; 3]) -> image.Image {
+    let pixels: Vec<u8> = []
+    for _ in 0..w.to_u64() * h.to_u64() { for byte in [rgb[0], rgb[1], rgb[2], 255] { pixels.push(byte) } }
+    .{ w, h, pixels }
+}
+
+fn jpeg(picture: image.Image) -> tdj.net.Cover fails { image.Error } { .{ format: .Jpeg, bytes: image.jpeg_encode(picture, 90)? } }
+fn png(picture: image.Image) -> tdj.net.Cover fails { image.Error } { .{ format: .Png, bytes: image.png_encode(picture)? } }
+fn webp(picture: image.Image) -> tdj.net.Cover fails { image.Error } { .{ format: .WebP, bytes: image.webp_encode(picture)? } }
+
+fn size(bytes: [u8]) -> (u32, u32) fails { image.Error } {
+    let header = image.inspect(bytes, image.Caps {})?
+    (header.w, header.h)
+}
+
+fn sniffed(cover: tdj.net.Cover) -> Option<tdj.net.ImageFormat> { tdj.net.Cover.from_bytes(cover.bytes.clone()).map { move c => c.format } }
+
+test "a shop cover is shrunk to the saved width in its format" {
+    let original = jpeg(photo(600, 900))?
+    let fitted = fit_cover(original.clone())
+    assert fitted.shrunk
+    assert size(fitted.cover.bytes)? == (tdj.store.COVER_SAVED_WIDTH, 288)
+    assert fitted.cover.format == .Jpeg
+    assert sniffed(fitted.cover) == .Some(.Jpeg)
+    assert fitted.cover.bytes.len() * 3 < original.bytes.len()
+}
+
+test "an opaque png stays a png and transparency is kept" {
+    let opaque = fit_cover(png(photo(400, 600))?)
+    assert sniffed(opaque.cover) == .Some(.Png)
+    assert size(opaque.cover.bytes)? == (tdj.store.COVER_SAVED_WIDTH, 288)
+
+    let clear = fit_cover(png(drawing(400, 600, { x, _ => (x % 256).to_u8() }))?)
+    assert size(clear.cover.bytes)? == (tdj.store.COVER_SAVED_WIDTH, 288)
+    assert image.inspect(clear.cover.bytes, image.Caps {})?.has_alpha
+}
+
+// L'encodeur WebP sans perte ferait grossir une jaquette WebP opaque : elle devient un JPEG.
+// Avec de la transparence, elle reste en WebP.
+test "an opaque webp becomes a jpeg and a transparent one stays webp" {
+    let opaque = fit_cover(webp(photo(400, 600))?)
+    assert opaque.cover.format == .Jpeg
+    assert sniffed(opaque.cover) == .Some(.Jpeg)
+
+    let clear = fit_cover(webp(drawing(400, 600, { x, _ => (x % 256).to_u8() }))?)
+    assert clear.cover.format == .WebP
+    assert sniffed(clear.cover) == .Some(.WebP)
+    assert size(clear.cover.bytes)? == (tdj.store.COVER_SAVED_WIDTH, 288)
+}
+
+/// Un en-tête `VP8X` : ses drapeaux, puis le canevas.
+fn vp8x(flags: u8, w: u32, h: u32) -> Vec<u8> {
+    let out = b"VP8X\x0a\0\0\0".to_vec()
+    for byte in [flags, 0, 0, 0] { out.push(byte) }
+    for side in [w - 1, h - 1] { for shift in [0u32, 8, 16] { out.push((side >> shift & 255).to_u8()) } }
+    out
+}
+
+/// `webp` (fichier simple, « RIFF », taille, « WEBP », un bloc), des blocs avant et après.
+fn wrapped(webp: tdj.net.Cover, before: [u8], after: [u8]) -> tdj.net.Cover {
+    let body = b"WEBP".to_vec()
+    body.push_bytes(before)
+    body.push_bytes(webp.bytes[12..])
+    body.push_bytes(after)
+    let bytes = b"RIFF".to_vec()
+    for shift in [0u64, 8, 16, 24] { bytes.push((body.len() >> shift & 255).to_u8()) }
+    bytes.push_bytes(body)
+    .{ format: .WebP, bytes }
+}
+
+// Un bloc EXIF de 4 Gio annoncés ne fait rien réserver : l'image se lit sans orientation.
+test "a webp whose exif chunk lies about its size is read without it" {
+    let lying = b"EXIF\xf0\xff\xff\xffII*\0"
+    let fitted = fit_cover(wrapped(webp(photo(400, 600))?, vp8x(0x08, 400, 600), lying))
+    assert size(fitted.cover.bytes)? == (tdj.store.COVER_SAVED_WIDTH, 288)
+}
+
+test "a webp frame that is not its canvas is kept as it is" {
+    let original = wrapped(webp(photo(400, 600))?, vp8x(0, 401, 600), [])
+    assert fit_cover(original.clone()) == .{ cover: original }
+}
+
+// Réduite, elle serait figée.
+test "an animated webp is kept as it is" {
+    let original = wrapped(webp(photo(400, 600))?, vp8x(0x02, 400, 600), [])
+    assert !too_wide(original)
+    assert fit_cover(original.clone()) == .{ cover: original }
+}
+
+test "a narrow huge or unreadable cover is kept as it is" {
+    let covers = [
+        jpeg(photo(tdj.store.COVER_SAVED_WIDTH, 288))?
+        jpeg(photo(120, 180))?
+        // Plus large que ce que l'agent accepte de décoder.
+        png(plain(MAX_SIDE + 1, 2, [0, 0, 0]))?
+        // Petit fichier, mais plus lourd une fois décodé.
+        png(plain(4096, 2049, [0, 0, 0]))?
+        tdj.net.Cover { format: .Jpeg, bytes: b"\xff\xd8\xff\xe0".to_vec() }
+    ]
+    for original in covers {
+        assert !too_wide(original)
+        let fitted = fit_cover(original.clone())
+        assert !fitted.shrunk
+        assert fitted.cover == original
+    }
+}
+
+/// Les EXIF d'une orientation, à la façon d'un appareil photo.
+fn exif(orientation: u8) -> Vec<u8> {
+    let out = b"MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0".to_vec()
+    out.push(orientation)
+    out.push_bytes(b"\0\0\0\0\0\0")
+    out
+}
+
+fn with_exif(jpeg: tdj.net.Cover, orientation: u8) -> tdj.net.Cover {
+    let exif = exif(orientation)
+    let bytes = b"\xff\xd8\xff\xe1\0".to_vec()
+    bytes.push((exif.len() + 8).to_u8())
+    bytes.push_bytes(b"Exif\0\0")
+    bytes.push_bytes(exif)
+    bytes.push_bytes(jpeg.bytes[2..])
+    .{ format: .Jpeg, bytes }
+}
+
+// L'interface tourne l'image selon ses EXIF, que le fichier réduit n'a plus.
+test "a turned photo is shrunk to its shown width and turned for good" {
+    let lying = jpeg(photo(600, 400))?
+    let fitted = fit_cover(with_exif(lying, 6))
+    assert size(fitted.cover.bytes)? == (tdj.store.COVER_SAVED_WIDTH, 288)
+    // Haute de 600 mais montrée large de 190 : déjà assez étroite.
+    assert !too_wide(with_exif(jpeg(photo(600, 190))?, 8))
+    assert too_wide(with_exif(jpeg(photo(600, 190))?, 3))
+}
+
+test "each orientation is read and puts the first pixel where a viewer shows it" {
+    // Deux colonnes, trois lignes ; seul le pixel en haut à gauche vaut 1.
+    let small = jpeg(photo(8, 8))?
+    let expected: [(u8, Turn, u32, u32, u64); 8] = [
+        (1, .None, 2, 3, 0), (2, .FlipH, 2, 3, 1), (3, .Half, 2, 3, 5), (4, .FlipV, 2, 3, 4)
+        (5, .Transpose, 3, 2, 0), (6, .Right, 3, 2, 2), (7, .Transverse, 3, 2, 5), (8, .Left, 3, 2, 3)
+    ]
+    for (value, turn, w, h, at) in expected {
+        assert Turn.of(with_exif(small, value)) == turn
+        let pixels: Vec<u8> = Vec.filled(24, 0)
+        pixels[0] = 1
+        let turned = turn.apply(.{ w: 2, h: 3, pixels })
+        assert (turned.w, turned.h) == (w, h)
+        assert turned.pixels[at * 4] == 1
+    }
+}
+
+test "the exif of a png and of a webp are read too" {
+    let exif = exif(6)
+    let png = png(photo(8, 8))?
+    // Après l'en-tête IHDR : la somme de contrôle du bloc n'est pas lue ici.
+    let bytes = png.bytes[..33].to_vec()
+    for byte in [0u8, 0, 0, exif.len().to_u8()] { bytes.push(byte) }
+    bytes.push_bytes(b"eXIf")
+    bytes.push_bytes(exif)
+    bytes.push_bytes(b"\0\0\0\0")
+    bytes.push_bytes(png.bytes[33..])
+    assert Turn.of(.{ format: .Png, bytes }) == .Right
+
+    let chunk = b"EXIF".to_vec()
+    for byte in [exif.len().to_u8(), 0, 0, 0] { chunk.push(byte) }
+    chunk.push_bytes(exif)
+    assert Turn.of(wrapped(webp(photo(8, 8))?, vp8x(0x08, 8, 8), chunk)) == .Right
+}
+
+/// Une jaquette abîmée est gardée telle quelle, ou refaite sans ses défauts.
+test "damaged covers never stop the agent" {
+    let chunk = b"EXIF".to_vec()
+    for byte in [exif(6).len().to_u8(), 0, 0, 0] { chunk.push(byte) }
+    chunk.push_bytes(exif(6))
+    let small = tdj.store.COVER_SAVED_WIDTH + 1
+    for cover in [with_exif(jpeg(plain(small, 9, [9, 80, 200]))?, 6), png(plain(small, 9, [9, 80, 200]))?, wrapped(webp(plain(small, 9, [9, 80, 200]))?, vp8x(0x08, small, 9), chunk)] {
+        tdj.each_damage(cover.bytes, { bytes =>
+            if tdj.net.Cover.from_bytes(bytes.to_vec()) is .Some(read) {
+                let _ = whole(read)
+                let _ = fit_cover(read)
+            }
+        })
+    }
+}

@@ -2,6 +2,8 @@
 
 FR-031, US 7 scénario 1 : toutes les sessions avec les champs de l'entité Session, et les temps antérieurs. Les sessions en attente d'effacement et celles des programmes non reconnus ou écartés ne sont pas exportées. Instants en ISO 8601 avec décalage local ; durées en secondes entières. Chaque session est rattachée au jeu résolu (`COALESCE(merged_into, id)`, voir [data-model.md](../data-model.md)) : les sessions d'un jeu fusionné restent sous un seul jeu visible, et l'export ne cite jamais un jeu masqué par une fusion.
 
+L'agent écrit le texte des fichiers (`pkg/store/export.blood`) et le rend à l'interface, qui les enregistre dans le dossier choisi ([ipc.md](ipc.md), « Lectures »).
+
 ## CSV
 
 Un tableau simple par fichier : `temps-de-jeu-sessions.csv` et `temps-de-jeu-temps-anterieur.csv`, et `temps-de-jeu-amis.csv` si des amis ont été vus ([002-amis-de-jeu](../../002-amis-de-jeu/data-model.md)). UTF-8 avec BOM (ouverture correcte dans un tableur), séparateur virgule, en-têtes en anglais.

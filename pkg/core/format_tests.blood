@@ -1,0 +1,73 @@
+namespace tdj
+
+test "durations are cut in hours and minutes" {
+    assert DurationParts.of(125 * 60_000) == .HoursMinutes { hours: 2, minutes: 5 }
+    assert DurationParts.of(41 * 60_000) == .Minutes(41)
+    assert DurationParts.of(60 * 60_000) == .HoursMinutes { hours: 1, minutes: 0 }
+    assert DurationParts.of(59 * 60_000) == .Minutes(59)
+}
+
+test "seconds are never shown and never round up" {
+    assert DurationParts.of((41 * 60 + 59) * 1000) == .Minutes(41)
+    assert DurationParts.of((60 * 60 - 1) * 1000) == .Minutes(59)
+}
+
+test "zero is distinct from under a minute (FR-006)" {
+    assert DurationParts.of(0) == .Zero
+    assert DurationParts.of(1) == .UnderMinute
+    assert DurationParts.of(59_000) == .UnderMinute
+    assert DurationParts.of(60_000) == .Minutes(1)
+}
+
+test "a duration shows differently exactly after until_change" {
+    for ms in [0i64, 1, 59_999, 60_000, 61_500, 3_599_999, 3_600_000, 36_000_123] {
+        let wait = DurationParts.until_change(ms)
+        let shown = DurationParts.of(ms)
+        assert DurationParts.of(ms + wait) != shown
+        assert DurationParts.of(ms + wait - 1) == shown
+    }
+}
+
+test "durations are written like the screen shows them" {
+    assert duration_text(0, .Fr, "moins de") == "0\u{A0}min"
+    assert duration_text(30_000, .Fr, "moins de") == "moins de 1\u{A0}min"
+    assert duration_text(41 * 60_000, .En, "less than") == "41\u{A0}min"
+    assert duration_text(125 * 60_000, .Fr, "moins de") == "2\u{A0}h\u{A0}05"
+    assert duration_text(1234 * 3_600_000, .En, "less than") == "1,234\u{A0}h\u{A0}00"
+}
+
+test "numbers use the separator of the language" {
+    assert number(0, .Fr) == "0"
+    assert number(999, .Fr) == "999"
+    assert number(1_000, .Fr) == "1\u{A0}000"
+    assert number(1_234_567, .Fr) == "1\u{A0}234\u{A0}567"
+    assert number(1_034_007, .En) == "1,034,007"
+}
+
+test "the OS language picks French only for fr (FR-015)" {
+    for tag in ["fr", "fr-FR", "fr_CA", "fr_BE.UTF-8", "FR"] { assert Lang.from_tag(tag) == .Fr }
+    for tag in ["en-US", "de-DE", "frr", "", "C", "é", "aé"] { assert Lang.from_tag(tag) == .En }
+}
+
+test "a name compares without case, accents or ligatures" {
+    assert search_key("Œuvre Éternelle") == search_key("oeuvre eternelle")
+    assert search_key("Straße") == "strasse"
+    assert search_key("Ærø ﬁnal") == "aero final"
+    assert search_key("Ångström") == "angstrom"
+    assert search_key("Łódź") == "lodz"
+    assert search_key("ゼルダ") == "ゼルダ"
+    assert search_key("ΑΒΓ") == "αβγ"
+    assert search_key("Écho") < search_key("Fable")
+}
+
+test "names sort like a person reads them" {
+    let names: Vec<str> = [
+        "outil-10.exe", "Zeta.exe", "Écho.exe", "outil-9.exe", "Œuvre.exe", "echo2.exe"
+        "outil-009b.exe", "edge.exe", "echo.exe-0"
+    ]
+    names.sort_by_key({ name => sort_key(name) })
+    assert names == [
+        "Écho.exe", "echo.exe-0", "echo2.exe", "edge.exe", "Œuvre.exe", "outil-9.exe"
+        "outil-009b.exe", "outil-10.exe", "Zeta.exe"
+    ]
+}

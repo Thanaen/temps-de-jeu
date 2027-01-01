@@ -1,0 +1,138 @@
+/// Une durée (design-system.md, section 2) : les chiffres dans la fonte numérique, l'unité
+/// dans celle du texte, posées sur la même ligne de base. Jamais coupée (DESIGN.md, règle 13).
+namespace tdj.ui.kit
+
+@derive(Copy, Eq)
+pub enum DurationLook {
+    /// Le temps du jour.
+    Hero
+    /// Le temps de la semaine.
+    Display
+    /// Un chiffre de la fiche d'un jeu.
+    Stat { ink: ui.Color }
+    /// Une ligne de liste, le bandeau.
+    Lead(Weight)
+    /// Une ligne d'un autre corps.
+    Line { size: f32, ink: ui.Color, weight: Weight }
+    /// La valeur d'une barre : une seule couleur, et « < 1 min » faute de place.
+    Caption { ink: ui.Color, weight: Weight }
+}
+
+/// Corps à partir duquel l'unité se réduit.
+const BIG: f32 = 32.0
+
+pub fn duration<Msg>(mut v: ui.View<Msg>, k: Kit, key: str, ms: i64, look: DurationLook) {
+    duration_as(mut v, k, key, k.texts.duration_pieces(ms, look.form()), k.texts.duration_spoken(ms), look)
+}
+
+/// Un temps que l'agent n'a peut-être pas donné. Sa place est la même dans les trois cas : rien ne
+/// bouge quand il arrive.
+pub fn known_time<Msg>(mut v: ui.View<Msg>, k: Kit, key: str, time: tdj.ui.logic.KnownTime, look: DurationLook) {
+    match time {
+        .Waiting => v.spacer(key, .Fixed(0.0), .Fixed(look.size()))
+        .Known { active_ms } => duration(mut v, k, key, active_ms, look)
+        .Unknown => v.row(key, ui.Box { w: .Hug, min_h: look.size(), align: .End }) { mut v =>
+            small(mut v, "unknown", k.texts.time_unknown(), k.colors.text_secondary)
+        }
+    }
+}
+
+/// D'autres chiffres que ceux d'une durée exacte : un nombre, des heures arrondies. `spoken`
+/// est ce que lit un lecteur d'écran.
+pub fn duration_as<Msg>(
+    mut v: ui.View<Msg>, k: Kit, key: str, pieces: Vec<tdj.ui.logic.DurationPiece>, spoken: str, look: DurationLook,
+) {
+    let size = look.size()
+    let (ink, unit_ink, weight) = match look {
+        .Hero | .Display => (k.colors.text_primary, k.colors.text_secondary, Weight.Regular)
+        .Stat { ink } => (ink, k.colors.text_secondary, Weight.Regular)
+        .Lead(weight) => (k.colors.text_primary, k.colors.text_secondary, weight)
+        .Line { ink, weight, .. } => (ink, k.colors.text_secondary, weight)
+        .Caption { ink, weight } => (ink, ink, weight)
+    }
+    let spacing = look.spacing()
+    v.row(key, ui.Box { w: .Hug, gap: spacing.gap, align: .Baseline }) { mut v =>
+        v.describe_label(spoken)
+        for i in 0..pieces.len() {
+            match pieces[i] {
+                .Word { text: word } => {
+                    text(mut v, "word-$i", word, leaded(font(spacing.unit_size, .Medium), 1.0), unit_ink)
+                    v.decorative()
+                }
+                .Digits { groups } => v.row("digits-$i", ui.Box { w: .Hug, gap: spacing.group_gap, align: .Baseline }) { mut v =>
+                    let digits = numeric_font(size, weight)
+                    for g in 0..groups.len() {
+                        let shift = if i == 0 && g == 0 { look.optical_shift(groups[g]) } else { 0.0 }
+                        if shift > 0.0 { overhanging(mut v, groups[g], digits, ink, shift) } else { text(mut v, "group-$g", groups[g], digits, ink) }
+                        v.decorative()
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// La largeur de `duration_as`.
+pub fn duration_width<Msg>(mut v: ui.View<Msg>, pieces: Vec<tdj.ui.logic.DurationPiece>, look: DurationLook) -> f32 {
+    let spacing = look.spacing()
+    let digits = numeric_font(look.size())
+    let width = spacing.gap * (pieces.len().to_f32() - 1.0)
+    for piece in pieces {
+        match piece {
+            .Word { text: word } => width += v.measure_text(word, font(spacing.unit_size, .Medium))
+            .Digits { groups } => {
+                width += spacing.group_gap * (groups.len().to_f32() - 1.0)
+                for group in groups { width += v.measure_text(group, digits) }
+            }
+        }
+    }
+    width
+}
+
+/// Le corps de l'unité, l'écart entre deux morceaux, et entre deux groupes de chiffres.
+@derive(Copy)
+struct Spacing { unit_size: f32, gap: f32, group_gap: f32 }
+
+fn DurationLook.spacing(look: DurationLook) -> Spacing {
+    let size = look.size()
+    let is_big = size >= BIG
+    Spacing {
+        unit_size: if is_big { std.num.max(std.f32.round(size * 0.42), tdj.ui.theme.TYPE_SMALL) } else { size }
+        gap: if is_big { std.f32.round(size * 0.12) } else { std.num.max(std.f32.round(size * 0.2), 2.0) }
+        group_gap: std.num.max(std.f32.round(size * 0.16), 2.0)
+    }
+}
+
+/// Le premier groupe d'un grand nombre, posé `shift` px dans la marge : il dépasse à gauche
+/// d'une boîte plus étroite que lui, calée à droite.
+fn overhanging<Msg>(mut v: ui.View<Msg>, digits: str, font: ui.Font, ink: ui.Color, shift: f32) {
+    let width = v.measure_text(digits, font)
+    v.col("overhang", ui.Box { w: .Fixed(width - shift), align: .End }) { mut v =>
+        v.text_box("group", digits, .Fixed(width), .Fixed(font.line_height), v.style(ui.Style { font, color: .Some(ink) }))
+        v.decorative()
+    }
+}
+
+/// Ce qui rapproche un grand chiffre de la marge pour qu'il paraisse aligné dessus : le « 1 »
+/// de la fonte numérique a plus de blanc à sa gauche que les autres.
+fn DurationLook.optical_shift(look: DurationLook, digits: str) -> f32 {
+    match look {
+        .Hero | .Display => std.f32.round(look.size() * if digits.starts_with("1") { 0.07 } else { 0.045 })
+        .Stat { .. } | .Lead(_) | .Line { .. } | .Caption { .. } => 0.0
+    }
+}
+
+fn DurationLook.size(look: DurationLook) -> f32 {
+    match look {
+        .Hero => tdj.ui.theme.TYPE_HERO
+        .Display => tdj.ui.theme.TYPE_DISPLAY
+        .Stat { .. } => tdj.ui.theme.TYPE_H1
+        .Lead(_) => tdj.ui.theme.TYPE_LEAD
+        .Line { size, .. } => size
+        .Caption { .. } => tdj.ui.theme.TYPE_CAPTION
+    }
+}
+
+fn DurationLook.form(look: DurationLook) -> tdj.ui.logic.DurationForm {
+    if look is .Caption { .. } { .Compact } else { .Full }
+}

@@ -1,0 +1,11 @@
+namespace tdj.platform
+
+/// Vrai dès que `check` l'est, faux au bout de cinq secondes : un autre processus ou un
+/// autre fil finit ce qu'il fait sans que le test parie sur une durée.
+fn soon(check: || -> bool) -> bool needs { Native } {
+    for _ in 0..500 {
+        if check() { return true }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    false
+}

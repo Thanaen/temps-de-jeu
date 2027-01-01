@@ -1,0 +1,111 @@
+/// Catalogues des launchers (contracts/platform.md, research.md R7) : les jeux
+/// installés et le temps déjà joué, lus dans les fichiers locaux ou, sous Windows,
+/// dans le registre. Ni réseau, ni processus, ni écriture.
+namespace tdj.launchers
+
+/// Pourquoi un catalogue n'a rien rendu.
+@derive(Eq, Show)
+pub enum CatalogError {
+    /// Le launcher n'est pas installé, ou aucun jeu n'y est inscrit.
+    NotInstalled
+    /// Un fichier attendu n'a pas pu être lu.
+    Io(std.sys.IoError)
+    /// Un fichier a un format inattendu, ou change sans arrêt.
+    Format { path: str, message: str }
+}
+
+pub shareable service Catalogs {
+    /// Les launchers de ce système. L'ordre compte : quand deux launchers déclarent le
+    /// même dossier (un jeu Ubisoft acheté sur Steam), le premier l'emporte, donc les
+    /// boutiques avant les launchers d'éditeur.
+    fn launchers() -> Vec<tdj.Launcher>
+    fn installed_games(launcher: tdj.Launcher) -> Vec<tdj.InstalledGame> fails { CatalogError }
+    /// Temps connu du launcher, pour l'import unique du premier lancement (FR-032).
+    /// Une erreur autre que `NotInstalled` dit de réessayer au démarrage suivant.
+    fn prior_playtime(launcher: tdj.Launcher) -> Vec<tdj.PriorPlaytime> fails { CatalogError }
+    /// La jaquette que le launcher a déjà dans son cache d'images.
+    fn cover(launcher: tdj.Launcher, external_id: str) -> Option<str>
+}
+
+pub layer Catalogs.Live: Catalogs needs { std.sys.Clock, std.sys.Fs, tdj.Environment, Registry } {
+    fn launchers() -> Vec<tdj.Launcher> { system_launchers() }
+    fn installed_games(launcher: tdj.Launcher) -> Vec<tdj.InstalledGame> fails { CatalogError } {
+        provide { tdj.Inherited } { games_of(launcher)? }
+    }
+    fn prior_playtime(launcher: tdj.Launcher) -> Vec<tdj.PriorPlaytime> fails { CatalogError } {
+        provide { tdj.Inherited } { playtime_of(launcher)? }
+    }
+    fn cover(launcher: tdj.Launcher, external_id: str) -> Option<str> {
+        provide { tdj.Inherited } { cover_of(launcher, external_id) }
+    }
+}
+
+fn system_launchers() -> Vec<tdj.Launcher> {
+    match std.os.target() {
+        .Windows => [.Steam, .Heroic, .Epic, .Gog, .BattleNet, .Ea, .Ubisoft]
+        .MacOs => [.Steam, .Heroic, .MacAppStore]
+        .Linux | .Wasm => [.Steam, .Heroic, .Lutris]
+    }
+}
+
+/// Ce que lire un catalogue demande.
+bundle Shelves = { std.sys.Clock, std.sys.Env, std.sys.Fs, Registry }
+
+fn games_of(launcher: tdj.Launcher) -> Vec<tdj.InstalledGame> needs { Shelves } fails { CatalogError } {
+    match launcher {
+        .Steam => Steam.system().installed_games()?
+        .Heroic => Heroic.system().installed_games()?
+        .Lutris => Lutris.system().installed_games()?
+        .MacAppStore => mac_app_store_games("/Applications")?
+        .Epic => epic_games(program_data(EPIC_MANIFESTS)?)?
+        .Gog => some_games(gog_games())?
+        .BattleNet => some_games(battlenet_games())?
+        .Ea => some_games(ea_games())?
+        .Ubisoft => some_games(ubisoft_games())?
+    }
+}
+
+fn playtime_of(launcher: tdj.Launcher) -> Vec<tdj.PriorPlaytime> needs { Shelves } fails { CatalogError } {
+    match launcher {
+        .Steam => Steam.system().prior_playtime()?
+        .Heroic => Heroic.system().prior_playtime()?
+        .Lutris => Lutris.system().prior_playtime()?
+        .Gog => galaxy_playtime(program_data(GALAXY_DATABASE)?)?
+        // Leur temps n'est connu que de leurs serveurs.
+        .Epic | .BattleNet | .Ea | .Ubisoft | .MacAppStore => []
+    }
+}
+
+priv fn cover_of(launcher: tdj.Launcher, external_id: str) -> Option<str> needs { Shelves } {
+    match launcher {
+        .Heroic => Heroic.system().cover(external_id)
+        .Lutris => Lutris.system().cover(external_id)
+        .Steam | .Epic | .Gog | .BattleNet | .Ea | .Ubisoft | .MacAppStore => .None
+    }
+}
+
+/// Les catalogues de la machine. Un appelant écrit `needs { tdj.launchers.Catalogs }`,
+/// `main` `provide { std.sys.Host, tdj.launchers.Native }`.
+pub layer Native = { RegistrySys, Registry.Live, Catalogs.Live }
+
+/// Les jeux installés de tous les launchers du système. Un catalogue absent ou
+/// illisible ne dit rien et ne cache pas les autres (FR-032).
+pub fn installed_games() -> Vec<tdj.InstalledGame> needs { Catalogs } {
+    let games: Vec<tdj.InstalledGame> = []
+    for launcher in Catalogs.launchers() {
+        games.append_move(Catalogs.installed_games(launcher) ?? [])
+    }
+    games
+}
+
+/// Sans aucun jeu, le launcher n'est pas installé.
+fn some_games(move games: Vec<tdj.InstalledGame>) -> Vec<tdj.InstalledGame> fails { CatalogError } {
+    if games.is_empty() { fail .NotInstalled }
+    games
+}
+
+/// `rel` sous `%ProgramData%`, qui n'existe que sous Windows.
+priv fn program_data(rel: str) -> str needs { std.sys.Env } fails { CatalogError } {
+    let .Some(dir) = std.sys.Env.var_non_empty("ProgramData") else { fail .NotInstalled }
+    tdj.join_path(dir, rel)
+}

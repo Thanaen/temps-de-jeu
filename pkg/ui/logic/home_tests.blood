@@ -1,0 +1,278 @@
+namespace tdj.ui.logic
+
+/// Le samedi 5 décembre 2026.
+fn saturday() -> tdj.Day { day(2026, 12, 5) }
+
+fn total_min(id: i64, name: str, played: i64) -> tdj.GameTotal { total(id, name, minutes(played)) }
+
+fn day_min(day: tdj.Day, played: i64) -> tdj.DayTotal { .{ day, active_ms: minutes(played) } }
+
+/// La semaine d'avant celle du 5 décembre, à ce stade, et son temps.
+fn week_before(total_ms: i64) -> Option<tdj.Previous> {
+    let period = tdj.Period.week(saturday(), .Mon).previous()
+    .Some(.{ baseline: .{ period, until: .Some(.of(day(2026, 11, 28), at(21, 36).seconds_of_day())) }, total_ms })
+}
+
+/// La semaine du lundi 30 novembre 2026, vue le samedi 5 décembre : lundi 90 min, mardi
+/// rien, mercredi 130, jeudi 75, vendredi 280, samedi 125.
+fn week() -> tdj.WeekStats {
+    let games: [(tdj.Day, i64, i64); 10] = [
+        (day(2026, 11, 30), 1, 60), (day(2026, 11, 30), 2, 30), (day(2026, 12, 2), 2, 100), (day(2026, 12, 2), 4, 30),
+        (day(2026, 12, 3), 3, 40), (day(2026, 12, 3), 4, 35), (day(2026, 12, 4), 1, 166), (day(2026, 12, 4), 2, 85),
+        (day(2026, 12, 4), 3, 29), (saturday(), 1, 84),
+    ]
+    let day_games = [tdj.DayGame { day, game: .{ id }, active_ms: minutes(played) } for (day, id, played) in games]
+    day_games.push(.{ day: saturday(), game: .{ id: 3 }, active_ms: minutes(41) })
+    .{
+        today: saturday(), week: .week(saturday(), .Mon), tracking_start: .Some(.of(day(2026, 10, 12), 36_000))
+        days: [
+            day_min(day(2026, 11, 30), 90), day_min(day(2026, 12, 2), 130), day_min(day(2026, 12, 3), 75),
+            day_min(day(2026, 12, 4), 280), day_min(saturday(), 125),
+        ]
+        day_games
+        today_games: [total_min(1, "Astérie", 84), total_min(3, "Orbite basse", 41)]
+        week_games: [
+            total_min(1, "Astérie", 310), total_min(2, "Rouille & Braise", 215), total_min(3, "Orbite basse", 110),
+            total_min(4, "Le Dernier Phare", 65),
+        ]
+        previous: week_before(minutes(555)), open: []
+    }
+}
+
+/// Un message de l'agent du jour `on`, pendant une partie de 84 min commencée `started_on`.
+fn playing_on(on: tdj.Day, started_on: tdj.Day, game: tdj.GameTotal, started_at: tdj.Timestamp) -> LiveNow {
+    let session: tdj.CurrentSession = .{
+        game_id: game.game, name: game.name.clone(), session_started_at: started_at, active_ms: minutes(84)
+    }
+    .{
+        playing: .Some(.{ session, started: .of(started_on, 0) }), today_active_ms: game.active_ms, on, unrecognized: 0
+        precision: .Full, autostart: .Enabled, update: .None
+    }
+}
+
+/// Une partie de `game` commencée aujourd'hui ; l'agent annonce `today_min` pour le jour.
+fn playing(id: i64, name: str, today_min: i64) -> Option<LiveNow> {
+    .Some(playing_on(saturday(), saturday(), total_min(id, name, today_min), .{ ms: 0 }))
+}
+
+fn composed(stats: tdj.WeekStats, live: Option<LiveNow>) -> HomeView { HomeView.compose(stats, live, stats.today) }
+
+/// Une semaine où rien n'a été mesuré.
+fn empty_week(now: tdj.WallTime, first_weekday: std.time.Weekday) -> tdj.WeekStats {
+    .{
+        today: now.day(), week: tdj.Period.week(now.day(), first_weekday), tracking_start: .None, days: []
+        day_games: [], today_games: [], week_games: [], previous: .None, open: []
+    }
+}
+
+fn played_days(view: HomeView) -> Vec<Option<i64>> { [d.active_ms.map { move ms => ms / 60_000 } for d in view.days] }
+
+/// Le temps joué de chaque jour, en minutes ; -1 pour un jour non mesuré.
+fn day_minutes(view: HomeView) -> Vec<i64> { [m ?? -1 for m in played_days(view)] }
+
+fn games_min(games: Vec<tdj.GameTotal>) -> Vec<(i64, i64)> { [(g.game.id, g.active_ms / 60_000) for g in games] }
+
+fn parts_min(day: HomeDay) -> Vec<(i64, i64)> { [(g.game.id, g.active_ms / 60_000) for g in day.games] }
+
+/// Les totaux se recoupent (DESIGN.md, règle 16) : jours, jeux de la semaine, morceaux.
+fn adds_up(view: HomeView) -> bool {
+    sum([d.active_ms ?? 0 for d in view.days]) == (view.week_ms ?? 0)
+        && sum([g.active_ms for g in view.week_games]) == (view.week_ms ?? 0)
+        && view.days.all { d => sum([g.active_ms for g in d.games]) == (d.active_ms ?? 0) }
+}
+
+test "the week is summed from its games and its days" {
+    let view = composed(week(), .None)
+    assert view.today_ms == .Some(minutes(125))
+    assert view.week_ms == .Some(minutes(700))
+    // Lundi à samedi mesurés, dimanche à venir : ni zéro ni barre.
+    assert day_minutes(view) == [90, 0, 130, 75, 280, 125, -1]
+    assert view.days[5].today && !view.days[4].today
+    assert adds_up(view)
+    assert !view.first_launch
+}
+
+fn compared(stats: tdj.WeekStats) -> Option<tdj.Compare> {
+    if composed(stats, .None).compare is .Some(gap) { .Some(gap.compare) } else { .None }
+}
+
+test "the gap with last week is told at this stage" {
+    let stats = week()
+    assert compared(stats) == .Some(.More { ms: minutes(145) })
+    stats.previous = week_before(minutes(800))
+    assert compared(stats) == .Some(.Less { ms: minutes(100) })
+    // Sous une minute d'écart : autant.
+    stats.previous = week_before(minutes(700) + 59_000)
+    assert compared(stats) == .Some(.Same)
+    stats.previous = .None
+    assert compared(stats) == .None
+    // Deux zéros : rien non plus.
+    let quiet = empty_week(.of(day(2026, 12, 7), 9 * 3600), .Mon)
+    quiet.previous = week_before(0)
+    assert compared(quiet) == .None
+}
+
+test "the session in progress is added where the base is behind" {
+    // La base a 125 min aujourd'hui, l'agent en annonce 131 : 6 min d'avance, à Astérie.
+    let view = composed(week(), playing(1, "Astérie", 131))
+    assert view.today_ms == .Some(minutes(131))
+    assert view.week_ms == .Some(minutes(706))
+    assert games_min(view.today_games) == [(1, 90), (3, 41)]
+    assert games_min(view.week_games)[0] == (1, 316)
+    assert parts_min(view.days[0]) == [(1, 60), (2, 30)]
+    assert parts_min(view.days[5]) == [(1, 90), (3, 41)]
+    assert adds_up(view)
+    // Sans partie, le direct ne change rien : la base est juste.
+    let .Some(idle) = playing(1, "Astérie", 140) else { assert false; return }
+    idle.playing = .None
+    assert composed(week(), .Some(idle)).today_ms == .Some(minutes(125))
+}
+
+/// La semaine, relue le dimanche 6 : samedi a déjà ses 3 h d'Astérie.
+fn sunday_week() -> tdj.WeekStats {
+    let stats = week()
+    stats.today = day(2026, 12, 6)
+    stats.days = [day_min(saturday(), 180)]
+    stats.day_games = []
+    stats.today_games = []
+    stats.week_games = [total_min(1, "Astérie", 180)]
+    stats
+}
+
+test "a session started yesterday does not move today after midnight" {
+    // L'agent dit 0 pour dimanche (FR-054).
+    let live = playing_on(day(2026, 12, 6), saturday(), total(1, "Astérie", 0), .{ ms: 0 })
+    let view = composed(sunday_week(), .Some(live))
+    assert view.today_ms == .Some(0)
+    assert view.today_games.is_empty()
+    assert view.week_ms == .Some(minutes(180))
+    assert view.days[6].active_ms == .Some(0)
+}
+
+test "a game opened today moves today beside a session past midnight" {
+    let friday = day(2026, 12, 4)
+    let stats = week()
+    stats.open = [
+        tdj.OpenSession { started_at: .{ ms: 100 }, game: .{ id: 1 }, name: "Astérie", day: friday, active_ms: minutes(78) },
+        tdj.OpenSession { started_at: .{ ms: 200 }, game: .{ id: 3 }, name: "Orbite basse", day: saturday(), active_ms: minutes(41) },
+    ]
+    // La session de vendredi mesure 84 min (78 en base), et le total du jour de l'agent a
+    // 3 min de plus que la base : elles vont à Orbite basse.
+    let view = composed(stats, .Some(playing_on(saturday(), friday, total_min(1, "Astérie", 128), .{ ms: 100 })))
+    assert view.today_ms == .Some(minutes(128))
+    assert view.week_ms == .Some(minutes(709))
+    assert day_minutes(view)[4..6] == [286, 128]
+    assert games_min(view.today_games) == [(1, 84), (3, 44)]
+    assert games_min(view.week_games)[..3] == [(1, 316), (2, 215), (3, 113)]
+    assert parts_min(view.days[4])[0] == (1, 172)
+    assert adds_up(view)
+}
+
+test "two other sessions open today share no ahead" {
+    // L'avance du jour ne dit pas duquel des deux jeux elle vient : le jour avance, pas eux.
+    let friday = day(2026, 12, 4)
+    let stats = week()
+    stats.open = [
+        tdj.OpenSession { started_at: .{ ms: id * 100 }, game: .{ id }, name: "Jeu $id", day: saturday(), active_ms: 0 }
+        for id in 2..4i64
+    ]
+    let view = composed(stats, .Some(playing_on(saturday(), friday, total_min(1, "Astérie", 128), .{ ms: 100 })))
+    assert view.today_ms == .Some(minutes(128))
+    assert games_min(view.today_games) == [(1, 84), (3, 41)]
+}
+
+test "a message from before midnight is not counted twice" {
+    // Le dernier message date de samedi 23 h 59 : son total du jour est déjà dans la base.
+    let stale = playing_on(saturday(), saturday(), total_min(1, "Astérie", 180), .{ ms: 0 })
+    let view = composed(sunday_week(), .Some(stale))
+    assert view.today_ms == .Some(0)
+    assert view.week_ms == .Some(minutes(180))
+}
+
+test "a session started today moves the week when midnight opens it" {
+    let monday = day(2026, 12, 7)
+    let stats = empty_week(.of(monday, 0), .Mon)
+    let last_night = playing_on(monday, saturday(), total(1, "Astérie", 0), .{ ms: 0 })
+    assert composed(stats, .Some(last_night)).week_ms == .Some(0)
+    let this_morning = playing_on(monday, monday, total_min(1, "Astérie", 12), .{ ms: 0 })
+    let view = composed(stats, .Some(this_morning))
+    assert view.today_ms == .Some(minutes(12))
+    assert view.week_ms == .Some(minutes(12))
+}
+
+test "a game not yet written to the base joins the ranking" {
+    let stats = week()
+    stats.today_games = []
+    stats.week_games.truncate(1)
+    stats.days = [day_min(day(2026, 11, 30), 310)]
+    let view = composed(stats, playing(9, "Nouveau", 12))
+    assert view.today_games == [total_min(9, "Nouveau", 12)]
+    assert view.week_games[1] == total_min(9, "Nouveau", 12)
+    assert view.week_ms == .Some(minutes(322))
+}
+
+test "days before the tracking started have neither zero nor bar" {
+    let stats = week()
+    stats.tracking_start = .Some(.of(day(2026, 12, 3), 18 * 3600))
+    stats.days = [d for d in week().days if d.day >= day(2026, 12, 3)]
+    assert day_minutes(composed(stats, .None)) == [-1, -1, -1, 75, 280, 125, -1]
+}
+
+test "first launch is the same screen at zero" {
+    let view = composed(empty_week(.of(saturday(), 36_000), .Mon), .None)
+    assert view.first_launch
+    assert view.today_ms == .Some(0) && view.week_ms == .Some(0)
+    // Seul aujourd'hui existe, à zéro : la même structure, rien ne bougera.
+    assert day_minutes(view) == [-1, -1, -1, -1, -1, 0, -1]
+    assert view.today_games.is_empty() && view.week_games.is_empty()
+}
+
+test "a week with nothing played is not a first launch" {
+    let stats = empty_week(.of(day(2026, 12, 7), 9 * 3600), .Mon)
+    stats.tracking_start = week().tracking_start
+    let view = composed(stats, .None)
+    assert !view.first_launch
+    assert day_minutes(view) == [0, -1, -1, -1, -1, -1, -1]
+}
+
+test "the most played list folds past its first games" {
+    let stats = week()
+    for id in 5..8i64 { stats.week_games.push(total_min(id, "Jeu $id", 1)) }
+    let view = composed(stats, .None)
+    assert view.shown_games(.Top, 740.0) == 5
+    assert view.shown_games(.Top, 739.0) == 4
+    assert view.shown_games(.All, 739.0) == 7
+    assert FR.expander(view, .Top, 740.0) == .Some(FR.others_week(2))
+    assert FR.expander(view, .All, 740.0) == .Some(FR.home_collapse())
+    assert FR.expander(composed(week(), .None), .Top, 739.0) == .None
+}
+
+test "a share is measured against the most played game" {
+    assert share(minutes(30), minutes(60)) == 0.5
+    assert share(0, 0) == 0.0
+    // Sous une seconde, la barre ne se remplit pas.
+    assert share(500, 500) == 0.5
+}
+
+test "each bar of the week is split by the listed games" {
+    let chart = FR.week_chart(composed(week(), .None), 2, .new())
+    assert chart.columns.len() == 7
+    assert chart.columns[5].current && !chart.columns[4].current
+    // Vendredi : les deux jeux listés, puis celui qui reste, seul donc nommé.
+    assert [(part.name.clone(), part.active_ms / 60_000) for part in chart.columns[4].parts]
+        == [("Astérie", 166), ("Rouille & Braise", 85), ("Orbite basse", 29)]
+    // Mardi sans jeu, dimanche à venir : aucun morceau.
+    assert chart.columns[1].parts.is_empty() && chart.columns[6].parts.is_empty()
+}
+
+test "after midnight without an answer the week stays and today is not zero" {
+    let view = HomeView.compose(week(), .None, day(2026, 12, 6))
+    assert view.today_ms == .None && view.today_games.is_empty()
+    assert view.week_ms == .Some(minutes(700))
+    assert day_minutes(view) == [90, 0, 130, 75, 280, 125, -1]
+    assert view.days[6].today && !view.days[5].today
+    // L'état en direct sait le temps du nouveau jour.
+    let live = playing_on(day(2026, 12, 6), day(2026, 12, 6), total_min(1, "Astérie", 3), .{ ms: 0 })
+    let told = HomeView.compose(week(), .Some(live), day(2026, 12, 6))
+    assert told.today_ms == .Some(minutes(3)) && day_minutes(told)[6] == 3
+}

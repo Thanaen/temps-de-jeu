@@ -1,0 +1,135 @@
+/// Transitions de `program.state` (data-model.md) et délai d'annulation (FR-020, FR-021, FR-024).
+namespace tdj.store
+
+/// L'état du programme, son jeu, et si l'utilisateur en a décidé.
+priv fn decided(identity: str) -> Option<(tdj.ProgramState, Option<tdj.GameId>, bool)> needs { sql.Db } fails { sql.Error } {
+    if program(identity)? is .Some(p) { .Some((p.state, p.game, p.decided_by_user)) } else { .None }
+}
+
+/// Un programme du jeu et une session close de 50 minutes actives sur une heure.
+priv fn seen_playing(identity: str, game: Option<tdj.GameId>) -> tdj.ProgramId needs { sql.Db } fails { sql.Error, UnknownProgram } {
+    let program = find_or_create_program(identity, identity, game)?.id
+    let _ = played(program, 50)?
+    program
+}
+
+test "an unrecognized program becomes a new game with its time" {
+    provide { Fresh, Ready } {
+        let program = seen_playing("c:/jeux/trap.exe", .None)?
+        assert unrecognized_pending()? == 1
+        assert mark_game(program, .None, NOW)? == "c:/jeux/trap.exe"
+        assert decided("c:/jeux/trap.exe")? is .Some((.Game, .Some(game), true)) && counted_minutes(game)? == .Some(50)
+        assert unrecognized_pending()? == 0
+    }
+}
+
+test "an unrecognized program can join an existing game" {
+    provide { Fresh, Ready } {
+        let lumen = catalog_game("Lumen")?
+        let _ = seen_playing("c:/jeux/lumen/lumen.exe", .Some(lumen))?
+        let helper = seen_playing("c:/jeux/lumen/lumen-dx12.exe", .None)?
+        let _ = mark_game(helper, .Some(lumen), NOW)?
+        assert decided("c:/jeux/lumen/lumen-dx12.exe")? == .Some((.Game, .Some(lumen), true))
+        assert counted_minutes(lumen)? == .Some(100)
+    }
+}
+
+test "not a game leaves the stats at once and is undone exactly" {
+    provide { Fresh, Ready } {
+        let lumen = catalog_game("Lumen")?
+        let _ = seen_playing("c:/jeux/lumen/lumen.exe", .Some(lumen))?
+        let erasure = dismiss(.Game(lumen), NOW)?
+        // Huit secondes pour annuler (FR-020).
+        assert erasure.until == .{ ms: NOW.ms + 8_000 }
+        assert decided("c:/jeux/lumen/lumen.exe")? == .Some((.Dismissed, .Some(lumen), true))
+        assert counted_minutes(lumen)? == .None
+
+        assert undo_erasure(erasure)?
+        // L'état exact d'avant : un jeu détecté, que l'utilisateur n'a pas tranché.
+        assert decided("c:/jeux/lumen/lumen.exe")? == .Some((.Game, .Some(lumen), false))
+        assert counted_minutes(lumen)? == .Some(50)
+        // Rien à purger une fois annulé.
+        assert purge_expired(erasure.until)?.is_empty()
+    }
+}
+
+test "a dismissed game is erased once the delay is over" {
+    provide { Fresh, Ready } {
+        let lumen = catalog_game("Lumen")?
+        let epic = catalog_game("Lumen Epic")?
+        let _ = seen_playing("c:/jeux/lumen/lumen.exe", .Some(lumen))?
+        let _ = seen_playing("d:/epic/lumen/lumen.exe", .Some(epic))?
+        merge_into(epic, lumen)?
+
+        let erasure = dismiss(.Game(lumen), NOW)?
+        // Le programme du jeu fusionné dans celui-ci part avec lui.
+        assert erasure.identities() == ["c:/jeux/lumen/lumen.exe", "d:/epic/lumen/lumen.exe"]
+        assert purge_expired(.{ ms: erasure.until.ms - 1 })?.is_empty()
+        assert purge_expired(erasure.until)?.sessions == 2
+        assert count("session")? == 0
+        // Réduits à leur nom pour ne plus être proposés (FR-042).
+        assert decided("c:/jeux/lumen/lumen.exe")? == .Some((.Dismissed, .None, true))
+        assert (counted_minutes(lumen)?, counted_minutes(epic)?) == (.None, .None)
+        // Trop tard pour annuler.
+        assert !undo_erasure(erasure)?
+    }
+}
+
+test "a dismissed program can be offered again after the delay" {
+    provide { Fresh, Ready } {
+        let program = seen_playing("c:/outils/capture.exe", .None)?
+        let erasure = dismiss(.Program(program), NOW)?
+        assert unrecognized_pending()? == 0
+        // Pendant le délai d'annulation, c'est l'annulation qui sert.
+        assert (try { let _ = restore_dismissed(program)?; false } catch { Refused.Invalid => true, _ => ? })
+
+        let _ = purge_expired(erasure.until)?
+        assert restore_dismissed(program)? == "c:/outils/capture.exe"
+        // Il n'est plus écarté : rien à rétablir une seconde fois.
+        assert (try { let _ = restore_dismissed(program)?; false } catch { Refused.Invalid => true, _ => ? })
+        // Non reconnu, tranché par l'utilisateur, mais pas encore proposé : il n'a pas tourné
+        // depuis.
+        assert decided("c:/outils/capture.exe")? == .Some((.Unrecognized, .None, true))
+        assert unrecognized_pending()? == 0
+        assert unrecognized_programs()?.is_empty()
+
+        // Il tourne de nouveau : il est proposé, avec ce temps-là seulement.
+        let _ = played(program, 20)?
+        assert unrecognized_pending()? == 1
+        assert [(p.name.clone(), p.observed_ms / MINUTE) for p in unrecognized_programs()?] == [("c:/outils/capture.exe", 20)]
+    }
+}
+
+/// Un jeu du catalogue écarté puis proposé de nouveau n'est pas promu par le catalogue : la
+/// décision revient à l'utilisateur (FR-024).
+test "a program offered again is not promoted by a catalog" {
+    provide { Fresh, Ready } {
+        let hades = catalog_game("Hades")?
+        let program = seen_playing("c:/jeux/hades/hades.exe", .Some(hades))?
+        let _ = purge_expired(dismiss(.Game(hades), NOW)?.until)?
+        let _ = restore_dismissed(program)?
+
+        let again = catalog_game("Hades")?
+        assert !promote_to_game(program, again)?
+        assert decided("c:/jeux/hades/hades.exe")? == .Some((.Unrecognized, .None, true))
+        // « C'est un jeu » reste possible.
+        let _ = mark_game(program, .Some(again), NOW)?
+        assert decided("c:/jeux/hades/hades.exe")? == .Some((.Game, .Some(again), true))
+    }
+}
+
+test "program corrections contrary to the state are refused" {
+    provide { Fresh, Ready } {
+        let program = seen_playing("c:/jeux/lumen/lumen.exe", .Some(catalog_game("Lumen")?))?
+        assert (try { let _ = mark_game(.{ id: 999 }, .None, NOW)?; false } catch { Refused.NotFound => true, _ => ? })
+        assert (try { let _ = mark_game(program, .None, NOW)?; false } catch { Refused.Invalid => true, _ => ? })
+        assert (try { let _ = dismiss(.Game(.{ id: 999 }), NOW)?; false } catch { Refused.NotFound => true, _ => ? })
+        assert (try { let _ = restore_dismissed(program)?; false } catch { Refused.Invalid => true, _ => ? })
+        let _ = dismiss(.Program(program), NOW)?
+        assert (try { let _ = dismiss(.Program(program), NOW)?; false } catch { Refused.Invalid => true, _ => ? })
+        // Un jeu sans programme à écarter.
+        assert (try { let _ = dismiss(.Game(catalog_game("Celeste")?), NOW)?; false } catch { Refused.Invalid => true, _ => ? })
+        let unrecognized = seen_playing("c:/jeux/trap.exe", .None)?
+        assert (try { let _ = mark_game(unrecognized, .Some(.{ id: 999 }), NOW)?; false } catch { Refused.NotFound => true, _ => ? })
+    }
+}

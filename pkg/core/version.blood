@@ -1,0 +1,5 @@
+namespace tdj
+
+/// Version de l'app. Une compilation Blood ne reçoit aucune valeur du dehors : la CI réécrit
+/// ce fichier avec la sortie de `scripts/release-version.sh` avant de construire.
+pub const VERSION: str = "0.1.0"

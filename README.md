@@ -4,7 +4,7 @@ Une application de bureau qui suit automatiquement le temps de jeu sur la machin
 
 - **Automatique** : reconnaît les jeux des principaux launchers, et ceux lancés sans launcher, sans rien régler.
 - **Locale et privée** : les données restent sur la machine, sans compte ni télémétrie.
-- **Native et multi-OS** : Windows, macOS et Linux, en Rust avec GPUI.
+- **Native et multi-OS** : Windows, macOS et Linux, en [Blood](https://github.com/anomalyco/blood) avec Blood UI.
 - **Un outil de mesure, rien d'autre** : elle observe et analyse, elle ne limite ni ne bloque rien.
 
 ## État du projet
@@ -33,27 +33,45 @@ Dès la première version publiée, sans droits administrateur :
 
 - **Windows 10 et plus** : [`TempsDeJeu-Setup.exe`](https://github.com/Thanaen/temps-de-jeu/releases/latest/download/TempsDeJeu-Setup.exe). L'installeur n'est pas signé : Windows affiche un avertissement au premier lancement.
 - **Linux** (glibc 2.35 et plus) : l'AppImage [x86_64](https://github.com/Thanaen/temps-de-jeu/releases/latest/download/TempsDeJeu-x86_64.AppImage) ou [ARM64](https://github.com/Thanaen/temps-de-jeu/releases/latest/download/TempsDeJeu-aarch64.AppImage), à rendre exécutable. Elle s'ajoute au menu des applications à son premier lancement.
-- **macOS** : à construire depuis les sources, avec son numéro de version (il faut `jq` et un clone complet). Sans ce numéro, l'app se croit plus ancienne que toute version publiée :
+- **macOS** 15 ou plus, sur Apple Silicon : à construire depuis les sources, avec son numéro de version (il faut les [prérequis](#construire-et-lancer), `jq` et un clone complet). Sans ce numéro, l'app se croit plus ancienne que toute version publiée :
 
   ```sh
-  TDJ_VERSION=$(bash scripts/release-version.sh) cargo build --release --locked -p temps-de-jeu
+  bash scripts/set-version.sh "$(bash scripts/release-version.sh)"
+  blood build temps_de_jeu.main -o target/temps-de-jeu
+  cp -R pkg/ui/assets/fonts target/fonts
+  git restore pkg/core app
   ```
+
+  L'app lit ses polices dans le dossier `fonts/` posé à côté de l'exécutable : déplacez les deux ensemble.
 
 L'app se met ensuite à jour d'elle-même, jamais pendant une partie. La désinstaller garde l'historique ; pour l'effacer, utilisez d'abord « Tout effacer… » dans les Réglages. Le détail d'une version est dans [contracts/packaging.md](specs/001-suivi-temps-de-jeu/contracts/packaging.md).
 
 ## Construire et lancer
 
-Il faut Rust stable ([`rust-toolchain.toml`](rust-toolchain.toml)) et, sous Linux, les paquets de développement listés dans [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+Il faut le compilateur [Blood](https://github.com/anomalyco/blood), à la version de [`workspace.blood`](workspace.blood) (0.0.28), et un compilateur C :
+
+- **Windows** : [LLVM](https://github.com/llvm/llvm-project/releases), et un Git plus ancien que 2.56 dans le `PATH` ([pourquoi](docs/blood.md#installer)).
+- **Linux** : `bash scripts/setup-blood-linux.sh`. Il installe Clang, wgpu-native et les bibliothèques de fenêtre sous Ubuntu 24.04 x86_64.
+- **macOS** : les outils en ligne de commande de Xcode 16.3.
+
+Construisez depuis la racine du dépôt :
+
+```sh
+blood pkg fetch                                       # les dépendances de package.lock
+blood build temps_de_jeu.main -o target/temps-de-jeu  # .exe sous Windows
+blood test
+```
 
 Pour essayer sans toucher à vos données, donnez à l'app un dossier jetable et un canal à part vers son agent :
 
 ```sh
 export TDJ_DATA_DIR=/tmp/tdj-essai
-export TDJ_IPC_ENDPOINT=/tmp/tdj-essai/temps-de-jeu.sock   # sous Windows : \\.\pipe\tdj-essai
-cargo run -p temps-de-jeu            # interface (démarre l'agent s'il ne tourne pas)
-cargo run -p temps-de-jeu -- --agent # agent seul, au premier plan
-cargo test --workspace --locked
+export TDJ_IPC_ENDPOINT=/tmp/tdj-essai/temps-de-jeu.sock   # sous Windows : '\\.\pipe\tdj-essai'
+target/temps-de-jeu          # interface (démarre l'agent s'il ne tourne pas)
+target/temps-de-jeu --agent  # agent seul, au premier plan
 ```
+
+Lancez l'app depuis la racine du dépôt : sans dossier `fonts/` à côté de l'exécutable, elle y prend ses polices.
 
 Sans ces deux variables, l'app travaille sur vos vraies données : l'interface rejoint l'agent déjà lancé, ou en démarre un qui reste en arrière-plan après la fermeture de la fenêtre et s'inscrit au démarrage de la session. Le [guide de validation](specs/001-suivi-temps-de-jeu/quickstart.md) détaille ces variables et les scénarios à rejouer sur chaque système.
 
@@ -61,16 +79,19 @@ Sans ces deux variables, l'app travaille sur vos vraies données : l'interface r
 
 | Dossier | Contenu |
 | --- | --- |
-| `crates/core` | détection, mesure, statistiques, sans interface ni accès au système |
-| `crates/store` | base SQLite locale, migrations, écritures et purge |
-| `crates/platform` | ce qui touche au système : processus, premier plan, inactivité, lancement au démarrage, socket local |
-| `crates/launchers` | catalogues des launchers, lus dans leurs fichiers locaux et le registre de Windows |
-| `crates/agent` | le suivi en arrière-plan, sans GPUI |
-| `crates/net` | requêtes Internet de l'agent, vers le relais |
-| `crates/notices` | licences des dépendances, jointes à l'app installée |
-| `crates/ui` | l'interface GPUI, au thème Cadran |
-| `crates/app` | l'exécutable `temps-de-jeu` (interface ou agent) |
-| `proxy/` | le relais Go des requêtes Internet |
+| `pkg/core` | détection, mesure, statistiques et protocole, sans interface ni accès au système |
+| `pkg/store` | base SQLite locale : migrations, lectures, écritures, purge, export |
+| `pkg/platform` | ce qui touche au système : processus, premier plan, inactivité, lancement au démarrage, socket local |
+| `pkg/launchers` | catalogues des launchers, lus dans leurs fichiers locaux et le registre de Windows |
+| `pkg/agent` | le suivi en arrière-plan et l'icône de la zone de notification |
+| `pkg/net` | requêtes Internet de l'agent, vers le relais |
+| `pkg/update` | installation et mises à jour, au format de Velopack |
+| `pkg/ui/logic` | textes et modèles des écrans, liaison avec l'agent, sans dessin |
+| `pkg/ui` | la fenêtre et le popover, au thème Cadran ; `pkg/ui/gallery` montre les composants |
+| `pkg/notices` | licences des dépendances, jointes à l'app installée |
+| `pkg/perso`, `pkg/perso-net` | le [build perso](docs/perso.md) du mainteneur, absent de l'app publique |
+| `app/` | l'exécutable `temps-de-jeu` (interface ou agent) ; `app/perso` pour le build perso |
+| `proxy/` | le relais des requêtes Internet |
 | `DESIGN.md`, `docs/design/` | le design system |
 | `docs/perf/`, `scripts/bench*` | les passages performance, leurs bancs et leurs mesures |
 | `scripts/release*` | la construction d'une version et ses notes |
@@ -89,4 +110,4 @@ Les scripts de spec-kit installés ici sont en shell : sous Windows, il faut Git
 
 ## Licence
 
-[MIT](LICENSE). Les polices embarquées dans `crates/ui/assets/fonts/` restent sous SIL OFL 1.1 ; leurs licences sont dans les fichiers `OFL-*.txt` du même dossier.
+[MIT](LICENSE). Les polices de `pkg/ui/assets/fonts/` restent sous SIL OFL 1.1 ; leurs licences sont dans les fichiers `OFL-*.txt` du même dossier.

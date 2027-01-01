@@ -1,0 +1,76 @@
+/// Autour de l'agent : son dossier, et ce qu'il inscrit dans la session de l'utilisateur.
+namespace tdj.agent
+
+/// `app_id` des fenêtres (`tdj.ui`).
+priv const APP_ID: str = "temps-de-jeu"
+priv const MENU_ENTRY_KEY: str = "menu_entry_added_at"
+
+/// Le démarrage automatique de l'agent. Quand le dossier de données est remplacé
+/// (`TDJ_DATA_DIR` : tests, mesures), la base n'est pas celle de l'utilisateur : l'agent ne
+/// s'inscrit pas à sa place.
+layer OwnAutostart: tdj.Autostart needs { tdj.Autostart, tdj.Environment } {
+    fn register() -> () fails { std.sys.IoError } {
+        let own = provide { tdj.Inherited } { !tdj.platform.data_dir_overridden() }
+        if own { tdj.Autostart.register()? }
+    }
+    fn state() -> tdj.AutostartState {
+        let own = provide { tdj.Inherited } { !tdj.platform.data_dir_overridden() }
+        if own { tdj.Autostart.state() } else { .NotRegistered }
+    }
+}
+
+/// Crée le dossier de données à la première ouverture. Sous Unix, lui seul se ferme aux autres
+/// comptes : l'historique de jeu est personnel.
+fn make_data_dir(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if (try std.sys.Fs.stat(dir)) is .Ok(_) { return }
+    if std.path.parent_view_in(std.path.host_flavor(), dir) is .Some(parent) { std.sys.Fs.make_dir_all(parent.to_owned())? }
+    std.sys.Fs.create_dir_mode(dir, 0o700)?
+}
+
+/// L'AppImage s'ajoute au menu des applications à son premier lancement.
+fn settle_menu_entry() needs { tdj.platform.Native, sql.Db, Journal } {
+    if tdj.platform.data_dir_overridden() { return }
+    let .Some(entry) = tdj.platform.MenuEntry.of_this_appimage(APP_ID) else { return }
+    let .Some(added) = or_report("menu des applications", try tdj.store.app_state(MENU_ENTRY_KEY)) else { return }
+    let logo = tdj.Render.full(256)
+    let .Ok(icon) = try image.png_encode(.{ w: logo.pixels, h: logo.pixels, pixels: logo.rgba() }) else { return }
+    entry.settle(added is .None, icon) catch { e => {
+        Journal.report("menu des applications : $e")
+        return
+    } }
+    if added is .None { let _ = or_report("menu des applications", try tdj.store.set_app_state(MENU_ENTRY_KEY, "${tdj.now().ms}")) }
+}
+
+/// À la désinstallation : l'app ne se lance plus à l'ouverture de session. Réinstallée, elle
+/// s'inscrira de nouveau, sauf si la personne l'avait désactivée (FR-016).
+fn forget_autostart() needs { tdj.platform.Native, std.sys.Random, Journal } {
+    if tdj.platform.data_dir_overridden() { return }
+    let was = tdj.platform.unregister_autostart() catch { e => {
+        Journal.report("démarrage automatique : $e")
+        return
+    } }
+    let .Ok(database) = try tdj.platform.database_path() else { return }
+    if was != .Enabled || (try std.sys.Fs.stat(database)) is .Err(_) { return }
+    // En cas d'échec, l'app réinstallée attendra d'être réactivée dans Réglages.
+    let _forgotten: Option<()> = try forget_registration_in(database)
+}
+
+priv fn forget_registration_in(database: str) needs { tdj.platform.Native, std.sys.Random } fails { sql.Error, tdj.store.NewerSchema } {
+    provide { sql.sqlite.Open(database, tdj.store.options()), tdj.store.Ready } { forget_registration()? }
+}
+
+/// Le prochain lancement vaut un premier : il inscrit le démarrage automatique.
+fn forget_registration() needs { sql.Db } fails { sql.Error } { tdj.store.set_app_state(AUTOSTART_KEY, "")? }
+
+/// Les étapes de l'installeur, avant tout le reste de `main` : il lance l'app pour elles, et
+/// attend sa fin. `true` : l'étape est faite, l'app s'arrête là. L'historique reste. Une
+/// version téléchargée s'installe par l'agent seul : ici, elle le ferait à tout lancement,
+/// partie en cours comprise.
+pub fn run_install_hook(args: [str]) -> bool needs { tdj.platform.Native, std.sys.Random, Journal } {
+    let .Some(hook) = tdj.update.Hook.of(args) else { return false }
+    match hook {
+        .Uninstalled => forget_autostart()
+        .Installed | .Updated | .Obsolete => ()
+    }
+    true
+}

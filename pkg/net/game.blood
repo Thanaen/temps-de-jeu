@@ -1,0 +1,104 @@
+/// Jaquette et nom officiel d'un jeu (FR-034, research.md R11). Chaque requête ne
+/// porte que la boutique et l'identifiant du jeu.
+namespace tdj.net
+
+/// Une boutique que le relais sait interroger.
+@derive(Copy, Eq, Show)
+pub enum Shop {
+    Steam
+    Gog
+}
+
+@derive(Eq, Show)
+pub enum Game {
+    /// Le jeu est connu ; il peut n'avoir ni nom ni jaquette.
+    Found { official_name: Option<str>, cover: Option<Cover> }
+    /// La boutique ne connaît pas cet identifiant, ou le relais ne l'accepte pas :
+    /// inutile de redemander.
+    Unknown
+}
+
+@derive(Eq, Show)
+pub struct Cover {
+    pub bytes: Vec<u8>
+    pub format: ImageFormat
+}
+
+@derive(Copy, Eq, Show)
+pub enum ImageFormat {
+    Jpeg
+    Png
+    WebP
+}
+
+/// Reconnue à ses premiers octets, pas au `Content-Type`.
+pub fn Cover.from_bytes(move bytes: Vec<u8>) -> Option<Cover> {
+    if ImageFormat.sniff(bytes) is .Some(format) { .Some(Cover { bytes, format }) } else { .None }
+}
+
+pub fn ImageFormat.extension(format: ImageFormat) -> str {
+    match format {
+        .Jpeg => "jpg"
+        .Png => "png"
+        .WebP => "webp"
+    }
+}
+
+priv fn ImageFormat.sniff(bytes: [u8]) -> Option<ImageFormat> {
+    if std.bytes.starts_with(bytes, b"\xff\xd8\xff") { return .Some(.Jpeg) }
+    if std.bytes.starts_with(bytes, b"\x89PNG\r\n\x1a\n") { return .Some(.Png) }
+    if bytes.len() >= 12 && bytes[0..4] == b"RIFF" && bytes[8..12] == b"WEBP" { return .Some(.WebP) }
+    .None
+}
+
+/// Le plus grand identifiant que le relais accepte (contracts/proxy.md).
+priv const MAX_ID: u64 = (1 << 40) - 1
+
+/// Un identifiant de boutique n'est qu'une suite de chiffres, chez Steam comme chez
+/// GOG. Le relais l'attend sans zéro en tête ; aucun autre texte n'entre dans une
+/// adresse.
+priv fn numeric(id: str) -> Option<u64> {
+    if !std.bytes.of_str(id).all(std.text.is_ascii_digit) { return .None }
+    let number: Option<u64> = try std.num.parse_u64(id)
+    number.filter { number => number >= 1 && number <= MAX_ID }
+}
+
+/// Une jaquette de 300 × 450 pèse quelques dizaines de Kio.
+priv const IMAGE_LIMIT: u64 = 8 * 1024 * 1024
+
+/// La fiche que rend le relais.
+@derive(std.Json)
+priv struct GameSheet {
+    known: bool
+    name: Option<str>
+    cover: bool = false
+}
+
+priv fn fetch_game(relay: str, shop: Shop, id: str) -> Game needs { http.Client, Internet } fails { Error } {
+    let number = numeric(id) ?? return .Unknown
+    let shelf = match shop {
+        .Steam => "steam"
+        .Gog => "gog"
+    }
+    let url = "${relay}v1/$shelf/$number"
+    let answer = call(request(.Get, url, [ACCEPT_JSON], ANSWER)?, JSON_LIMIT)?
+    // Seul un 200 parle du jeu : un 404 dirait que le relais a bougé, et le jeu est
+    // redemandé plus tard.
+    if answer.status != 200 { fail .Status { code: answer.status } }
+    let sheet: GameSheet = decode(answer)?
+    if !sheet.known { return .Unknown }
+    .Found {
+        official_name: if sheet.name is .Some(name) && !name.trim().is_empty() { .Some(name) } else { .None }
+        cover: if sheet.cover { fetch_cover("$url/cover")? } else { .None }
+    }
+}
+
+/// `None` quand le relais n'a pas de jaquette ou que la réponse n'est pas une image.
+priv fn fetch_cover(url: str) -> Option<Cover> needs { http.Client, Internet } fails { Error } {
+    let answer = call(request(.Get, url, [], ANSWER)?, IMAGE_LIMIT)?
+    match answer.status {
+        200 => Cover.from_bytes(answer.body)
+        404 => .None
+        code => fail .Status { code }
+    }
+}

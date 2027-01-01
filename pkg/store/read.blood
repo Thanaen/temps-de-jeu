@@ -1,0 +1,23 @@
+/// Les lectures que l'interface demande à l'agent.
+namespace tdj.store
+
+/// La réponse à `query`, lue dans un seul instantané : ses totaux se recoupent (DESIGN.md,
+/// règle 16).
+pub fn read(query: tdj.Query) -> tdj.Answer needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    sql.tx_with(.ReadOnly) { tx => provide { sql.InTx(tx.id()) } { answer(query)? } }?
+}
+
+priv fn answer(query: tdj.Query) -> tdj.Answer needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    match query {
+        .Week { week, now } => .Week { stats: week_stats(week, now)? }
+        .History { period, now, detail } => .History { history: history_period(period, now, detail)? }
+        .Library => .Library { games: library()? }
+        .Game { game } => .Game { detail: game_detail(game)? }
+        .Unrecognized => .Unrecognized { programs: unrecognized_programs()? }
+        .Dismissed => .Dismissed { programs: dismissed_programs()? }
+        .Program { program } => .Program { state: program_state(program)? }
+        .Covers => .Covers { covers: covers()? }
+        .Settings => .Settings { settings: settings_state()? }
+        .Export { format } => .Export { files: export(format, tdj.now())? }
+    }
+}

@@ -1,0 +1,163 @@
+/// Le dessin de l'accueil.
+namespace tdj.ui.home
+
+/// Les colonnes se partagent la page ainsi : la gauche a 360 px et 1,2 part de ce qui reste, la
+/// droite 320 px et une part.
+const LEFT_MIN: f32 = 360.0
+const RIGHT_MIN: f32 = 320.0
+/// La hauteur de trois lignes, réservée sous le temps du jour : le graphique ne descend pas
+/// quand le premier jeu du jour arrive (DESIGN.md, règle 1).
+const TODAY_ROOM: f32 = 57.0
+/// Le bloc « Tout est prêt » dépasse de sa colonne, pour que son texte reste aligné sur elle.
+const CARD_BLEED: f32 = tdj.ui.theme.S3
+
+pub fn draw(m: Model, cx: tdj.ui.Context, k: tdj.ui.kit.Kit, mut v: ui.View<tdj.ui.Msg>) {
+    let view = m.view(cx)
+    let height = v.height().to_f64()
+    let shown = view.shown_games(m.listing, height)
+    let ranked = [view.week_games[i].game for i in 0..shown]
+    let tints = tdj.ui.logic.game_tints(ranked, cx.covers, tint_theme(k.colors))
+    let margin = tdj.ui.theme.SIZE_PAGE_MARGIN
+    let gutter = tdj.ui.theme.SIZE_COLUMN_GUTTER
+    let width = tdj.ui.kit.page_width(mut v)
+    let left = LEFT_MIN + std.f32.round((width - gutter - LEFT_MIN - RIGHT_MIN) * 1.2 / 2.2)
+    let right = width - gutter - left
+    tdj.ui.kit.scroll_area(mut v, k, "scroll", .Hairline) { mut v =>
+        v.row("center", ui.Box { justify: .Center }) { mut v =>
+            let pad = ui.Insets { left: margin, top: margin, right: margin - CARD_BLEED, bottom: tdj.ui.theme.S5 }
+            v.row("page", ui.Box { w: .Fixed(width + 2.0 * margin), pad, gap: gutter - CARD_BLEED }) { mut v =>
+                v.col("day", ui.Box { w: .Fixed(left), gap: tdj.ui.theme.S3 }) { mut v =>
+                    tdj.ui.kit.label(mut v, k, "today", k.texts.home_today())
+                    tdj.ui.kit.known_time(mut v, k, "today-time", .of(view.today_ms, cx.now), .Hero)
+                    v.col("today-room", ui.Box { min_h: TODAY_ROOM }) { mut v => today_lines(mut v, k, view.today_games, left) }
+                    let chart = k.texts.week_chart(view, shown, tints)
+                    tdj.ui.kit.chart(mut v, k, "chart", chart, tdj.ui.theme.SIZE_CHART_BAR_MAX_WIDTH)
+                }
+                v.col("week", ui.Box { w: .Fixed(right + 2.0 * CARD_BLEED) }) { mut v =>
+                    v.col("total", ui.Box { pad: ui.Insets.xy(CARD_BLEED, 0.0), gap: tdj.ui.theme.S3 }) { mut v =>
+                        tdj.ui.kit.label(mut v, k, "week", k.texts.home_week())
+                        tdj.ui.kit.known_time(mut v, k, "week-time", .of(view.week_ms, cx.now), .Display)
+                        tdj.ui.kit.gap_line(mut v, k, "compare", view.compare)
+                    }
+                    v.spacer("space", .Fixed(0.0), .Fixed(tdj.ui.theme.S3 + tdj.ui.theme.S4))
+                    if view.first_launch {
+                        ready_card(mut v, k, cx.now.unrecognized())
+                    } else if view.is_read {
+                        v.col("top", ui.Box { pad: ui.Insets.xy(CARD_BLEED, 0.0) }) { mut v =>
+                            tdj.ui.kit.small(mut v, "title", k.texts.home_top(), k.colors.text_secondary)
+                            if view.week_games.is_empty() {
+                                v.spacer("space", .Fixed(0.0), .Fixed(tdj.ui.theme.S1 + tdj.ui.theme.S2))
+                                tdj.ui.kit.notice(mut v, "none", k.texts.home_no_games(), k.colors.text_secondary)
+                            } else {
+                                v.spacer("space", .Fixed(0.0), .Fixed(tdj.ui.theme.S1))
+                                tdj.ui.kit.rank_list(mut v, k, "games", k.texts.home_top(), view.week_games[0..shown], tints, right)
+                            }
+                            if k.texts.expander(view, m.listing, height) is .Some(words) {
+                                v.spacer("before-expander", .Fixed(0.0), .Fixed(tdj.ui.theme.S1))
+                                tdj.ui.kit.expander(mut v, k, "expander", words, m.listing == .All, .Home(.Toggle))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Les deux jeux les plus joués du jour, puis combien d'autres.
+fn today_lines(mut v: ui.View<tdj.ui.Msg>, k: tdj.ui.kit.Kit, games: Vec<tdj.GameTotal>, width: f32) {
+    if games.is_empty() { return }
+    let font = tdj.ui.kit.font(tdj.ui.theme.TYPE_SMALL)
+    let shown = std.num.min(games.len(), 2)
+    v.col("today-games", ui.Box { gap: 2.0 }) { mut v =>
+        v.describe_label(k.texts.home_today_games())
+        for i in 0..shown {
+            let game = games[i]
+            let time = k.texts.duration(game.active_ms)
+            // Le nom ne prend que sa place, pour que la durée le suive.
+            let room = width - tdj.ui.theme.S2 - v.measure_text(time, font).ceil()
+            let taken = std.num.min(v.measure_text(game.name, font).ceil(), room)
+            v.row("game-$i", ui.Box { gap: tdj.ui.theme.S2 }) { mut v =>
+                v.describe_label(k.texts.game_total_spoken(game))
+                v.col("name", ui.Box { w: .Fixed(taken) }) { mut v =>
+                    tdj.ui.kit.name(mut v, "name", game.name, font, k.colors.text_secondary)
+                }
+                tdj.ui.kit.text(mut v, "time", time, font, k.colors.text_primary)
+            }
+        }
+        if games.len() > shown { tdj.ui.kit.small(mut v, "others", k.texts.others_today(games.len() - shown), k.colors.text_secondary) }
+    }
+}
+
+/// « Tout est prêt » : ce qui va se passer, sans rien à régler (DESIGN.md, règle 5).
+fn ready_card(mut v: ui.View<tdj.ui.Msg>, k: tdj.ui.kit.Kit, waiting: u32) {
+    let t = k.texts
+    let frame = v.style(ui.Style {
+        radius: tdj.ui.theme.RADIUS_LG
+        border_w: 1.0
+        border: .Some(k.colors.border_subtle)
+        bg: .Some(k.colors.bg_surface)
+    })
+    let pad = ui.Insets { left: CARD_BLEED, top: tdj.ui.theme.S4 + 1.0, right: CARD_BLEED, bottom: CARD_BLEED + 1.0 }
+    v.col("ready", ui.Box { style: frame, pad, gap: tdj.ui.theme.S3 }) { mut v =>
+        v.describe_label(t.ready_title())
+        v.col("head", ui.Box { gap: 2.0 }) { mut v =>
+            tdj.ui.kit.text(mut v, "title", t.ready_title(), tdj.ui.kit.font(tdj.ui.theme.TYPE_LEAD, .Semibold), k.colors.text_primary)
+            tdj.ui.kit.small(mut v, "no-setup", t.ready_no_setup(), k.colors.text_secondary)
+        }
+        v.col("steps", ui.Box { gap: tdj.ui.theme.S2, pad: ui.Insets { left: 0.0, top: tdj.ui.theme.S1, right: 0.0, bottom: 0.0 } }) { mut v =>
+            step(mut v, k, "play", .Play, t.ready_play())
+            if waiting == 0 { step(mut v, k, "clock", .Clock, t.ready_clock()) } else { waiting_link(mut v, k, t.unrecognized_waiting(waiting.to_u64())) }
+        }
+        tdj.ui.kit.hairline(mut v, "line", k.colors.border_subtle)
+        v.row("privacy", ui.Box { gap: tdj.ui.theme.S2, align: .Center }) { mut v =>
+            tdj.ui.kit.icon(mut v, "icon", .Lock, 14.0, k.colors.text_tertiary)
+            wrapping(mut v, "words", t.ready_privacy(), tdj.ui.kit.font(tdj.ui.theme.TYPE_CAPTION), k.colors.text_tertiary)
+        }
+    }
+}
+
+const STEP_LINE_HEIGHT: f32 = 1.45
+
+fn step(mut v: ui.View<tdj.ui.Msg>, k: tdj.ui.kit.Kit, key: str, shape: tdj.ui.kit.Icon, words: str) {
+    v.row(key, ui.Box { gap: tdj.ui.theme.S3 }) { mut v =>
+        lowered(mut v, "icon", 2.0) { mut v => tdj.ui.kit.icon(mut v, "icon", shape, 16.0, k.colors.text_secondary) }
+        let font = tdj.ui.kit.leaded(tdj.ui.kit.font(tdj.ui.theme.TYPE_BODY), STEP_LINE_HEIGHT)
+        wrapping(mut v, "words", words, font, k.colors.text_secondary)
+    }
+}
+
+/// Des programmes attendent déjà : l'étape devient le lien vers leur écran.
+fn waiting_link(mut v: ui.View<tdj.ui.Msg>, k: tdj.ui.kit.Kit, words: str) {
+    v.row("waiting", ui.Box { gap: tdj.ui.theme.S3, style: v.style(ui.Style { radius: tdj.ui.theme.RADIUS_MD }) }) { mut v =>
+        v.on_click(.Open(.Unrecognized))
+        v.describe_label(words)
+        lowered(mut v, "icon", 2.0) { mut v => tdj.ui.kit.hover_icon(mut v, k, .Help, 16.0, k.colors.text_secondary) }
+        let font = tdj.ui.kit.leaded(tdj.ui.kit.font(tdj.ui.theme.TYPE_BODY, .Medium), STEP_LINE_HEIGHT)
+        wrapping(mut v, "words", words, font, k.colors.text_primary)
+        lowered(mut v, "chevron", 3.0) { mut v => tdj.ui.kit.hover_icon(mut v, k, .ChevronRight, 14.0, k.colors.text_secondary) }
+    }
+}
+
+/// `body`, descendu de `by` px pour s'aligner sur la première ligne du texte voisin.
+@inline
+fn lowered(mut v: ui.View<tdj.ui.Msg>, key: str, by: f32, body: |mut ui.View<tdj.ui.Msg>| -> ()) {
+    v.col(key, ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, top: by, right: 0.0, bottom: 0.0 } }) { mut v => body(mut v) }
+}
+
+/// Un texte qui passe à la ligne dans la place qui reste.
+fn wrapping(mut v: ui.View<tdj.ui.Msg>, key: str, words: str, font: ui.Font, ink: ui.Color) {
+    v.col(key, ui.Box {}) { mut v => tdj.ui.kit.text(mut v, "text", words, font, ink) }
+}
+
+fn tint_theme(colors: tdj.ui.theme.Colors) -> tdj.ui.logic.TintTheme {
+    .{ background: srgb(colors.bg_app), accent: srgb(colors.accent), others: srgb(colors.data_bar) }
+}
+
+/// Une couleur du moteur est linéaire ; les teintes se choisissent en sRGB.
+fn srgb(color: ui.Color) -> [u8; 3] { [encoded(color.r), encoded(color.g), encoded(color.b)] }
+
+fn encoded(linear: f32) -> u8 {
+    let signal = if linear <= 0.0031308 { linear * 12.92 } else { 1.055 * std.f32.pow(linear, 1.0 / 2.4) - 0.055 }
+    (signal * 255.0).round().to_u8()
+}

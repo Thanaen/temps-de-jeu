@@ -1,0 +1,15 @@
+namespace tdj.update
+
+@target(os: "windows")
+pub extern service Shell32 {
+    fn set_app_user_model_id(@ptr id: [u16]) -> i32 = "SetCurrentProcessExplicitAppUserModelID"
+}
+
+/// Range les fenêtres de ce processus sous l'icône du raccourci que Velopack a posé.
+/// Rien à faire hors de Windows.
+pub fn join_shortcut(app: Installed) needs { Shell32 } {
+    if std.os.target() is .Windows {
+        // Un refus ne coûte que ce rangement.
+        let _hresult = Shell32.set_app_user_model_id(std.sys.utf8_to_utf16_nul(app.app_user_model_id))
+    }
+}

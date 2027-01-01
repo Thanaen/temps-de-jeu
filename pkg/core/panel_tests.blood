@@ -1,0 +1,182 @@
+/// Le panel de SC-001 et le corpus de SC-002 (`tests/panel/`), lus aussi par les tests du
+/// classement, et ce que la spec exige qu'ils couvrent.
+namespace tdj
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "kebab-case")
+priv enum PanelOs { Windows, Macos, Linux }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "kebab-case")
+priv enum PanelSource {
+    Steam
+    Proton
+    Epic
+    Gog
+    BattleNet
+    Ea
+    Ubisoft
+    Lutris
+    Heroic
+    AppStore
+    Wine
+    Direct
+    Emulator
+}
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "kebab-case")
+priv enum Category { Browser, Development, Office, Video, Launcher, Other }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct PanelGame {
+    id: str
+    name: str
+    os: PanelOs
+    source: PanelSource
+    steam_app_id: Option<u32>
+    executables: Vec<str>
+    note: Option<str>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct PanelProgram {
+    name: str
+    os: PanelOs
+    category: Category
+    executables: Vec<str>
+    note: Option<str>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Panel { game: Vec<PanelGame> }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Corpus { program: Vec<PanelProgram> }
+
+/// Le launcher qui déclare les jeux de cette source, s'il y en a un.
+priv fn source_launcher(source: PanelSource) -> Option<Launcher> {
+    match source {
+        .Steam | .Proton => .Some(.Steam)
+        .Epic => .Some(.Epic)
+        .Gog => .Some(.Gog)
+        .BattleNet => .Some(.BattleNet)
+        .Ea => .Some(.Ea)
+        .Ubisoft => .Some(.Ubisoft)
+        .Lutris => .Some(.Lutris)
+        .Heroic => .Some(.Heroic)
+        .AppStore => .Some(.MacAppStore)
+        .Wine | .Direct | .Emulator => .None
+    }
+}
+
+/// Un fichier du panel, relu par le codec dérivé de `T`.
+priv fn read_panel<T: std.Json>(
+    file: str,
+) -> T needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, toml.Error, std.json.Bad } {
+    let text = std.text.from_utf8(std.sys.Fs.read("tests/panel/$file")?)?
+    std.json.decode(toml.encode_json(toml.parse(text)?, false))?
+}
+
+priv fn panel_games() -> Vec<PanelGame> needs { std.sys.Fs } fails {
+    std.sys.IoError, std.Malformed, toml.Error, std.json.Bad
+} {
+    let panel: Panel = read_panel("games.toml")?
+    panel.game
+}
+
+priv fn panel_programs() -> Vec<PanelProgram> needs { std.sys.Fs } fails {
+    std.sys.IoError, std.Malformed, toml.Error, std.json.Bad
+} {
+    let corpus: Corpus = read_panel("non-games.toml")?
+    corpus.program
+}
+
+/// Le nom de fichier a la forme attendue pour son OS.
+priv fn executable_fits(os: PanelOs, exe: str) -> bool {
+    !exe.is_empty() && !exe.contains("/") && !exe.contains("\\") && match os {
+        .Macos => exe.ends_with(".app") || !exe.contains(".")
+        .Windows => exe.lower().ends_with(".exe") || exe.lower().ends_with(".bin")
+        .Linux => true
+    }
+}
+
+test "the panel has fifty well-formed games (SC-001)" {
+    provide { std.sys.SystemFs } {
+        let games = panel_games()?
+        assert games.len() == 50
+        let ids: Set<str> = Set.new()
+        for game in games {
+            assert ids.insert(game.id.clone())
+            let os: str = std.json.decode(std.json.encode(game.os))?
+            let source: str = std.json.decode(std.json.encode(game.source))?
+            assert game.id.starts_with("$os-$source-")
+            assert !game.name.trim().is_empty()
+            assert !game.executables.is_empty()
+            assert game.executables.all({ exe => executable_fits(game.os, exe) })
+            // Un identifiant Steam, seulement et toujours pour Steam et Proton.
+            assert game.steam_app_id is .Some(_) == (game.source == .Steam || game.source == .Proton)
+        }
+    }
+}
+
+test "the panel covers every launcher of FR-002" {
+    provide { std.sys.SystemFs } {
+        let games = panel_games()?
+        let required: Vec<(PanelOs, PanelSource)> = [
+            (.Windows, .Steam)
+            (.Windows, .Epic)
+            (.Windows, .Gog)
+            (.Windows, .BattleNet)
+            (.Windows, .Ea)
+            (.Windows, .Ubisoft)
+            (.Windows, .Direct)
+            (.Linux, .Steam)
+            (.Linux, .Proton)
+            (.Linux, .Lutris)
+            (.Linux, .Heroic)
+            (.Linux, .Wine)
+            (.Macos, .Steam)
+            (.Macos, .AppStore)
+            // FR-057.
+            (.Windows, .Emulator)
+            (.Macos, .Emulator)
+            (.Linux, .Emulator)
+        ]
+        for (os, source) in required { assert games.any({ g => g.os == os && g.source == source }) }
+    }
+}
+
+test "the corpus covers every category of FR-004 on each OS" {
+    provide { std.sys.SystemFs } {
+        let programs = panel_programs()?
+        let systems: Vec<PanelOs> = [.Windows, .Macos, .Linux]
+        let categories: Vec<Category> = [.Browser, .Development, .Office, .Video, .Launcher]
+        for os in systems {
+            for category in categories {
+                assert programs.any({ p => p.os == os && p.category == category })
+            }
+        }
+        for program in programs {
+            assert !program.executables.is_empty()
+            // Sous Linux, Wine fait tourner des exécutables Windows.
+            assert program.executables.all({ exe => executable_fits(program.os, exe) })
+        }
+    }
+}
+
+test "no executable is both a game and a non-game" {
+    provide { std.sys.SystemFs } {
+        let games: Set<str> = Set.new()
+        for game in panel_games()? {
+            for exe in game.executables { games.insert("${game.os} ${exe.lower()}") }
+        }
+        for program in panel_programs()? {
+            for exe in program.executables { assert !games.contains("${program.os} ${exe.lower()}") }
+        }
+    }
+}

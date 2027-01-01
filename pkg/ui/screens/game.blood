@@ -1,0 +1,251 @@
+/// La fiche d'un jeu (FR-011) : son temps de jeu, son évolution, ses sessions et ses amis ; le
+/// crayon et le « … » le corrigent (design-system.md, « Corriger en un geste »).
+///
+/// Ce qu'elle montre et ce que deviennent les corrections est dans `tdj.ui.logic.GameSheet` ;
+/// ici, ce qui flotte au-dessus d'elle et le focus.
+namespace tdj.ui.game
+
+pub struct Model {
+    sheet: tdj.ui.logic.GameSheet
+    floating: Floating = .Nothing
+    /// Les jeux de « Fusionner avec… », demandés à l'ouverture de la liste.
+    library: tdj.ui.logic.Reading = tdj.ui.logic.Reading.new()
+}
+
+/// Ce qui flotte au-dessus de la fiche : une chose à la fois.
+enum Floating {
+    Nothing
+    /// Le nom devenu champ (design-system.md, « Renommer sur place »).
+    Rename(ui.TextField)
+    GameMenu
+    /// La liste de « Séparer… ».
+    SplitMenu
+    Merge(MergePicker)
+    SessionMenu(tdj.SessionId)
+}
+
+pub enum Msg {
+    /// Ouvre un menu, ou le ferme.
+    ToggleGameMenu
+    ToggleSessionMenu(tdj.SessionId)
+    /// Ferme le menu ; le focus revient au bouton qui l'avait ouvert.
+    CloseMenu
+    StartRename
+    Typed(ui.FieldChange)
+    EndRename(RenameEnd)
+    OpenSplit
+    OpenMerge
+    Search(tdj.ui.kit.SearchEvent)
+    /// Passe au jeu suivant ou précédent de la liste de fusion.
+    Step(Step)
+    /// Entrée : le jeu mis en avant.
+    MergeActive
+    MergeInto(tdj.GameId)
+    Split(tdj.GameId)
+    NotAGame
+    Delete
+    DeleteSession(tdj.SessionId)
+    Group(tdj.ui.logic.Grouping)
+    ToggleFriends
+    Expand(tdj.ui.logic.Expand)
+}
+
+@derive(Copy, Eq)
+pub enum RenameEnd {
+    Enter
+    Escape
+    /// Le focus est parti ailleurs, et y reste.
+    Blur
+}
+
+pub fn Model.new(cx: tdj.ui.Context) -> Model { Model { sheet: tdj.ui.logic.GameSheet.new(cx.texts) } }
+
+pub fn enter(
+    mut m: Model, game: tdj.GameId, back: tdj.ui.logic.Tab, mut cx: tdj.ui.Context, mut k: tdj.ui.kit.Kit, mut cmds: ui.Cmds<tdj.ui.Msg>,
+) -> Option<ui.Id> {
+    m.sheet.show(game, back)
+    m.floating = .Nothing
+    k.scroll_to(tdj.ui.kit.area_id(tdj.ui.screen_id([]), SHEET), 0.0)
+    refresh(mut m, mut cx, mut k)
+    .Some(in_page(["top", "back"]))
+}
+
+pub fn leave(mut m: Model) {
+    m.sheet.close()
+    m.floating = .Nothing
+}
+
+pub fn refresh(mut m: Model, mut cx: tdj.ui.Context, mut k: tdj.ui.kit.Kit) {
+    for notice in m.sheet.expire(cx.at) { k.notice(notice.clone()) }
+    cx.ask(m.sheet.ask(cx.version()))
+}
+
+pub fn next_expiry(m: Model) -> Option<tdj.Timestamp> { m.sheet.next_expiry() }
+
+pub fn answered(mut m: Model, move read: tdj.ui.logic.Reread, mut cx: tdj.ui.Context, mut k: tdj.ui.kit.Kit, mut cmds: ui.Cmds<tdj.ui.Msg>) {
+    if read.ask.query is .Library {
+        if m.library.receive(read.ask, read.answer) && m.floating is .GameMenu { m.open_merge() }
+        return
+    }
+    m.follow(m.sheet.receive(move read), mut cx, mut k, mut cmds)
+}
+
+pub fn reported(mut m: Model, move report: tdj.ui.logic.Report, mut cx: tdj.ui.Context, mut k: tdj.ui.kit.Kit, mut cmds: ui.Cmds<tdj.ui.Msg>) {
+    let reaction = match move report {
+        .Corrected(corrected) => m.sheet.corrected(move corrected, cx.at)
+        .Undone(undone) => m.sheet.undone(move undone)
+        _ => return
+    }
+    m.follow(move reaction, mut cx, mut k, mut cmds)
+}
+
+pub fn message(mut m: Model, event: tdj.ui.logic.MessageEvent, mut cx: tdj.ui.Context, mut k: tdj.ui.kit.Kit, mut cmds: ui.Cmds<tdj.ui.Msg>) {
+    m.follow(m.sheet.event(event, cx.at), mut cx, mut k, mut cmds)
+}
+
+/// À appeler quand le focus a pu changer : parti du champ du nom, il valide la saisie, pour ne
+/// pas la perdre ; parti avec le message, il va au « … ».
+pub fn focus_moved(mut m: Model, before: ui.Id, mut cx: tdj.ui.Context, k: tdj.ui.kit.Kit, mut cmds: ui.Cmds<tdj.ui.Msg>) {
+    let field = rename_field()
+    if before == field && k.focused() != field && m.floating is .Rename(_) { cmds.send(.Game(.EndRename(.Blur))) }
+    // Défait, le message laisse le focus à ce qui revient (`GameSheet.undone`).
+    if m.sheet.game() is .Some(_) && !m.sheet.is_undoing() && k.has_lost_undo(before) { cmds.focus(in_page(MORE)) }
+}
+
+pub fn update(mut m: Model, move msg: Msg, mut cx: tdj.ui.Context, mut k: tdj.ui.kit.Kit, mut cmds: ui.Cmds<tdj.ui.Msg>) {
+    let reaction: tdj.ui.logic.Reaction = match move msg {
+        .ToggleGameMenu => { m.toggle(.GameMenu); return }
+        .ToggleSessionMenu(session) => { m.toggle(.SessionMenu(session)); return }
+        .CloseMenu => { m.floating = .Nothing; return }
+        .StartRename => { m.start_rename(mut cmds); return }
+        .Typed(change) => {
+            let .Rename(shown) = m.floating else { return }
+            let field = shown.clone()
+            let _ = field.apply_change(change)
+            m.floating = .Rename(move field)
+            return
+        }
+        .EndRename(end) => { m.end_rename(end, mut cx, mut cmds); return }
+        .OpenSplit => { m.floating = .SplitMenu; return }
+        .OpenMerge => {
+            let ask = m.library.ask(.Library, cx.version())
+            // Déjà lue, la liste s'ouvre tout de suite ; sinon, à sa réponse.
+            if ask is .None { m.open_merge() }
+            cx.ask(ask)
+            return
+        }
+        .Search(event) => { m.search(move event, mut k, mut cmds); return }
+        .Step(step) => { m.step(step, mut k); return }
+        .MergeActive => {
+            let .Merge(picker) = m.floating else { return }
+            let .Some(target) = picker.chosen() else { return }
+            m.sheet.merge(target)
+        }
+        .MergeInto(target) => {
+            let .Merge(picker) = m.floating else { return }
+            let .Some(game) = picker.named(target) else { return }
+            m.sheet.merge(game)
+        }
+        .Split(game) => {
+            let .Some(absorbed) = m.absorbed(game) else { return }
+            m.sheet.split(absorbed)
+        }
+        .NotAGame => m.sheet.not_a_game()
+        .Delete => m.sheet.delete(playing_game(cx))
+        .DeleteSession(session) => m.sheet.delete_session(session)
+        .Group(grouping) => { m.sheet.grouping = grouping; return }
+        .ToggleFriends => { m.sheet.friends_open = !m.sheet.friends_open; return }
+        .Expand(expand) => {
+            m.sheet.show_sessions(expand.shown_next(m.sheet.shown_sessions()))
+            return
+        }
+    }
+    m.floating = .Nothing
+    m.follow(move reaction, mut cx, mut k, mut cmds)
+}
+
+/// Fait ce que la fiche demande, puis ferme un menu dont le sujet est parti : la session
+/// supprimée ou repliée, le dernier jeu absorbé séparé.
+fn Model.follow(mut m: Model, move reaction: tdj.ui.logic.Reaction, mut cx: tdj.ui.Context, mut k: tdj.ui.kit.Kit, mut cmds: ui.Cmds<tdj.ui.Msg>) {
+    if m.has_lost_its_menu() {
+        m.floating = .Nothing
+        cmds.focus(in_page(MORE))
+    }
+    let .Some(focus) = cx.react(move reaction, mut k, mut cmds) else { return }
+    if focus.moved == .Always || k.focused().is_none() { cmds.focus(spot_id(focus.spot)) }
+}
+
+fn Model.has_lost_its_menu(m: Model) -> bool {
+    match m.floating {
+        .SessionMenu(session) => !m.session_buttons().contains(session)
+        .SplitMenu => if m.sheet.detail() is .Some(detail) { detail.absorbed.is_empty() } else { true }
+        .Nothing | .Rename(_) | .GameMenu | .Merge(_) => false
+    }
+}
+
+/// Les sessions affichées qui ont un « … » : une session ouverte n'en a pas
+/// (contracts/ipc.md).
+fn Model.session_buttons(m: Model) -> Vec<tdj.SessionId> {
+    let .Some(detail) = m.sheet.detail() else { return [] }
+    let shown = std.num.min(m.sheet.shown_sessions(), detail.sessions.len())
+    [s.id for s in detail.sessions[..shown] if !s.is_open && !m.sheet.hides(s.id)]
+}
+
+fn Model.toggle(mut m: Model, move menu: Floating) {
+    let is_open = match m.floating {
+        .GameMenu | .SplitMenu | .Merge(_) | .SessionMenu(_) => true
+        .Nothing | .Rename(_) => false
+    }
+    m.floating = if is_open || !m.sheet.can_correct() { .Nothing } else { menu }
+}
+
+fn Model.absorbed(m: Model, game: tdj.GameId) -> Option<tdj.ui.logic.Named<tdj.GameId>> {
+    let detail = m.sheet.detail()?
+    let found = detail.absorbed.find({ a => a.id == game })?
+    .Some(.{ id: found.id, name: found.name.clone() })
+}
+
+fn Model.start_rename(mut m: Model, mut cmds: ui.Cmds<tdj.ui.Msg>) {
+    if !m.sheet.can_correct() { return }
+    let field = ui.TextField {}
+    field.set(m.sheet.name() ?? "")
+    field.select_all()
+    m.floating = .Rename(move field)
+    cmds.focus(rename_field())
+}
+
+fn Model.end_rename(mut m: Model, end: RenameEnd, mut cx: tdj.ui.Context, mut cmds: ui.Cmds<tdj.ui.Msg>) {
+    let .Rename(field) = m.floating else { return }
+    let typed = field.value.clone()
+    m.floating = .Nothing
+    if end != .Blur { cmds.focus(in_page(PENCIL)) }
+    if end == .Escape { return }
+    if m.sheet.rename(typed) is .Some(order) { cx.order(order.clone()) }
+}
+
+/// Le jeu que l'agent mesure en ce moment.
+fn playing_game(cx: tdj.ui.Context) -> Option<tdj.GameId> { .Some(cx.live()?.playing?.session.game_id) }
+
+/// La zone qui défile, dans la colonne de l'écran.
+const SHEET: str = "game"
+const TITLE_ROW: [str; 4] = ["top", "header", "column", "title"]
+const PENCIL: [str; 6] = ["top", "header", "column", "title", "buttons", "rename"]
+const MORE: [str; 6] = ["top", "header", "column", "title", "buttons", "more"]
+
+/// Un élément de la page, à ces clés.
+fn in_page(path: [str]) -> ui.Id {
+    let id = tdj.ui.kit.area_id(tdj.ui.screen_id([]), SHEET).child("center").child("page")
+    for key in path { id = id.child(key) }
+    id
+}
+
+fn rename_field() -> ui.Id { in_page(TITLE_ROW).child("name").child("rename").child("field") }
+
+fn spot_id(spot: tdj.ui.logic.Spot) -> ui.Id {
+    match spot {
+        .Session(session) => in_page(["columns", "sessions", "list", "rows", session_key(session), "row", "end", "more"])
+        .GameMenu | .Back | .Decision { .. } | .Restore(_) => in_page(MORE)
+    }
+}
+
+fn session_key(session: tdj.SessionId) -> str { "session-${session.id}" }

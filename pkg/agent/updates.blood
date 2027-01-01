@@ -1,0 +1,73 @@
+/// Signalement des nouvelles versions (FR-038) : au plus une vérification par jour, et
+/// seulement si « Accès à Internet » est actif. La base garde l'heure de la dernière, l'`ETag`
+/// de la réponse et la version trouvée, pour qu'un agent redémarré dans la journée signale
+/// encore la mise à jour sans redemander.
+namespace tdj.agent
+
+priv const CHECK_EVERY_MS: i64 = 24 * 60 * 60_000
+
+priv const CHECKED_AT: str = "update_checked_at"
+priv const ETAG: str = "update_etag"
+priv const LATEST: str = "update_latest"
+
+struct Updates {
+    /// La version de l'app.
+    current: str
+    pending: bool = false
+    checked_at: Option<i64>
+    /// L'étiquette de la dernière version publiée.
+    latest: Option<str>
+}
+
+/// La question du jour : `etag` est celui de la réponse précédente.
+@derive(Eq, Show)
+struct UpdateQuestion { etag: Option<str> }
+
+fn Updates.open(current: str) -> Updates needs { sql.Db, Journal } {
+    .{
+        current: current.clone()
+        checked_at: if kept_text(CHECKED_AT) is .Some(at) { try std.num.parse_i64(at) } else { .None }
+        latest: kept_text(LATEST)
+    }
+}
+
+/// À chaque sondage. L'essai est noté avant la requête : un agent arrêté ou une base qui refuse
+/// d'écrire n'en fait pas une par sondage.
+fn Updates.poll(mut u: Updates, now: tdj.Timestamp, online: bool) -> Option<UpdateQuestion> needs { sql.Db, Journal } {
+    if u.pending || !online || !is_due(u.checked_at, now.ms) { return .None }
+    u.checked_at = .Some(now.ms)
+    let _ = keep_text(CHECKED_AT, "${now.ms}")
+    u.pending = true
+    .Some(.{ etag: kept_text(ETAG) })
+}
+
+fn Updates.arrived(mut u: Updates, answer: Result<tdj.net.Release, tdj.net.Error>) needs { sql.Db, Journal } {
+    u.pending = false
+    let (latest, etag): (Option<str>, Option<str>) = match answer {
+        .Ok(.NotModified) => return
+        .Ok(.Latest { tag, etag }) => (.Some(tag.clone()), etag.clone())
+        .Ok(.NoRelease) => (.None, .None)
+        .Err(e) => { Journal.report("vérification de mise à jour : $e"); return }
+    }
+    // Un `ETag` gardé sans sa version ferait taire la mise à jour jusqu'à la suivante.
+    if keep_text(LATEST, latest.clone() ?? "") { let _ = keep_text(ETAG, etag ?? "") }
+    u.latest = latest
+}
+
+/// La version publiée, si elle est plus récente que l'app.
+fn Updates.available(u: Updates) -> Option<str> { if u.latest is .Some(tag) { tdj.update.newer(u.current, tag) } else { .None } }
+
+/// Une horloge reculée ne bloque pas la vérification.
+priv fn is_due(checked_at: Option<i64>, now: i64) -> bool {
+    if checked_at is .Some(at) { now - at >= CHECK_EVERY_MS || now < at } else { true }
+}
+
+priv fn kept_text(key: str) -> Option<str> needs { sql.Db, Journal } {
+    let found = or_report("lecture de $key", try tdj.store.app_state(key))?
+    let text = found?
+    if text.is_empty() { .None } else { .Some(text) }
+}
+
+priv fn keep_text(key: str, value: str) -> bool needs { sql.Db, Journal } {
+    or_report("écriture de $key", try tdj.store.set_app_state(key, value)) is .Some(_)
+}
